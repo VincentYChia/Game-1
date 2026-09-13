@@ -545,8 +545,24 @@ public static class SkillGrammar
 
     // ---- the derivation --------------------------------------------------------------------------
 
-    /// <summary>Turn a skill definition into the effect it implies. No per-skill data anywhere.</summary>
-    public static SkillVisual Derive(SkillDefinition def, float areaRadiusHint = 0f)
+    /// <summary>
+    /// Turn a skill definition into the effect it implies. No per-skill data anywhere.
+    /// </summary>
+    /// <param name="authoritativeRadius">
+    /// The radius of the effect's real CARRIER, when it has one. It always wins.
+    ///
+    /// This parameter used to be an "area radius hint" that only applied to area-targeted skills and
+    /// was fed from the skill's <c>combatParams.circle_radius</c>. Not one shipped skill defines
+    /// combatParams, so that lookup returned its default of 3.0 for every AoE in the game — while the
+    /// damage radius came from SkillRuntime as magnitude x (1 + level + affinity). Two numbers for
+    /// one footprint: a moderate nova and an extreme one damaged different areas and drew the same
+    /// one, and neither drawing matched its damage at any level.
+    ///
+    /// Now the only caller that supplies this is the authority that owns the carrier, so a supplied
+    /// value overrides the derived one unconditionally. Derivation is for skills with no carrier at
+    /// all — where there is nothing located to disagree with.
+    /// </param>
+    public static SkillVisual Derive(SkillDefinition def, float authoritativeRadius = 0f)
     {
         var rng = new Seed(def.SkillId);
         var (sizeK, echoBonus, intensity) = Amplitude(def.EffectMagnitude);
@@ -568,12 +584,10 @@ public static class SkillGrammar
         // the field — so a modifier that changes the echo count also changes what gets sized.
         ApplyTagModifiers(spec, TagList(def.Tags), ref rng, palette);
 
-        // The field's real size. An AREA skill uses the GAMEPLAY radius when the skill carries one,
-        // so the drawn footprint and the footprint that hits are the same number — the dishonesty
-        // this whole system exists to remove.
-        var radius = where == SkillPlacement.Area && areaRadiusHint > 0.1f
-            ? areaRadiusHint
-            : baseRadius * sizeK;
+        // The field's real size. A carrier's radius is the GAMEPLAY radius, so when one is supplied
+        // the drawn footprint and the footprint that hits are literally the same number — the
+        // dishonesty this whole system exists to remove, closed by construction rather than by care.
+        var radius = authoritativeRadius > 0.1f ? authoritativeRadius : baseRadius * sizeK;
 
         spec.Size *= radius;
         spec.EchoOffset *= radius;

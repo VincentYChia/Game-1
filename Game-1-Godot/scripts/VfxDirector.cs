@@ -1,4 +1,5 @@
 using Godot;
+using Game1.Core.Combat.Sweep;
 using Game1.Core.Data;
 
 namespace Game1.Godot;
@@ -33,22 +34,11 @@ public static class VfxDirector
         "energy", "water", "void", "earth", "air", "heal", "shield", "physical",
     };
 
-    /// <summary>Geometry tags that mean "this is aimed at something", not "centred on me".</summary>
-    private static readonly string[] AimedTags = { "beam", "line", "pierce", "cone", "chain" };
-
     /// <summary>
     /// An untagged effect is not an ERROR — every one of the thirty shipped base skills carries no
     /// combat tags at all. Absence simply means "the effect block is the whole story", which it now
     /// is. The loud miss colour stays reserved for a tag we were GIVEN and could not resolve.
     /// </summary>
-    private static bool Has(IReadOnlyList<string> tags, string[] set)
-    {
-        foreach (var t in tags)
-            foreach (var s in set)
-                if (string.Equals(t, s, StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
-    }
-
     private static string? ElementIn(IReadOnlyList<string> tags)
     {
         foreach (var t in tags)
@@ -64,79 +54,77 @@ public static class VfxDirector
     /// two-second effect travels with the player instead of being left behind the moment they walk
     /// away — the kind of small wrongness that reads as the effect not belonging to you.
     /// </summary>
-    /// <param name="centredOnCaster">
-    /// TRUE when the skill's damage resolves around the CASTER rather than where it was aimed.
+    /// <summary>
+    /// Play the effect this skill implies.
     ///
-    /// This is not a style flag, it is a correctness one. The devastate skills run through
-    /// SkillManager.InstantAoe, which damages everything within a radius of the PLAYER — but the
-    /// effect's own target field says "area", so the assembly was being drawn at the cursor. Two
-    /// visuals, in two places, for one attack that only happened in one of them. A player reading
-    /// the screen would have aimed at the wrong thing and been right to.
+    /// <paramref name="effect"/> is THE CARRIER: the <see cref="SweepSpec"/> the kernel will test.
+    /// When one is supplied it is the source of truth for everything the player can see about where
+    /// this skill happens — its origin is where the assembly is drawn, its radius is how big the
+    /// assembly is, and it is spawned by <paramref name="spawnEffect"/> at the moment the visual
+    /// arrives. Misplace the carrier and the damage is misplaced identically, which is the point:
+    /// a placement bug becomes something you can SEE rather than a silent divergence between two
+    /// truths.
     ///
-    /// When this is set the payload stays on the caster and its journey is suppressed, because
-    /// travelling to a point where nothing happens is exactly the dishonesty the swept attacks
-    /// exist to remove — and worse here for being better-looking.
-    /// </param>
+    /// A null carrier is not a gap, it is a fact: the skill has no location. Most shipped skills are
+    /// stat changes on the caster, and for those the honest drawing is on the caster, with no
+    /// journey — sending a mote to the cursor would be inventing a destination where nothing
+    /// happens, which is the same lie in the other direction.
+    /// </summary>
     public static void PlaySkill(Node world, Node3D? follow, SkillDefinition? def,
                                  IReadOnlyList<string> tags, Vector3 origin, Vector3 target,
-                                 float circleRadius = 3f, float coneRange = 3f,
-                                 bool centredOnCaster = false)
+                                 float coneRange = 3f,
+                                 SweepSpec? effect = null,
+                                 Action<SweepSpec>? spawnEffect = null)
     {
         if (def is null) return;
 
-        var v = SkillGrammar.Derive(def, areaRadiusHint: circleRadius);
+        var up = new Vector3(0, 0.12f, 0);
 
-        // A declared element beats the domain palette, and recolours the whole tree with it.
+        // ---- no carrier: the effect has no place, so neither does its picture -------------------
+        if (effect is null)
+        {
+            var self = SkillGrammar.Derive(def);
+            if (ElementIn(tags) is { } el) Repaint(self, el);
+            if (follow is not null) Spawn(follow, self, up);
+            else Spawn(world, self, origin + up);
+            return;
+        }
+
+        // ---- a carrier: it owns size and place --------------------------------------------------
+        var v = SkillGrammar.Derive(def, authoritativeRadius: (float)effect.Radius);
         if (ElementIn(tags) is { } element) Repaint(v, element);
 
-        var up = new Vector3(0, 0.12f, 0);
-        var aimed = v.Spec.Gen == GenKind.Beam || Has(tags, AimedTags);
-        var toTarget = target - origin;
-        toTarget.Y = 0;
+        // The invariant this whole refactor exists to hold. It cannot fail while the radius flows
+        // through the parameter above — which is the point of routing it that way — but it is cheap,
+        // and the failure it guards against was live in the game for the whole of this session
+        // without producing a single error: a drawn footprint of 3.0 over a damage radius that
+        // scaled with level. Silence is exactly what made it survive.
+        if (Mathf.Abs(v.Radius - (float)effect.Radius) > 0.01f)
+            GD.PushError($"[vfx] skill '{def.SkillId}' draws r={v.Radius:F2} but its carrier " +
+                         $"hits r={effect.Radius:F2} — the picture and the damage have diverged");
 
-        if (centredOnCaster)
+        var at = new Vector3((float)effect.OriginX, origin.Y, (float)effect.OriginY) + up;
+        var travels = at.DistanceTo(origin) > 0.6f && v.Delivery != DeliveryKind.None;
+
+        if (!travels)
         {
-            // The nova erupts from the caster, and the swept ring expanding outward from their feet
-            // IS the delivery — an honest one, because it is the thing the kernel is testing.
-            if (follow is not null) Spawn(follow, v, up);
-            else Spawn(world, v, origin + up);
+            // Already where it happens. For a caster-centred nova the expanding rim IS the delivery,
+            // and it is an honest one because it is the thing the kernel is testing.
+            spawnEffect?.Invoke(effect);
+            if (follow is not null && at.DistanceTo(origin) < 0.6f) Spawn(follow, v, up);
+            else Spawn(world, v, at);
             return;
         }
 
-        // A beam is the one gesture defined by a direction rather than a centre: stretch it to span
-        // the gap and yaw it onto the target, so its reach is the reach the player aimed at. The
-        // lance delivery draws the line first; the payload opens at its tip.
-        if (aimed && v.Spec.Gen == GenKind.Beam && toTarget.Length() > 0.4f)
+        // Aimed somewhere else: the payload LANDS, and the carrier is armed where it lands — not
+        // where it was aimed. If the journey ends short, the damage ends short with it.
+        SkillDelivery.Send(world, v, origin + up + new Vector3(0, 0.8f, 0), at, landed =>
         {
-            var dist = Mathf.Min(toTarget.Length(), Mathf.Max(coneRange, 2f) * 2.2f);
-            v.Spec.Size = dist * 0.5f;
-            var tip = origin + toTarget.Normalized() * dist;
-            var mid = origin + toTarget.Normalized() * (dist * 0.5f) + up + new Vector3(0, 0.85f, 0);
-            SkillDelivery.Send(world, v, origin + up + new Vector3(0, 0.85f, 0), tip, _ =>
-            {
-                var node = Spawn(world, v, mid);
-                node.Rotation = new Vector3(0, Mathf.Atan2(-toTarget.Z, toTarget.X), 0);
-            });
-            return;
-        }
-
-        switch (v.Placement)
-        {
-            case SkillPlacement.Self:
-                // Parented to the caster, so it rides along. No journey: it is already here.
-                if (follow is not null) Spawn(follow, v, up);
-                else Spawn(world, v, origin + up);
-                break;
-
-            default:
-            {
-                // Aimed somewhere else: throw it, and open the payload where it lands.
-                var dest = (toTarget.LengthSquared() > 0.04f ? target : origin) + up;
-                SkillDelivery.Send(world, v, origin + up + new Vector3(0, 0.8f, 0), dest,
-                                   at => Spawn(world, v, at));
-                break;
-            }
-        }
+            effect.OriginX = landed.X;
+            effect.OriginY = landed.Z;
+            spawnEffect?.Invoke(effect);
+            Spawn(world, v, landed);
+        });
     }
 
     private static SkillCast Spawn(Node parent, SkillVisual v, Vector3 at)

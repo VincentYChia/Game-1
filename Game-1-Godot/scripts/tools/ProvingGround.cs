@@ -47,6 +47,9 @@ public partial class ProvingGround : Node3D
 
     private static readonly string[] HostileShapes = { "arc", "circle", "line" };
 
+    private static readonly DeliveryKind[] Deliveries =
+    { DeliveryKind.Bolt, DeliveryKind.Lance, DeliveryKind.Lob, DeliveryKind.Descend, DeliveryKind.Rush };
+
     // ---- camera
     private Camera3D _cam = null!;
     private float _yaw = 0.9f, _pitch = 0.62f, _dist = 13f;
@@ -69,7 +72,8 @@ public partial class ProvingGround : Node3D
     private double _tellLeft, _tellTotal;
 
     // ---- ui
-    private OptionButton _skillOpt = null!, _elemOpt = null!, _statusOpt = null!, _shapeOpt = null!;
+    private OptionButton _skillOpt = null!, _elemOpt = null!, _statusOpt = null!, _shapeOpt = null!,
+                         _deliveryOpt = null!;
     private HSlider _reach = null!, _arcDeg = null!, _windup = null!;
     private Label _sentence = null!, _hud = null!, _log = null!;
     private CheckBox _autoLoop = null!;
@@ -183,7 +187,13 @@ public partial class ProvingGround : Node3D
         _boxes.UpdateHurtboxPosition("caster", 0, 0, 0);
 
         foreach (var (x, z, name) in new[] { (4.5f, 0f, "A"), (3.2f, 3.2f, "B"), (0f, 4.5f, "C") })
-            _dummies.Add(MakeDummy(x, z, name));
+        {
+            var d = MakeDummy(x, z, name);
+            _dummies.Add(d);
+            // Real hurtboxes, so a delivered carrier can genuinely connect with one and say so.
+            _boxes.RegisterHurtbox(d.Id, 0.5);
+            _boxes.UpdateHurtboxPosition(d.Id, x, z, 0);
+        }
 
         _sweeps.Poses = (string id, out double x, out double y, out double f) =>
         { x = 0; y = 0; f = 0; return false; };   // arena sweeps are fixed-frame
@@ -321,6 +331,13 @@ public partial class ProvingGround : Node3D
         _windup = Slider(v, "windup (ms)", 120f, 1600f, 700f);
         v.AddChild(Button("Attack the caster  [H]", FireHostile));
 
+        // ---- delivery
+        Header(v, "DELIVERED EFFECT  (the journey IS the hit)");
+        _deliveryOpt = new OptionButton();
+        foreach (var d in Deliveries) _deliveryOpt.AddItem(d.ToString());
+        v.AddChild(_deliveryOpt);
+        v.AddChild(Button("Send at dummy A  [D]", SendDelivery));
+
         // ---- melee
         Header(v, "MELEE SWING");
         _elemOpt = new OptionButton();
@@ -452,6 +469,53 @@ public partial class ProvingGround : Node3D
         Say($"hostile winding up: {shape} reach {reach:0.0} arc {arc:0}° — the red footprint is the carrier");
     }
 
+    /// <summary>
+    /// Send a real carrier at dummy A and let it land.
+    ///
+    /// This is the claim "the visual is the source of truth" made checkable. The thing that flies is
+    /// not a decoration running alongside an effect that already happened — the payload carrier is
+    /// armed BY the arrival callback, at the point the arrival reports, so if the journey ended short
+    /// the damage would end short with it. The contact line printed below is produced by the kernel
+    /// stepping that carrier against dummy A's hurtbox.
+    /// </summary>
+    private void SendDelivery()
+    {
+        var kind = Deliveries[Mathf.Clamp(_deliveryOpt.Selected, 0, Deliveries.Length - 1)];
+        var tag = Elements[Mathf.Clamp(_elemOpt.Selected, 0, Elements.Length - 1)];
+        var dummy = _dummies[0];
+        var to = dummy.Node.GlobalPosition;
+        var radius = 1.6;
+
+        // ONE radius, used by the carrier and by the picture derived from it.
+        var payload = SweepCompiler.FromFootprint(
+            "circle", radius, 360, 1.0, 0.5, radius, 0, 0, 220.0,
+            "caster", to.X, to.Z, 0, 0);
+        payload.HeightGate = 4.0;
+
+        var v = new SkillVisual
+        {
+            Spec = new VisualSpec { Gen = GenKind.Circle, Size = (float)radius, Colour = tag },
+            Placement = SkillPlacement.Area,
+            Radius = (float)radius,
+            LifetimeS = 0.9f,
+            Delivery = kind,
+            TravelSpeed = 12f,
+            Motion = VisualTheme.RowFor(new[] { tag }).Motion,
+        };
+
+        SkillDelivery.Send(this, v, _caster.GlobalPosition + new Vector3(0, 0.9f, 0), to, landed =>
+        {
+            payload.OriginX = landed.X;
+            payload.OriginY = landed.Z;
+            var inst = _sweeps.Spawn(payload);
+            _live.Add((inst, SweptAttack.Show(this, payload, new List<string> { tag },
+                                              VfxBudget.Priority.PlayerTell, 0.25f)));
+            SkillCast.Play(this, v, landed);
+            Say($"{kind} landed at ({landed.X:F1}, {landed.Z:F1}) — carrier armed THERE, r={radius:F1}");
+        });
+        Say($"{kind} away — the payload is armed when it arrives, not when it was cast");
+    }
+
     private void Swing()
     {
         var tag = Elements[Mathf.Clamp(_elemOpt.Selected, 0, Elements.Length - 1)];
@@ -546,6 +610,15 @@ public partial class ProvingGround : Node3D
         }
         i -= HostileShapes.Length;
 
+        if (i < Deliveries.Length)
+        {
+            _deliveryOpt.Selected = i;
+            SendDelivery();
+            _stAt = 0.9;                  // let it actually arrive before the next one
+            return;
+        }
+        i -= Deliveries.Length;
+
         if (i < Elements.Length)
         {
             _elemOpt.Selected = i;
@@ -565,8 +638,13 @@ public partial class ProvingGround : Node3D
         if (i == Statuses.Length)
         {
             GD.Print($"[proving] exercised {nSkills} skills, {HostileShapes.Length} hostile shapes, " +
-                     $"{Elements.Length} swings + impacts, {Statuses.Length} statuses — no errors");
-            GD.Print($"[proving] hostile carriers reported {_stContacts} contacts against the caster");
+                     $"{Deliveries.Length} deliveries, {Elements.Length} swings + impacts, " +
+                     $"{Statuses.Length} statuses — no errors");
+            // Hostile strikes against the caster AND delivered payloads against the dummies both
+            // land here, because both are carriers stepped by the same kernel. Saying "against the
+            // caster" was wrong the moment deliveries were added.
+            GD.Print($"[proving] carriers reported {_stContacts} contacts in total " +
+                     "(hostile strikes + delivered payloads)");
             // Auras are HELD for as long as the status lasts, so measuring the budget here would
             // count three dummies' worth of live rings as a leak. Clear them and let everything
             // transient finish before deciding.
@@ -676,6 +754,7 @@ public partial class ProvingGround : Node3D
                 case Key.M: Swing(); break;
                 case Key.I: Impact(); break;
                 case Key.S: ApplyStatus(); break;
+                case Key.D: SendDelivery(); break;
                 case Key.C: ClearStatuses(); break;
                 case Key.Right: Step(_skillOpt, 1); ShowSentence(); break;
                 case Key.Left: Step(_skillOpt, -1); ShowSentence(); break;

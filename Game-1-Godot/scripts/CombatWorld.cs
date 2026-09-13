@@ -88,9 +88,16 @@ public partial class CombatWorld : Node3D
     /// rather than being a decision baked in at build time.</summary>
     public static bool SweptAttacksEnabled = true;
 
-    /// <summary>Set by the caster-centred AoE path during UseSkill, read by the VFX that follows it.
-    /// The two run in the same call, one immediately after the other, so this never spans a frame.</summary>
-    private bool _skillWasCasterCentred;
+    /// <summary>
+    /// The carrier for the skill currently being cast, or null when the skill has no location.
+    ///
+    /// This replaced a bare "was caster centred" boolean, and the upgrade matters: a boolean could
+    /// only say WHERE NOT to draw, so the size of the drawing was still being derived independently
+    /// and disagreed with the damage. Handing over the carrier itself leaves nothing to derive.
+    ///
+    /// Set inside UseSkill and consumed by the VFX call immediately after it, in the same frame.
+    /// </summary>
+    private SweepSpec? _pendingSkillEffect;
 
     private bool _skillDumpDone;
 
@@ -334,11 +341,16 @@ public partial class CombatWorld : Node3D
                 ring.HeightGate = CombatHeightGate;
                 ring.DamageContext = new Dictionary<string, object?>
                 { ["tags"] = new List<string> { "physical" }, ["baseDamage"] = 10.0 };
-                SpawnSweep(ring, new List<string> { "physical" },
-                           VfxBudget.Priority.PlayerTell, (float)pz + 0.08f);
-                // Tell the director this skill's damage happened HERE, not at the cursor, so the
-                // assembly is drawn on the caster instead of somewhere it would be lying.
-                _skillWasCasterCentred = true;
+
+                // HAND THE CARRIER OVER — do not spawn it here.
+                //
+                // `radius` is the authority: SkillRuntime computed it as magnitude x (1 + level +
+                // affinity), and it is the only number that has any claim to be this skill's reach.
+                // Spawning here and letting the visual layer separately decide how big to draw is
+                // exactly how the two diverged before. The director now receives this carrier and
+                // sizes the drawing from it, so there is no second number to get wrong.
+                _pendingSkillEffect = ring;
+
                 return _enemies.Count(en => en.Runtime.IsAlive
                                             && en.Runtime.DistanceTo(psim) <= radius);
             }
@@ -1144,14 +1156,19 @@ public partial class CombatWorld : Node3D
         // One derived call. The effect is assembled from what the SKILL IS — its verb, domain,
         // magnitude, target, duration, tier and rarity — so two skills are alike only where they are
         // genuinely alike. Adding a skill costs nothing here; this call site never grows.
-        var casterCentred = _skillWasCasterCentred;
-        _skillWasCasterCentred = false;
+        var effect = _pendingSkillEffect;
+        _pendingSkillEffect = null;
 
+        // One call. When the skill has a carrier the director draws THAT and spawns it through this
+        // hook when the visual arrives, so the hit region and the picture are the same object at the
+        // same moment. When it has none, the skill is a stat change on the caster and is drawn there.
         VfxDirector.PlaySkill(
             this, _player, def, tags, origin, target,
-            circleRadius: ParamF(def, "circle_radius", 3f),
             coneRange: ParamF(def, "cone_range", 3f),
-            centredOnCaster: casterCentred);
+            effect: effect,
+            spawnEffect: carrier => SpawnSweep(
+                carrier, new List<string> { "physical" }, VfxBudget.Priority.PlayerTell,
+                (float)carrier.OriginZ + 0.08f));
     }
 
     private static float ParamF(SkillDefinition def, string key, float fallback)
@@ -1767,6 +1784,23 @@ public partial class CombatWorld : Node3D
         _selfTestReportAt = _now + 1.6;
     }
 
+    /// <summary>Learn, equip and fire the first area-damage skill available (self-test only).</summary>
+    private void CastNovaForSelfTest()
+    {
+        if (SkillDb is null || SkillMgr is null) return;
+        var nova = SkillDb.Skills.Values.FirstOrDefault(
+            d => d.EffectType == "devastate" && d.EffectDuration == "instant"
+                 && d.EffectCategory is "damage" or "combat");
+        if (nova is null) { GD.Print("[selftest] no area-damage skill to cast"); return; }
+
+        SkillMgr.Learn(nova.SkillId, skipChecks: true);
+        SkillMgr.Equip(nova.SkillId, 0);
+        if (_pc is not null) _pc.Mana = 9999;   // self-test only: never let mana gate the check
+        UseSkillSlot(0);
+        GD.Print($"[selftest] cast '{nova.SkillId}' — carrier path exercised; any radius mismatch " +
+                 "would have been pushed as an error above");
+    }
+
     /// <summary>The other half of the self-test: report once the swing has had time to land.</summary>
     private void ReportCombatSelfTest()
     {
@@ -1794,6 +1828,11 @@ public partial class CombatWorld : Node3D
                  (same ? "IDENTICAL (both paths resolve damage the same way)"
                        : "*** MISMATCH: the two paths disagree ***"));
         SweptAttacksEnabled = true;
+
+        // AFTER the comparison, never during it. Casting the nova between the two passes added its
+        // damage to the same enemy in pass 1 only — its cooldown blocked the second cast — and the
+        // A/B duly reported a mismatch that was entirely the test's own fault.
+        CastNovaForSelfTest();
         _selfTestDone = true;
     }
 
