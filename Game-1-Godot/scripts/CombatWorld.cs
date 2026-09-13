@@ -1305,9 +1305,11 @@ public partial class CombatWorld : Node3D
                 // Impact feedback: white flash + punch + damage number
                 target.FlashUntil = _now + 0.13;
                 _fx?.PunchScale(target.Node);
+                // Colour derived from the element row rather than a literal, so a fire strike's
+                // numbers match its effect automatically and a new element needs no edit here.
                 _fx?.FloatText(target.Node.GlobalPosition,
                     $"{res.TotalDamage:F0}" + (res.IsCrit ? "!" : ""),
-                    res.IsCrit ? new Color(1f, 0.85f, 0.2f) : new Color(1f, 1f, 1f),
+                    VisualTheme.DamageColor(new[] { "physical" }, res.IsCrit),
                     res.IsCrit ? FxManager.CritScale : 1f);
 
                 if (!target.Runtime.IsAlive)

@@ -50,4 +50,20 @@ public static class VisualTheme
 
     /// <summary>Archetype seeds axis defaults before per-tag modulators fold in.</summary>
     public static string ArchetypeFor(IEnumerable<string> tags) => Rows.Resolve(tags).Archetype;
+
+    /// <summary>A critical hit is its own semantic, not an element — it keeps its own colour.</summary>
+    private static readonly Color CritColour = new(1f, 0.86f, 0.2f);
+
+    /// <summary>
+    /// The colour a damage number should be. Derived from the element row, so a fire skill's numbers
+    /// are fire-coloured for free and a new element needs no edit here — previously every call site
+    /// picked its own literal, which is why damage numbers and the effect that caused them could
+    /// disagree about what element they were.
+    /// </summary>
+    public static Color DamageColor(IEnumerable<string> tags, bool isCrit = false)
+    {
+        if (isCrit) return CritColour;
+        var row = Rows.Resolve(tags);
+        return row.IsMiss ? new Color(1f, 1f, 1f) : ToColor(row);
+    }
 }
