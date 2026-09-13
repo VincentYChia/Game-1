@@ -1743,6 +1743,13 @@ public partial class CombatWorld : Node3D
         GD.Print($"[selftest] pass {_selfTestPhase} (swept={SweptAttacksEnabled}): swinging at " +
                  $"{nearest.Runtime.Definition.Name} {nearest.Runtime.DistanceTo(psim):F2} tiles " +
                  $"away, hp {hpBefore:F0}");
+        // Also drive the aura path: statuses only reach an enemy through an enchanted weapon, so a
+        // headless run would otherwise never build a single ring and the motion animation below
+        // would go untested until someone pressed F9 by hand.
+        foreach (var st in new[] { "burn", "freeze", "shock" })
+            nearest.Runtime.StatusManager.ApplyStatus(st, new JsonObject
+            { ["duration"] = 8.0, ["damage_per_second"] = 2.0 });
+
         StartMeleeSwing(nearest, psim);
         _selfTestTarget = nearest;
         _selfTestHpBefore = hpBefore;

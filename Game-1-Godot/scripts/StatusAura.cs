@@ -39,10 +39,22 @@ public partial class StatusAura : Node3D
         /// counters if this aura ever moved to another scope.</summary>
         public VfxBudget.Reservation Hold;
         public bool Reserved;
+
+        // What Apply decided this frame; _Process animates around it, so the status logic runs at
+        // the combat tick while the motion stays smooth at frame rate.
+        public string Motion = "out";
+        public float BaseRadius;
+        public float BaseThickness;
+        public float BaseAlpha;
+        public Color Colour = Colors.White;
+        /// <summary>Per-ring offset so stacked auras never move in lockstep — two rings breathing in
+        /// perfect sync read as one thick ring, which defeats the point of having two.</summary>
+        public float Phase;
     }
 
     private readonly List<Ring> _rings = new();
     private float _bodyRadius = 0.5f;
+    private double _t;
 
     public static StatusAura Attach(Node3D host, float bodyRadius)
     {
@@ -114,11 +126,87 @@ public partial class StatusAura : Node3D
             alpha = Mathf.Max(alpha, 0.45f);
         }
 
-        ring.Torus.OuterRadius = radius;
-        ring.Torus.InnerRadius = Mathf.Max(0.01f, radius - thickness);
-        ring.Mat.AlbedoColor = new Color(colour, alpha);
+        ring.Motion = string.IsNullOrEmpty(row.Motion) ? "out" : row.Motion;
+        ring.Colour = colour;
+        ring.BaseRadius = radius;
+        ring.BaseThickness = thickness;
+        ring.BaseAlpha = alpha;
+        ring.Phase = index * 0.37f;
         ring.Mesh.Visible = true;
         ring.Tag = s.Tag;
+    }
+
+    /// <summary>
+    /// MOTION: each status moves the way its row says it moves.
+    ///
+    /// The auras were correct and completely static — seventeen different statuses rendered as the
+    /// same flat hoop in seventeen colours, which asks the player to memorise a palette. The rows
+    /// have always carried a motion word for each one, and it is exactly the distinction that makes
+    /// them readable at a glance without a legend: burn RISES off the body, poison and bleed SINK,
+    /// freeze CONTRACTS inward, shock pushes OUT, stun and shield PRECESS, haste slides ACROSS.
+    ///
+    /// Animated here rather than in Apply so the motion runs at frame rate while the status logic
+    /// stays on the combat tick. Amplitudes are small on purpose: this is a readability cue sitting
+    /// under a character, not an effect competing with the fight above it.
+    /// </summary>
+    public override void _Process(double delta)
+    {
+        _t += delta;
+        foreach (var r in _rings)
+        {
+            if (!r.Reserved || !r.Mesh.Visible) continue;
+
+            var cycle = (float)((_t * 0.7 + r.Phase) % 1.0);     // 0..1, ~1.4s per loop
+            var radius = r.BaseRadius;
+            var alpha = r.BaseAlpha;
+            var lift = 0.06f;
+            var tiltX = Mathf.Pi / 2f;
+            var yaw = 0f;
+            var side = 0f;
+
+            switch (r.Motion)
+            {
+                case "up":
+                    // A band leaving the body and thinning as it goes.
+                    lift = 0.06f + 0.85f * cycle;
+                    alpha *= 1f - cycle * 0.75f;
+                    radius *= 1f + 0.10f * cycle;
+                    break;
+
+                case "down":
+                    // The same band, falling: the read is "something is draining out of you".
+                    lift = 0.90f - 0.84f * cycle;
+                    alpha *= 0.35f + 0.65f * cycle;
+                    break;
+
+                case "in":
+                    radius *= 1f - 0.20f * cycle;
+                    alpha *= 0.55f + 0.45f * cycle;               // tightens AND firms up
+                    break;
+
+                case "out":
+                    radius *= 1f + 0.24f * cycle;
+                    alpha *= 1f - 0.55f * cycle;
+                    break;
+
+                case "orbit":
+                    // A torus is rotationally symmetric, so spinning it about its own axis is
+                    // invisible. Tilting it and PRECESSING that tilt is the version you can see.
+                    tiltX = Mathf.Pi / 2f + 0.22f;
+                    yaw = cycle * Mathf.Tau;
+                    break;
+
+                case "across":
+                    side = Mathf.Sin(cycle * Mathf.Tau) * 0.16f;
+                    break;
+            }
+
+            r.Torus.OuterRadius = radius;
+            r.Torus.InnerRadius = Mathf.Max(0.01f, radius - r.BaseThickness);
+            r.Mesh.Position = new Vector3(side, lift, 0);
+            r.Mesh.Rotation = new Vector3(tiltX, yaw, 0);
+            r.Mat.AlbedoColor = new Color(r.Colour, Mathf.Clamp(alpha, 0f, 1f));
+        }
     }
 
     private Ring CreateRing()
