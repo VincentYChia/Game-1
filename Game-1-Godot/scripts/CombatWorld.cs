@@ -5,6 +5,7 @@ using Game1.Core.Data;
 using Game1.Core.Progression;
 using Game1.Core.Tags;
 using Game1.Core.World;
+using Game1.Core.Vfx;
 using Godot;
 
 namespace Game1.Godot;
@@ -43,6 +44,8 @@ public partial class CombatWorld : Node3D
         /// tint the body box instead).</summary>
         public List<StandardMaterial3D> SideMats = new();
         public StandardMaterial3D? BodyMat;
+        /// <summary>Ground rings showing this enemy's live statuses (null until first needed).</summary>
+        public StatusAura? Aura;
         /// <summary>Holds the meshes; lunges independently of the sim-driven
         /// node position (attack animation).</summary>
         public Node3D? Visual;
@@ -1327,6 +1330,20 @@ public partial class CombatWorld : Node3D
         {
             var rt = e.Runtime;
             rt.UpdateAi(delta, playerSim);
+
+            // Statuses were previously invisible on enemies: VisualEffects is a boolean set nothing
+            // rendered. The aura derives colour from the visual row and intensity from the live
+            // state (stacks widen, remaining fades), so burning/frozen/poisoned finally read.
+            if (rt.IsAlive)
+            {
+                e.Aura ??= StatusAura.Attach(e.Node, (float)Math.Max(0.3, rt.HurtboxRadius));
+                e.Aura.Sync(StatusVisualSnapshot.From(rt.StatusManager.ActiveEffects));
+            }
+            else if (e.Aura is not null)
+            {
+                e.Aura.QueueFree();
+                e.Aura = null;
+            }
 
             if (!rt.IsAlive)
             {
