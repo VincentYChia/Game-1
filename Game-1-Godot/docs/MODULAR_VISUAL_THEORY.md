@@ -1,0 +1,640 @@
+<!-- v0.2 DRAFT — 2026-09-03. Design theory for a tag-driven modular visual system. Round-2 draft for designer
+     feedback. Built from two 15-19-agent design/critique workflows (ground -> design panel -> judge -> synthesize ->
+     adversarial critics; then modes -> catalog+trace coverage audit -> synthesize). v0.2 folds in the designer's
+     three refinements: (1) modularity is a BACKEND principle, invisible to the player; (2) anchors are FIELDS
+     (points/paths/surfaces), not just endpoints; (3) a second construction mode — spline-skeleton accretion — for 3D
+     bodies. It carries an HONEST coverage audit (§10): the theory is largely real on the 2D crafting surface, aspira-
+     tional on 3D bodies. The dedicated recognizability/budget critic round was cut by a session limit; §14 flags it. -->
+
+# Modular Visual Theory v0.2 — Scaffold → Accretion → Modulation, done invisibly
+
+**Meta-principle (one line):**
+> A Generator lays down a **SCAFFOLD** and — while drawing it — publishes the geometry it just built as an invisible
+> **AnchorField**. Decorators **ACCRETE** onto that field (bind AT-point / ALONG-path / OVER-surface). Each accreted
+> piece is **MODULATED** by the tag sentence's size/count/color/speed/intensity/duration axes. **All of this lives on
+> the backend; the player reads one authored visual — never a body with parts stapled on, never a seam, never an
+> endpoint marker.**
+
+Two scaffold kinds publish the **same** AnchorField type, so one grammar runs over both:
+- **base-MOTION** (2D / effect) — a motion path that lives ~0.3 s (a firework, a chain arc, a skill impact).
+- **spline-SKELETON** (3D / body) — a persistent `Curve3D` frame clad in primitives (a golem, a beast, a boss).
+
+This extends — never forks — the crafting minigames' **Tag Theme Dictionary** (`CRAFTING_MINIGAMES_MASTER_PLAN.md`
+§2): *fire means the same thing everywhere; only its manifestation changes.*
+
+---
+
+## 0. Locked decisions (2026-09-03, designer round 2)
+
+These resolve four of §13's forks and are now design constraints, not options:
+
+- **D1 — 3D-body fidelity: fund non-cube primitives UP FRONT.** The first body pass is *not* cube-only. A bounded set
+  of accretion solids (box + faceted prism + curved carapace plate + organic ellipsoid/wedge + metaball/soft-hull for
+  oozes) lands before any creature ships, so beasts/insects/slimes read authored from day one — not just golems. *(Cost:
+  higher up-front; discipline required so the primitive set stays bounded — see §14 critique.)*
+- **D2 — Aura/effect layer is a GLOBAL, REUSABLE ASSET, 2D-billboard for now.** The render path is **not** enemy-specific:
+  one global effect-overlay service drives enemy auras, **crafting-minigame effects, and full-screen / on-screen
+  effects** alike. It ships as a 2D billboard/CanvasItem overlay now (can't conform to a 3D silhouette yet — freeze/
+  shield stay ring+tint until the 3D decorator layer lands), but it is architected as the *one* place any decorator/
+  effect binds, across every surface. This is the concrete realization of "one alphabet everywhere."
+- **D3 — Build the FULL phase scheduler (Sequencer) now.** telegraph/contact/impact/decay + REPEAT + cross-fade +
+  live-gameplay-state binding, up front — so recurrent tip-bursts, persistent hold-and-expire auras, and honest
+  telegraphs work from the start rather than being retrofit.
+- **D4 — Process order: FINISH THE CRITIQUE → POLISH THE THEORY → *only then* code.** No implementation begins until the
+  adversarial critique is complete and the theory is at a settled version. "Methodical work runs smoothly."
+
+> **Critique outcome (§14): D4 is VALIDATED and vindicated; D1/D2/D3 are all STRESSED by grounded, code-verified
+> findings and need refinement before they're safe to build against.** D1 as written *deletes the sprite that actually
+> makes creatures recognizable today* → refit as **sprite-floor + additive accretion + a three-strategy body split**
+> (F2/F3). D2's "one binding target" is a coordinate-regime error → **split into one shared vocabulary + per-surface
+> binders**, keep enemy auras 3D (F5). D3 binds to a boolean flag with no stacks/duration → **add a live-state channel
+> first** (F4). And a **global VFX budget arbiter is a prerequisite (backlog [0])**, not a fork (F1). None is fatally
+> wrong; all three are mis-specified in ways that would ship as defects. The "then code" gate opens only after v0.3
+> folds F1–F5 in **and the GolemProbe (§14) returns a pass.**
+
+**Final rulings (2026-09-04, round 3 — the "then code" gate is now OPEN, starting at backlog [0]):**
+- **R1 (refits D1):** 3D bodies stay **PNG/sprite-based** for now. The accretion mode is **parked, not deleted** —
+  shuffled aside to revisit later; the sprite is the recognizability floor. The GolemProbe becomes a *later* experiment,
+  not a blocker.
+- **R2:** first code = **`VfxBudget` arbiter (backlog [0])**.
+- **R3 (resolves NF3 / refits D2):** **split** — one shared draw-vocabulary + hue source, **per-surface binders**;
+  enemy auras stay on the 3D path.
+- **R4 (resolves NF2):** **yes**, add the live-state channel — refactor `VisualEffects` (`ISet<string>`) into a rich
+  per-status state dict; accepted as in-scope Core work.
+
+---
+
+## 1. The one honest idea
+
+Permutation beats authoring — **but the multiplier is not free.** The real currency is not "number of elements," it
+is **the number of INDEPENDENT, PERCEPTUALLY-LEGIBLE axes** you actually build. 40 primitives give you the alphabet;
+the axes give you the exponent. An axis only counts if two settings on it produce a look a player calls *different*
+(a ±15% size nudge on a 0.3 s puff is below the just-noticeable-difference — it's polish, not variety). So the design
+job is: **maximize independent legible axes, and keep every seam invisible so permutation never becomes a "permutation
+tell."**
+
+---
+
+## 2. Five tag roles — the grammar (a tag set is a sentence)
+
+Every tag resolves to **exactly one role per host-slot**:
+
+1. **Generator** — the scaffold: base body/motion (2D) or spline skeleton (3D). The root **verb**.
+2. **Decorator** — a small element **accreted at an anchor**. The **suffix**. *Theme-sibling-indexed*: swap the body's
+   theme and the sibling swaps for free (fire→sparkler, life→bloom-bud, ice→frost-rime), bind-mode intact.
+3. **Modulator** — bends an orthogonal scalar (speed/size/color/count/intensity/duration). Renders nothing alone.
+4. **Sequencer** — splits the sentence into phases (telegraph→contact→impact→decay) or **repeats** it. Makes a tip-burst
+   *recurrent* rather than one-shot.
+5. **Gameplay-only** — a **first-class role, not a degradation case.** Context/equipment/armor/class/playstyle and
+   phase-less triggers have no visual by design; they may gate *where* a sentence plays, not draw.
+
+```
+Sentence := Backdrop?  Clause  (Sequencer Clause)*
+Clause   := Generator  Decorator@Anchor*  Modulator*
+```
+
+---
+
+## 3. Anchors are FIELDS, not points (the invisible substrate)
+
+The keystone of v0.2. **`AnchorField` is a returned value struct — never a Node, never drawn.** A Generator, while it
+draws its body exactly as today, *also* publishes the geometry it already computed, in three kinds — each chosen to
+match **what an effect means**:
+
+| Kind | Represents | Bind mode | Examples |
+|---|---|---|---|
+| **POINTS** `{Name, P, Normal, Radius}` | an *event at a place* | **AT** — emit once, oriented by Normal | recurrent burst at a firework TIP; scorch at CONTACT; bud at TENDRIL-TIP |
+| **PATHS** `{Name, Sample: t→(pos,tangent,normal), Length}` | a *phenomenon travelling a route* | **ALONG** — walk t=0..1 at chosen spacing, drop tangent-oriented instances | ripple/flower down a firework line; frost creeping along a beam; petals down a vine |
+| **SURFACES** `{Contains, SamplePoisson, Bounds}` | a *condition covering a body* | **OVER** — scatter N Poisson-disc samples inside | rot over a fruit; flame-wrap over an elemental; moss over a golem hull |
+| **LIVE-PATH** `{provider: Func<t→(pos,tangent)>, ttl}` *(F4)* | a *route on a MOVING entity, known only frame-by-frame* | **ALONG, re-sampled each frame at bind time** (not publish-time) | knockback wake behind a flung body; projectile-in-flight trail; chain-lightning tracking a fleeing target |
+
+Three thin **binders** (`BindAt` / `BindAlong` / `BindOver`) are the *only* new readers — they compute raw coordinates
+from the field and call the **existing dumb primitives** (CraftFx.Ring/Streak/Wisp/Burst, SkillVfx.Burst). ALONG
+spacing = `clamp(baseSpacing / countMod, minGap, len/2)` with a hard particle cap → MultiMesh fallback. Anchor **names**
+are a ratified enum `{LINE-END/TIP, CENTER/CORE, CONTACT, SPINE/PATH, TENDRIL-TIP, NODE, SURFACE, EDGE, RIM, APEX,
+ORIGIN}`; a bind to an unpublished name is a **build-time lint error** — no dangling decorator, no invisible seam.
+
+**Grounding verdict (verified against source):** POINT and PATH are **low-risk re-exposes** — the parametric math
+already runs and is thrown away today (`SkillVfx.Beam` computes `from.Lerp(to,t)` + endpoints; `StateVisual.Molten`
+fans 4 veins `c→c+dir*R*0.82`; Wisp/Streak/Wake iterate `t=i/segs`). Publishing it is exposing existing geometry, not
+writing new. **OVER-surface is genuinely NEW code** — no current primitive takes a `Contains` predicate; every
+`StateVisual` draw is center-anchored. This is the single most load-bearing new primitive (see §12 [2]).
+
+---
+
+## 4. The two construction modes
+
+### 4.1 base-MOTION scaffold (2D / effect)
+Generator draws its body unchanged, returns an `AnchorField`. Binders staple decorators AT/ALONG/OVER. **This is
+already the de-facto pattern on the crafting surface** (attack tell, projectiles, sigil ink-fill, rhythm token,
+lights-out ripple, quality seal) — generators compute muzzle points / arc-path samples inline and consume them
+immediately. That *is* the anchor-field pattern working without the formal abstraction, which is why 2D AT-point /
+ALONG-path earns trust today.
+
+### 4.2 spline-SKELETON scaffold (3D / body) — "Skeleton Accretion"
+For any persistent, silhouette-legible 3D solid that must read as one authored creature from every angle. **Three
+passes:**
+1. **Scaffold** — `SplineLibrary.For(Category)` → a skeleton of named `Curve3D` bones (Humanoid / Quadruped / Hexapod /
+   Blob; Dragon = Quadruped + wings + neck + tail), each `{tag, thickness, budgetWeight}`. Frame-scale (from
+   `VisualSize`) sizes the whole frame.
+2. **Accretion** — `totalPieces` (from Tier) split per-bone by `budgetWeight`; walk each bone t=0..1, ring K positions
+   at `radius = thickness` → one `BoxMesh` per OVER-surface anchor; deterministic `Hash01(seed ^ bone ^ ring)`.
+3. **Modulation** — per-piece **rotation-jitter / overlap / edge-length / frame-scale**, which are *literally the effect
+   mode's SIZE/COUNT/INTENSITY axes re-bound to a static solid*: `construct=structure` → low-jitter/high-overlap clean
+   hewn mass; `undead=high-jitter/low-overlap` → gappy exposed-bone; `ooze=volatile` → soft-overlap dissolve. Finish:
+   MultiMesh batch → `SurfaceTool` merge → seam-AO.
+
+It publishes the **identical AnchorField** (joints=Points, bones=Paths, swept tube=Surfaces), so the same
+binders/decorators staple over it — proving the non-fork. **Honest status: 0% built** — `CombatWorld.SpawnEnemy`
+renders every enemy as one `BillboardCube` keyed on Category/VisualSize (`CombatWorld.cs:568`); Tier only scales;
+CombatTags are present-but-unused. **Correction (F2/F3):** that BillboardCube is **not bare** — `BillboardCube.Build`
+textures a hand-drawn `IconCache` sprite onto the quads (`BillboardCube.cs:41`), and *that sprite is the current
+recognizability source.* So this mode is not just unbuilt, it must be **additive to the sprite, not a replacement**
+(F2), and it is really **three body strategies** — merged-solid accretion (proven), profile-swept mesh (muscled
+animals), implicit-surface (oozes) — not one grammar (F3). Architecturally promising; today it exists only as design,
+and its headline claim is **unverified until the GolemProbe (§14) passes.**
+
+---
+
+## 5. Modifier model — same six axes, re-bound
+
+Six orthogonal axes: **SPEED, SIZE, COLOR, COUNT, INTENSITY, DURATION.** Additive-delta on legibility axes (size/count/
+duration), multiplicative on intensity, then stack-factor, then **clamp** — opposing tags net out gracefully.
+JND-gated: only ranges that cross a perceptual threshold count as variety. An element declares `acceptedAxes` (or infers
+from family). **Archetype → axis-defaults** (`pressure/deliberate/structure/volatile`) seed spacing/scatter/jitter/
+overlap *before* per-tag modulators fold — the enforced "fire feels like pressure" bridge, and the same seeding drives
+3D per-piece modulation. **The key v0.2 unification:** a 3D body's rotation-jitter/overlap/edge-length/frame-scale ARE
+these axes bound to a static solid, so a **Tier climb is pure modulation — no new asset.**
+
+---
+
+## 6. Invisibility — "One Body, No Seams" (an enforced gate, not a hope)
+
+**Invariant:** for any assembled visual, a player given the final frame cannot point to (a) a seam between parts, (b) a
+pasted-on decorator, (c) regular/mechanical spacing, (d) color muddied to grey, or (e) an endpoint/anchor marker. Any
+pointable failure **does not ship.** Four machines + a reviewer checklist:
+
+- **M1 Geometric fusion** (accretion time) — overlap floor (≥18–25% interpenetration; zero-gap abutment is the #1
+  "assembled" tell), per-piece rotation(±8–14°)/edge-length(±20%)/frame-scale so no two pieces share a straight
+  silhouette edge, edge-bevel on contact faces, ONE shared material, and a **seam-AO** dark band (generalizing the dark
+  rim `StateVisual.Flame` *already* draws — the proof-of-concept).
+- **M2 Decorator fusion** (bind time) — **DeMuddy hue inheritance** (decorator leans ~0.22 toward the body's winning
+  hue with S/V floors, so a fire-spark is unmistakably *of* the fire), **per-anchor additive-alpha budget Σα≤1** +
+  z-order ledger (two sparks on one point must not blow out to white — white blowout *is* popcorn), and **seat-in**
+  (bind slightly inside the surface normal + soft contact-glow → a lit gradient, not a sprite edge).
+- **M3 Organic sampling** — golden-ratio 0.618 increment (**already in `StateVisual.Plume`** — quasi-uniform, never
+  periodic) + tag-seeded jitter via deterministic `CraftFx.Hash01(entityId ⊕ tags)` (verified, sin-hash, no RNG → same
+  body every reload). **Forbid `i*spacing` modulo placement** (N at 360/N° is the canonical tell).
+- **M4 Telegraph** ("a tell, never a betrayal") — phases **cross-fade, never cut**, share the winning hue + the same
+  anchor field, and the telegraph is always a faint **subset of the impact's own footprint.**
+
+**Honest strength:** M2 (DeMuddy is real) and M3 (golden-ratio + Hash01 are in-tree) are buildable today with zero new
+primitives — the crafting **sigil ink-fill already implements the hardest guarantee** (backend endpoint tracking via
+`_paceArc`, no visible cursor). **Honest weakness:** M1 needs the unbuilt scaffold; M4 needs the unbuilt Sequencer; the
+Σα≤1 alpha ledger doesn't exist yet (co-anchored decorators *will* saturate until it lands); and "shared hue across
+2D/3D" is **false today** (`SkillVfx.cs` fire = (1,0.5,0.15) ≠ `visual_colors.py` fire = (255,140,40)).
+
+---
+
+## 7. Consistency — extend the dictionary, one color source
+
+Add a `Visual` cell to each Theme-Dictionary row (`FIRE → {generator: lick-flame, archetype: pressure, decorators:
+[scorch, sparkler], color: heat}`), same row as the gameplay knobs, so the visual verb can't contradict the gameplay
+verb. **All hue lookups dereference one palette** (`rendering/visual_colors.py` / `visual-config.JSON`). *This is not
+unified yet* — the C# `SkillVfx` dict is a hardcoded literal that disagrees with the Python palette; unifying + seeding
+it from JSON is a prerequisite (§12 [6]), and the palette is **missing void/chaos/water/earth/air/light/dark** (item
+icons render off-theme without them).
+
+**A second channel beyond hue:** theme collisions (green regen vs green poison) resolve by **motion direction**
+(rise/bloom vs cling/downward) — already realized by existing primitive direction. A real accessibility channel, not
+aspirational.
+
+---
+
+## 8. Worked examples
+
+**(1) Fireworks — tip-burst AND along-line ripple, invisibly.** `{explode, fire, sparkler, ripple, fast, big, gold,
+on_apex}`. `explode`→base-MOTION spawns N radial streaks, each drawn with the existing `CraftFx.Streak` but now also
+returning `Points:[ORIGIN, TIP(Normal=outward)]` + `Paths:[SPINE sampler]`. `sparkler` binds **AT-TIP** (recurrent via
+`on_apex` Sequencer → re-fires, not one-shot). `ripple` binds **ALONG-SPINE** (a ripple every ~R·0.4 down each line →
+your "flower/ripple along the line"). `fast/big` fold speed/size; `gold` overrides hue on lines *and* propagates to the
+bound decorators. Swap `fire→life` ⇒ `bloom-bud` sibling for a botanical firework, free. The player sees a firework;
+the engine tracked LINE-END + SPINE anchors invisibly.
+
+**(2) Golem — spline accretion.** `{golem, stone, tier3, construct}`. `SplineLibrary.For(golem)`→Humanoid skeleton;
+`tier3`→~40 boxes split per-bone; walk bones, ring boxes at bone thickness; `construct=structure`→low rotation-jitter,
+high overlap → clean hewn mass; `stone`→shared grey StandardMaterial3D; MultiMesh merge + seam-AO kills the cube-pile
+tell. A `moss` decorator binds **OVER** the hull surface. Reads as *a golem*, not a box pile — *if* M1 fusion holds
+(the open risk, §11/§14).
+
+**(3) Crit — a non-animation effect.** `{critical}` on a heavy hit → `screen-shake` element (no geometry) + flips
+`impact-flash@CONTACT` on the weapon's existing body. Produces an *effect*, not an animation. Immune target → muted
+"blocked" variant.
+
+**(4) Item icon.** `{metal, void, sharp, tier4, legendary}` → body-argmax → void body; metal demotes to a metallic-sheen
+tint; `sharp`→`crack-vein@EDGE`; `void`→`corruption-wisp@EDGE`; tier4/legendary push brighter/bigger. *Needs* the EDGE
+anchor + argmax resolver + void in the palette (all in the backlog).
+
+---
+
+## 9. Conflict-resolution rules (must be explicit or the grammar is undefined)
+
+1. **Element-argmax** for two competing bodies (`[fire, frost]`, `[metal, void]`): pick by precedence weighting (1st
+   tag=4pts, 2nd=3, 3rd=2); loser demotes to rider/decorator. *Does not exist yet — only geometry has a resolver.*
+2. **Geometry is exclusive** (`resolve_geometry_conflict` returns ONE). Grammar must state the loser is dropped.
+3. **Color precedence:** explicit output/quality override > body theme hue > rider sat/value. One `winning_hue(tags)`
+   both Python & C# route through. *Today both do first-tag-wins-by-loop-order — a bug (§12 [7]).*
+4. **Co-anchored decorators** are additive; enforce Σα≤1 + z-order, or one decorator per anchor.
+5. **Dual-archetype tags** (`chaos` = pressure *and* volatile) need a rule keyed on the *other* tags present.
+
+---
+
+## 10. Coverage audit — does the procedure meet the need? (honest)
+
+Cataloged **63 wanted effects across 6 surfaces**, each with *why / what-it-represents*, then traced through the two
+modes with a strict verdict. Headline: **~28 reachable (24 MET + 4 with one new primitive), 20 PARTIAL, 15 GAP.**
+
+| Surface | MET | PARTIAL | GAP | Honest read |
+|---|:--:|:--:|:--:|---|
+| **Crafting minigame** | 8 | 1 | 1 | **The 2D grammar is real and largely shipped** (just not formalized). This is the proof the theory works. |
+| **Ambient & world** | 8 | 0 | 1 | **Split:** 7/10 already ship via purpose-built *non-modular* Godot code (particles, shaders, water). The modes are a **lens here, not a dependency** — forcing them would *regress* these. |
+| **Status & auras** | 6 | 6 | 2 | **Reframed:** *no enemy-aura render path exists at all* — even "MET" auras need a shared overlay built first. Silhouette-conforming auras (freeze/shield) need OVER-surface. |
+| **Combat skill VFX** | 0 | 8 | 2 | Base tinted geometry ships; everything richer (AT-point, ALONG-path) is **PARTIAL until `void→AnchorField` + binders land.** Radial fireworks + surface-auras are GAP. |
+| **Item sprites & icons** | 1 | 3 | 2 | Tier frame MET; element wash/core need SurfaceAnchor; family-silhouette + per-material identity are GAP (shape channel + theme-collapse). |
+| **3D entity bodies** | 0 | 2 | 8 | **GAP on the core 3D promise.** Spline scaffold + accretion + merge are ~0% built; every enemy is a **sprite-textured** `BillboardCube` (the current recognizability source — F2). The 2D decorators also need a full 3D **port**, not reuse. |
+
+**What this says plainly:** the theory is *earned* on the 2D crafting surface, *nearly earned* on combat VFX (blocked on
+one keystone primitive), and *entirely aspirational* on 3D bodies (the biggest, highest-value build). The ambient layer
+is best left alone.
+
+---
+
+## 11. Principles — carried, new, dropped
+
+**Carried (verified true):** tag-set-is-a-sentence (5 roles); extend-don't-fork the dictionary *(caveat: false across
+the 2D/3D color boundary until unified)*; archetype→axis-defaults; ~40 primitives + grammar beats per-visual authoring
+*(only pays if invisibility is enforced)*.
+
+**New:** modularity is a backend invariant with a reviewer checklist; anchors are fields (points/paths/surfaces); two
+scaffolds share one AnchorField grammar (prerequisites paid once); per-piece modulation = the same axes re-bound (Tier
+climb = pure modulation); invisibility is an enforced gate (M1–M4); prove one bind end-to-end before authoring the
+alphabet; motion-direction is a second channel beyond hue.
+
+**Dropped / falsified by the audit:** ~~"field auras are reachable in 2D today"~~ (no aura render path exists);
+~~"decorators reuse 2D StateVisual/CraftFx verbatim on 3D bodies"~~ (needs a 3D port; only SkillVfx is 3D);
+~~"OVER-surface is a re-expose"~~ (it's genuinely new code); ~~"the modules are needed for ambient/world"~~ (7/10 ship
+non-modular and would regress).
+
+---
+
+## 12. Build spine — the gap backlog, ordered by leverage
+
+Nothing downstream works until these exist. **Order matters (dependency + leverage):**
+
+0. **`VfxBudget` global arbiter** *(F1 — prerequisite to everything measurable)* — **✅ first slice shipped
+   (2026-09-04):** `scripts/VfxBudget.cs` autoload owning `LiveInstances`/`SpawnedThisFrame`, priority tiers
+   (`PlayerTell/EnemyTell/BodyDetail/Ambient`), `TryReserve(cost, priority)` + `Release` (wired to `TreeExiting` so it
+   can't leak), a bounded per-frame spill queue (`RequestSpawn`), and a `[vfx]` diagnostic line (`VFX_VERBOSE=1`).
+   Degrades permissive if the autoload is absent (headless tests unaffected). **Wired:** the 3D combat hot paths —
+   `SkillVfx.Circle/Beam/Wedge/Burst` (EnemyTell) + `FxManager.FloatText` (PlayerTell). **✅ [0] complete (2026-09-04):**
+   added **per-scope sub-budgets** (Combat/Crafting/Screen, so the modal minigame overlay can't starve combat — the D2
+   split), the **per-cast multiplicative decoration allocator** (`AllocateAcrossAnchors`), and a live debug readout via
+   `Snapshot()`/`ScopeSnapshot()` (surfaced in the VFX Lab HUD, §15). `scope` defaults to Combat so the wired spawners
+   needed no change. Build: 0 errors, warning-clean. **Deferred (not blocking):** `MultiMesh` pooling of the hot
+   families (prototype the pattern in the Lab first), and wiring the 2D `CraftFx`/minigame spawners under the Crafting
+   scope. *(R1 parked the accretion body mode, so the GolemProbe is deferred too — not a near-term blocker.)*
+1. **`AnchorField` + the three binders** (`BindAt/BindAlong/BindOver`). THE keystone — unblocks every AT-point/ALONG-path
+   effect across combat + items and formalizes crafting. Low-risk re-expose. **Prove on ONE bind (sparkler AT firework
+   TIP) end-to-end before authoring the alphabet.**
+2. **OVER-surface primitive** (`SurfaceAnchor`: Contains-predicate + Poisson sampler). Genuinely new; the single
+   dependency shared by 4 top combat tells (freeze/fortify/shield/vulnerable) + golem moss/undead rot + item wash/core.
+3. **spline-SKELETON scaffold** + SplineLibrary + accretion driver + invisible merge/seam-AO. Unblocks the *entire* 3D
+   surface. **Prove on ONE golem; verify the merge kills the cube-pile tell before authoring a library.**
+4. **Global effect-overlay service** *(D2)* — one reusable 2D billboard/CanvasItem layer that any decorator/effect binds
+   through, driving **enemy auras + minigame effects + screen-space effects** alike (reads `visual_effects`/frame).
+   Gates all 14 status tells *and* unifies the minigame + on-screen effect surfaces; cheaper than [3]. Architected as a
+   global service now; a 3D decorator layer for true silhouette-conforming encasement comes later (needs [3]+[9]).
+5. **Per-anchor Σα≤1 alpha budget + z-order** (kills popcorn/white-blowout).
+6. **Color-source unification** — seed `SkillVfx` from JSON, delete the literal; add missing palette hues.
+7. **`winning_hue(tags)` / element-argmax** (both languages; both do first-tag-wins today).
+8. **Sequencer / phase scheduler — FULL, now** *(D3)*: telegraph/contact/impact/decay + REPEAT + cross-fade + live-state
+   binding. Unblocks recurrent tip-bursts, persistent hold-and-expire auras, and honest telegraphs from the start.
+9. **3D port of the 2D decorator vocabulary** (Flame/Rot/Crystals/… are CanvasItem draws).
+10. Anchor-name enum + bind lint · 11. Dynamic/moving PathAnchor · 13. WorldEmberBeacon · 14. Shape/silhouette channel.
+12. **Non-cube accretion primitives — UP FRONT** *(D1)*: box + faceted prism + curved carapace plate + organic
+   ellipsoid/wedge + metaball/soft-hull (ooze). Now a *co-prerequisite* of [3], not downstream — beasts/oozes read
+   authored on the first body pass. **Keep the set bounded (≤~6)**; new creatures come from permutation, not new solids.
+
+---
+
+## 13. Forks — resolved and still-open
+
+**Resolved (§0):** ~~3D-body fidelity floor~~ → **D1** (non-cube up front); ~~aura render form~~ → **D2** (global 2D-billboard
+service now); ~~Sequencer scope~~ → **D3** (full scheduler now). Ambient posture → **keep non-modular** (recommended,
+accepted as default).
+
+**Still open — need a designer call:**
+1. **Shape / silhouette channel** — build it at all? It's the only escape from item "theme collapse" (`eternity_stone`
+   == `genesis_lattice` today). High cost, uncertain payoff. *(Related: D1 gives 3D bodies a silhouette; this fork is
+   specifically about 2D item icons + family-signature silhouettes.)*
+2. **Per-item identity vs shared tags** — accept theme-collapse for cheap items, add per-item override hooks, or enrich
+   the tag vocabulary so identity is tag-derivable? Bounds how far the grammar goes before hand-authoring returns.
+3. **Budget ceiling (now the binding constraint — see §14)** — with D1+D2+D3, a fight = N accreted bodies + M global
+   auras + skill VFX + a live minigame overlay, all drawing at once. *(The arbiter itself is no longer optional — it's
+   backlog [0]; this fork is just the target numbers on min-spec hardware.)*
+
+**New forks surfaced by the completed panel (§14):**
+4. **Three-strategy body split (NF1)** — do we fund the **profile-swept-mesh** path for muscled quadrupeds/insects now,
+   or do structured animals stay **sprite-billboarded** until later, with accretion shipping first only for blocky/
+   mineral/undead? The doc no longer pretends one grammar covers them.
+5. **Live-state channel scope (NF2)** — refactoring `VisualEffects` from `ISet<string>` to a rich per-status state dict
+   touches the **Core combat contract** + its tests. Is that Core change in-scope for a *visual* overhaul, or does D3
+   ship without tick/stack/expiry telegraphs?
+6. **Coordinate-regime ownership (NF3)** — enemy auras on the 3D path (recommended: shared vocabulary + N binders), or
+   one CanvasItem service + a per-frame `WorldAnchorProjector` (`UnprojectPosition` + depth-cull + distance-scale per
+   enemy per frame, itself budgeted)? This decides what "one binding target" (D2) actually means.
+7. **Palette-completion ordering (NF4)** — `visual-config.JSON` `typeColors` is missing void/chaos/water/earth/air/
+   light/dark, and there are **three** divergent fire literals in-tree (Python JSON, `SkillVfx.cs:16`, `StateVisual`
+   Flame/Molten), not two. Backlog [6] "seed from JSON, delete the literal" would **regress** chaos/void to white if run
+   in that order — the JSON must be *completed first*, and DeMuddy hue-inheritance (M2) builds on sand until then.
+
+---
+
+## 14. Critique — completed panel verdict (all three critics returned holds=false)
+
+The independent panel (recognizability / budget / unreachable-effect) ran with D1–D3 baked in; **every load-bearing
+claim below is verified against source.** They converge on one structural failure: *the theory measured itself against
+2D-transient, amorphous-prop evidence and imported those tolerances onto persistent 3D bodies and a global effect
+budget where they do not hold.* Five findings must land in the theory before D4's "then code" gate opens.
+
+**F1 — A global VFX budget arbiter is a PREREQUISITE (backlog [0]), not a fork.** Per-anchor Σα≤1 (M2) is a
+*color/legibility* fix; it says nothing about draw calls, node count, or lifetime. The real failure is unbounded
+per-frame instance creation: every `SkillVfx`/`FxManager`/`CraftFx` spawn is `new Material + new MeshInstance + new
+Tween` with **no pool, no cap, no MultiMesh** (verified — the "~400 cap → MultiMesh fallback" is fiction, grep finds
+zero cap code), multiplied by (N bodies × ~60 boxes) + (chain/radial × per-sample × per-Poisson-point) + (D3
+REPEAT/hold auras that never self-free) + (D2 folding the live minigame overlay into the same budget). **Fix:** a
+`VfxBudget` autoload owning `LiveInstances`/`SpawnedThisFrame`, priority tiers (`PLAYER_TELL > ENEMY_TELL > BODY_DETAIL
+> AMBIENT`), a `TryReserve(cost, priority)` gate, a per-frame spill queue, a `[vfx]` diagnostic line (mirror
+`[worldbuild]`), and **per-cast multiplicative** decoration bounds (a fixed cast allowance split proportionally across
+all anchors), not per-anchor clamps. Pool the hot paths (one `MultiMeshInstance3D` per primitive family).
+
+**F2 — Keep the sprite as the recognizability FLOOR; accretion is ADDITIVE.** Enemies today are **not** "one
+BillboardCube" — `BillboardCube.Build` staples a hand-drawn `IconCache.Get(IconPath)` **texture** onto the billboard
+quads (`BillboardCube.cs:41`). That sprite is *why* a player names "wolf" from any angle. D1 as specced deletes it for
+an unproven procedural mesh → a **net recognizability regression risk.** **Fix:** first 3D-body pass = existing sprite
+**+** accreted primitives as silhouette-breaking detail (spines/plates/mass); A/B test sprite-only vs sprite+accretion
+vs accretion-only on real hardware before ever removing the sprite.
+
+**F3 — "One grammar / ≤6 primitives / new-creature-=-permutation" is FALSE for structured bodies.** The one accretion
+system actually shipping (`ResourceArt.cs`) reads for a *rock* only because any lumpy mass is a valid rock; a *tree*
+reads only via **bespoke per-species authoring** (hand-tuned cone tiers). "Ring K boxes at bone thickness" makes a
+segmented tube — fine for golem/snake, wrong for a wolf (needs muscle-taper + muzzle wedge). Oozes are a marching-cubes
+iso-surface sharing **no code path** with `SurfaceTool` merge. **Fix:** stop claiming one alphabet; name **three**
+independently-budgeted body strategies — (a) **merged-solid accretion** (proven, blocky/mineral/undead), (b)
+**profile-swept mesh** (per-bone radius curve → muscled quadrupeds/insects), (c) **implicit-surface** (oozes). Make the
+invariant *testable*: "a new creature adds ZERO new C# geometry functions — only new DATA (skeleton JSON + primitive
+selection + modulation)." The moment you write a muscle-taper function, the invariant has failed.
+
+**F4 — D3's "live-gameplay-state binding" has no input signal.** `VisualEffects` is a boolean `ISet<string>`
+(`StatusEffects.cs:46`); `OnTick` deals damage but publishes no stacks / remaining-duration / per-tick pulse. So
+per-tick telegraphs (shock jolt, burn-stack intensify), expiry cues (freeze crack, shield shatter), and moving-path
+wakes (knockback trail, chain-to-a-fleeing-target) are all **unreachable — and none are "identity from tags."** **Fix:**
+change the contract to `IReadOnlyDictionary<string, StatusVisualState{stacks, remaining01, justTicked}>`, publish a
+lightweight event in `OnTick`; promote **dynamic/moving PathAnchor to a first-class `LIVE-PATH{provider: Func<t→(pos,
+tangent)>, ttl}` anchor kind** resolved at bind time each frame (not publish-time). Without these, delete the
+"live-state binding" claim.
+
+**F5 — D2's "one binding target" is a coordinate-regime category error that REGRESSES depth/perspective.** Combat is 3D
+(`FxManager : Node3D`, `Label3D` billboard, nameplate deliberately depth-tests so terrain occludes it —
+`CombatWorld.cs:588-590`); minigames are 2D (`CanvasLayer`+`Control`); full-screen is NDC. Forcing enemy auras onto a
+2D CanvasItem overlay means re-implementing `UnprojectPosition` + depth-cull + perspective-scale per enemy per frame —
+and until then "freeze/shield ring+tint" renders as a flat ring floating over hills it should hide behind. **Fix:**
+split D2 into a shared **DRAW-VOCABULARY** (one primitive set + one hue source) and per-surface **BINDERS**; keep enemy
+auras on the 3D path (a billboarded `Sprite3D`/`MeshInstance3D` child of the enemy). "One alphabet" = shared
+vocabulary, **not** one coordinate space.
+
+### The first proof to run — `GolemProbe` (before backlog [1])
+A merged-solid seam-invisibility + budget harness forked from `ResourceArt.Rock`, using only in-repo tech
+(`SurfaceTool` + `OrbitCamera`, no AnchorField, no binders): ring `BoxMesh` on a straight `Curve3D`, merge, apply M1
+overlap-floor(18–25%) + rotation-jitter + **real** vertex-AO seam-darkening, orbit under 3 light angles **held static**
+(the true scrutiny condition, not a 0.3s transient), and instrument a `[vfx]` draw-call counter. **Binary pass/fail: if
+you can't kill the "cube-pile" read here, M1 is falsified and D1 falls back to F2 (sprite floor).** One probe settles
+recognizability + invisibility + body-budget at once — which is why it beats the old "sparkler-AT-TIP" first bind (a
+low-risk re-expose that de-risks nothing structural). *Note: the M1 "proof" the doc previously cited — StateVisual.Flame's
+dark rim — is a category error: a 2D CanvasItem arc, not 3D mesh seam-AO, which exists nowhere in the repo.*
+
+### Decisions: validated vs stressed
+| Decision | Verdict | Why |
+|---|---|---|
+| **D4** (critique→polish→code) | **VALIDATED & vindicated** | Every finding is a design-time fix, far cheaper now than post-implementation. Tighten: theory is **not** settled until F1–F5 land + GolemProbe passes. |
+| **D1** (non-cube up front) | **STRESSED — hardest hit** | Right *ambition*; as specced deletes the sprite floor (F2), is really 3 geometry paradigms not 1 (F3), invariant falsified on creature #2. Salvageable via F2+F3. Validated part: `SurfaceTool` merged accretion works for amorphous/blocky forms. |
+| **D2** (global 2D service) | **STRESSED — split required** | "One alphabet / one place to bind" *principle* holds; conflating shared vocabulary with shared *coordinate space* regresses occlusion/perspective (F5). A funnel with no arbiter is just a chokepoint emitting unbounded work (F1). |
+| **D3** (full scheduler now) | **STRESSED — sequencing + leak class** | Scheduler is fine but has no live-state input (F4), *increases* peak concurrency (cross-fade = telegraph+impact both alive), and REPEAT/hold auras have no self-free → leak. Needs owner-lifetime + hard TTL. |
+
+**Bottom line:** the grammar is real and *earned* on 2D transient effects + amorphous props (crafting 8/1, ResourceArt
+rock); it is *aspirational, with a recognizability-regression downside,* on the structured 3D bodies that are its
+headline. If the GolemProbe fails, the 3D promise collapses to **"sprite + silhouette-breaking detail"** — still a
+strict upgrade over today, and the correct floor to build from.
+
+---
+
+## 15. VFX Lab — the prototyping harness (surfaces assembly + backend outside the game)
+
+`scenes/VfxLab.tscn` + `scripts/tools/VfxLab.cs` — a standalone stage that makes the normally-invisible machinery
+inspectable, per the designer's ask to "see the assembly and backend outside the game." **Run it:**
+`python launch.py --scene VfxLab` from the repo root (or open `scenes/VfxLab.tscn` in the editor and press *Play
+Scene*, F6). Drag-left orbits, wheel zooms.
+
+It surfaces:
+- **Generators** — pick Circle / Beam / Wedge / Burst (the real `SkillVfx` primitives) and *Fire*.
+- **The anchor field** (backlog [1] prototype, `scripts/tools/AnchorField.cs`) drawn as gizmos: **points** (yellow),
+  **path samples** (cyan dots along the route), **surface** (magenta disc) — the geometry a generator publishes,
+  normally invisible, made visible on purpose.
+- **Accretion** — decorators bound AT a point / ALONG a path / OVER a surface, with the **per-cast allocator** splitting
+  the count across anchors (ALONG:AT = 3:1).
+- **Modulation** — live size / count / speed / intensity / colour(element) sliders re-fire the assembly.
+- **The assembled "sentence"** — e.g. `circle[size=1.6][colour=fire] · spark×6 @RIM(ALONG) · spark×2 @CENTER(AT)`.
+- **The `VfxBudget` arbiter live** — a HUD of per-scope counters, and a *Stress ×60* button that visibly trips the
+  per-frame cap so you can watch reservations refuse / spill.
+
+### 15.1 The 3D ASSEMBLY panel (right side) — deform · echo · recurse
+Added after the designer tested the transient effects and asked for recursion/echo, deformation, and "the 2D circle →
+a 3D atom via rotations." Generators here are **true 3D scaffolds** (`scripts/tools/Scaffold.cs`) — sampled curves,
+rendered as glow tubes (`TubeMesh.cs`, one merged mesh per echo copy) — evaluated from a **spec tree**
+(`VisualSpec.cs`). Structures **persist** so you can orbit and inspect them; electrons orbit live.
+- **Deform** (anchors follow, because the field is *derived* from the deformed geometry): Bow · Wave · Twist · Tilt.
+- **Echo** (repeat under a transform): Copies · Axis · Step° · **Offset** (radial → petals) · **Stride** (rise → helix)
+  · Scale step · Time step (stagger).
+- **Bind / Recurse**: AT / ALONG / OVER an anchor, Count, **Child** (Point / Circle / Beam — a full sub-assembly),
+  Child scale, **Recursion depth** (1–3), **Orbit** (live, ALONG), plus Nucleus (AT CENTER) and Cap (AT TIP).
+- **Presets** that show what the operators unlock: **Atom** (ring → tilt 90° → echo about Y by 60° ×3 → three orbital
+  rings + phase-staggered orbiting electrons + nucleus), **Flower** (offset echo → petals), **Helix** (offset + stride
+  + rotation → a true spiral), **Bowed beam** (sparks follow the bend, cap at the TIP), **Fractal** (rings on a ring,
+  each with its own sparks — depth 2).
+- The **tree sentence** readout (e.g. `circle[size=1.6, arcane] ▸ tilt(90°) ▸ echo(×3, Y 60°, Δt 0.33)` with indented
+  `· ALONG RIM ×2 orbit@0.35 →` children) and a **stats** line (curves / points / orbiters / *TRUNCATED* when the caps
+  bite — the caps are what keep echo × recursion from blowing the budget).
+
+This is where new visual tech (anchor fields, the operator layer, pooling, the eventual 3D bodies) gets prototyped and
+proven *before* it touches gameplay — exactly the "prove on a probe first" discipline the critique demanded.
+
+---
+
+## 16. The operator layer — Deform · Echo · Recurse (the patterning engine)
+
+*Added 2026-09-05 after the designer asked for recursion/echo "for more patterning," deformation ("the beam might
+need to be curved"), and "the 2D circle → a 3D atom via rotations." Designed by a 3-lens panel + 2 adversarial
+critics + synthesis (both critics returned holds=false on the first draft; the corrections below are theirs). A first
+implementation ships in the Lab (§15.1); the full spec is the target model.*
+
+### 16.1 The carrier: an Assembly, with the field DERIVED
+The thing operators act on is not "a scaffold + a field." It is an **Assembly** — an ordered list of labelled scaffold
+**Instances** (curves + points + a placement Frame + a Forward axis + a Label `{echo-index-vector, phase, depth,
+path}`) — and the **AnchorField is a derived value**, computed by one functor `Derive(Assembly) → Field` and never
+stored, carried, or transformed on its own. **Derive last, never transform a field:** anchors follow a bend for free
+because nobody keeps them in sync — they are simply computed after every deform, echo and placement.
+
+### 16.2 The three operators
+- **DEFORM** = *Affine* ∪ *Warp*, both Instance → Instance.
+  *Affine* (tilt/rotate, uniform scale, move) write **only the Frame** — everything moves rigidly. Non-uniform scale is
+  refused (breaks the laws below). *Warps* write **only curve samples**, with the direction in the instance basis and
+  the amplitude **relative to the curve's chord** by default (`bow(0.4)` = 40% of chord; suffix `u` = absolute):
+  `Bow: P += d·a·chord·sin(πt)` · `Wave: P += d·a·chord·sin(2πft+φ)·sin(πt)` (the envelope makes endpoints fixed for
+  *any* f; closed rings use integer f so the seam is continuous) · `Twist` (about the curve's own chord; identity on a
+  straight beam, a saddle on a ring) · `Roll` (frame-only twist) · `Ramp` · `Seam(φ)` (where a ring's t=0 sits — a
+  bowed ring is a one-sided hump and the designer must choose the side). **Invariant, by construction:** every warp
+  fixes the endpoints of open curves, so ORIGIN/TIP anchors of a bowed beam are exactly where the beam ends.
+- **ECHO** = Instance → k Instances, a pure **fan-out**: copy i = `Rotate(axis, i·step) · (P·scale^i + offset) +
+  i·stride`, with per-copy alpha step, a **time shift τ·i**, an explicit **pivot** (assembly origin by default, or the
+  instance), and `link=cyclic|open` (which publishes LINK chord paths between copies for webs/cages). Index vectors
+  **concatenate** and phases **add** under echo-of-echo; nothing is flattened. **Rotation alone lifts 2D into 3D** (a
+  ring stood up and echoed about Y = an atom/cage); **offset** makes radial patterns (petals); **stride** makes stacks
+  and helices; **τ** makes afterimages on a moving scaffold or staggered birth on a static one — the same op.
+- **RECURSE** = a bind's decorator is a whole sub-assembly (`@name` / `@self`), instantiated at each target with
+  `FrameAt` (AT: origin at the point, Forward ∥ its normal; ALONG: origin on the path, Forward ∥ tangent; OVER:
+  Poisson/sunflower sample, Forward ∥ surface normal). **Binds resolve names only in their own node's field** —
+  children are invisible upward and sideways. **Orbit is not a second time mechanism:** it is `FrameAt` re-evaluated
+  each frame — i.e. the LIVE-PATH anchor kind from F4 (§3).
+
+### 16.3 Canonical order and the two laws that make it predictable
+The ops list is a **pipeline evaluated strictly left-to-right; the postfix order in the sentence IS the execution
+order; there is no precedence flag.** For an *unordered* tag set the resolver emits the default:
+`Gen ▷ Affine* ▷ Warp* ▷ Echo* ▷ Warp($i-dependent)* ▷ ~~assembly-scoped deform* ▷ Derive ▷ Bind*`.
+Writing a different order *is* the opt-in reorder. Order **never matters** between curve-relative warps and affine/
+echo — law **L2** (`Derive` commutes with affine maps) and **L3** (`W(M·S) = M·W(S)` for relative-amplitude warps) —
+so `beam ~bow(0.3) ×4@Y(90, s=0.7)` ≡ `beam ×4@Y(90, s=0.7) ~bow(0.3)` even with a scale step. Order **always
+matters** in exactly three cases, all explicit: a parameter references `$i`, an amplitude is absolute (`u`), or a
+direction is in assembly/world space. **Local geometry, world placement:** samples live in instance space, warps write
+only samples, affine/echo write only frames — the two cannot interact.
+
+### 16.4 Budget posture: price the prototype, multiply by symmetry
+An assembly's cost is a **pure function of the spec tree** (post-merge targets × echo counts × pieces), computed
+*before* any allocation and shown beside the sentence; the arbiter is asked **once, whole-or-nothing**. Named caps
+(first guesses, to be calibrated then promoted to `vfx-limits.json`): depth 3 · echo ≤8/node, product ≤24/path ·
+meshes ≤12/assembly · pooled points ≤96 · animated samples per scope 512/256/0 · live orbiters 48/assembly ·
+cast allowance by priority 128/96/64/32 pieces with depth share ρ=0.5 · `MinLegibleScale` 0.06 m · hard TTL 60 s on
+anything held/orbiting. **Degradation is symmetric or not at all** — one strict ladder: thin ALONG decoration (÷2) →
+shrink echoes **only to divisors** with the envelope preserved → collapse recursion to dots → freeze animation → drop
+tessellation; **the root scaffold always draws.** A half-atom is a new way to fail the invisibility gate and is
+impossible by construction.
+
+### 16.5 Notation (the tree sentence, as the Lab prints it)
+```
+Clause := Gen Mod* Op*            Gen := circle|arc|beam|point|chain|group|@name|@self
+Op     := ~warp(args)  |  ~~warp(args)  |  ×k@Axis(step°|even [,offset=(x,y,z)] [,stride=…] [,s=] [,α=] [,τ=] [,pivot=] [,link=])
+Bind   := (AT|ALONG|OVER) Selector [×n] [opts] : Node      (indented under its parent)
+```
+e.g. the atom: `circle[size=1.6, arcane] ~tilt(X,90) ×3@Y(60, τ=0.33)` ⏎ `  ALONG RIM ×2 orbit@0.35 : point` ⏎
+`  AT CENTER : point[holy, size=0.45]`.
+
+### 16.6 Principles this layer adds to the theory
+1. **Derive last, never transform a field.** 2. **Symmetry is an operator, spacing is a sampler** — echo steps are
+exact by intent (a jittered pentagram reads as broken); decorator spacing is golden-ratio + hash-jittered by intent
+(regular sparks read as fake); orbiting sets are exact because they move in lockstep — and jitter seeds never include
+the echo index, so copies stay symmetric. 3. **Local geometry, world placement.** 4. **Price the prototype, multiply
+by symmetry.** 5. **The scaffold is the tell; degradation is symmetric or not at all.** 6. **Time is a shift, not a
+tween** — every τ-dependent thing reads one assembly-local clock; envelopes belong to the Sequencer, not generators.
+
+### 16.7 Shipped vs. spec (honest)
+**Shipped in the Lab (§15.1):** the tree (`VisualSpec`), gen→deform→echo→place→derive→bind evaluator, Bow/Wave/
+Twist/Tilt, echo with offset/stride/scale/τ, recursion to depth 3, derived field, orbiters, vertex-coloured merged
+tubes per echo copy, append-time truncation with a count. **Spec, not yet built:** the Instance/Frame/Label model
+with relative amplitudes and an explicit echo pivot; index *vectors* (echo-of-echo); `Roll/Ramp/Seam`; rotation-
+minimising frames + arc-length parametrisation; selectors (`RIM[1]`, `first/last/even`, `LINK`, `ROOT`); the
+plan-first allocator with the symmetric ladder (replaces append-time truncation); `$i/$phase/$h` expressions; the
+`~~` assembly-scoped deform; SHELL/AXIS/LINK/NODE derived anchors. Open forks: a **Dome** warp for shields/bowls, a
+**Fan/Wedge** curve kind vs macro, a **Ribbon** kind so a straight beam can visibly twist, and shader-side animated
+warps.
+
+## 17. Attack == animation — the Sweep (SHIPPED in Core)
+
+*The designer's ask #3: "for projectiles, skills, combat, swings — I want the attack animation to be the exact same as
+the attack. If I swing, the hitbox should be along the visual distance, not instant or delayed. Treat every attack like
+a projectile."*
+
+### 17.1 The contract
+An attack is **not** an animation that plays while a hitbox exists. It is **one object** — a `SweepSpec` — whose
+time-parameterised carrier is simultaneously what the kernel tests and what the renderer draws, from the same progress
+`u` on the same fixed tick. Five rules follow, and they are the player-facing promise:
+
+1. **Telegraph = footprint.** Windup draws the region the front *will* pass through, derived from the same spec. "What
+   you see is where it will hit" is a property of the code, not a discipline.
+2. **Only the front hurts.** The live hit region each tick is what the carrier passed through between `u_prev` and
+   `u_now`. What the blade has already passed is inert; what it has not reached cannot hurt you.
+3. **One contact per target per sweep**, ordered by **first contact** (parametric order), never by hurtbox
+   registration order.
+4. **A contact is a place and a time** — `ContactEvent` carries the hit point, the contact param `u`, the front
+   tangent and the outward normal, so knockback direction, spark bias and impact anchoring all read from geometry.
+5. **Time-to-contact is invariant.** Converting an instant hitbox to a sweep must not change *when* a target is hit;
+   travel time comes **out of** the windup, never on top of it.
+
+### 17.2 Carrier kinds (derived from the shape already on the attack — no new authoring)
+`Arc` a blade sweeping an angle · `Disc` an expanding rim (the circle telegraph's expansion **is** the hit; inner
+targets first) · `Line` a thrust/beam growing from the origin · `Point` a projectile (the per-tick capsule is what
+makes fast bolts tunnel-proof) · `Rect` a charge volume. Channels are the second kind of attack: a sustained
+**overlap** rather than a travelling front (see 17.4).
+
+### 17.3 The split that makes it safe to make pretty
+**HIT scaffold** = `SweepSpec` in `Game1.Core` — pure doubles, no engine types, no tessellation, no colour, no budget.
+**RENDER scaffold** = derived one-way by `SweepVisual` on the Godot side (`Footprint` / `Swept` / `Front`).
+`Game1.Core` has **no Godot reference**, so the dependency arrow physically cannot point back: the VFX budget may
+thin, degrade or drop every decoration and **the attack still lands identically**. That is a structural guarantee, not
+a promise. (Budget correspondingly gained a never-refused `Priority.Critical` so a telegraph can't be dropped under
+load — the fairness hazard the whole feature exists to remove.)
+
+### 17.4 Two corrections the adversarial pass forced — both real bugs, both fixed
+The first implementation was wrong in two ways that testing-by-order would never have caught:
+
+- **The padding bug.** Reusing the certified sector test on a thin sub-sector *looks* like sound reuse, but
+  `ArcCircle` grows capsules around the sector's edge rays — so the region actually tested is the sector
+  **Minkowski-summed with the target's radius**, and contact fired while the drawn blade was still `asin(r/d)` short.
+  Measured: **8.4° of lead at 1.0 tiles, contact landing on tick 1** — the sweep degenerating back into the instant
+  hitbox it exists to replace. Fixed by solving contact in **closed form** (`SweepContact`): the blade touches a
+  circle at bearing β when its angle is α = asin(rr/d) away, so there is exactly one contact angle θ* = β − dir·α.
+  No bisection, no padding, exact contact param. Re-measured: **0.0° of lead**.
+- **The balance bug.** The re-split rule assumed a centred target sits at `u = 0.5`. It does not — the blade touches
+  the near edge *before* the centre bearing, so the true value is ~0.1–0.25. Subtracting `active·0.5` would have made
+  every weapon 60–100 ms faster than the certified baseline: a silent DPS break. `CentreParamFor(distance, radius)`
+  now **derives** it from the same geometry.
+- **Channels vs fronts.** Closed-form first-touch correctly makes a swing hit once — which silently killed re-ticking
+  channels. A held beam is a *sustained overlap*, so re-hits ask "is the carrier on the target **now**?"
+  (`SweepContact.Overlaps`). Conflating the two is how channels stop ticking.
+
+### 17.5 Status
+**Shipped and verified in `Game1.Core`** — `SweepSpec`, `SweepContact`, `SweepSystem`, `HitboxGeometry` (the certified
+primitives extracted so hit and sweep share one source), `Hurtbox.WorldZ` for the height gate, and `SweepVisual` as the
+one-way render bridge. **112/112 tests green**, including 90 pre-existing golden-parity tests (the extraction is
+behaviour-identical) and 22 contract tests that assert the properties above — contact *accuracy* (zero lead), contact
+param independent of tick rate, exhaustive coverage along the arc, tunnel-proof projectiles, and the timing invariant.
+**Not yet wired into gameplay:** `CombatWorld` still uses the static path. Before it is, the critique's step-0 items
+apply — pin `physics_ticks_per_second`, hoist all hurtbox pose updates above the contact test (player poses currently
+update before the test and enemies after, a one-tick asymmetry), and reconcile `HurtboxRadius` with the rendered
+silhouette, since a sweep pins contact to one frame and makes that mismatch visible.
+
+---
+
+*Status: **v0.3 + operator layer.** Rulings R1–R4 locked (§0). Shipped & building clean (0 errors, warning-clean):
+**backlog [0] the `VfxBudget` arbiter**, the **VFX Lab** (§15) with the **3D scaffold engine** (§15.1: deform · echo ·
+recurse, tube-rendered, presets incl. the atom), and the operator-layer spec (§16). §2–§9 durable proposal; §10 honest
+audit; §12 build order; §13 open forks. **Uncommitted.** In progress: a wide-net catalog of every visual need + a
+deterministic template/derivation model + the "attack == animation" integration (the hitbox travels with the visual).*
