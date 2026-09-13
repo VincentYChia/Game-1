@@ -807,7 +807,7 @@ public partial class CombatWorld : Node3D
         // Debug keys work anytime (before the menu guard)
         if (@event is InputEventKey { Pressed: true, Echo: false } dbg
             && dbg.PhysicalKeycode is Key.F1 or Key.F2 or Key.F3
-                or Key.F4 or Key.F5 or Key.F6 or Key.F7 or Key.F8)
+                or Key.F4 or Key.F5 or Key.F6 or Key.F7 or Key.F8 or Key.F9)
         {
             HandleDebugKey(dbg.PhysicalKeycode);
             return;
@@ -922,6 +922,34 @@ public partial class CombatWorld : Node3D
                         : "DEBUG: fly OFF";
                 }
                 break;
+            case Key.F9:
+            {
+                // Statuses only reach an enemy through an ENCHANTED weapon in main/off hand, so on a
+                // fresh save nothing ever applies one and the status auras look broken when they are
+                // simply never triggered. This applies a spread of them to nearby enemies so the
+                // aura, its stack width and its expiry cue can actually be seen.
+                if (_player is null) { _lastEvent = "DEBUG: no player"; break; }
+                string[] sample = { "burn", "freeze", "poison", "shock", "regeneration" };
+                var applied = 0;
+                var idx = 0;
+                foreach (var le in _enemies)
+                {
+                    if (!le.Runtime.IsAlive) continue;
+                    var d = le.Node.GlobalPosition.DistanceTo(_player.GlobalPosition);
+                    if (d > 14f) continue;
+                    var tag = sample[idx++ % sample.Length];
+                    le.Runtime.StatusManager.ApplyStatus(tag, new JsonObject
+                    {
+                        ["duration"] = 12.0,
+                        ["damage_per_second"] = 3.0,
+                    });
+                    applied++;
+                }
+                _lastEvent = applied > 0
+                    ? $"DEBUG: applied sample statuses to {applied} nearby enemies (watch the ground rings)"
+                    : "DEBUG: no living enemies within 14 tiles";
+                break;
+            }
             case Key.F8:
                 if (_orch is not null)
                 {

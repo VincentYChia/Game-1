@@ -1,3 +1,5 @@
+using Game1.Core.Content;
+using Game1.Core.Data;
 using Game1.Core.Progression;
 using Game1.Core.Vfx;
 using Xunit;
@@ -116,6 +118,54 @@ public class StatusVisualTests
         Assert.True(StatusVisualSnapshot.From(mgr.ActiveEffects).Has("burn"));
         mgr.ActiveEffects.Clear();
         Assert.False(StatusVisualSnapshot.From(mgr.ActiveEffects).Has("burn"));
+    }
+
+    // ---- the whole aura data path, end to end --------------------------------------------------
+
+    [Fact]
+    public void EveryStatusAppliedThroughTheManagerRendersARealColour()
+    {
+        // The path the status aura actually walks: StatusEffectManager -> snapshot -> visual row.
+        // Nothing connected these three in a test before, which is how 15 of 17 statuses shipped
+        // resolving to the magenta miss ring without a single failure.
+        var root = ContentPaths.TryGetContentRoot();
+        Assert.NotNull(root);
+        var rows = new VisualRows();
+        rows.Load(root!);
+        Assert.True(rows.Loaded);
+
+        string[] ids =
+        {
+            "burn", "bleed", "poison", "freeze", "slow", "stun", "root", "shock", "regeneration",
+            "shield", "haste", "empower", "fortify", "phase", "invisible", "weaken", "vulnerable",
+        };
+
+        foreach (var id in ids)
+        {
+            var target = new Dummy();
+            var mgr = new StatusEffectManager(target);
+            Assert.True(mgr.ApplyStatus(id, new System.Text.Json.Nodes.JsonObject { ["duration"] = 5.0 }),
+                $"'{id}' should be applicable");
+
+            var snap = StatusVisualSnapshot.From(mgr.ActiveEffects);
+            Assert.True(snap.Count > 0, $"'{id}' produced no visual state");
+
+            foreach (var st in snap.ByTag.Values)
+                Assert.False(rows.Resolve(new[] { st.Tag }).IsMiss,
+                    $"status '{st.Tag}' (applied as '{id}') renders the magenta MISS colour");
+        }
+    }
+
+    [Fact]
+    public void StatusesThatShareAColourAreSeparatedByMotion()
+    {
+        // regeneration and poison are both green; the aura must not rely on hue alone.
+        var root = ContentPaths.TryGetContentRoot();
+        var rows = new VisualRows();
+        rows.Load(root!);
+        var regen = rows.Resolve(new[] { "regeneration" });
+        var poison = rows.Resolve(new[] { "poison" });
+        Assert.NotEqual(regen.Motion, poison.Motion);
     }
 
     [Fact]
