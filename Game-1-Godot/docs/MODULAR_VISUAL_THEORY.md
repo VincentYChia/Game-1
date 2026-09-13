@@ -566,7 +566,7 @@ plan-first allocator with the symmetric ladder (replaces append-time truncation)
 **Fan/Wedge** curve kind vs macro, a **Ribbon** kind so a straight beam can visibly twist, and shader-side animated
 warps.
 
-## 17. Attack == animation — the Sweep (SHIPPED in Core)
+## 17. Attack == animation — the Sweep (SHIPPED, and WIRED INTO COMBAT)
 
 *The designer's ask #3: "for projectiles, skills, combat, swings — I want the attack animation to be the exact same as
 the attack. If I swing, the hitbox should be along the visual distance, not instant or delayed. Treat every attack like
@@ -620,21 +620,90 @@ The first implementation was wrong in two ways that testing-by-order would never
   channels. A held beam is a *sustained overlap*, so re-hits ask "is the carrier on the target **now**?"
   (`SweepContact.Overlaps`). Conflating the two is how channels stop ticking.
 
-### 17.5 Status
-**Shipped and verified in `Game1.Core`** — `SweepSpec`, `SweepContact`, `SweepSystem`, `HitboxGeometry` (the certified
-primitives extracted so hit and sweep share one source), `Hurtbox.WorldZ` for the height gate, and `SweepVisual` as the
-one-way render bridge. **112/112 tests green**, including 90 pre-existing golden-parity tests (the extraction is
-behaviour-identical) and 22 contract tests that assert the properties above — contact *accuracy* (zero lead), contact
-param independent of tick rate, exhaustive coverage along the arc, tunnel-proof projectiles, and the timing invariant.
-**Not yet wired into gameplay:** `CombatWorld` still uses the static path. Before it is, the critique's step-0 items
-apply — pin `physics_ticks_per_second`, hoist all hurtbox pose updates above the contact test (player poses currently
-update before the test and enemies after, a one-tick asymmetry), and reconcile `HurtboxRadius` with the rendered
-silhouette, since a sweep pins contact to one frame and makes that mismatch visible.
+### 17.5 The compiler — what makes it affordable
+
+Authoring a sweep per weapon, per enemy attack and per skill is exactly the per-instance cost this whole programme
+exists to avoid, and it would rot the first time content was added. `SweepCompiler` instead turns the footprint the
+game **already ships** (shape + radius + arc + offset, straight out of the attack definition) into a carrier,
+deterministically. Add a weapon, get a sweep. Nothing to author.
+
+Three of the four shapes convert **exactly**, because the static footprint is already the sweep's final frame:
+`circle → Disc` expanding from its own centre, `line → Line` growing from its own origin, `rect → Rect` as a pose.
+Only `arc` genuinely changes shape, and deliberately: a static arc hovers as a detached sector `offsetForward` in
+front of the attacker, while a swing pivots at the **body**. Keeping the detached apex would make the blade appear to
+orbit a point in mid-air. So the pivot moves to the attacker, reach dead-ahead is preserved exactly, and the spread
+becomes the angle that sector actually **subtends** from the body — which is *narrower* than its own apex angle (a 90°
+sector 0.8 tiles ahead subtends about 59°). Copying `arcDegrees` across would have silently widened every swing.
+
+### 17.6 Parity is measured, not asserted
+
+A rendering change that quietly alters what every weapon hits is a balance change in disguise, invisible until someone
+notices the game got harder. So `SweepParityTests` runs a grid of target positions through **both** paths and counts
+the disagreement:
+
+| footprint | agreement | lost by sweep | gained |
+|---|---|---|---|
+| `circle` (r2.0 / r1.2 offset 0.8) | **100.0%** | 0 | 0 |
+| `line` (len 2.0, offset 0.5) | **100.0%** | 0 | 0 |
+| `rect` (offset 0.6) | **100.0%** | 0 | 0 |
+| `arc` (r1.5, 90°, offset 0.8) | 73.1% | **3 of 1768** | 646 |
+
+The arc's aggregate is low *by construction* and the aggregate is not the point; the two properties that matter are
+asserted separately. **Lost must be ~zero** — an attack that used to connect and now whiffs betrays muscle memory.
+**Gained is allowed but bounded** — the swing really does pass through space beside the player that a detached sector
+never covered, but left unbounded it is indistinguishable from a bug.
+
+That measurement immediately found two, both live in `SweepContact`, both invisible to the existing order-based tests:
+
+- **Arc reached behind the player.** A negative contact parameter was clamped to 0, meaning "already touching when the
+  swing begins". But the parameter comes through a wrapping angle difference, so a target 150° round the player's back
+  solved to a large negative value *exactly* like one a hair inside the start angle. Both were admitted, making the
+  swept region a two-thirds **annulus** — 3.1x the certified area. Fixed by asking the real question (is the blade
+  touching at `u=0`?) on the blade's own segment.
+- **Beams reached behind the caster.** The same bug in Cartesian form: the along-shaft projection is signed, so a
+  target behind the caster gave a large negative contact distance that was clamped to 0. Four times the certified
+  capsule's area, running backwards.
+
+A third, quieter one: the compiled carrier inherited `SweepSpec`'s default 0.15 half-thickness, but the certified
+footprints have none — they inflate by the *target's* radius and nothing else. That was a free 0.15 tiles of reach on
+every attack in the game. Compiled carriers are now thickness-free; presentation draws its own width.
+
+### 17.7 Status — wired
+
+**Live in `CombatWorld` behind an F10 runtime toggle** (both paths are real code, so it is a genuine A/B, not a flag
+over a deleted alternative):
+
+- **Player melee** compiles at click, pays its travel time out of the windup, spawns on the active frame and draws
+  itself from its own carrier. The old click-time arc is gone — it fired *before the windup elapsed*, so what the
+  player saw was never the attack.
+- **Enemy attacks** compile at commitment. The windup raises a **telegraph that is the carrier's own footprint**, and
+  the strike sweeps the angle it committed to — so stepping around a swing now beats it. Reach is preserved to the
+  tile (`AttackRadius + 0.6`, exactly what the instant check measured). This is the first real caller of the budget's
+  never-refused `Critical` class, which is why that class exists.
+- **Skill AoE** expands as a rim: near enemies are struck before far ones, and anything that leaves before the rim
+  arrives is genuinely missed.
+- **One applier.** Static and swept both land in `ApplyPlayerHit`, so they cannot drift into resolving the same blow
+  differently.
+
+**Verified in the engine, not only in tests.** `COMBAT_SELFTEST=1` runs the same swing through both paths at boot:
+**swept 11.3 vs static 11.3, identical**, with zero carriers or renderers left behind. Timing measured end to end: a
+swing lands at **200 ms**, exactly where the static path landed it.
+
+**187/187 tests green.** Re-reading the diff caught three more defects in this session's own work: the renderer leaked
+its budget slot when freed mid-fade, a click during a windup discarded the armed carrier of the swing already in
+flight (so mashing attack silently reverted to the old path), and a dead enemy's swing kept landing.
+
+**Still open:** projectile (`Point`) carriers have no caller — no shipped skill spawns one yet; `Rect` compiles but no
+content uses it; and the enemy conversion is a real difficulty change in the player's favour (an omnidirectional
+instant check became a directional sweep), which wants playtesting rather than reasoning.
+
 
 ---
 
 *Status: **v0.3 + operator layer.** Rulings R1–R4 locked (§0). Shipped & building clean (0 errors, warning-clean):
 **backlog [0] the `VfxBudget` arbiter**, the **VFX Lab** (§15) with the **3D scaffold engine** (§15.1: deform · echo ·
 recurse, tube-rendered, presets incl. the atom), and the operator-layer spec (§16). §2–§9 durable proposal; §10 honest
-audit; §12 build order; §13 open forks. **Uncommitted.** In progress: a wide-net catalog of every visual need + a
-deterministic template/derivation model + the "attack == animation" integration (the hitbox travels with the visual).*
+audit; §12 build order; §13 open forks. The **"attack == animation" integration is
+wired into combat** (§17.7): player swings, enemy strikes and skill AoEs all advance as carriers on the physics tick,
+compiled from the footprints the game already ships. Also shipped: the wide-net visual-needs catalog and the
+deterministic template/derivation model.*

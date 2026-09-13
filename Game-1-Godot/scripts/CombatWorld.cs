@@ -1470,7 +1470,7 @@ public partial class CombatWorld : Node3D
     /// path has no such point — it knows only that an overlap existed somewhere — which is exactly
     /// the resolution the swept path adds.</param>
     private void ApplyPlayerHit(string targetId, IReadOnlyList<string> tags, double baseDamage,
-                                Vector3? at)
+                                Vector3? at, Vector3 outward = default)
     {
         if (_orch is null) return;
         if (!_byId.TryGetValue(targetId, out var target) || !target.Runtime.IsAlive) return;
@@ -1491,10 +1491,13 @@ public partial class CombatWorld : Node3D
             VisualTheme.DamageColor(tags, res.IsCrit),
             res.IsCrit ? FxManager.CritScale : 1f);
 
-        // A spark exactly where the blade met the body, not at the target's centre. This is the
-        // cheapest possible demonstration that the contact POINT is real information the swept path
-        // has and the static one never did.
-        if (at is { } pt) _skillVfx?.Burst(pt, VisualTheme.ColorFor(tags), 0.7f);
+        // An impact exactly where the blade met the body, opening along the direction the blade was
+        // pushing. Both facts are information the swept path has and the static one never did: an
+        // overlap test knows only that a hit happened somewhere, so its feedback could only ever be a
+        // symmetric puff on the target's centre.
+        if (at is { } pt)
+            ImpactBurst.Play(this, pt, outward, VisualTheme.ColorFor(tags),
+                             VisualTheme.ArchetypeFor(tags));
 
         if (!target.Runtime.IsAlive)
         {
@@ -1525,7 +1528,7 @@ public partial class CombatWorld : Node3D
 
     /// <summary>An enemy's carrier reached the player. The certified defense pipeline, unchanged —
     /// only WHEN it fires has moved, from "the instant the window opened" to "when the blow arrives".</summary>
-    private void ApplyEnemyHit(string attackerId)
+    private void ApplyEnemyHit(string attackerId, Vector3? at = null, Vector3 outward = default)
     {
         if (_pc is null || _player is null) return;
         if (!_byId.TryGetValue(attackerId, out var e) || !e.Runtime.IsAlive) return;
@@ -1533,6 +1536,8 @@ public partial class CombatWorld : Node3D
         var dmg = EnemyAttackResolver.Resolve(e.Runtime, _pc);
         _lastEvent = $"{e.Runtime.Definition.Name} hits you for {dmg:F0}";
         _fx?.FloatText(_player.GlobalPosition, $"-{dmg:F0}", new Color(1f, 0.25f, 0.2f));
+        if (at is { } pt)
+            ImpactBurst.Play(this, pt, outward, new Color(1f, 0.35f, 0.28f), "pressure", 1.15f);
     }
 
     /// <summary>Spawn a carrier and the node that draws it, as one act — there is no way to get one
@@ -1559,14 +1564,15 @@ public partial class CombatWorld : Node3D
                 var baseDamage = c.DamageContext.TryGetValue("baseDamage", out var bv) && bv is double bd
                     ? bd : 10.0;
 
-                if (c.AttackerId == "player")
-                {
-                    var at = new Vector3((float)c.HitPoint.X,
-                        TerrainHeightField.H(c.HitPoint.X, c.HitPoint.Y) + 0.9f,
-                        (float)c.HitPoint.Y);
-                    ApplyPlayerHit(c.TargetId, tags, baseDamage, at);
-                }
-                else if (c.TargetId == "player") ApplyEnemyHit(c.AttackerId);
+                // sim (x, y) maps to world (x, height, y); the contact normal is flat by
+                // construction, so it carries straight across with a zero Y.
+                var at = new Vector3((float)c.HitPoint.X,
+                    TerrainHeightField.H(c.HitPoint.X, c.HitPoint.Y) + 0.9f,
+                    (float)c.HitPoint.Y);
+                var outward = new Vector3((float)c.Normal.X, 0, (float)c.Normal.Y);
+
+                if (c.AttackerId == "player") ApplyPlayerHit(c.TargetId, tags, baseDamage, at, outward);
+                else if (c.TargetId == "player") ApplyEnemyHit(c.AttackerId, at, outward);
             }
         }
 
