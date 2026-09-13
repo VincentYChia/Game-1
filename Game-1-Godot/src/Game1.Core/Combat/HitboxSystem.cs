@@ -66,6 +66,9 @@ public sealed class Hurtbox
     public double Radius;
     public double WorldX;
     public double WorldY;
+    /// <summary>Height, for the swept-attack height gate. Defaults to 0 so the flat 2D case — and
+    /// every golden-pinned path — behaves exactly as before (roadmap principle 5: 2D is a subset of 3D).</summary>
+    public double WorldZ;
     public bool Invulnerable;
 
     public Hurtbox(string entityId, double radius)
@@ -112,6 +115,17 @@ public sealed class HitboxSystem
         {
             hb.WorldX = worldX;
             hb.WorldY = worldY;
+        }
+    }
+
+    /// <summary>Position with height, for swept attacks that honour a height gate.</summary>
+    public void UpdateHurtboxPosition(string entityId, double worldX, double worldY, double worldZ)
+    {
+        if (_hurtboxes.TryGetValue(entityId, out var hb))
+        {
+            hb.WorldX = worldX;
+            hb.WorldY = worldY;
+            hb.WorldZ = worldZ;
         }
     }
 
@@ -180,107 +194,24 @@ public sealed class HitboxSystem
             _ => false,
         };
 
-    private static bool CollidesCircleCircle(ActiveHitbox hitbox, Hurtbox hurtbox)
-    {
-        var dx = hurtbox.WorldX - hitbox.WorldX;
-        var dy = hurtbox.WorldY - hitbox.WorldY;
-        var distSq = dx * dx + dy * dy;
-        var combinedR = hitbox.Definition.Radius + hurtbox.Radius;
-        return distSq <= combinedR * combinedR;
-    }
+    // The maths lives once in HitboxGeometry so the swept-attack system reuses the same certified
+    // primitives instead of a second copy. These delegates are behaviour-identical (golden-pinned).
 
-    private static bool CollidesArcCircle(ActiveHitbox hitbox, Hurtbox hurtbox)
-    {
-        var dx = hurtbox.WorldX - hitbox.WorldX;
-        var dy = hurtbox.WorldY - hitbox.WorldY;
-        var dist = Math.Sqrt(dx * dx + dy * dy);
+    private static bool CollidesCircleCircle(ActiveHitbox h, Hurtbox t) =>
+        HitboxGeometry.CircleCircle(h.WorldX, h.WorldY, h.Definition.Radius,
+                                    t.WorldX, t.WorldY, t.Radius);
 
-        if (dist > hitbox.Definition.Radius + hurtbox.Radius)
-            return false;
+    private static bool CollidesArcCircle(ActiveHitbox h, Hurtbox t) =>
+        HitboxGeometry.ArcCircle(h.WorldX, h.WorldY, h.FacingAngle,
+                                 h.Definition.Radius, h.Definition.ArcDegrees,
+                                 t.WorldX, t.WorldY, t.Radius);
 
-        var angleToTarget = PyMath.Degrees(Math.Atan2(dy, dx));
-        var angleDiff = PyMath.Mod(angleToTarget - hitbox.FacingAngle + 180, 360) - 180;
-        var halfArc = hitbox.Definition.ArcDegrees / 2.0;
+    private static bool CollidesRectCircle(ActiveHitbox h, Hurtbox t) =>
+        HitboxGeometry.RectCircle(h.WorldX, h.WorldY, h.FacingAngle,
+                                  h.Definition.Width, h.Definition.Height,
+                                  t.WorldX, t.WorldY, t.Radius);
 
-        if (Math.Abs(angleDiff) <= halfArc)
-            return true;
-
-        // Edge overlap: hurtbox circle may still clip the arc's edge rays.
-        foreach (var sign in new[] { 1, -1 })
-        {
-            var edgeAngle = hitbox.FacingAngle + sign * halfArc;
-            var edgeRad = PyMath.Radians(edgeAngle);
-            var rayEndX = hitbox.WorldX + Math.Cos(edgeRad) * hitbox.Definition.Radius;
-            var rayEndY = hitbox.WorldY + Math.Sin(edgeRad) * hitbox.Definition.Radius;
-
-            var segDx = rayEndX - hitbox.WorldX;
-            var segDy = rayEndY - hitbox.WorldY;
-            var segLenSq = segDx * segDx + segDy * segDy;
-            if (segLenSq < 0.0001) continue;
-
-            var t = Math.Max(0.0, Math.Min(1.0,
-                ((hurtbox.WorldX - hitbox.WorldX) * segDx +
-                 (hurtbox.WorldY - hitbox.WorldY) * segDy) / segLenSq));
-
-            var closestX = hitbox.WorldX + t * segDx;
-            var closestY = hitbox.WorldY + t * segDy;
-            var ex = hurtbox.WorldX - closestX;
-            var ey = hurtbox.WorldY - closestY;
-            var edgeDistSq = ex * ex + ey * ey;
-            if (edgeDistSq <= hurtbox.Radius * hurtbox.Radius)
-                return true;
-        }
-
-        return false;
-    }
-
-    private static bool CollidesRectCircle(ActiveHitbox hitbox, Hurtbox hurtbox)
-    {
-        var dx = hurtbox.WorldX - hitbox.WorldX;
-        var dy = hurtbox.WorldY - hitbox.WorldY;
-        var angleRad = PyMath.Radians(-hitbox.FacingAngle);
-        var cosA = Math.Cos(angleRad);
-        var sinA = Math.Sin(angleRad);
-        var localX = dx * cosA - dy * sinA;
-        var localY = dx * sinA + dy * cosA;
-
-        var halfW = hitbox.Definition.Width / 2.0;
-        var halfH = hitbox.Definition.Height / 2.0;
-        var closestX = Math.Max(-halfW, Math.Min(localX, halfW));
-        var closestY = Math.Max(-halfH, Math.Min(localY, halfH));
-
-        var ex = localX - closestX;
-        var ey = localY - closestY;
-        var distSq = ex * ex + ey * ey;
-        return distSq <= hurtbox.Radius * hurtbox.Radius;
-    }
-
-    private static bool CollidesLineCircle(ActiveHitbox hitbox, Hurtbox hurtbox)
-    {
-        var angleRad = PyMath.Radians(hitbox.FacingAngle);
-        var endX = hitbox.WorldX + Math.Cos(angleRad) * hitbox.Definition.Length;
-        var endY = hitbox.WorldY + Math.Sin(angleRad) * hitbox.Definition.Length;
-
-        var segDx = endX - hitbox.WorldX;
-        var segDy = endY - hitbox.WorldY;
-        var segLenSq = segDx * segDx + segDy * segDy;
-
-        if (segLenSq < 0.0001)
-        {
-            var pdx = hurtbox.WorldX - hitbox.WorldX;
-            var pdy = hurtbox.WorldY - hitbox.WorldY;
-            return pdx * pdx + pdy * pdy <= hurtbox.Radius * hurtbox.Radius;
-        }
-
-        var t = Math.Max(0.0, Math.Min(1.0,
-            ((hurtbox.WorldX - hitbox.WorldX) * segDx +
-             (hurtbox.WorldY - hitbox.WorldY) * segDy) / segLenSq));
-
-        var closestX = hitbox.WorldX + t * segDx;
-        var closestY = hitbox.WorldY + t * segDy;
-        var ex = hurtbox.WorldX - closestX;
-        var ey = hurtbox.WorldY - closestY;
-        var distSq = ex * ex + ey * ey;
-        return distSq <= hurtbox.Radius * hurtbox.Radius;
-    }
+    private static bool CollidesLineCircle(ActiveHitbox h, Hurtbox t) =>
+        HitboxGeometry.LineCircle(h.WorldX, h.WorldY, h.FacingAngle, h.Definition.Length,
+                                  t.WorldX, t.WorldY, t.Radius);
 }
