@@ -987,32 +987,13 @@ public partial class CombatWorld : Node3D
             ? ct.Select(t => t?.GetValue<string>() ?? "").Where(t => t.Length > 0).ToList()
             : new List<string>();
 
-        // Buff / self skills (no combat tags): a rising self ring
-        if (tags.Count == 0)
-        {
-            _skillVfx.Circle(origin, 1.6f, new Color(0.55f, 0.85f, 1f));
-            return;
-        }
-
-        var color = SkillVfx.ColorFor(tags);
-        var dir = target - origin;
-        var yaw = Mathf.RadToDeg(Mathf.Atan2(-dir.Z, dir.X));
-        var up = new Vector3(0, 1.0f, 0);
-
-        if (tags.Contains("circle"))
-            _skillVfx.Circle(target, ParamF(def, "circle_radius", 3f), color);
-        else if (tags.Contains("beam") || tags.Contains("line"))
-            _skillVfx.Beam(origin + up, target + up, color);
-        else if (tags.Contains("cone"))
-            _skillVfx.Wedge(origin, yaw, Mathf.DegToRad(30f),
-                ParamF(def, "cone_range", 3f), color);
-        else if (tags.Contains("chain"))
-        {
-            _skillVfx.Beam(origin + up, target + up, color);
-            _skillVfx.Burst(target, color);
-        }
-        else   // single / pierce / default → a slash toward the target
-            _skillVfx.Wedge(origin, yaw, 0.45f, 2.2f, color);
+        // One derived call: the visual row supplies colour + archetype feel, the geometry table
+        // supplies the generator, and the budget is asked once. Adding an element is a JSON row and
+        // adding a geometry is one table entry — neither touches this call site.
+        VfxDirector.PlaySkill(
+            _skillVfx, tags, origin, target,
+            circleRadius: ParamF(def, "circle_radius", 3f),
+            coneRange: ParamF(def, "cone_range", 3f));
     }
 
     private static float ParamF(SkillDefinition def, string key, float fallback)

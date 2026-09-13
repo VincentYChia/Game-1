@@ -42,6 +42,9 @@ public static class CraftFx
         foreach (var (_, name, col) in QualityBands)
             if (string.Equals(name, quality, System.StringComparison.OrdinalIgnoreCase))
                 return col;
+        // also accept rarity names (common/uncommon/rare/epic/legendary) so result banners can show rarity
+        if (!string.IsNullOrEmpty(quality) && UiTheme.Rarity.TryGetValue(quality.ToLowerInvariant(), out var rc))
+            return rc;
         return UiTheme.Rarity["common"];
     }
 

@@ -86,7 +86,7 @@ public partial class RefiningMinigame : MinigameOverlay
     private const double ImpLeakPerBeat = 0.010;   // toxic corrupt-gate only: impurity regrown per beat (§4.5a)
     private const double SharpPerfectBonus = 0.10; // extra Perfect points if sharp in pool
     private const double RailScrollBeats = 2.5;    // beats of rail visible ahead of the hit line (lead-in runway)
-    private const double BreatherBeats = 1.0;      // silent lead-in beats at the start of each gate (count-in)
+    private const double BreatherBeats = RailScrollBeats + 0.5;  // first token ENTERS from the far right edge (full runway of reaction time) each gate — was 1.0 (started mid-rail)
     private const double BpsMax = 4.2;             // anti-unhittable tempo clamp (§9 roadblock 5)
     private const double MinGapBeats = 0.35;       // strike-gap floor (§8) — strikes never overlap unreadably
     private const int BaseStrikes = 8;             // §4.1 strike-count floor
@@ -1138,29 +1138,34 @@ public partial class RefiningMinigame : MinigameOverlay
                 float y = LaneY(s.Lane);
                 var laneCol = LaneColor(s.Lane);
                 float alpha = (float)Math.Clamp((RailScrollBeats - ahead) / (RailScrollBeats * 0.2), 0, 1);
-                // Tokens are VERTICAL BARS (not circles): the bar's bright core line marks the EXACT beat,
-                // so the moment it overlaps the hit line = hit-now. Same read for every token = learnable timing.
-                var barCol = new Color(laneCol.R, laneCol.G, laneCol.B, alpha);
-                // motion trail behind the bar (scrolls toward the hit line → it came from higher x)
+                // Tokens are small BOXES with their lane's LETTER on top (W/A/S/D). The Space accent is a
+                // FILLED box with no letter. Centre the box on the hit line to hit — same read for every lane.
+                var edgeCol = new Color(laneCol.R, laneCol.G, laneCol.B, alpha);
+                var darkFill = new Color(laneCol.R * 0.22f, laneCol.G * 0.22f, laneCol.B * 0.22f, alpha);
+                // motion trail behind the box (it scrolls toward the hit line -> came from higher x)
                 float trailLen = 20f + 12f * (float)Math.Min(1.0, _gate.BeatsPerSecond / BpsMax);
                 CraftFx.Streak(_rail, new Vector2(x + trailLen, y), new Vector2(x, y), new Color(laneCol.R, laneCol.G, laneCol.B, 0.16f * alpha), 4f);
+
+                float bs = s.IsAccent ? 28f : 24f;
+                var box = new Rect2(x - bs * 0.5f, y - bs * 0.5f, bs, bs);
                 if (s.IsAccent)
                 {
-                    const float halfH = 20f, barW = 8f;   // accent = wider/taller bar (still a bar — consistent read)
-                    _rail.DrawRect(new Rect2(x - barW * 0.5f, y - halfH, barW, halfH * 2), barCol);
-                    _rail.DrawLine(new Vector2(x, y - halfH), new Vector2(x, y + halfH), new Color(1, 1, 1, 0.85f * alpha), 2f);
+                    // Space accent = FILLED box, no letter
+                    CraftFx.RoundRect(_rail, box, edgeCol, new Color(1, 1, 1, 0.85f * alpha), 2, 6);
                 }
                 else
                 {
-                    const float halfH = 15f, barW = 5f;
-                    _rail.DrawRect(new Rect2(x - barW * 0.5f, y - halfH, barW, halfH * 2), barCol);
-                    _rail.DrawLine(new Vector2(x, y - halfH), new Vector2(x, y + halfH), new Color(1, 1, 1, 0.7f * alpha), 1.5f);
+                    CraftFx.RoundRect(_rail, box, darkFill, edgeCol, 2, 6);
+                    _rail.DrawString(font, new Vector2(box.Position.X, y + 6), KeyGlyph(_laneKeys[s.Lane]),
+                        HorizontalAlignment.Center, (int)bs, 16, edgeCol);
                 }
                 if (s.DoubleTap)
                 {
                     float p2x = x + 0.25f * BeatPx;
-                    CraftFx.Streak(_rail, new Vector2(x, y), new Vector2(p2x, y), barCol, 1.5f);
-                    _rail.DrawRect(new Rect2(p2x - 2f, y - 10f, 4f, 20f), new Color(laneCol.R, laneCol.G, laneCol.B, alpha * 0.8f));
+                    CraftFx.Streak(_rail, new Vector2(x, y), new Vector2(p2x, y), edgeCol, 1.5f);
+                    float ds = bs * 0.6f;
+                    CraftFx.RoundRect(_rail, new Rect2(p2x - ds * 0.5f, y - ds * 0.5f, ds, ds), darkFill,
+                        new Color(laneCol.R, laneCol.G, laneCol.B, alpha * 0.8f), 1, 4);
                 }
             }
         }

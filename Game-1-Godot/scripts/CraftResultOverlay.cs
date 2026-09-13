@@ -126,9 +126,9 @@ public partial class CraftResultOverlay : CanvasLayer
         {
             var c = GetViewport().GetVisibleRect().Size / 2f;
             CraftFx.Burst(_fx, c, _qCol, 40, 360f, 1.0f, 5f, 220f);
-            // an extra shower for the top tiers
-            if (CraftFx.QualityColorByName(quality) == UiTheme.Rarity["legendary"]
-                || string.Equals(quality, "Masterwork", System.StringComparison.OrdinalIgnoreCase))
+            // an extra shower for the top rarities (epic / legendary)
+            var qc = CraftFx.QualityColorByName(quality);
+            if (qc == UiTheme.Rarity["legendary"] || qc == UiTheme.Rarity["epic"])
                 CraftFx.Burst(_fx, c, Colors.White, 24, 260f, 1.2f, 4f, 120f);
         }
     }

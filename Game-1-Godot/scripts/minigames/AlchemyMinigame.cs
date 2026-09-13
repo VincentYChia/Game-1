@@ -810,7 +810,7 @@ public partial class AlchemyMinigame : MinigameOverlay
         _scene.DrawString(font, new Vector2(x + 12, y + 22), o.Name, HorizontalAlignment.Left, w - 20, 15, Ink);
         _scene.DrawString(font, new Vector2(x + 12, y + 42), $"Tier {o.Tier}  -  {rn}", HorizontalAlignment.Left, w - 20, 12, rc);
         if (act.Count > 0)
-            _scene.DrawString(font, new Vector2(x + 12, y + 62), string.Join("  Â·  ", act.Take(4).Select(a => MinigameTagEffects.StateName((MinigameTagEffects.State)a.idx))), HorizontalAlignment.Left, w - 20, 11, new Color(0.85f, 0.85f, 0.7f, 0.9f));
+            _scene.DrawString(font, new Vector2(x + 12, y + 62), string.Join("  |  ", act.Take(4).Select(a => MinigameTagEffects.StateName((MinigameTagEffects.State)a.idx))), HorizontalAlignment.Left, w - 20, 11, new Color(0.85f, 0.85f, 0.7f, 0.9f));
         else if (o.Tags.Count > 0)
             _scene.DrawString(font, new Vector2(x + 12, y + 62), string.Join("  ", o.Tags.Take(6)), HorizontalAlignment.Left, w - 20, 11, Sub);
     }
@@ -824,7 +824,7 @@ public partial class AlchemyMinigame : MinigameOverlay
             var tc = _timeLeft < 12 ? BadC : new Color(0.8f, 0.72f, 0.55f, 0.5f);
             _scene.DrawRect(new Rect2(0, 0, l.W * frac, 3f), new Color(tc.R, tc.G, tc.B, _timeLeft < 12 ? 0.5f + 0.4f * Mathf.Abs(Mathf.Sin((float)_anim * 6f)) : 0.4f));
         }
-        _scene.DrawString(font, new Vector2(l.W * 0.05f, 30), "merge marbles to react (raw ones are inert)  Â·  hover to preview P/V  Â·  click the well / [Enter] to cast  Â·  [G] guide  Â·  [F1] log  Â·  [F7] notes", HorizontalAlignment.Left, 1000, 13, Sub);
+        _scene.DrawString(font, new Vector2(l.W * 0.05f, 30), "merge marbles to react (raw ones are inert)   |   hover to preview P/V   |   click the well / [Enter] to cast   |   [G] guide   |   [F1] log   |   [F7] notes", HorizontalAlignment.Left, 1000, 13, Sub);
         if (_phase == Phase.Casting && _castOrb != null)
         { var (rn, rc) = MinigameTagEffects.RarityFromPerf(_committed); _scene.DrawString(font, new Vector2(l.W / 2f - 150, l.H * 0.44f), rn.ToUpperInvariant(), HorizontalAlignment.Center, 300, 34, rc); }
     }

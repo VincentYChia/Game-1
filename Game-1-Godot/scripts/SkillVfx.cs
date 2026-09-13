@@ -11,25 +11,17 @@ namespace Game1.Godot;
 /// </summary>
 public partial class SkillVfx : Node3D
 {
-    private static readonly Dictionary<string, Color> Element = new()
-    {
-        ["fire"] = new Color(1f, 0.5f, 0.15f),
-        ["ice"] = new Color(0.55f, 0.85f, 1f),
-        ["lightning"] = new Color(1f, 0.92f, 0.35f),
-        ["poison"] = new Color(0.55f, 0.9f, 0.35f),
-        ["arcane"] = new Color(0.75f, 0.45f, 1f),
-        ["shadow"] = new Color(0.55f, 0.35f, 0.7f),
-        ["holy"] = new Color(1f, 0.98f, 0.7f),
-        ["chaos"] = new Color(1f, 0.3f, 0.6f),
-        ["physical"] = new Color(0.92f, 0.92f, 0.95f),
-    };
-
-    public static Color ColorFor(IEnumerable<string> tags)
-    {
-        foreach (var t in tags)
-            if (Element.TryGetValue(t, out var c)) return c;
-        return new Color(0.7f, 0.85f, 1f);   // generic magic
-    }
+    /// <summary>
+    /// Element hue now comes from the shared visual rows (Definitions.JSON/visual-rows.json) via
+    /// <see cref="VisualTheme"/>, not from a literal here.
+    ///
+    /// The literal this replaced knew 9 keys where the canonical vocabulary has 13 (it was missing
+    /// frost, slashing, piercing, crushing and energy, and spelled frost as "ice"), disagreed with
+    /// visual-config's own fire colour, matched case-sensitively so shipped tags like "Physical" and
+    /// "BURN" never hit, and returned the FIRST recognised tag — so a [physical, fire] weapon
+    /// rendered white. Resolution is argmax now, and riders tint without hijacking the body.
+    /// </summary>
+    public static Color ColorFor(IEnumerable<string> tags) => VisualTheme.ColorFor(tags);
 
     private static StandardMaterial3D Mat(Color c, float alpha = 0.85f)
         => new()

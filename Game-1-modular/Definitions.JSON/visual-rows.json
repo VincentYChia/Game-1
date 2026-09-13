@@ -1,0 +1,58 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "created": "2026-09-13",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The single source for what a semantic LOOKS like. Adds no content and modifies no existing file; see Game-1-Godot/docs/VISUAL_TEMPLATE_LIBRARY.md.",
+    "why": "Three divergent fire colours shipped simultaneously (SkillVfx C# literal, visual-config typeColors, StateVisual hardcodes), and lookups were first-tag-wins and case-sensitive, so [physical, fire] rendered white and 'BURN' fell through to a generic fallback. One row per enum value over a closed vocabulary is what makes a visual derivable instead of authored.",
+    "channels": "Every row carries hue AND a non-hue channel (shape + motion). Hue alone fails for colourblind players, on dark-on-dark, and cannot separate the physical subtypes (slashing/piercing/crushing share a hue by design).",
+    "coverage": "The 13 canonical damage_type values in tag-definitions.JSON, plus values that appear in shipped content but in no palette (water, void), plus the two UI semantics damage numbers use (heal, shield).",
+    "rank": "Argmax weight for choosing the winning body when several element tags are present. Full-rank elements (1.0) are bodies. Riders (lightning, chaos, energy, air) sit at 0.5-0.7 so they tint and accelerate but never hijack the body — 'fire with chaos' stays chaotic-orange, never pink. The physical family sits LOWEST (0.3) because it is the SUBSTRATE, not an identity: nearly every weapon carries it and is listed first, so a fire sword must read as fire, and a lightning-enchanted blade as lightning. A plain weapon still resolves to physical because it is then the only candidate."
+  },
+
+  "aliases": {
+    "ice": "frost",
+    "frozen": "frost",
+    "magic": "arcane",
+    "magical": "arcane",
+    "dark": "shadow",
+    "light": "holy",
+    "elemental": "arcane",
+    "healing": "heal",
+    "barrier": "shield"
+  },
+
+  "elements": {
+    "physical":  { "hue": [255, 255, 255], "shape": "blunt",     "motion": "out",  "archetype": "structure",  "sibling": "dust",    "rank": 0.3 },
+    "slashing":  { "hue": [245, 245, 250], "shape": "crescent",  "motion": "across","archetype": "pressure",  "sibling": "streak",  "rank": 0.3 },
+    "piercing":  { "hue": [235, 240, 250], "shape": "spike",     "motion": "in",   "archetype": "deliberate", "sibling": "streak",  "rank": 0.3 },
+    "crushing":  { "hue": [230, 225, 215], "shape": "wedge",     "motion": "down", "archetype": "structure",  "sibling": "dust",    "rank": 0.3 },
+
+    "fire":      { "hue": [255, 140,  40], "shape": "jagged",    "motion": "up",   "archetype": "pressure",   "sibling": "flame",   "rank": 1.0 },
+    "frost":     { "hue": [100, 200, 255], "shape": "faceted",   "motion": "in",   "archetype": "deliberate", "sibling": "crystal", "rank": 1.0 },
+    "lightning": { "hue": [255, 255,  80], "shape": "forked",    "motion": "out",  "archetype": "pressure",   "sibling": "bolt",    "rank": 0.5 },
+    "poison":    { "hue": [100, 255,  80], "shape": "bubbled",   "motion": "down", "archetype": "volatile",   "sibling": "rot",     "rank": 1.0 },
+    "holy":      { "hue": [255, 255, 180], "shape": "radiant",   "motion": "up",   "archetype": "structure",  "sibling": "glow",    "rank": 1.0 },
+    "shadow":    { "hue": [160, 100, 200], "shape": "wisp",      "motion": "in",   "archetype": "volatile",   "sibling": "swirl",   "rank": 1.0 },
+    "arcane":    { "hue": [200, 100, 255], "shape": "runic",     "motion": "orbit","archetype": "structure",  "sibling": "glow",    "rank": 1.0 },
+    "chaos":     { "hue": [255,  80, 160], "shape": "shattered", "motion": "chaotic","archetype": "volatile", "sibling": "wisp",    "rank": 0.5 },
+    "energy":    { "hue": [140, 255, 230], "shape": "beam",      "motion": "out",  "archetype": "pressure",   "sibling": "bolt",    "rank": 0.5 },
+
+    "water":     { "hue": [ 90, 170, 255], "shape": "wave",      "motion": "down", "archetype": "deliberate", "sibling": "ripple",  "rank": 1.0 },
+    "void":      { "hue": [120,  70, 180], "shape": "hollow",    "motion": "in",   "archetype": "volatile",   "sibling": "swirl",   "rank": 1.0 },
+    "earth":     { "hue": [190, 150,  95], "shape": "chunked",   "motion": "down", "archetype": "structure",  "sibling": "sediment","rank": 1.0 },
+    "air":       { "hue": [215, 235, 245], "shape": "streaked",  "motion": "across","archetype": "pressure",  "sibling": "mist",    "rank": 0.7 },
+
+    "heal":      { "hue": [ 80, 255,  80], "shape": "rounded",   "motion": "up",   "archetype": "structure",  "sibling": "bloom",   "rank": 1.0 },
+    "shield":    { "hue": [100, 180, 255], "shape": "hex",       "motion": "orbit","archetype": "structure",  "sibling": "hexshell","rank": 1.0 }
+  },
+
+  "miss": {
+    "_note": "A missing row renders a MARKED FAILURE, never a plausible default. Silent defaulting is what let a mis-keyed hue table survive in shipped code; this colour is meant to be noticed in a screenshot.",
+    "hue": [255, 0, 255],
+    "shape": "missing",
+    "motion": "none",
+    "archetype": "volatile",
+    "sibling": "none",
+    "rank": 0.0
+  }
+}

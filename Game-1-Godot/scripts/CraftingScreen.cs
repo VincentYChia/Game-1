@@ -572,9 +572,19 @@ public partial class CraftingScreen : CanvasLayer
     {
         if (result is null) { Toast("Craft failed."); return; }
         if (result.Success) StampQuality(result.OutputId, result.Quality);
-        _result.ShowResult(result.Success, result.Quality, CombatWorld.Prettify(result.OutputId),
-            result.Quantity, IconCache.Get(OutputIconPath(result.OutputId)), result.Message, RefreshAfterCraft);
+        // The ceremony BANNER shows the item's RARITY (so it matches the item shown in inventory), not the
+        // performance quality tier — the craft quality (Masterwork/etc.) rides along as the detail subline.
+        string banner = result.Success ? RarityOf(result.OutputId) : result.Quality;
+        string detail = result.Success ? $"{result.Quality} craft" : result.Message;
+        _result.ShowResult(result.Success, banner, CombatWorld.Prettify(result.OutputId),
+            result.Quantity, IconCache.Get(OutputIconPath(result.OutputId)), detail, RefreshAfterCraft);
     }
+
+    /// <summary>The crafted item's inherent rarity (common..legendary), from the equipment or material DB.</summary>
+    private string RarityOf(string outputId)
+        => _combat.EquipDb?.CreateEquipmentFromId(outputId)?.Rarity
+           ?? _combat.MaterialDb?.GetMaterial(outputId)?.Rarity
+           ?? "common";
 
     /// <summary>Record the minigame QUALITY onto the freshly-crafted equipment instance
     /// (its mutable Bonuses bag) so it's visible wherever the item is shown.</summary>
