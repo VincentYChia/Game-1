@@ -330,6 +330,10 @@ public partial class CombatWorld : Node3D
         AddChild(_resName);
 
         GD.Print($"CombatWorld ready — {_biomeTargets.Count} biomes for the F5/F6 tour");
+        // Touch the visual rows at boot so a missing or malformed row file fails HERE, loudly,
+        // rather than silently rendering every element magenta the first time something is cast.
+        GD.Print($"[vfx] visual rows: {VisualTheme.Rows.Keys.Count} loaded"
+                 + (VisualTheme.Rows.Loaded ? "" : "  (FAILED — elements will render as the miss colour)"));
     }
 
     /// <summary>Build the F5/F6 tour by sampling the ACTUAL elevation field so
