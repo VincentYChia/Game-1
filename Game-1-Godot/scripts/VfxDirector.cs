@@ -80,6 +80,9 @@ public static class VfxDirector
             _ => (1.00f, 1.00f, Ease.Linear, 120),
         };
 
+    /// <summary>How dim the anticipation ring is relative to its own impact.</summary>
+    private const float TelegraphIntensity = 0.28f;
+
     private static Geo Resolve(IReadOnlyCollection<string> tags)
     {
         if (tags.Count == 0) return Geo.SelfRing;
@@ -108,48 +111,57 @@ public static class VfxDirector
         var dir = target - origin;
         var yaw = Mathf.RadToDeg(Mathf.Atan2(-dir.Z, dir.X));
         var up = new Vector3(0, 1.0f, 0);
-        colour = new Color(colour, Mathf.Clamp(colour.A * intensityK, 0f, 1f));
 
         switch (Resolve(tags))
         {
             case Geo.SelfRing:
-                vfx.Circle(origin, 1.6f * sizeK, colour);
+                vfx.Circle(origin, 1.6f * sizeK, colour, intensityK);
                 break;
 
             case Geo.Circle:
                 // The telegraph is a faint subset of the impact's own footprint, cross-faded into it —
                 // so "what you see is where it lands" holds for AoE, which is where it matters most.
                 Telegraph(vfx, target, circleRadius * sizeK, colour, telegraphMs,
-                          () => vfx.Circle(target, circleRadius * sizeK, colour));
+                          () => vfx.Circle(target, circleRadius * sizeK, colour, intensityK));
                 break;
 
             case Geo.Beam:
-                vfx.Beam(origin + up, target + up, colour);
+                vfx.Beam(origin + up, target + up, colour, intensityK);
                 break;
 
             case Geo.Cone:
-                vfx.Wedge(origin, yaw, Mathf.DegToRad(30f), coneRange * sizeK, colour);
+                vfx.Wedge(origin, yaw, Mathf.DegToRad(30f), coneRange * sizeK, colour, intensityK);
                 break;
 
             case Geo.Chain:
-                vfx.Beam(origin + up, target + up, colour);
-                vfx.Burst(target, colour);
+                vfx.Beam(origin + up, target + up, colour, intensityK);
+                vfx.Burst(target, colour, intensityK);
                 break;
 
             default:
-                vfx.Wedge(origin, yaw, 0.45f, 2.2f * sizeK, colour);
+                vfx.Wedge(origin, yaw, 0.45f, 2.2f * sizeK, colour, intensityK);
                 break;
         }
     }
 
     /// <summary>
-    /// A ground ring that grows with the telegraph phase and hands over to the impact without a cut.
-    /// Ambient priority: if the budget is tight the tell still fires (the impact call is separate and
-    /// sits higher), but the anticipation ring is the first thing to go.
+    /// Draws the anticipation ring NOW and the impact when the sequence hands over.
+    ///
+    /// The telegraph is a faint subset of the impact's OWN footprint — same centre, same radius,
+    /// dimmer — so "what you see is where it lands" is true by construction rather than by a matching
+    /// pair of literals. Without the dim ring this would only add latency, which is strictly worse
+    /// than firing immediately: a delay the player cannot see is not a tell.
     /// </summary>
     private static void Telegraph(SkillVfx vfx, Vector3 at, float radius, Color colour,
                                   double telegraphMs, Action onImpact)
     {
+        // Anticipation: same footprint, well below the impact's intensity. Ambient priority, so under
+        // budget pressure the anticipation is what drops — never the impact.
+        // 0.28 of the impact's brightness — dim enough to read as anticipation rather than a second
+        // hit. This has to travel as `intensity`: dimming the Color alone did nothing, because the
+        // material replaces the alpha channel, so the "faint" ring rendered identically to the impact.
+        vfx.Circle(at, radius, colour, TelegraphIntensity);
+
         var spec = new SequenceSpec
         {
             Phases =

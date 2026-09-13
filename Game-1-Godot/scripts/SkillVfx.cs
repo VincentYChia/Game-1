@@ -23,21 +23,25 @@ public partial class SkillVfx : Node3D
     /// </summary>
     public static Color ColorFor(IEnumerable<string> tags) => VisualTheme.ColorFor(tags);
 
-    private static StandardMaterial3D Mat(Color c, float alpha = 0.85f)
+    /// <summary>Default additive alpha. Callers scale it via the `intensity` parameter — passing a
+    /// pre-dimmed Color does NOT work, because Mat replaces the alpha channel outright.</summary>
+    private const float BaseAlpha = 0.85f;
+
+    private static StandardMaterial3D Mat(Color c, float alpha = BaseAlpha)
         => new()
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
             BlendMode = BaseMaterial3D.BlendModeEnum.Add,
             CullMode = BaseMaterial3D.CullModeEnum.Disabled,
-            AlbedoColor = new Color(c, alpha),
+            AlbedoColor = new Color(c, Mathf.Clamp(alpha, 0f, 1f)),
         };
 
     /// <summary>Expanding flat ring on the ground (circle/AoE skills).</summary>
-    public void Circle(Vector3 pos, float radius, Color color)
+    public void Circle(Vector3 pos, float radius, Color color, float intensity = 1f)
     {
         if (!VfxBudget.TryReserve(1, VfxBudget.Priority.EnemyTell)) return;
-        var mat = Mat(color);
+        var mat = Mat(color, BaseAlpha * intensity);
         var mesh = new MeshInstance3D
         {
             Mesh = new TorusMesh { InnerRadius = radius * 0.72f, OuterRadius = radius },
@@ -57,13 +61,13 @@ public partial class SkillVfx : Node3D
     }
 
     /// <summary>A bright thrust cylinder from origin to target (beam/line).</summary>
-    public void Beam(Vector3 from, Vector3 to, Color color)
+    public void Beam(Vector3 from, Vector3 to, Color color, float intensity = 1f)
     {
         if (!VfxBudget.TryReserve(1, VfxBudget.Priority.EnemyTell)) return;
         var mid = (from + to) * 0.5f;
         var len = from.DistanceTo(to);
         if (len < 0.05f) len = 0.05f;
-        var mat = Mat(color);
+        var mat = Mat(color, BaseAlpha * intensity);
         var mesh = new MeshInstance3D
         {
             Mesh = new CylinderMesh
@@ -87,10 +91,10 @@ public partial class SkillVfx : Node3D
 
     /// <summary>A flat expanding wedge in front of the caster (cone/slash).</summary>
     public void Wedge(Vector3 origin, float yawDeg, float halfAngle, float range,
-                      Color color)
+                      Color color, float intensity = 1f)
     {
         if (!VfxBudget.TryReserve(1, VfxBudget.Priority.EnemyTell)) return;
-        var mat = Mat(color, 0.7f);
+        var mat = Mat(color, 0.7f * intensity);
         var pivot = new Node3D
         {
             Position = origin + new Vector3(0, 0.9f, 0),
@@ -109,10 +113,10 @@ public partial class SkillVfx : Node3D
     }
 
     /// <summary>A small burst sphere at a point (single-target / chain node).</summary>
-    public void Burst(Vector3 pos, Color color)
+    public void Burst(Vector3 pos, Color color, float intensity = 1f)
     {
         if (!VfxBudget.TryReserve(1, VfxBudget.Priority.EnemyTell)) return;
-        var mat = Mat(color);
+        var mat = Mat(color, BaseAlpha * intensity);
         var mesh = new MeshInstance3D
         {
             Mesh = new SphereMesh { Radius = 0.35f, Height = 0.7f },
