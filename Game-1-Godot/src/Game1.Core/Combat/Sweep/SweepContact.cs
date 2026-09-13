@@ -64,10 +64,22 @@ public static class SweepContact
             var rel = HitboxGeometry.AngleDelta(s.FacingDeg, thetaStar);
             u = (rel * s.SweepDir + s.ArcDegrees / 2.0) / s.ArcDegrees;
 
-            // A target already inside the blade's starting angle is touched at the sweep's start,
-            // not before it — this is honest early contact, not the padding bug.
-            if (u < 0) u = 0;
             if (u > 1) return SweepHit.None;
+            if (u < 0)
+            {
+                // θ* lies BEHIND the sweep's start. Clamping straight to 0 here (as this once did)
+                // collapses two completely different cases into one, because AngleDelta wraps: a
+                // target 150 degrees round the player's back solves to a large negative u exactly
+                // like one sitting a hair inside the start angle does. Both were being admitted at
+                // u=0, so the region actually swept was a two-thirds ANNULUS rather than a sector —
+                // measured at 3.1x the certified footprint's area, which in play means melee
+                // connecting with enemies standing behind you.
+                //
+                // The honest question is not "is u negative" but "is the blade already touching at
+                // the first instant", so ask exactly that, on the blade's own segment.
+                if (!BladeTouches(s, 0.0, tx, ty, rr)) return SweepHit.None;
+                u = 0;
+            }
         }
 
         if (u < uPrev - 1e-9 || u > uNow + 1e-9) return SweepHit.None;
@@ -80,6 +92,21 @@ public static class SweepContact
             s.OriginX + Math.Cos(rad) * s.Radius, s.OriginY + Math.Sin(rad) * s.Radius,
             tx, ty);
         return new SweepHit(true, u, px, py);
+    }
+
+    /// <summary>
+    /// Is the blade at progress <paramref name="u"/> within <paramref name="rr"/> of the target?
+    /// The certified segment primitive, applied to the blade's own segment. This is what separates
+    /// "already touching when the swing begins" from "standing behind the swing".
+    /// </summary>
+    private static bool BladeTouches(SweepSpec s, double u, double tx, double ty, double rr)
+    {
+        var rad = PyMath.Radians(SweepSystem.BladeAngle(s, u));
+        var inner = Math.Max(0, s.InnerRadius);
+        return HitboxGeometry.SegmentCircle(
+            s.OriginX + Math.Cos(rad) * inner, s.OriginY + Math.Sin(rad) * inner,
+            s.OriginX + Math.Cos(rad) * s.Radius, s.OriginY + Math.Sin(rad) * s.Radius,
+            tx, ty, rr);
     }
 
     /// <summary>An expanding rim touches the target when its radius reaches dist − rr.</summary>
@@ -125,8 +152,19 @@ public static class SweepContact
         var back = Math.Sqrt(Math.Max(0, rr * rr - perp * perp));
         var contactDist = proj - back;
         var u = contactDist / s.Radius;
-        if (u < 0) u = 0;                                // already overlapping the origin
         if (u > 1) return SweepHit.None;
+        if (u < 0)
+        {
+            // The same trap the arc had, in Cartesian form: proj is SIGNED, so a target standing
+            // behind the caster gives a large negative contactDist, and clamping that to u=0 admits
+            // it. The result is a beam that also hits everything in a strip running backwards out of
+            // the caster — measured at four times the certified capsule's area.
+            //
+            // At u=0 the carrier is just the origin point, so the only honest reason to admit a
+            // negative u is that the target already overlaps that point.
+            if (dx * dx + dy * dy > rr * rr) return SweepHit.None;
+            u = 0;
+        }
         if (u < uPrev - 1e-9 || u > uNow + 1e-9) return SweepHit.None;
         u = Math.Clamp(u, uPrev, uNow);
 

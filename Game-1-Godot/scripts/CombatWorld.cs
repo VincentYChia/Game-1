@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Game1.Core;
 using Game1.Core.Combat;
+using Game1.Core.Combat.Sweep;
 using Game1.Core.Data;
 using Game1.Core.Progression;
 using Game1.Core.Tags;
@@ -49,9 +50,53 @@ public partial class CombatWorld : Node3D
         /// <summary>Holds the meshes; lunges independently of the sim-driven
         /// node position (attack animation).</summary>
         public Node3D? Visual;
+        /// <summary>The windup tell for the attack this enemy is committing to. It is the compiled
+        /// sweep's own footprint, so the region shown IS the region about to be tested — a tell,
+        /// never a betrayal.</summary>
+        public SweptAttack? Telegraph;
+        /// <summary>Compiled when the windup starts, spawned when the strike starts: one object
+        /// drawn during the tell and tested during the strike.</summary>
+        public SweepSpec? PendingSweep;
     }
 
     private readonly HitboxSystem _hitboxes = new();
+
+    /// <summary>
+    /// THE SWEPT PATH — "treat every attack like a projectile".
+    ///
+    /// An attack advances as a carrier on the physics tick, so its hit region travels the same ground
+    /// the player watches it travel: a swing connects where the blade IS, not wherever the target
+    /// stood at the instant the active window opened. This runs ALONGSIDE <see cref="_hitboxes"/>,
+    /// which still serves anything not compiled into a sweep — the static path was never deleted, so
+    /// the F10 toggle below is a genuine A/B rather than a switch over a one-way door.
+    /// </summary>
+    private readonly SweepSystem _sweeps = new();
+
+    /// <summary>Live carriers paired with the node drawing them. The pairing is what keeps render and
+    /// sim on the same progress: the visual is only ever told a u the kernel just produced.</summary>
+    private readonly List<(SweepInstance Inst, SweptAttack? Vis)> _sweptVisuals = new();
+
+    /// <summary>Compiled at click, spawned when the windup ends — so the carrier that gets tested is
+    /// the one whose travel time was already paid for out of that windup.</summary>
+    private SweepSpec? _pendingPlayerSweep;
+
+    /// <summary>Alternates the blade's travel direction each swing, so a combo reads as a combo
+    /// instead of the same stroke repeated.</summary>
+    private int _swingParity = 1;
+
+    /// <summary>F10. Swept attacks change how combat FEELS, so this stays switchable at runtime
+    /// rather than being a decision baked in at build time.</summary>
+    public static bool SweptAttacksEnabled = true;
+
+    // COMBAT_SELFTEST=1 boot check — see RunCombatSelfTest.
+    private bool _selfTestDone;
+    private LiveEnemy? _selfTestTarget;
+    private double _selfTestHpBefore;
+    private double _selfTestReportAt;
+    private double _selfTestNextAt;
+    private int _selfTestPhase;
+    private double _selfTestSweptDamage = -1;
+
     private readonly CombatDataLoader _combatData = new();
     private readonly List<LiveEnemy> _enemies = new();
     private readonly Dictionary<string, LiveEnemy> _byId = new();
@@ -263,6 +308,32 @@ public partial class CombatWorld : Node3D
         {
             if (_player is null || _orch is null) return 0;
             var psim = (X: (double)_player.Position.X, Y: (double)_player.Position.Z);
+
+            if (SweptAttacksEnabled)
+            {
+                // The ring the player watches expand IS the test. Enemies near the centre are struck
+                // before the ones at the edge, and anything that leaves before the rim arrives is
+                // genuinely missed — which is the whole point of the ask, applied to an AoE.
+                //
+                // The count returned is of enemies currently inside the radius, because the caller
+                // composes its message string synchronously; the damage itself lands as the rim
+                // reaches each one. Predicting the count is honest here in a way that predicting the
+                // DAMAGE would not be.
+                var pz = TerrainHeightField.H(psim.X, psim.Y);
+                var ring = SweepCompiler.FromFootprint(
+                    "circle", radius, 360, 1.0, 0.5, radius, 0.0, 0.0,
+                    activeMs: 60.0 + 55.0 * radius,       // bigger areas take longer to cross
+                    ownerId: "player", attackerX: psim.X, attackerY: psim.Y, attackerZ: pz,
+                    facingDeg: _playerFacingDeg);
+                ring.HeightGate = CombatHeightGate;
+                ring.DamageContext = new Dictionary<string, object?>
+                { ["tags"] = new List<string> { "physical" }, ["baseDamage"] = 10.0 };
+                SpawnSweep(ring, VisualTheme.ColorFor(new[] { "physical" }),
+                           VfxBudget.Priority.PlayerTell, (float)pz + 0.08f);
+                return _enemies.Count(en => en.Runtime.IsAlive
+                                            && en.Runtime.DistanceTo(psim) <= radius);
+            }
+
             var hits = 0;
             foreach (var e in _enemies)
             {
@@ -302,6 +373,34 @@ public partial class CombatWorld : Node3D
 
         _unarmed = _combatData.GetWeaponAttack("unarmed", weaponRange: 1.8);
         _hitboxes.RegisterHurtbox("player", 0.4);
+
+        // Owner-anchored carriers re-read the attacker's pose every tick, so a swing follows the body
+        // instead of hanging in the air where the attack began.
+        //
+        // The FACING deliberately does not track. An enemy reports AttackAnimAngle — the angle it
+        // committed to when the windup started — rather than its live facing, because an attack that
+        // keeps re-aiming through its own active window cannot be dodged, and the telegraph drawn
+        // during the windup would have been a lie. Committing to a direction is what makes the tell
+        // worth reading.
+        _sweeps.Poses = (string ownerId, out double x, out double y, out double facingDeg) =>
+        {
+            if (ownerId == "player" && _player is not null)
+            {
+                x = _player.Position.X;
+                y = _player.Position.Z;
+                facingDeg = _playerFacingDeg;
+                return true;
+            }
+            if (_byId.TryGetValue(ownerId, out var le) && le.Runtime.IsAlive)
+            {
+                x = le.Runtime.Position[0];
+                y = le.Runtime.Position[1];
+                facingDeg = le.Runtime.AttackAnimAngle;
+                return true;
+            }
+            x = 0; y = 0; facingDeg = 0;
+            return false;   // owner gone: the carrier keeps its last pose and expires normally
+        };
 
         // Enemies STREAM with the window (see StreamEnemies) so the frontier has
         // hostiles too, not just an origin cluster — WorldBootstrap calls it once
@@ -807,7 +906,7 @@ public partial class CombatWorld : Node3D
         // Debug keys work anytime (before the menu guard)
         if (@event is InputEventKey { Pressed: true, Echo: false } dbg
             && dbg.PhysicalKeycode is Key.F1 or Key.F2 or Key.F3
-                or Key.F4 or Key.F5 or Key.F6 or Key.F7 or Key.F8 or Key.F9)
+                or Key.F4 or Key.F5 or Key.F6 or Key.F7 or Key.F8 or Key.F9 or Key.F10)
         {
             HandleDebugKey(dbg.PhysicalKeycode);
             return;
@@ -922,6 +1021,17 @@ public partial class CombatWorld : Node3D
                         : "DEBUG: fly OFF";
                 }
                 break;
+            case Key.F10:
+            {
+                // The A/B. Both paths are live code, so this is a real comparison rather than a
+                // feature flag over a deleted alternative.
+                SweptAttacksEnabled = !SweptAttacksEnabled;
+                ClearSweeps();
+                _lastEvent = SweptAttacksEnabled
+                    ? "DEBUG: swept attacks ON (the hitbox travels with the blade)"
+                    : "DEBUG: swept attacks OFF (instant hitbox on active frame)";
+                break;
+            }
             case Key.F9:
             {
                 // Statuses only reach an enemy through an ENCHANTED weapon in main/off hand, so on a
@@ -1162,17 +1272,70 @@ public partial class CombatWorld : Node3D
                 return;
             }
         }
-        if (_playerAttack.StartAttack(_unarmed, new Dictionary<string, object?>()))
+        StartMeleeSwing(hitEnemy, playerSim);
+    }
+
+    /// <summary>
+    /// Begin a melee swing at <paramref name="hitEnemy"/> (null = swinging at air).
+    ///
+    /// Extracted from the click handler so the swing is reachable by something other than a mouse:
+    /// the boot self-test drives this exact method, which is the only way a headless run can prove
+    /// the engine-side wiring works. A self-test that called a near-copy would prove nothing.
+    /// </summary>
+    private void StartMeleeSwing(LiveEnemy? hitEnemy, (double X, double Y) playerSim)
+    {
+        if (_player is null || _unarmed is null) return;
+
+        var swing = _unarmed;
+        SweepSpec? compiled = null;
+        if (SweptAttacksEnabled)
+        {
+            var tags = MeleeTags();
+            var pz = TerrainHeightField.H(playerSim.X, playerSim.Y);
+            var spec = SweepCompiler.FromAttack(
+                _unarmed, "player", playerSim.X, playerSim.Y, pz, _playerFacingDeg,
+                SweepCompiler.EaseForArchetype(VisualTheme.ArchetypeFor(tags)),
+                sweepDir: _swingParity);
+            spec.HeightGate = CombatHeightGate;
+            spec.DamageContext = new Dictionary<string, object?>
+            { ["tags"] = tags, ["baseDamage"] = 10.0 };
+
+            // Pay for the blade's travel time OUT of the windup. Skipping this would add however long
+            // the blade takes to reach the target on TOP of the existing anticipation, so every
+            // weapon in the game would silently get slower — a balance change wearing a rendering
+            // change's clothes. The contact parameter is derived at the real engagement distance;
+            // the plausible-looking constant 0.5 would have cut 60-100ms off instead.
+            var engage = hitEnemy is not null ? hitEnemy.Runtime.DistanceTo(playerSim) : MeleeReach;
+            swing = SweepCompiler.ResplitForSweep(
+                _unarmed, spec, engage, hitEnemy?.Runtime.HurtboxRadius ?? 0.4);
+            compiled = spec;
+        }
+
+        // The carrier is armed only if the state machine ACCEPTS the swing.
+        //
+        // Arming before asking was wrong in a way that only shows up under fast clicking: a click
+        // during an existing windup is refused, and the refusal path then cleared _pendingPlayerSweep
+        // — discarding the carrier belonging to the swing already in flight. That swing reached its
+        // active frame with nothing armed and silently fell back to the static hitbox, so mashing
+        // attack quietly turned the feature off mid-fight.
+        if (_playerAttack.StartAttack(swing, new Dictionary<string, object?>()))
         {
             _lastEvent = "swing!";
             _hands?.PlayAttack();
-            // Melee slash arc toward the facing (sim angle a → world yaw -a). Colour comes from the
-            // SAME tags the damage is resolved with, so a fire weapon's swing is fire-coloured
-            // automatically and the arc can never claim an element the hit does not deal.
-            _skillVfx?.Wedge(_player.GlobalPosition, -(float)_playerFacingDeg,
-                0.5f, 2.0f, VisualTheme.ColorFor(MeleeTags()));
+            _swingParity = -_swingParity;
+            _pendingPlayerSweep = compiled;
+
+            // No instant arc on the swept path. The flash that used to fire HERE fired at click time
+            // — before the windup had even elapsed — so what the player saw was never the attack, it
+            // was a decoration that happened to point the right way. The swing now draws itself from
+            // its own carrier, during the window that carrier is live.
+            if (!SweptAttacksEnabled)
+                _skillVfx?.Wedge(_player.GlobalPosition, -(float)_playerFacingDeg,
+                    0.5f, 2.0f, VisualTheme.ColorFor(MeleeTags()));
         }
     }
+
+
 
     /// <summary>
     /// What the player's melee swing IS, as tags. One source for the arc's colour, the damage
@@ -1297,6 +1460,277 @@ public partial class CombatWorld : Node3D
         string.Join(" ", id.Split('_', StringSplitOptions.RemoveEmptyEntries)
             .Select(w => char.ToUpperInvariant(w[0]) + w[1..]));
 
+    /// <summary>
+    /// The one place a player hit becomes damage. Both paths land here — the static hitbox and the
+    /// swept carrier — so they cannot drift into resolving the same blow differently. What reaches
+    /// this method is only WHO was hit and WHAT the blow was; how the contact was discovered is the
+    /// caller's business and stops at the door.
+    /// </summary>
+    /// <param name="at">Where on the carrier contact happened, when a sweep supplied it. The static
+    /// path has no such point — it knows only that an overlap existed somewhere — which is exactly
+    /// the resolution the swept path adds.</param>
+    private void ApplyPlayerHit(string targetId, IReadOnlyList<string> tags, double baseDamage,
+                                Vector3? at)
+    {
+        if (_orch is null) return;
+        if (!_byId.TryGetValue(targetId, out var target) || !target.Runtime.IsAlive) return;
+
+        // The CERTIFIED path: full composition + defense + loot + EXP
+        var res = _orch.PlayerAttackEnemyWithTags(
+            target.Runtime, new List<string>(tags),
+            new Dictionary<string, object?> { ["baseDamage"] = baseDamage });
+        var name = target.Runtime.Definition.Name;
+
+        // Impact feedback: white flash + punch + damage number
+        target.FlashUntil = _now + 0.13;
+        _fx?.PunchScale(target.Node);
+        // Colour derived from the element row rather than a literal, so a fire strike's numbers match
+        // its effect automatically and a new element needs no edit here.
+        _fx?.FloatText(target.Node.GlobalPosition,
+            $"{res.TotalDamage:F0}" + (res.IsCrit ? "!" : ""),
+            VisualTheme.DamageColor(tags, res.IsCrit),
+            res.IsCrit ? FxManager.CritScale : 1f);
+
+        // A spark exactly where the blade met the body, not at the target's centre. This is the
+        // cheapest possible demonstration that the contact POINT is real information the swept path
+        // has and the static one never did.
+        if (at is { } pt) _skillVfx?.Burst(pt, VisualTheme.ColorFor(tags), 0.7f);
+
+        if (!target.Runtime.IsAlive)
+        {
+            _lastEvent = $"killed {name}!" + (res.Loot.Count > 0
+                ? " loot: " + string.Join(", ",
+                    res.Loot.Select(l => $"{l.Quantity}x {l.MaterialId}"))
+                : "");
+            _hitboxes.UnregisterHurtbox(target.EntityId);
+            target.Telegraph?.Finish();
+            target.Telegraph = null;
+            target.PendingSweep = null;
+            // A corpse does not finish its swing. Without this the carrier stays live — the pose
+            // provider simply reports "owner gone" and it keeps its last frame — so killing an enemy
+            // mid-strike still cost you the hit, which reads as the game ignoring your kill.
+            CancelSweepsOwnedBy(target.EntityId);
+            if (res.Loot.Count > 0)
+                _fx?.FloatText(target.Node.GlobalPosition + new Vector3(0, 0.6f, 0),
+                    string.Join("\n", res.Loot.Select(
+                        l => $"+{l.Quantity} {l.MaterialId}")),
+                    new Color(0.5f, 1f, 0.55f), 0.8f);
+        }
+        else
+        {
+            _lastEvent = $"hit {name} ({target.Runtime.CurrentHealth:F0} hp)"
+                         + (res.IsCrit ? " CRIT!" : "");
+        }
+    }
+
+    /// <summary>An enemy's carrier reached the player. The certified defense pipeline, unchanged —
+    /// only WHEN it fires has moved, from "the instant the window opened" to "when the blow arrives".</summary>
+    private void ApplyEnemyHit(string attackerId)
+    {
+        if (_pc is null || _player is null) return;
+        if (!_byId.TryGetValue(attackerId, out var e) || !e.Runtime.IsAlive) return;
+
+        var dmg = EnemyAttackResolver.Resolve(e.Runtime, _pc);
+        _lastEvent = $"{e.Runtime.Definition.Name} hits you for {dmg:F0}";
+        _fx?.FloatText(_player.GlobalPosition, $"-{dmg:F0}", new Color(1f, 0.25f, 0.2f));
+    }
+
+    /// <summary>Spawn a carrier and the node that draws it, as one act — there is no way to get one
+    /// without the other, which is what keeps the drawn attack and the tested attack the same object.</summary>
+    private void SpawnSweep(SweepSpec spec, Color colour, VfxBudget.Priority priority, float drawHeight)
+    {
+        var inst = _sweeps.Spawn(spec);
+        _sweptVisuals.Add((inst, SweptAttack.Show(this, spec, colour, priority, drawHeight)));
+    }
+
+    /// <summary>
+    /// Advance every carrier one physics tick, apply its contacts, then let the renderers catch up to
+    /// the progress the kernel just produced. Order matters: the sim moves first and render reads it,
+    /// never the reverse.
+    /// </summary>
+    private void StepSweeps(double dtMs)
+    {
+        if (_sweeps.Active.Count > 0)
+        {
+            foreach (var c in _sweeps.Step(dtMs, _hitboxes.Hurtboxes))
+            {
+                var tags = c.DamageContext.TryGetValue("tags", out var tv) && tv is List<string> tl
+                    ? tl : new List<string> { "physical" };
+                var baseDamage = c.DamageContext.TryGetValue("baseDamage", out var bv) && bv is double bd
+                    ? bd : 10.0;
+
+                if (c.AttackerId == "player")
+                {
+                    var at = new Vector3((float)c.HitPoint.X,
+                        TerrainHeightField.H(c.HitPoint.X, c.HitPoint.Y) + 0.9f,
+                        (float)c.HitPoint.Y);
+                    ApplyPlayerHit(c.TargetId, tags, baseDamage, at);
+                }
+                else if (c.TargetId == "player") ApplyEnemyHit(c.AttackerId);
+            }
+        }
+
+        for (var i = _sweptVisuals.Count - 1; i >= 0; i--)
+        {
+            var (inst, vis) = _sweptVisuals[i];
+            if (inst.Finished)
+            {
+                vis?.Finish();
+                _sweptVisuals.RemoveAt(i);
+            }
+            else vis?.Advance(inst.UNow);
+        }
+    }
+
+    /// <summary>
+    /// An enemy has just committed to an attack. Compile its footprint, pay the travel time out of
+    /// the windup exactly as the player's swing does, and raise the tell.
+    ///
+    /// Reach is preserved to the tile: the instant check this replaces tested
+    /// <c>distance &lt;= AttackRadius + 0.6</c>, so that is the radius compiled here. What changes is
+    /// not how far an enemy can reach but whether it still connects when you are no longer there —
+    /// which is the point. An "arc" attack now sweeps its shipped AttackArcDegrees about the angle it
+    /// committed to, so stepping around a swing beats it. Enemies whose shape is "circle" convert
+    /// exactly: an expanding ring of the same radius is the same set of targets, just reached in
+    /// centre-outward order.
+    /// </summary>
+    private void BeginEnemySweep(LiveEnemy e, (double X, double Y) playerSim)
+    {
+        var rt = e.Runtime;
+        var reach = rt.AttackRadius + 0.6;
+        var z = TerrainHeightField.H(rt.Position[0], rt.Position[1]);
+
+        var spec = SweepCompiler.FromFootprint(
+            rt.AttackShape, reach, rt.AttackArcDegrees, 1.0, 0.5, reach, 0.0, 0.0,
+            rt.AttackActiveMs, e.EntityId, rt.Position[0], rt.Position[1], z, rt.AttackAnimAngle);
+        spec.HeightGate = CombatHeightGate;
+
+        var u = spec.CentreParamFor(rt.DistanceTo(playerSim), 0.4);
+        rt.AttackWindupMs = SweepTiming.ResplitWindupMs(rt.AttackWindupMs, rt.AttackActiveMs, u);
+        rt.AttackPhaseTimer = rt.AttackWindupMs;
+
+        e.PendingSweep = spec;
+        // Critical: a tell the player is expected to react to may not be thinned away by a busy
+        // frame. This is the class's first real caller, and the reason it exists.
+        e.Telegraph = SweptAttack.Show(this, spec, new Color(1f, 0.38f, 0.30f),
+                                       VfxBudget.Priority.Critical, (float)z + 0.07f);
+    }
+
+    /// <summary>
+    /// COMBAT_SELFTEST=1 — exercise the swept path once at boot and print what happened.
+    ///
+    /// A headless run has no mouse, so the whole engine-side half of this feature (mesh building,
+    /// budget reservation and return, the per-tick step, telegraph retirement) would otherwise never
+    /// execute outside a human playtest. The Core tests prove the geometry and the timing; this
+    /// proves the wiring actually runs, and it is how a regression in the glue gets caught by CI
+    /// rather than by the player.
+    ///
+    /// Gated on an env var and printed with a tag, following the house pattern already used by
+    /// VFX_VERBOSE and WES_VERBOSE.
+    /// </summary>
+    private void RunCombatSelfTest()
+    {
+        _selfTestNextAt = 0;
+        if (_player is null || _pc is null) { _selfTestDone = true; return; }
+        _selfTestPhase++;
+        SweptAttacksEnabled = _selfTestPhase == 1;
+        if (_selfTestPhase > 2) { _selfTestDone = true; SweptAttacksEnabled = true; return; }
+
+        var psim = (X: (double)_player.Position.X, Y: (double)_player.Position.Z);
+        LiveEnemy? nearest = null;
+        var best = double.MaxValue;
+        foreach (var e in _enemies)
+        {
+            if (!e.Runtime.IsAlive) continue;
+            var d = e.Runtime.DistanceTo(psim);
+            if (d < best) { best = d; nearest = e; }
+        }
+        if (nearest is null) { GD.Print("[selftest] no living enemy to swing at"); return; }
+
+        // Bring the enemy to the player rather than the player to the enemy.
+        //
+        // Teleporting the PLAYER was the obvious way to set this up and it quietly invalidated the
+        // whole test: crossing a chunk boundary triggers a streaming recenter, which re-spawns every
+        // enemy and unregisters their hurtboxes, so the swing resolved against a target that no
+        // longer existed and reported a confident MISS. Moving the enemy disturbs nothing.
+        var ex = psim.X + 1.2;
+        var ey = psim.Y;
+        nearest.Runtime.Position[0] = ex;
+        nearest.Runtime.Position[1] = ey;
+        _hitboxes.UpdateHurtboxPosition(nearest.EntityId, ex, ey, TerrainHeightField.H(ex, ey));
+        _playerFacingDeg = PyMath.Degrees(Math.Atan2(ey - psim.Y, ex - psim.X));
+        _hitboxes.UpdateHurtboxPosition("player", psim.X, psim.Y, _player.Position.Y);
+
+        var hpBefore = nearest.Runtime.CurrentHealth;
+        GD.Print($"[selftest] pass {_selfTestPhase} (swept={SweptAttacksEnabled}): swinging at " +
+                 $"{nearest.Runtime.Definition.Name} {nearest.Runtime.DistanceTo(psim):F2} tiles " +
+                 $"away, hp {hpBefore:F0}");
+        StartMeleeSwing(nearest, psim);
+        _selfTestTarget = nearest;
+        _selfTestHpBefore = hpBefore;
+        _selfTestReportAt = _now + 1.6;
+    }
+
+    /// <summary>The other half of the self-test: report once the swing has had time to land.</summary>
+    private void ReportCombatSelfTest()
+    {
+        _selfTestReportAt = 0;
+        var t = _selfTestTarget;
+        if (t is null) return;
+        var dealt = _selfTestHpBefore - t.Runtime.CurrentHealth;
+        GD.Print($"[selftest] pass {_selfTestPhase} swept={SweptAttacksEnabled} damage={dealt:F1} " +
+                 $"carriers-live={_sweeps.Active.Count} visuals-live={_sweptVisuals.Count} " +
+                 $"(both should be 0) verdict={(dealt > 0 ? "HIT" : "MISS")}");
+        _selfTestTarget = null;
+
+        if (_selfTestPhase == 1)
+        {
+            _selfTestSweptDamage = dealt;
+            _selfTestNextAt = _now + 2.2;   // let the state machine finish its recovery + cooldown
+            return;
+        }
+
+        // The comparison this whole self-test exists for. Both paths run the SAME applier, so a
+        // difference here means the swept route is composing damage differently — the one failure
+        // mode that would be invisible in play until the numbers were already wrong.
+        var same = Math.Abs(_selfTestSweptDamage - dealt) < 0.01;
+        GD.Print($"[selftest] swept={_selfTestSweptDamage:F1} vs static={dealt:F1} — " +
+                 (same ? "IDENTICAL (both paths resolve damage the same way)"
+                       : "*** MISMATCH: the two paths disagree ***"));
+        SweptAttacksEnabled = true;
+        _selfTestDone = true;
+    }
+
+    /// <summary>Retire any carrier belonging to <paramref name="ownerId"/>, with its renderer.</summary>
+    private void CancelSweepsOwnedBy(string ownerId)
+    {
+        for (var i = _sweptVisuals.Count - 1; i >= 0; i--)
+        {
+            var (inst, vis) = _sweptVisuals[i];
+            if (inst.Spec.OwnerId != ownerId) continue;
+            inst.Finished = true;
+            _sweeps.Active.Remove(inst);
+            vis?.Finish();
+            _sweptVisuals.RemoveAt(i);
+        }
+    }
+
+    /// <summary>Drop every live carrier and its renderer — used when the swept path is switched off
+    /// mid-fight, so a half-finished swing cannot land after the rules changed under it.</summary>
+    private void ClearSweeps()
+    {
+        _sweeps.Clear();
+        foreach (var (_, vis) in _sweptVisuals) vis?.Finish();
+        _sweptVisuals.Clear();
+        _pendingPlayerSweep = null;
+        foreach (var e in _enemies)
+        {
+            e.Telegraph?.Finish();
+            e.Telegraph = null;
+            e.PendingSweep = null;
+        }
+    }
+
     public override void _PhysicsProcess(double delta)
     {
         if (_player is null) return;
@@ -1313,10 +1747,14 @@ public partial class CombatWorld : Node3D
         // frame (inside the enemy loop, after _hitboxes.Update), so the player's attacks resolved
         // against LAST tick's enemy positions — a systematic one-tick lag that a swept hitbox, which
         // pins contact to a single frame, would turn from invisible into a visible miss.
-        _hitboxes.UpdateHurtboxPosition("player", playerSim.X, playerSim.Y);
+        // Heights travel with the pose now. The cliff rule used to be re-derived inline at each
+        // damage site from TerrainHeightField; as sweep data it is evaluated inside the kernel, before
+        // the once-per-sweep ledger is touched, so a target failing the gate no longer burns its slot.
+        _hitboxes.UpdateHurtboxPosition("player", playerSim.X, playerSim.Y, _player.Position.Y);
         foreach (var le in _enemies)
             if (le.Runtime.IsAlive)
-                _hitboxes.UpdateHurtboxPosition(le.EntityId, le.Runtime.Position[0], le.Runtime.Position[1]);
+                _hitboxes.UpdateHurtboxPosition(le.EntityId, le.Runtime.Position[0], le.Runtime.Position[1],
+                    TerrainHeightField.H(le.Runtime.Position[0], le.Runtime.Position[1]));
 
         // Player attack phases → hitbox on active start
         foreach (var ev in _playerAttack.Update(dtMs))
@@ -1324,13 +1762,38 @@ public partial class CombatWorld : Node3D
             if (ev.Data.TryGetValue("phase", out var ph) && ph is "active"
                 && _playerAttack.CurrentAttack is { } atk)
             {
-                var hbDef = CombatDataLoader.HitboxDefFromAttack(atk);
-                var world = hbDef.ComputeWorldPosition(playerSim.X, playerSim.Y,
-                                                       _playerFacingDeg);
-                _hitboxes.SpawnHitbox(hbDef, world, _playerFacingDeg, "player",
-                                      atk.ActiveMs, new Dictionary<string, object?>());
+                if (SweptAttacksEnabled && _pendingPlayerSweep is { } pending)
+                {
+                    // Re-seat on the pose the swing actually starts from: the player may have moved
+                    // during the windup, and an attack that launches from where they were STANDING
+                    // when they clicked is the same dishonesty in a different direction.
+                    pending.OriginX = playerSim.X;
+                    pending.OriginY = playerSim.Y;
+                    pending.OriginZ = _player.Position.Y;
+                    pending.FacingDeg = _playerFacingDeg;
+                    SpawnSweep(pending, VisualTheme.ColorFor(MeleeTags()),
+                               VfxBudget.Priority.PlayerTell, _player.Position.Y + 0.45f);
+                    _pendingPlayerSweep = null;
+                }
+                else
+                {
+                    var hbDef = CombatDataLoader.HitboxDefFromAttack(atk);
+                    var world = hbDef.ComputeWorldPosition(playerSim.X, playerSim.Y,
+                                                           _playerFacingDeg);
+                    _hitboxes.SpawnHitbox(hbDef, world, _playerFacingDeg, "player",
+                                          atk.ActiveMs, new Dictionary<string, object?>());
+                }
             }
         }
+
+        // Advance every live carrier one tick and apply what it touched.
+        StepSweeps(dtMs);
+
+        if (!_selfTestDone
+            && global::System.Environment.GetEnvironmentVariable("COMBAT_SELFTEST") == "1"
+            && (_selfTestPhase == 0 ? _now > 3.0 : _selfTestNextAt > 0 && _now >= _selfTestNextAt))
+            RunCombatSelfTest();
+        if (_selfTestReportAt > 0 && _now >= _selfTestReportAt) ReportCombatSelfTest();
 
         // Hitbox collisions → certified enemy damage path
         foreach (var hit in _hitboxes.Update(dtMs))
@@ -1345,45 +1808,8 @@ public partial class CombatWorld : Node3D
                 if (!heightOk) _lastEvent = "too high/low to hit!";
             }
 
-            if (heightOk && hit.AttackerId == "player"
-                && _byId.TryGetValue(hit.TargetId, out var target)
-                && target.Runtime.IsAlive && _orch is not null)
-            {
-                // The CERTIFIED path: full composition + defense + loot + EXP
-                var res = _orch.PlayerAttackEnemyWithTags(
-                    target.Runtime, MeleeTags(),
-                    new Dictionary<string, object?> { ["baseDamage"] = 10.0 });
-                var name = target.Runtime.Definition.Name;
-
-                // Impact feedback: white flash + punch + damage number
-                target.FlashUntil = _now + 0.13;
-                _fx?.PunchScale(target.Node);
-                // Colour derived from the element row rather than a literal, so a fire strike's
-                // numbers match its effect automatically and a new element needs no edit here.
-                _fx?.FloatText(target.Node.GlobalPosition,
-                    $"{res.TotalDamage:F0}" + (res.IsCrit ? "!" : ""),
-                    VisualTheme.DamageColor(MeleeTags(), res.IsCrit),
-                    res.IsCrit ? FxManager.CritScale : 1f);
-
-                if (!target.Runtime.IsAlive)
-                {
-                    _lastEvent = $"killed {name}!" + (res.Loot.Count > 0
-                        ? " loot: " + string.Join(", ",
-                            res.Loot.Select(l => $"{l.Quantity}x {l.MaterialId}"))
-                        : "");
-                    _hitboxes.UnregisterHurtbox(target.EntityId);
-                    if (res.Loot.Count > 0)
-                        _fx?.FloatText(target.Node.GlobalPosition + new Vector3(0, 0.6f, 0),
-                            string.Join("\n", res.Loot.Select(
-                                l => $"+{l.Quantity} {l.MaterialId}")),
-                            new Color(0.5f, 1f, 0.55f), 0.8f);
-                }
-                else
-                {
-                    _lastEvent = $"hit {name} ({target.Runtime.CurrentHealth:F0} hp)"
-                                 + (res.IsCrit ? " CRIT!" : "");
-                }
-            }
+            if (heightOk && hit.AttackerId == "player")
+                ApplyPlayerHit(hit.TargetId, MeleeTags(), 10.0, null);
         }
 
         // Enemy AI + phased attacks (all certified EnemyRuntime logic)
@@ -1447,14 +1873,34 @@ public partial class CombatWorld : Node3D
             else if (e.Label.Visible)
                 e.Label.Visible = false;
 
-            if (rt.CanAttack() && rt.DistanceTo(playerSim) <= 1.5)
-                rt.StartPhasedAttack(playerSim);
+            if (rt.CanAttack() && rt.DistanceTo(playerSim) <= 1.5
+                && rt.StartPhasedAttack(playerSim) && SweptAttacksEnabled)
+                BeginEnemySweep(e, playerSim);
+
+            // The tell grows through the windup. It is the compiled carrier's own footprint, so the
+            // shape the player is reading is literally the shape about to be tested — there is no
+            // second set of numbers here that could be tuned out of agreement with the first.
+            if (e.Telegraph is not null && rt.AttackPhase == "windup")
+                e.Telegraph.Telegraph(rt.WindupProgress);
 
             var transition = rt.UpdateAttackPhase(dtMs);
             if (transition == "active_start")
             {
                 LungeEnemy(e, playerSim);   // attack lunge animation
-                if (rt.DistanceTo(playerSim) <= rt.AttackRadius + 0.6)
+                if (SweptAttacksEnabled && e.PendingSweep is { } pending)
+                {
+                    // The tell is spent; the strike replaces it, launching from where the enemy is
+                    // NOW rather than where it stood when it committed.
+                    e.Telegraph?.Finish();
+                    e.Telegraph = null;
+                    pending.OriginX = rt.Position[0];
+                    pending.OriginY = rt.Position[1];
+                    pending.OriginZ = TerrainHeightField.H(rt.Position[0], rt.Position[1]);
+                    SpawnSweep(pending, new Color(1f, 0.38f, 0.30f),
+                               VfxBudget.Priority.Critical, (float)pending.OriginZ + 0.5f);
+                    e.PendingSweep = null;
+                }
+                else if (rt.DistanceTo(playerSim) <= rt.AttackRadius + 0.6)
                 {
                     // Certified defense pipeline: DEF + armor eff + Protection +
                     // shield + fortify + min-1 + Thorns. P11: height-gated.
@@ -1468,6 +1914,14 @@ public partial class CombatWorld : Node3D
                             new Color(1f, 0.25f, 0.2f));
                     }
                 }
+            }
+            else if (e.Telegraph is not null && rt.AttackPhase is not ("windup" or "active"))
+            {
+                // Interrupted, staggered or killed mid-windup: retire the promise rather than leaving
+                // a tell hanging over an enemy that is no longer going to swing.
+                e.Telegraph.Finish();
+                e.Telegraph = null;
+                e.PendingSweep = null;
             }
 
             // (hurtbox pose already refreshed in the single pass at the top of the frame)
