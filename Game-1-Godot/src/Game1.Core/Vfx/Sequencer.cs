@@ -122,17 +122,48 @@ public sealed class Sequence
         Recompute();
     }
 
-    /// <summary>Ask a held sequence to finish. It still plays its decay rather than popping out.</summary>
-    public void Release() => Released = true;
+    /// <summary>
+    /// Phase starts crossed during the last <see cref="Advance"/>. Gameplay-bearing callbacks must
+    /// read THIS, not a weight threshold: a threshold on a discretely sampled weight is missed
+    /// outright when a frame is long enough to step over the window, which made an earlier consumer
+    /// frame-rate dependent. A boundary crossing cannot be stepped over — a long frame reports every
+    /// boundary it passed, in order.
+    /// </summary>
+    public IReadOnlyList<PhaseKind> CrossedThisStep => _crossed;
+
+    private readonly List<PhaseKind> _crossed = new();
+
+    /// <summary>
+    /// Ask a held sequence to stop. It plays its DECAY — it does not replay the rest of the cycle.
+    /// Releasing during a telegraph used to run the whole contact phase first, which meant a status
+    /// aura kept hitting long after the status was gone.
+    /// </summary>
+    public void Release()
+    {
+        if (Released || Finished) return;
+        Released = true;
+
+        // Jump to the last phase, unless we are already in or past it.
+        if (Spec.Phases.Count == 0) return;
+        var lastStart = 0.0;
+        for (var i = 0; i < Spec.Phases.Count - 1; i++) lastStart += Math.Max(0, Spec.Phases[i].DurationMs);
+        if (ElapsedMs < lastStart) ElapsedMs = lastStart;
+        Recompute();
+    }
 
     public void Advance(double dtMs)
     {
         if (Finished) return;
 
+        // A single NaN or infinity would otherwise poison ElapsedMs permanently and defeat the TTL —
+        // the one guarantee that stops a held effect leaking forever.
+        if (double.IsNaN(dtMs) || double.IsInfinity(dtMs) || dtMs < 0) return;
+
+        var prev = ElapsedMs;
         ElapsedMs += dtMs;
         TotalElapsedMs += dtMs;
+        _crossed.Clear();
 
-        // The leak guard applies to every mode, including a held aura whose owner forgot to release.
         if (TotalElapsedMs >= Spec.HardTtlMs)
         {
             Finished = true;
@@ -143,28 +174,38 @@ public sealed class Sequence
         var cycle = Spec.TotalPhaseMs + Math.Max(0, Spec.RepeatGapMs);
         if (cycle <= 0) { Finished = true; _active.Clear(); return; }
 
-        if (ElapsedMs >= cycle)
+        CollectCrossings(prev, Math.Min(ElapsedMs, cycle));
+
+        // Consume EVERY elapsed cycle, not just one. Advancing a single cycle per call made repeat
+        // and hold envelopes silently tick-rate dependent: a long frame fell behind instead of
+        // catching up, so the same sequence ran at different speeds on different machines.
+        while (ElapsedMs >= cycle && !Finished)
         {
-            switch (Spec.Hold)
+            var canLoop = Spec.Hold switch
             {
-                case HoldMode.Repeat when Pass + 1 < Math.Max(1, Spec.RepeatCount):
-                    Pass++;
-                    ElapsedMs -= cycle;
-                    break;
+                HoldMode.Repeat => Pass + 1 < Math.Max(1, Spec.RepeatCount),
+                HoldMode.WhileHeld => !Released,
+                _ => false,
+            };
+            if (!canLoop) { Finished = true; _active.Clear(); return; }
 
-                case HoldMode.WhileHeld when !Released:
-                    Pass++;
-                    ElapsedMs -= cycle;
-                    break;
-
-                default:
-                    Finished = true;
-                    _active.Clear();
-                    return;
-            }
+            Pass++;
+            ElapsedMs -= cycle;
+            CollectCrossings(0, Math.Min(ElapsedMs, cycle));
         }
 
         Recompute();
+    }
+
+    /// <summary>Record every phase start in (from, to]. Zero-length phases still register.</summary>
+    private void CollectCrossings(double from, double to)
+    {
+        var start = 0.0;
+        foreach (var p in Spec.Phases)
+        {
+            if (start > from && start <= to) _crossed.Add(p.Kind);
+            start += Math.Max(0, p.DurationMs);
+        }
     }
 
     /// <summary>
@@ -178,6 +219,11 @@ public sealed class Sequence
         if (Spec.Phases.Count == 0) return;
 
         var t = ElapsedMs;
+
+        // Dead time between repeats. The gap used to pin the final phase at full weight, so a
+        // heartbeat spec rendered as a continuous hold instead of a pulse.
+        if (t >= Spec.TotalPhaseMs) return;
+
         var start = 0.0;
         for (var i = 0; i < Spec.Phases.Count; i++)
         {
@@ -185,20 +231,29 @@ public sealed class Sequence
             var dur = Math.Max(0, p.DurationMs);
             var end = start + dur;
 
-            if (t >= start && (t < end || i == Spec.Phases.Count - 1))
-            {
-                var raw = dur <= 0 ? 1.0 : Math.Clamp((t - start) / dur, 0.0, 1.0);
-                var prog = Shape(raw, p.Ease);
+            // A zero-duration phase is an instant boundary: it fires its crossing but never renders.
+            if (dur <= 0) { start = end; continue; }
 
-                // Rising edge of the NEXT phase overlaps the tail of this one.
-                var fade = Math.Max(0, Spec.CrossFadeMs);
-                var into = end - t;      // time until this phase ends
-                if (fade > 0 && i + 1 < Spec.Phases.Count && into < fade)
+            if (t >= start && t < end)
+            {
+                var prog = Shape((t - start) / dur, p.Ease);
+                var into = end - t;
+
+                // The fade can never be wider than the phases it bridges, or a short phase would be
+                // held below dominance for its entire life and never read as itself.
+                var next = i + 1 < Spec.Phases.Count ? Spec.Phases[i + 1] : null;
+                var fade = Math.Min(Math.Max(0, Spec.CrossFadeMs), dur);
+                if (next is not null) fade = Math.Min(fade, Math.Max(0, next.DurationMs));
+
+                if (fade > 0 && into < fade)
                 {
                     var w = Math.Clamp(into / fade, 0.0, 1.0);
-                    var next = Spec.Phases[i + 1];
                     _active.Add(new PhaseWeight(p.Kind, w, prog));
-                    _active.Add(new PhaseWeight(next.Kind, 1.0 - w, 0.0));
+
+                    // The LAST phase fades out to nothing rather than cutting at full weight. Every
+                    // sequence used to end on a hard cut — including the hold-loop seam and the TTL
+                    // kill — which is precisely what the cross-fade exists to prevent.
+                    if (next is not null) _active.Add(new PhaseWeight(next.Kind, 1.0 - w, 0.0));
                 }
                 else
                 {

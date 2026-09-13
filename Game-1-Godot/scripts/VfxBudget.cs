@@ -31,7 +31,13 @@ public partial class VfxBudget : Node
     /// an attack's own telegraph and strike root are how the player reads an incoming hit. If the budget
     /// could refuse those under load, heavy combat — exactly when load peaks — would silently become
     /// unfair. Critical reservations are accounted (the budget still sees the cost, so diagnostics stay
-    /// honest) but never denied. Everything decorative stays on the ladder below.</summary>
+    /// honest) but never denied. Everything decorative stays on the ladder below.
+    ///
+    /// NO CALLER YET, deliberately: the roots that warrant it are the swept attack's telegraph and
+    /// strike, which are not wired into combat yet (Combat/Sweep exists but CombatWorld still uses
+    /// the static path). Promoting an existing effect to Critical now would be cargo-cult — the
+    /// class is here so the sweep lands on a budget that can already express "this may not be
+    /// dropped", rather than discovering that at the worst moment.</summary>
     public enum Priority { Ambient = 0, BodyDetail = 1, EnemyTell = 2, PlayerTell = 3, Critical = 4 }
 
     /// <summary>Independent sub-budgets so one surface can't starve another (the D2 split).</summary>
@@ -52,6 +58,8 @@ public partial class VfxBudget : Node
 
     private readonly int[] _live = new int[ScopeCount];
     private readonly int[] _frame = new int[ScopeCount];
+    /// <summary>Never-refused traffic, tracked apart so it cannot consume anyone else's ceiling.</summary>
+    private readonly int[] _critical = new int[ScopeCount];
     private readonly Queue<Action> _spill = new();
 
     // Diagnostics (exposed via Snapshot; printed on the [vfx] line when Verbose).
@@ -101,7 +109,8 @@ public partial class VfxBudget : Node
         if (_diagTimer >= 2.0)
         {
             if (Verbose)
-                GD.Print($"[vfx] live C/K/S={_live[0]}/{_live[1]}/{_live[2]} peak={_peakLive} " +
+                GD.Print($"[vfx] live C/K/S={_live[0]}/{_live[1]}/{_live[2]} " +
+                         $"crit={_critical[0]}/{_critical[1]}/{_critical[2]} peak={_peakLive} " +
                          $"spawned~{_spawnedThisWindow / _diagTimer:F0}/s refused={_refusedThisWindow} " +
                          $"spilled={_spilledThisWindow} queue={_spill.Count}");
             _peakLive = LiveInstances;
@@ -123,7 +132,38 @@ public partial class VfxBudget : Node
 
     /// <summary>Return <paramref name="cost"/> instances to <paramref name="scope"/> (call on TreeExiting).</summary>
     public static void Release(int cost, Scope scope = Scope.Combat)
-        => _instance?.ReleaseImpl(cost, scope);
+        => _instance?.ReleaseImpl(cost, scope, Priority.Ambient);
+
+    /// <summary>
+    /// A granted reservation. Releasing through the token returns the cost to the SAME scope and
+    /// class it was taken from — a plain Release(cost) defaults to Combat, so one Crafting caller
+    /// using it would decrement a pool it never borrowed from and corrupt both counters for the rest
+    /// of the session. Prefer this everywhere a reservation outlives the call.
+    /// </summary>
+    public readonly struct Reservation
+    {
+        private readonly int _cost;
+        private readonly Scope _scope;
+        private readonly Priority _prio;
+        private readonly bool _granted;
+
+        internal Reservation(int cost, Scope scope, Priority prio, bool granted)
+        { _cost = cost; _scope = scope; _prio = prio; _granted = granted; }
+
+        public bool Granted => _granted;
+
+        public void Release()
+        {
+            if (_granted) _instance?.ReleaseImpl(_cost, _scope, _prio);
+        }
+    }
+
+    /// <summary>Reserve and receive a token that knows how to give the cost back correctly.</summary>
+    public static Reservation Take(int cost, Priority prio, Scope scope = Scope.Combat)
+    {
+        if (_instance is null) return new Reservation(cost, scope, prio, true);
+        return new Reservation(cost, scope, prio, _instance.ReserveImpl(cost, prio, scope));
+    }
 
     /// <summary>
     /// Spike smoothing: if there's no frame headroom for <paramref name="prio"/> in
@@ -181,13 +221,14 @@ public partial class VfxBudget : Node
         if (cost < 1) cost = 1;
         var s = (int)scope;
 
-        // Never refused: account the cost so the [vfx] line stays truthful, then always grant.
+        // Never refused — but accounted SEPARATELY, so it cannot starve the classes below it.
+        // Counting Critical into the same _live total that everything else is tested against would
+        // mean a burst of un-refusable tells silently pushed every aura and spark off the screen:
+        // the fairness class would have become a denial-of-service on the rest of the frame.
         if (prio >= Priority.Critical)
         {
-            _live[s] += cost;
-            _frame[s] += cost;
+            _critical[s] += cost;
             _spawnedThisWindow += cost;
-            if (LiveInstances > _peakLive) _peakLive = LiveInstances;
             return true;
         }
 
@@ -211,9 +252,15 @@ public partial class VfxBudget : Node
         return true;
     }
 
-    private void ReleaseImpl(int cost, Scope scope)
+    private void ReleaseImpl(int cost, Scope scope, Priority prio)
     {
         var s = (int)scope;
+        if (prio >= Priority.Critical)
+        {
+            _critical[s] -= cost;
+            if (_critical[s] < 0) _critical[s] = 0;
+            return;
+        }
         _live[s] -= cost;
         if (_live[s] < 0) _live[s] = 0;
     }

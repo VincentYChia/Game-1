@@ -57,17 +57,180 @@ public class SequencerTests
     }
 
     [Fact]
-    public void TotalWeightIsNeverZeroWhileRunning()
+    public void NoBlankFrameBetweenPhases()
     {
-        // No blank frame between phases — that gap is the visible seam.
+        // A gap mid-sequence is the visible seam. The tail is allowed to fade to zero — that is the
+        // fade-out, asserted separately.
         var s = new Sequence(Strike());
+        var tailStart = s.Spec.TotalPhaseMs - s.Spec.CrossFadeMs;
         for (var i = 0; i < 2000 && !s.Finished; i++)
+        {
+            if (s.ElapsedMs < tailStart)
+            {
+                var total = 0.0;
+                foreach (var a in s.Active) total += a.Weight;
+                Assert.True(total > 0.99, $"weight dropped to {total:F3} at t={s.ElapsedMs:F1}ms");
+            }
+            s.Advance(Tick);
+        }
+    }
+
+    [Fact]
+    public void TheSequenceEndsOnAFadeOutNotAHardCut()
+    {
+        // Every sequence used to end at FULL weight and vanish — the exact cut CrossFadeMs exists to
+        // prevent, and it applied to the hold-loop seam and the TTL kill too.
+        var s = new Sequence(Strike());
+        var lowest = 1.0;
+        var sawDecline = false;
+        while (!s.Finished)
         {
             var total = 0.0;
             foreach (var a in s.Active) total += a.Weight;
-            Assert.True(total > 0.99, $"total phase weight dropped to {total:F3} at t={s.ElapsedMs:F1}ms");
+            if (total < lowest - 1e-6) sawDecline = true;
+            if (total > 0) lowest = Math.Min(lowest, total);
             s.Advance(Tick);
         }
+        Assert.True(sawDecline, "the final phase must fade out rather than cut at full weight");
+        Assert.True(lowest < 0.75, $"the tail should approach zero; lowest observed was {lowest:F3}");
+    }
+
+    [Fact]
+    public void GameplayBoundariesAreNeverSteppedOverEvenOnALongFrame()
+    {
+        // A 250ms frame spike must still report every phase it passed. The earlier consumer watched a
+        // sampled weight threshold, which a long frame jumps straight over — so it never fired.
+        foreach (var dt in new[] { Tick, 100.0, 250.0, 900.0 })
+        {
+            var s = new Sequence(Strike());
+            var seen = new List<PhaseKind>();
+            for (var i = 0; i < 500 && !s.Finished; i++)
+            {
+                s.Advance(dt);
+                seen.AddRange(s.CrossedThisStep);
+            }
+            Assert.Contains(PhaseKind.Contact, seen);
+            Assert.Contains(PhaseKind.Decay, seen);
+        }
+    }
+
+    [Fact]
+    public void ZeroDurationPhaseStillReportsItsBoundary()
+    {
+        // Runtime-generated specs hitting 0ms are normal, not an edge case. A zero-length phase must
+        // not render, but its crossing must still fire or a gameplay callback silently vanishes.
+        var spec = new SequenceSpec
+        {
+            Phases =
+            {
+                new PhaseSpec(PhaseKind.Telegraph, 100),
+                new PhaseSpec(PhaseKind.Contact, 0),
+                new PhaseSpec(PhaseKind.Decay, 100),
+            },
+            CrossFadeMs = 0,
+        };
+        var s = new Sequence(spec);
+        var seen = new List<PhaseKind>();
+        for (var i = 0; i < 200 && !s.Finished; i++) { s.Advance(Tick); seen.AddRange(s.CrossedThisStep); }
+        Assert.Contains(PhaseKind.Contact, seen);
+    }
+
+    [Fact]
+    public void RepeatGapIsDeadTimeNotAHeldFinalPhase()
+    {
+        // A heartbeat must actually stop between beats; the gap used to pin the last phase at full
+        // weight, rendering a continuous hold.
+        var spec = Strike();
+        spec.Hold = HoldMode.Repeat;
+        spec.RepeatCount = 2;
+        spec.RepeatGapMs = 400;
+        var s = new Sequence(spec);
+        var sawSilence = false;
+        for (var i = 0; i < 2000 && !s.Finished; i++)
+        {
+            if (s.ElapsedMs > s.Spec.TotalPhaseMs && s.Active.Count == 0) sawSilence = true;
+            s.Advance(Tick);
+        }
+        Assert.True(sawSilence, "the gap between passes must render nothing");
+    }
+
+    [Fact]
+    public void CrossFadeCannotExceedThePhasesItBridges()
+    {
+        // A fade wider than a phase suppressed that phase below dominance for its entire life, so it
+        // never read as itself — while every previous test still passed.
+        var spec = new SequenceSpec
+        {
+            Phases = { new PhaseSpec(PhaseKind.Telegraph, 40), new PhaseSpec(PhaseKind.Contact, 40) },
+            CrossFadeMs = 500,
+        };
+        var s = new Sequence(spec);
+        var telegraphPeak = 0.0;
+        for (var i = 0; i < 500 && !s.Finished; i++)
+        {
+            telegraphPeak = Math.Max(telegraphPeak, s.WeightOf(PhaseKind.Telegraph));
+            s.Advance(4.0);
+        }
+        Assert.True(telegraphPeak > 0.5, $"a short phase must still become dominant; peaked at {telegraphPeak:F2}");
+    }
+
+    [Fact]
+    public void ReleasePlaysTheDecayRatherThanTheRestOfTheCycle()
+    {
+        // Releasing during the telegraph used to run the whole contact phase first, so an aura kept
+        // playing long after its status was gone.
+        var spec = Strike();
+        spec.Hold = HoldMode.WhileHeld;
+        var s = new Sequence(spec);
+        s.Advance(Tick);
+        s.Release();
+
+        var seen = new List<PhaseKind>();
+        for (var i = 0; i < 500 && !s.Finished; i++)
+        {
+            foreach (var a in s.Active) if (a.Weight > 0.5) seen.Add(a.Kind);
+            s.Advance(Tick);
+        }
+        Assert.DoesNotContain(PhaseKind.Contact, seen);
+        Assert.True(s.Finished);
+    }
+
+    [Fact]
+    public void NonFiniteDeltaCannotDefeatTheTtl()
+    {
+        // One NaN used to poison ElapsedMs permanently, stranding an invisible never-freed effect.
+        var spec = Strike();
+        spec.Hold = HoldMode.WhileHeld;
+        spec.HardTtlMs = 1_000;
+        var s = new Sequence(spec);
+        s.Advance(double.NaN);
+        s.Advance(double.PositiveInfinity);
+        s.Advance(-50);
+        for (var i = 0; i < 10_000 && !s.Finished; i++) s.Advance(Tick);
+        Assert.True(s.Finished);
+        Assert.True(s.TotalElapsedMs >= 1_000 && s.TotalElapsedMs < 1_100);
+    }
+
+    [Fact]
+    public void RepeatEnvelopesCatchUpAcrossLongFrames()
+    {
+        // Consuming one cycle per Advance made repeats fall behind on a slow machine instead of
+        // catching up, so the same spec ran at different speeds at different frame rates.
+        static SequenceSpec Mk()
+        {
+            var sp = Strike();
+            sp.Hold = HoldMode.Repeat;
+            sp.RepeatCount = 4;
+            return sp;
+        }
+        var fine = new Sequence(Mk());
+        var coarse = new Sequence(Mk());
+        var tFine = 0.0;
+        var tCoarse = 0.0;
+        for (var i = 0; i < 20_000 && !fine.Finished; i++) { fine.Advance(4.0); tFine += 4.0; }
+        for (var i = 0; i < 20_000 && !coarse.Finished; i++) { coarse.Advance(200.0); tCoarse += 200.0; }
+        Assert.True(Math.Abs(tFine - tCoarse) <= 220.0,
+            $"repeat duration drifted with frame rate: {tFine:F0}ms vs {tCoarse:F0}ms");
     }
 
     [Fact]
@@ -173,11 +336,15 @@ public class SequencerTests
     public void WeightOfReportsTheBlendedContributionOfAPhase()
     {
         var s = new Sequence(Strike());
+        var tailStart = s.Spec.TotalPhaseMs - s.Spec.CrossFadeMs;
         for (var i = 0; i < 2000 && !s.Finished; i++)
         {
             var sum = s.WeightOf(PhaseKind.Telegraph) + s.WeightOf(PhaseKind.Contact)
                     + s.WeightOf(PhaseKind.Impact) + s.WeightOf(PhaseKind.Decay);
-            Assert.InRange(sum, 0.99, 1.01);
+            // Before the closing fade the weights partition 1 exactly; the tail deliberately
+            // decays to zero rather than cutting, so it is excluded here.
+            if (s.ElapsedMs < tailStart) Assert.InRange(sum, 0.99, 1.01);
+            else Assert.InRange(sum, 0.0, 1.01);
             s.Advance(Tick);
         }
     }

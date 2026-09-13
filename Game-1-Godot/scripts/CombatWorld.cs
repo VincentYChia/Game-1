@@ -1138,10 +1138,31 @@ public partial class CombatWorld : Node3D
         {
             _lastEvent = "swing!";
             _hands?.PlayAttack();
-            // Melee slash arc toward the facing (sim angle a → world yaw -a)
+            // Melee slash arc toward the facing (sim angle a → world yaw -a). Colour comes from the
+            // SAME tags the damage is resolved with, so a fire weapon's swing is fire-coloured
+            // automatically and the arc can never claim an element the hit does not deal.
             _skillVfx?.Wedge(_player.GlobalPosition, -(float)_playerFacingDeg,
-                0.5f, 2.0f, new Color(0.95f, 0.95f, 1f));
+                0.5f, 2.0f, VisualTheme.ColorFor(MeleeTags()));
         }
+    }
+
+    /// <summary>
+    /// What the player's melee swing IS, as tags. One source for the arc's colour, the damage
+    /// resolution and the damage number, so those three can never disagree about the element.
+    /// Falls back to the unarmed default when nothing weapon-like is equipped.
+    /// </summary>
+    private List<string> MeleeTags()
+    {
+        var weapon = _pc?.Equipment.Slots.TryGetValue("weapon", out var w) == true ? w : null;
+        if (weapon?.EffectTags is JsonArray arr)
+        {
+            var tags = arr
+                .Select(n => n?.GetValue<string>() ?? "")
+                .Where(t => t.Length > 0)
+                .ToList();
+            if (tags.Count > 0) return tags;
+        }
+        return new List<string> { "physical" };
     }
 
     private static float? RayHit(Vector3 origin, Vector3 dir, Vector3 center,
@@ -1302,7 +1323,7 @@ public partial class CombatWorld : Node3D
             {
                 // The CERTIFIED path: full composition + defense + loot + EXP
                 var res = _orch.PlayerAttackEnemyWithTags(
-                    target.Runtime, new List<string> { "physical" },
+                    target.Runtime, MeleeTags(),
                     new Dictionary<string, object?> { ["baseDamage"] = 10.0 });
                 var name = target.Runtime.Definition.Name;
 
@@ -1313,7 +1334,7 @@ public partial class CombatWorld : Node3D
                 // numbers match its effect automatically and a new element needs no edit here.
                 _fx?.FloatText(target.Node.GlobalPosition,
                     $"{res.TotalDamage:F0}" + (res.IsCrit ? "!" : ""),
-                    VisualTheme.DamageColor(new[] { "physical" }, res.IsCrit),
+                    VisualTheme.DamageColor(MeleeTags(), res.IsCrit),
                     res.IsCrit ? FxManager.CritScale : 1f);
 
                 if (!target.Runtime.IsAlive)

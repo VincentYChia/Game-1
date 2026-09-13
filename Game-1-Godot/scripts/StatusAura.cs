@@ -34,6 +34,10 @@ public partial class StatusAura : Node3D
         public required StandardMaterial3D Mat;
         public required TorusMesh Torus;
         public string Tag = "";
+        /// <summary>Held across frames, so it is released through a token that knows its own
+        /// scope and class — a bare Release(cost) defaults to Combat and would corrupt the
+        /// counters if this aura ever moved to another scope.</summary>
+        public VfxBudget.Reservation Hold;
         public bool Reserved;
     }
 
@@ -51,7 +55,7 @@ public partial class StatusAura : Node3D
     /// Bring the rings in line with the entity's current statuses. Called every frame; cheap because it
     /// mutates rather than rebuilds.
     /// </summary>
-    public void Sync(StatusVisualSnapshot snapshot)
+    public void Sync(StatusVisualSnapshot? snapshot)
     {
         if (snapshot is null || snapshot.Count == 0)
         {
@@ -87,7 +91,8 @@ public partial class StatusAura : Node3D
         {
             // Auras are held, not one-shot: reserve once, at body-detail priority so they thin
             // before any player-facing tell does.
-            ring.Reserved = VfxBudget.TryReserve(1, VfxBudget.Priority.BodyDetail);
+            ring.Hold = VfxBudget.Take(1, VfxBudget.Priority.BodyDetail);
+            ring.Reserved = ring.Hold.Granted;
             if (!ring.Reserved) { ring.Mesh.Visible = false; return; }
         }
 
@@ -141,7 +146,7 @@ public partial class StatusAura : Node3D
 
     private static void Retire(Ring r)
     {
-        if (r.Reserved) { VfxBudget.Release(1, VfxBudget.Scope.Combat); r.Reserved = false; }
+        if (r.Reserved) { r.Hold.Release(); r.Reserved = false; }
         r.Mesh.Visible = false;
         r.Tag = "";
     }
@@ -150,6 +155,6 @@ public partial class StatusAura : Node3D
     {
         // Held reservations must be returned even when the owner dies mid-status, or a long session
         // leaks budget until nothing new can spawn.
-        foreach (var r in _rings) if (r.Reserved) { VfxBudget.Release(1, VfxBudget.Scope.Combat); r.Reserved = false; }
+        foreach (var r in _rings) if (r.Reserved) { r.Hold.Release(); r.Reserved = false; }
     }
 }
