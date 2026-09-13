@@ -115,31 +115,53 @@ public class VisualRowsTests
     }
 
     [Fact]
-    public void ShippedContentCoverageIsMeasuredAndReported()
+    public void EveryStatusTheFactoryCanBuildHasARow()
     {
-        // The honest version of "the rows cover the game": walk real files, resolve every elemental
-        // tag, and require that the ones we claim to cover actually resolve.
+        // THE test that would have blocked the status aura. StatusAura resolves a status id directly,
+        // so a missing row is a magenta ring on a live enemy — 15 of these 17 were missing when the
+        // aura shipped. This is the closed vocabulary from the StatusEffect factory switch.
         var rows = Load();
-        var tags = new List<string>();
-        tags.AddRange(TagsFrom("items.JSON", "*.JSON", "effectTags", "element"));
-        tags.AddRange(TagsFrom("Definitions.JSON", "hostiles*.JSON", "effectTags", "element", "damageType"));
-        Assert.NotEmpty(tags);
-
-        // Only the elemental/damage vocabulary is a visual row; geometry, triggers and target
-        // filters are gameplay-only by design and must NOT be forced into the colour lane.
-        var canonical = new HashSet<string>(new[]
+        string[] statusIds =
         {
-            "physical", "slashing", "piercing", "crushing", "fire", "frost", "ice", "lightning",
-            "poison", "holy", "shadow", "arcane", "chaos", "energy", "water", "void", "heal",
-            "healing", "shield", "magic", "magical", "dark", "light", "elemental", "frozen", "barrier",
-        }, StringComparer.OrdinalIgnoreCase);
+            "burn", "bleed", "poison", "freeze", "slow", "stun", "root", "shock", "regeneration",
+            "shield", "haste", "empower", "fortify", "phase", "invisible", "weaken", "vulnerable",
+        };
+        var missing = statusIds.Where(t => rows.Resolve(new[] { t }).IsMiss).ToList();
+        Assert.True(missing.Count == 0, "status ids with no visual row: " + string.Join(", ", missing));
+    }
 
-        var elemental = tags.Where(t => canonical.Contains(t)).ToList();
-        Assert.NotEmpty(elemental);
+    [Fact]
+    public void StatusAliasesUsedByTheEffectSystemResolve()
+    {
+        var rows = Load();
+        Assert.Equal("slow", rows.Canonical("chill"));
+        Assert.Equal("regeneration", rows.Canonical("regen"));
+        Assert.Equal("haste", rows.Canonical("quicken"));
+    }
 
-        var unresolved = elemental.Where(t => rows.Canonical(t) is null).Distinct().ToList();
-        Assert.True(unresolved.Count == 0,
-            "elemental tags in shipped content with no row: " + string.Join(", ", unresolved));
+    [Fact]
+    public void ShippedContentCoverageIsMeasuredHonestly()
+    {
+        // The previous version of this test filtered the scanned tags down to a hand-written set that
+        // was itself a subset of the row table, then asserted none of the survivors were unresolved —
+        // empty by construction, so it could never fail. Measure the real rate instead, over the keys
+        // the RUNTIME consumes, and report it.
+        var rows = Load();
+        var lists = new List<List<string>>();
+        foreach (var (dir, pattern) in new[]
+                 { ("items.JSON", "*.JSON"), ("Definitions.JSON", "hostiles*.JSON"), ("Skills", "*.JSON") })
+            foreach (var t in TagsFrom(dir, pattern, "effectTags", "combatTags", "element", "damageType"))
+                lists.Add(new List<string> { t });
+
+        Assert.NotEmpty(lists);
+        var hit = lists.Count(l => !rows.Resolve(l).IsMiss);
+        var rate = hit / (double)lists.Count;
+
+        // A floor, not a tautology: if coverage of the elemental/status vocabulary regresses, this
+        // fails. Non-visual tags (geometry, triggers, targets) legitimately have no row, which is why
+        // the floor is well below 1.
+        Assert.True(rate >= 0.30,
+            $"row coverage of shipped tag values fell to {rate:P1} ({hit}/{lists.Count})");
     }
 
     // ---- resolution semantics -------------------------------------------------------------------
@@ -170,6 +192,48 @@ public class VisualRowsTests
         var rows = Load();
         Assert.Equal("fire", rows.Resolve(new[] { "fire", "poison" }).Key);
         Assert.Equal("poison", rows.Resolve(new[] { "poison", "fire" }).Key);
+    }
+
+    [Fact]
+    public void RidersNeverWinAtAnyPosition()
+    {
+        // The bug this pins: rank was multiplied by a position weight, so a rank-0.5 rider at index 0
+        // scored 2.0 while a rank-1.0 body at index 3 scored 1.0 — riders hijacked the body on every
+        // tag list longer than three, which is most real content.
+        var rows = Load();
+        foreach (var rider in new[] { "lightning", "chaos", "energy" })
+            foreach (var body in new[] { "fire", "frost", "poison", "shadow", "arcane" })
+                for (var pad = 0; pad < 5; pad++)
+                {
+                    var tags = new List<string> { rider };
+                    for (var i = 0; i < pad; i++) tags.Add("single");   // non-visual filler
+                    tags.Add(body);
+                    Assert.Equal(body, rows.Resolve(tags).Key);
+                }
+    }
+
+    [Fact]
+    public void PhysicalNeverBeatsARealElementAtAnyPosition()
+    {
+        var rows = Load();
+        foreach (var body in new[] { "fire", "frost", "holy", "shadow" })
+            for (var pad = 0; pad < 5; pad++)
+            {
+                var tags = new List<string> { "physical" };
+                for (var i = 0; i < pad; i++) tags.Add("on_hit");
+                tags.Add(body);
+                Assert.Equal(body, rows.Resolve(tags).Key);
+            }
+    }
+
+    [Fact]
+    public void CategoryWordsDoNotActAsElements()
+    {
+        // `elemental` was aliased to arcane, which made a generic category word a full-rank body that
+        // outranked real elements on shipped content like ["damage","lightning","chain","elemental"].
+        var rows = Load();
+        Assert.Equal("lightning", rows.Resolve(new[] { "lightning", "elemental" }).Key);
+        Assert.Equal("lightning", rows.Resolve(new[] { "elemental", "lightning" }).Key);
     }
 
     [Fact]

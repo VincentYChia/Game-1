@@ -80,8 +80,13 @@ public static class VfxDirector
             _ => (1.00f, 1.00f, Ease.Linear, 120),
         };
 
-    /// <summary>How dim the anticipation ring is relative to its own impact.</summary>
-    private const float TelegraphIntensity = 0.28f;
+    /// <summary>
+    /// An untagged effect is not an ERROR — every one of the 30 shipped base skills carries no
+    /// combat tags at all, so treating "no tags" as a miss painted every skill cast magenta. The loud
+    /// miss colour is reserved for a tag we were GIVEN and could not resolve; absence gets this
+    /// neutral arcane-blue, which is what the hand-written code used before.
+    /// </summary>
+    private static readonly Color Untagged = new(0.55f, 0.85f, 1f);
 
     private static Geo Resolve(IReadOnlyCollection<string> tags)
     {
@@ -99,14 +104,15 @@ public static class VfxDirector
     /// </summary>
     public static void PlaySkill(SkillVfx vfx, IReadOnlyList<string> tags,
                                  Vector3 origin, Vector3 target,
-                                 float circleRadius = 3f, float coneRange = 3f,
-                                 VfxBudget.Priority prio = VfxBudget.Priority.EnemyTell)
+                                 float circleRadius = 3f, float coneRange = 3f)
     {
         if (vfx is null) return;
 
         var row = VisualTheme.RowFor(tags);
-        var colour = new Color(row.Hue.R / 255f, row.Hue.G / 255f, row.Hue.B / 255f);
-        var (sizeK, intensityK, _, telegraphMs) = Feel(row.Archetype);
+        var colour = tags.Count == 0
+            ? Untagged
+            : new Color(row.Hue.R / 255f, row.Hue.G / 255f, row.Hue.B / 255f);
+        var (sizeK, intensityK, _, _) = Feel(row.Archetype);
 
         var dir = target - origin;
         var yaw = Mathf.RadToDeg(Mathf.Atan2(-dir.Z, dir.X));
@@ -119,10 +125,10 @@ public static class VfxDirector
                 break;
 
             case Geo.Circle:
-                // The telegraph is a faint subset of the impact's own footprint, cross-faded into it —
-                // so "what you see is where it lands" holds for AoE, which is where it matters most.
-                Telegraph(vfx, target, circleRadius * sizeK, colour, telegraphMs,
-                          () => vfx.Circle(target, circleRadius * sizeK, colour, intensityK));
+                // Radius is the GAMEPLAY radius, unscaled. Archetype may shape brightness and timing,
+                // never the footprint: a drawn area that disagrees with the area that hits is the
+                // exact dishonesty this system exists to remove.
+                vfx.Circle(target, circleRadius, colour, intensityK);
                 break;
 
             case Geo.Beam:
@@ -130,7 +136,7 @@ public static class VfxDirector
                 break;
 
             case Geo.Cone:
-                vfx.Wedge(origin, yaw, Mathf.DegToRad(30f), coneRange * sizeK, colour, intensityK);
+                vfx.Wedge(origin, yaw, Mathf.DegToRad(30f), coneRange, colour, intensityK);
                 break;
 
             case Geo.Chain:
@@ -144,42 +150,13 @@ public static class VfxDirector
         }
     }
 
-    /// <summary>
-    /// Draws the anticipation ring NOW and the impact when the sequence hands over.
-    ///
-    /// The telegraph is a faint subset of the impact's OWN footprint — same centre, same radius,
-    /// dimmer — so "what you see is where it lands" is true by construction rather than by a matching
-    /// pair of literals. Without the dim ring this would only add latency, which is strictly worse
-    /// than firing immediately: a delay the player cannot see is not a tell.
-    /// </summary>
-    private static void Telegraph(SkillVfx vfx, Vector3 at, float radius, Color colour,
-                                  double telegraphMs, Action onImpact)
-    {
-        // Anticipation: same footprint, well below the impact's intensity. Ambient priority, so under
-        // budget pressure the anticipation is what drops — never the impact.
-        // 0.28 of the impact's brightness — dim enough to read as anticipation rather than a second
-        // hit. This has to travel as `intensity`: dimming the Color alone did nothing, because the
-        // material replaces the alpha channel, so the "faint" ring rendered identically to the impact.
-        vfx.Circle(at, radius, colour, TelegraphIntensity);
-
-        var spec = new SequenceSpec
-        {
-            Phases =
-            {
-                new PhaseSpec(PhaseKind.Telegraph, telegraphMs, Ease.In),
-                new PhaseSpec(PhaseKind.Impact, 1, Ease.Linear),
-            },
-            CrossFadeMs = Math.Min(60, telegraphMs * 0.4),
-            HardTtlMs = 4_000,
-        };
-
-        var fired = false;
-        SequenceRunner.Play(vfx, spec,
-            onTick: seq =>
-            {
-                if (fired) return;
-                if (seq.WeightOf(PhaseKind.Impact) > 0.5) { fired = true; onImpact(); }
-            },
-            onDone: () => { if (!fired) onImpact(); });
-    }
+    // NOTE — there is deliberately no telegraph here. An earlier version drew an anticipation ring
+    // and delayed the impact behind a Sequence, which was wrong on this path in three ways: the
+    // damage has ALREADY resolved by the time SpawnSkillVfx runs, so the "anticipation" landed after
+    // the hit; the handover fired on a sampled weight threshold, making it frame-rate dependent; and
+    // it reserved a budget slot it never released, leaking one instance per cast.
+    //
+    // A telegraph is only honest where a real windup precedes the damage — the enemy attack phases,
+    // or the swept player attack (Combat/Sweep). It belongs there, driven by the sim's own progress,
+    // not invented here.
 }

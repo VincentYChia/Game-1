@@ -66,10 +66,18 @@ public sealed class VisualRows
                     if (v is JsonValue av && av.TryGetValue<string>(out var target))
                         _aliases[k] = target;
 
-            if (root.TryGetPropertyValue("elements", out var el) && el is JsonObject elements)
-                foreach (var (k, v) in elements)
-                    if (v is JsonObject o)
-                        _rows[k] = ParseRow(k, o);
+            // Elements and statuses share one lookup: StatusAura resolves a status id through the
+            // same Resolve() an element goes through, so they must live in the same table.
+            //
+            // Elements are loaded first and WIN any shared key. `poison` and `shield` are both a
+            // damage type and a status; they are one visual identity, and the element row carries the
+            // body rank. Letting statuses overwrite them silently demoted poison from a body to a
+            // rider, which changed what a [poison, fire] weapon resolves to.
+            foreach (var block in new[] { "elements", "statuses" })
+                if (root.TryGetPropertyValue(block, out var el) && el is JsonObject rows)
+                    foreach (var (k, v) in rows)
+                        if (v is JsonObject o && !_rows.ContainsKey(k))
+                            _rows[k] = ParseRow(k, o);
 
             if (root.TryGetPropertyValue("miss", out var m) && m is JsonObject mo)
             {
@@ -138,19 +146,25 @@ public sealed class VisualRows
         if (tags is null) return Miss;
 
         VisualRow? best = null;
-        var bestScore = double.NegativeInfinity;
+        var bestRank = double.NegativeInfinity;
+        var bestWeight = double.NegativeInfinity;
         var i = 0;
 
         foreach (var tag in tags)
         {
+            // Position biases WITHIN a rank; it must never cross ranks. Multiplying rank by position
+            // looked reasonable and was wrong: a rank-0.5 rider at index 0 scored 2.0 while a
+            // rank-1.0 body at index 3 scored 1.0, so riders hijacked the body on any tag list longer
+            // than three — and `physical` first still beat a real element, which is the precise bug
+            // this table was built to kill. Rank is lexicographically dominant now.
             var weight = i switch { 0 => 4.0, 1 => 3.0, 2 => 2.0, _ => 1.0 };
             i++;
             if (!TryGet(tag, out var row) || row.IsMiss) continue;
 
-            var score = row.Rank * weight;
-            if (score > bestScore)        // strictly greater: ties keep the earliest tag
+            if (row.Rank > bestRank || (row.Rank == bestRank && weight > bestWeight))
             {
-                bestScore = score;
+                bestRank = row.Rank;
+                bestWeight = weight;
                 best = row;
             }
         }

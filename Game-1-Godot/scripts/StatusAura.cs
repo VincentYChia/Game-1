@@ -53,13 +53,23 @@ public partial class StatusAura : Node3D
     /// </summary>
     public void Sync(StatusVisualSnapshot snapshot)
     {
-        if (snapshot is null) { Hide(); return; }
+        if (snapshot is null || snapshot.Count == 0)
+        {
+            // The overwhelmingly common case: no statuses. Retire anything showing and do no work.
+            if (Visible)
+            {
+                foreach (var r in _rings) Retire(r);
+                Visible = false;
+            }
+            return;
+        }
 
-        // Longest-remaining first, so the most significant status sits innermost and stays put
-        // instead of swapping rings as timers tick down.
+        // Ordered by TAG, not by time. Sorting by remaining-time was self-defeating: it is exactly
+        // the key that changes every frame, so rings swapped radius continuously — the comment that
+        // used to sit here claimed the opposite of what the code did. A stable alphabetical order
+        // means a given status keeps its ring for as long as it is applied.
         var states = snapshot.ByTag.Values
-            .OrderByDescending(s => s.Remaining01)
-            .ThenBy(s => s.Tag, StringComparer.Ordinal)
+            .OrderBy(s => s.Tag, StringComparer.OrdinalIgnoreCase)
             .Take(MaxRings)
             .ToList();
 

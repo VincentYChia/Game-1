@@ -1349,8 +1349,15 @@ public partial class CombatWorld : Node3D
             // state (stacks widen, remaining fades), so burning/frozen/poisoned finally read.
             if (rt.IsAlive)
             {
-                e.Aura ??= StatusAura.Attach(e.Node, (float)Math.Max(0.3, rt.HurtboxRadius));
-                e.Aura.Sync(StatusVisualSnapshot.From(rt.StatusManager.ActiveEffects));
+                // Skip the allocation entirely when there is nothing to show, which is most enemies
+                // most of the time; only build a snapshot once a status actually exists.
+                var effects = rt.StatusManager.ActiveEffects;
+                if (effects.Count > 0)
+                {
+                    e.Aura ??= StatusAura.Attach(e.Node, (float)Math.Max(0.3, rt.HurtboxRadius));
+                    e.Aura.Sync(StatusVisualSnapshot.From(effects));
+                }
+                else e.Aura?.Sync(null);
             }
             else if (e.Aura is not null)
             {
