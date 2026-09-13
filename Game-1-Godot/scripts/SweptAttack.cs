@@ -35,6 +35,9 @@ public partial class SweptAttack : Node3D
     private SweepSpec _spec = null!;
     private Color _colour = Colors.White;
     private float _height;
+    private int _ribs = 3;
+    private float _serration;
+    private float _frontWidthK = 1f;
     private VfxBudget.Reservation _hold;
     private bool _drawing;
     private double _fade = 1.0;
@@ -45,10 +48,60 @@ public partial class SweptAttack : Node3D
     /// Attach a renderer for <paramref name="spec"/>. Returns the node even when the budget refuses,
     /// so callers never branch on it — a refused effect simply draws nothing while the sim runs on.
     /// </summary>
-    public static SweptAttack Show(Node parent, SweepSpec spec, Color colour,
-                                   VfxBudget.Priority priority, float height)
+    /// <summary>
+    /// SHAPE -> the blade's profile. Every swing in the game drew the identical ribbon, differing
+    /// only in hue, which made a mace indistinguishable from a frost blade at a glance. The element's
+    /// shipped shape word decides how many ribs run through the wake, how ragged the outer edge is,
+    /// and how wide the live front reads — so a crushing blow sweeps broad and clean while a jagged
+    /// one tears.
+    /// </summary>
+    private static (int Ribs, float Serration, float FrontWidth) Profile(string shape) => shape switch
     {
-        var n = new SweptAttack { _spec = spec, _colour = colour, _height = height };
+        "blunt" => (2, 0f, 1.8f),        // wide, heavy, clean
+        "crushing" => (2, 0.04f, 1.8f),
+        "wedge" => (2, 0f, 1.5f),
+        "crescent" => (5, 0f, 0.7f),     // thin and clean: the classic slash
+        "spike" => (2, 0.05f, 0.45f),    // a needle
+        "piercing" => (2, 0.03f, 0.5f),
+        "jagged" => (6, 0.055f, 1.0f),   // fire: torn
+        "forked" => (5, 0.05f, 0.9f),
+        "shattered" => (7, 0.07f, 1.1f),
+        "faceted" => (4, 0.035f, 0.8f),  // frost: clean facets
+        "chunked" => (3, 0.06f, 1.4f),
+        "hex" => (3, 0f, 1.2f),
+        "runic" => (4, 0f, 0.9f),
+        "wave" => (5, 0.045f, 1.0f),
+        "streaked" => (8, 0.02f, 0.6f),  // air: many fine trails
+        "beam" => (3, 0.01f, 0.7f),
+        "bubbled" => (4, 0.05f, 1.1f),
+        "wisp" => (6, 0.045f, 0.8f),
+        "radiant" => (7, 0.02f, 1.0f),
+        "hollow" => (3, 0.03f, 1.0f),
+        _ => (3, 0f, 1.0f),
+    };
+
+    /// <summary>
+    /// Attach a renderer for <paramref name="spec"/>, styled by <paramref name="tags"/>.
+    ///
+    /// <paramref name="colourOverride"/> exists for enemy attacks: a tell reads as danger first and
+    /// as an element second, so those stay warning-red while still taking their PROFILE from the
+    /// attack's own tags. Style and signal are different jobs.
+    /// </summary>
+    public static SweptAttack Show(Node parent, SweepSpec spec, IReadOnlyList<string> tags,
+                                   VfxBudget.Priority priority, float height,
+                                   Color? colourOverride = null)
+    {
+        var row = VisualTheme.RowFor(tags);
+        var (ribs, serration, frontWidth) = Profile(row.Shape);
+        var n = new SweptAttack
+        {
+            _spec = spec,
+            _colour = colourOverride ?? VisualTheme.ColorFor(tags),
+            _height = height,
+            _ribs = ribs,
+            _serration = serration,
+            _frontWidthK = frontWidth,
+        };
         n._hold = VfxBudget.Take(1, priority);
         n._drawing = n._hold.Granted;
         parent.AddChild(n);
@@ -181,6 +234,9 @@ public partial class SweptAttack : Node3D
         // The wake: a ribbon between inner and outer radius over the span already swept, ramping
         // from nearly gone at the start of the swing to full at the front. The gradient IS the
         // teaching — it shows the player that only the leading edge is live.
+        //
+        // The outer edge alternates in and out by the element's serration, so a jagged weapon's
+        // trail tears while a blunt one stays a clean sweep.
         for (var i = 0; i < ArcSegments; i++)
         {
             var t0 = i / (double)ArcSegments;
@@ -189,12 +245,27 @@ public partial class SweptAttack : Node3D
             var s1 = a0 + (a1 - a0) * t1;
             var c0 = Shade(wakeAlpha * (float)(t0 * t0));
             var c1 = Shade(wakeAlpha * (float)(t1 * t1));
-            Quad(Polar(s0, inner), Polar(s0, outer), Polar(s1, outer), Polar(s1, inner), c0, c1);
+            var o0 = outer * (1f + (i % 2 == 0 ? _serration : -_serration));
+            var o1 = outer * ((i + 1) % 2 == 0 ? 1f + _serration : 1f - _serration);
+            Quad(Polar(s0, inner), Polar(s0, o0), Polar(s1, o1), Polar(s1, inner), c0, c1);
+        }
+
+        // RIBS: thin radial spokes through the wake. They are what makes the swing read as having
+        // travelled rather than as a solid fan that appeared — and their count is the element's, so
+        // a streaked air weapon leaves many fine trails where a mace leaves two heavy ones.
+        for (var r = 1; r <= _ribs; r++)
+        {
+            var t = r / (double)(_ribs + 1);
+            var sa = a0 + (a1 - a0) * t;
+            var w = Math.Max(0.6, _spec.ArcDegrees * 0.012);
+            var c = Shade(wakeAlpha * 1.35f * (float)(t * t));
+            Quad(Polar(sa - w, inner), Polar(sa - w, outer),
+                 Polar(sa + w, outer), Polar(sa + w, inner), c, c);
         }
 
         // The front: a short bright wedge straddling the live blade angle.
         var ae = SweepSystem.BladeAngle(_spec, edge);
-        var halfWidth = Math.Max(1.5, _spec.ArcDegrees * 0.06);
+        var halfWidth = Math.Max(1.5, _spec.ArcDegrees * 0.06) * _frontWidthK;
         var bright = Shade(frontAlpha);
         var dim = Shade(frontAlpha * 0.15f);
         Quad(Polar(ae - halfWidth, inner), Polar(ae - halfWidth, outer),

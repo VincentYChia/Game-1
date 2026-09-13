@@ -330,7 +330,7 @@ public partial class CombatWorld : Node3D
                 ring.HeightGate = CombatHeightGate;
                 ring.DamageContext = new Dictionary<string, object?>
                 { ["tags"] = new List<string> { "physical" }, ["baseDamage"] = 10.0 };
-                SpawnSweep(ring, VisualTheme.ColorFor(new[] { "physical" }),
+                SpawnSweep(ring, new List<string> { "physical" },
                            VfxBudget.Priority.PlayerTell, (float)pz + 0.08f);
                 return _enemies.Count(en => en.Runtime.IsAlive
                                             && en.Runtime.DistanceTo(psim) <= radius);
@@ -1497,9 +1497,7 @@ public partial class CombatWorld : Node3D
         // pushing. Both facts are information the swept path has and the static one never did: an
         // overlap test knows only that a hit happened somewhere, so its feedback could only ever be a
         // symmetric puff on the target's centre.
-        if (at is { } pt)
-            ImpactBurst.Play(this, pt, outward, VisualTheme.ColorFor(tags),
-                             VisualTheme.ArchetypeFor(tags));
+        if (at is { } pt) ImpactBurst.Play(this, pt, outward, tags);
 
         if (!target.Runtime.IsAlive)
         {
@@ -1538,16 +1536,30 @@ public partial class CombatWorld : Node3D
         var dmg = EnemyAttackResolver.Resolve(e.Runtime, _pc);
         _lastEvent = $"{e.Runtime.Definition.Name} hits you for {dmg:F0}";
         _fx?.FloatText(_player.GlobalPosition, $"-{dmg:F0}", new Color(1f, 0.25f, 0.2f));
+        // An enemy's blow reads through the enemy's own attack tags where it has them, so a burning
+        // hound's bite does not land like a club.
         if (at is { } pt)
-            ImpactBurst.Play(this, pt, outward, new Color(1f, 0.35f, 0.28f), "pressure", 1.15f);
+            ImpactBurst.Play(this, pt, outward, EnemyAttackTags(e.Runtime), 1.15f);
+    }
+
+    /// <summary>What an enemy's current attack IS, as tags — the same source its impact is drawn
+    /// from. Falls back to physical when the attack carries none.</summary>
+    private static List<string> EnemyAttackTags(EnemyRuntime rt)
+    {
+        if (rt.AttackPendingData?.TryGetValue("tags", out var tv) == true
+            && tv is List<string> { Count: > 0 } tags)
+            return tags;
+        return new List<string> { "physical" };
     }
 
     /// <summary>Spawn a carrier and the node that draws it, as one act — there is no way to get one
     /// without the other, which is what keeps the drawn attack and the tested attack the same object.</summary>
-    private void SpawnSweep(SweepSpec spec, Color colour, VfxBudget.Priority priority, float drawHeight)
+    private void SpawnSweep(SweepSpec spec, IReadOnlyList<string> tags, VfxBudget.Priority priority,
+                            float drawHeight, Color? colourOverride = null)
     {
         var inst = _sweeps.Spawn(spec);
-        _sweptVisuals.Add((inst, SweptAttack.Show(this, spec, colour, priority, drawHeight)));
+        _sweptVisuals.Add((inst,
+            SweptAttack.Show(this, spec, tags, priority, drawHeight, colourOverride)));
     }
 
     /// <summary>
@@ -1620,8 +1632,8 @@ public partial class CombatWorld : Node3D
         e.PendingSweep = spec;
         // Critical: a tell the player is expected to react to may not be thinned away by a busy
         // frame. This is the class's first real caller, and the reason it exists.
-        e.Telegraph = SweptAttack.Show(this, spec, new Color(1f, 0.38f, 0.30f),
-                                       VfxBudget.Priority.Critical, (float)z + 0.07f);
+        e.Telegraph = SweptAttack.Show(this, spec, EnemyAttackTags(rt), VfxBudget.Priority.Critical,
+                                       (float)z + 0.07f, new Color(1f, 0.38f, 0.30f));
     }
 
     /// <summary>
@@ -1837,7 +1849,7 @@ public partial class CombatWorld : Node3D
                     pending.OriginY = playerSim.Y;
                     pending.OriginZ = _player.Position.Y;
                     pending.FacingDeg = _playerFacingDeg;
-                    SpawnSweep(pending, VisualTheme.ColorFor(MeleeTags()),
+                    SpawnSweep(pending, MeleeTags(),
                                VfxBudget.Priority.PlayerTell, _player.Position.Y + 0.45f);
                     _pendingPlayerSweep = null;
                 }
@@ -1969,8 +1981,8 @@ public partial class CombatWorld : Node3D
                     pending.OriginX = rt.Position[0];
                     pending.OriginY = rt.Position[1];
                     pending.OriginZ = TerrainHeightField.H(rt.Position[0], rt.Position[1]);
-                    SpawnSweep(pending, new Color(1f, 0.38f, 0.30f),
-                               VfxBudget.Priority.Critical, (float)pending.OriginZ + 0.5f);
+                    SpawnSweep(pending, EnemyAttackTags(rt), VfxBudget.Priority.Critical,
+                               (float)pending.OriginZ + 0.5f, new Color(1f, 0.38f, 0.30f));
                     e.PendingSweep = null;
                 }
                 else if (rt.DistanceTo(playerSim) <= rt.AttackRadius + 0.6)

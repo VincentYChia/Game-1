@@ -22,8 +22,6 @@ namespace Game1.Godot;
 /// </summary>
 public partial class ImpactBurst : Node3D
 {
-    private const int Segments = 16;
-
     private MeshInstance3D _mi = null!;
     private ImmediateMesh _mesh = null!;
     private StandardMaterial3D _mat = null!;
@@ -31,31 +29,96 @@ public partial class ImpactBurst : Node3D
     private Vector3 _outward = Vector3.Right;
     private Color _colour = Colors.White;
     private float _scale = 1f;
+    private int _segments = 16;
+    private int _streaks = 3;
+    private float _serration;
+    private string _motion = "out";
     private VfxBudget.Reservation _hold;
     private bool _drawing;
     private bool _released;
 
     /// <summary>
-    /// Play an impact at <paramref name="at"/>, opening away from <paramref name="outward"/>.
+    /// Play an impact for <paramref name="tags"/>, opening away from <paramref name="outward"/> — the
+    /// element decides everything else about it.
     ///
     /// Priority is BodyDetail deliberately: this is the most droppable thing on screen. A busy fight
     /// should lose its sparks long before it loses a telegraph, and losing them changes nothing about
     /// what hit what.
+    ///
+    /// Taking TAGS rather than a pre-resolved colour is the point: an impact that only varies by hue
+    /// is still the same impact thirty times over. The row behind the tag already carries a shape
+    /// word and a motion word, so fire throws jagged sparks upward, frost breaks into faceted shards,
+    /// water splashes down and shadow draws its wisps back inward — all from data that was already
+    /// shipped and, until now, never read.
     /// </summary>
-    public static void Play(Node parent, Vector3 at, Vector3 outward, Color colour,
-                            string archetype, float scale = 1f)
+    public static void Play(Node parent, Vector3 at, Vector3 outward, IReadOnlyList<string> tags,
+                            float scale = 1f)
     {
+        var row = VisualTheme.RowFor(tags);
+        var (segments, streaks, serration) = Silhouette(row.Shape);
         var n = new ImpactBurst
         {
             Position = at,
             _outward = outward.LengthSquared() > 1e-6f ? outward.Normalized() : Vector3.Right,
-            _colour = colour,
+            _colour = VisualTheme.ColorFor(tags),
             _scale = scale,
-            _seq = new Sequence(SpecFor(archetype)),
+            _segments = segments,
+            _streaks = streaks,
+            _serration = serration,
+            _motion = string.IsNullOrEmpty(row.Motion) ? "out" : row.Motion,
+            _seq = new Sequence(SpecFor(row.Archetype)),
         };
         n._hold = VfxBudget.Take(1, VfxBudget.Priority.BodyDetail);
         n._drawing = n._hold.Granted;
         parent.AddChild(n);
+    }
+
+    /// <summary>
+    /// SHAPE -> how the impact breaks up: the bloom ring's facet count, how many streaks fly off, and
+    /// how ragged the rim is. A blunt hit puts out two fat spurs; a shattered one sprays six.
+    /// </summary>
+    private static (int Segments, int Streaks, float Serration) Silhouette(string shape) => shape switch
+    {
+        "hex" => (6, 2, 0f),
+        "faceted" => (8, 4, 0.05f),
+        "chunked" => (7, 3, 0.12f),
+        "runic" => (9, 3, 0f),
+        "shattered" => (5, 6, 0.20f),
+        "crescent" => (20, 2, 0.08f),
+        "wedge" => (3, 2, 0f),
+        "spike" => (12, 5, 0.18f),
+        "forked" => (10, 5, 0.16f),
+        "jagged" => (14, 5, 0.15f),
+        "bubbled" => (18, 3, 0.10f),
+        "wave" => (22, 3, 0.10f),
+        "streaked" => (24, 6, 0.05f),
+        "beam" => (24, 2, 0.03f),
+        "blunt" => (12, 2, 0f),
+        "hollow" => (16, 2, 0.04f),
+        "wisp" => (18, 4, 0.12f),
+        "radiant" => (20, 8, 0.06f),
+        _ => (16, 3, 0f),
+    };
+
+    /// <summary>
+    /// MOTION -> which way the debris goes. The normal is only the DEFAULT direction; an element that
+    /// rises should throw its sparks up off the contact whatever angle the blade came in at.
+    /// </summary>
+    private Vector3 StreakDir(Vector3 n, Vector3 a, Vector3 b, int i)
+    {
+        switch (_motion)
+        {
+            case "up": return (n * 0.5f + Vector3.Up).Normalized();
+            case "down": return (n * 0.6f + Vector3.Down * 0.9f).Normalized();
+            case "in": return -n;
+            case "across": return (a * (i % 2 == 0 ? 1f : -1f) + n * 0.25f).Normalized();
+            case "orbit": return (a + n * 0.35f).Normalized();
+            case "chaotic":
+                // Deterministic per streak, incommensurate frequencies: scatter, never a fan.
+                var t = i * 2.399f;
+                return (n + a * Mathf.Sin(t * 1.7f) + b * Mathf.Cos(t * 1.3f)).Normalized();
+            default: return n;
+        }
     }
 
     /// <summary>
@@ -144,20 +207,22 @@ public partial class ImpactBurst : Node3D
         if (flash > 0.001f)
             Disc(a, b, 0.30f * _scale * (0.6f + 0.4f * flash), Shade(0.95f * flash));
 
-        // 2. The bloom: a ring expanding outward, brightest at its rim.
+        // 2. The bloom: a ring expanding outward, brightest at its rim, faceted by the element.
         if (bloom > 0.001f)
         {
             var grow = 1.0f - bloom;                       // Impact eases Out, so weight falls as it opens
             Ring(a, b, (0.22f + 0.85f * grow) * _scale, 0.10f * _scale, Shade(0.75f * bloom));
         }
 
-        // 3. The decay: three short streaks pushed along the outward direction.
+        // 3. The decay: streaks thrown the way the element moves, as many as its shape implies.
         if (decay > 0.001f)
-            for (var i = 0; i < 3; i++)
+            for (var i = 0; i < _streaks; i++)
             {
-                var ang = -0.5f + i * 0.5f;
-                var dir = (n * Mathf.Cos(ang) + a * Mathf.Sin(ang)).Normalized();
-                var len = (0.35f + 0.5f * (1f - decay)) * _scale;
+                // Spread them across the element's own direction rather than always straight out.
+                var spread = _streaks <= 1 ? 0f : (i / (_streaks - 1f) - 0.5f) * 1.1f;
+                var basis = StreakDir(n, a, b, i);
+                var dir = (basis + a * Mathf.Sin(spread) * 0.6f).Normalized();
+                var len = (0.30f + 0.55f * (1f - decay)) * _scale * (1f + _serration * (i % 3));
                 Streak(dir, b, len, 0.045f * _scale, Shade(0.55f * decay));
             }
 
@@ -176,10 +241,11 @@ public partial class ImpactBurst : Node3D
     private void Disc(Vector3 a, Vector3 b, float r, Color c)
     {
         var edge = new Color(c.R, c.G, c.B, 0f);
-        for (var i = 0; i < Segments; i++)
+        var segs = Mathf.Max(3, _segments);
+        for (var i = 0; i < segs; i++)
         {
-            var t0 = Mathf.Tau * i / Segments;
-            var t1 = Mathf.Tau * (i + 1) / Segments;
+            var t0 = Mathf.Tau * i / segs;
+            var t1 = Mathf.Tau * (i + 1) / segs;
             Tri(Vector3.Zero,
                 a * (Mathf.Cos(t0) * r) + b * (Mathf.Sin(t0) * r),
                 a * (Mathf.Cos(t1) * r) + b * (Mathf.Sin(t1) * r), c, edge, edge);
@@ -189,13 +255,17 @@ public partial class ImpactBurst : Node3D
     private void Ring(Vector3 a, Vector3 b, float r, float w, Color c)
     {
         var edge = new Color(c.R, c.G, c.B, 0f);
-        for (var i = 0; i < Segments; i++)
+        var segs = Mathf.Max(3, _segments);
+        for (var i = 0; i < segs; i++)
         {
-            var t0 = Mathf.Tau * i / Segments;
-            var t1 = Mathf.Tau * (i + 1) / Segments;
+            var t0 = Mathf.Tau * i / segs;
+            var t1 = Mathf.Tau * (i + 1) / segs;
+            // Serration alternates the rim in and out, so a jagged element's bloom breaks up while a
+            // blunt one stays a clean hoop.
+            float Rad(int k, float rad) => rad * (1f + (k % 2 == 0 ? _serration : -_serration));
             Vector3 At(float t, float rad) => a * (Mathf.Cos(t) * rad) + b * (Mathf.Sin(t) * rad);
-            var i0 = At(t0, r - w); var o0 = At(t0, r + w);
-            var i1 = At(t1, r - w); var o1 = At(t1, r + w);
+            var i0 = At(t0, Rad(i, r - w)); var o0 = At(t0, Rad(i, r + w));
+            var i1 = At(t1, Rad(i + 1, r - w)); var o1 = At(t1, Rad(i + 1, r + w));
             Tri(i0, o0, o1, edge, c, c);
             Tri(i0, o1, i1, edge, c, edge);
         }
