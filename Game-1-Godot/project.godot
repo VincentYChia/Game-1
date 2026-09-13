@@ -31,6 +31,13 @@ window/stretch/aspect="expand"
 
 project/assembly_name="Game1.Godot"
 
+[physics]
+
+; Pinned so the simulation tick is a known constant. Swept attacks, the conformance goldens and the
+; headless trainer all advance on this; leaving it implicit meant combat timing could differ between
+; machines and between the game and a replay.
+common/physics_ticks_per_second=60
+
 [rendering]
 
 renderer/rendering_method="forward_plus"

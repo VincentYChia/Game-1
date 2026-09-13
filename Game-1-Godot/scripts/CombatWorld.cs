@@ -1256,7 +1256,14 @@ public partial class CombatWorld : Node3D
         _pc?.TickManaAndBuffs(delta);
         UpdateResourceNameplate(playerSim);
 
+        // ONE pose pass, before any contact test. Enemy hurtboxes used to be refreshed later in the
+        // frame (inside the enemy loop, after _hitboxes.Update), so the player's attacks resolved
+        // against LAST tick's enemy positions — a systematic one-tick lag that a swept hitbox, which
+        // pins contact to a single frame, would turn from invisible into a visible miss.
         _hitboxes.UpdateHurtboxPosition("player", playerSim.X, playerSim.Y);
+        foreach (var le in _enemies)
+            if (le.Runtime.IsAlive)
+                _hitboxes.UpdateHurtboxPosition(le.EntityId, le.Runtime.Position[0], le.Runtime.Position[1]);
 
         // Player attack phases → hitbox on active start
         foreach (var ev in _playerAttack.Update(dtMs))
@@ -1401,8 +1408,7 @@ public partial class CombatWorld : Node3D
                 }
             }
 
-            _hitboxes.UpdateHurtboxPosition(e.EntityId,
-                rt.Position[0], rt.Position[1]);
+            // (hurtbox pose already refreshed in the single pass at the top of the frame)
             // P11: enemies stand on the terrain
             e.Node.Position = new Vector3(
                 (float)rt.Position[0],
