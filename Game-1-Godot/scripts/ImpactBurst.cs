@@ -29,6 +29,15 @@ public partial class ImpactBurst : Node3D
     private Vector3 _outward = Vector3.Right;
     private Color _colour = Colors.White;
     private float _scale = 1f;
+    /// <summary>
+    /// Vertices written this frame. An ImmediateMesh surface that is opened and closed with NOTHING
+    /// in it makes Godot log "No vertices were added, surface can't be created" every single frame,
+    /// and every one of these effects has legitimately-empty frames — a phase whose weight has just
+    /// rounded to zero, a trail with one point, a lance with no length yet. The log noise is the
+    /// mild part; the real cost is that it buries actual errors.
+    /// </summary>
+    private int _verts;
+
     private int _segments = 16;
     private int _streaks = 3;
     private float _serration;
@@ -195,6 +204,7 @@ public partial class ImpactBurst : Node3D
 
         _mesh.ClearSurfaces();
         _mesh.SurfaceBegin(Mesh.PrimitiveType.Triangles);
+        _verts = 0;
 
         // A basis around the contact normal, so the effect opens along the direction the blade was
         // pushing rather than in some arbitrary world plane.
@@ -226,6 +236,15 @@ public partial class ImpactBurst : Node3D
                 Streak(dir, b, len, 0.045f * _scale, Shade(0.55f * decay));
             }
 
+        // An empty frame is legitimate, but an empty SURFACE is not: close it with one fully
+        // transparent degenerate triangle so the mesh is valid and nothing is drawn.
+        if (_verts == 0)
+        {
+            var none = new Color(0, 0, 0, 0);
+            _mesh.SurfaceSetColor(none); _mesh.SurfaceAddVertex(Vector3.Zero);
+            _mesh.SurfaceSetColor(none); _mesh.SurfaceAddVertex(Vector3.Zero);
+            _mesh.SurfaceSetColor(none); _mesh.SurfaceAddVertex(Vector3.Zero);
+        }
         _mesh.SurfaceEnd();
     }
 
@@ -233,6 +252,7 @@ public partial class ImpactBurst : Node3D
 
     private void Tri(Vector3 p0, Vector3 p1, Vector3 p2, Color c0, Color c1, Color c2)
     {
+        _verts += 3;
         _mesh.SurfaceSetColor(c0); _mesh.SurfaceAddVertex(p0);
         _mesh.SurfaceSetColor(c1); _mesh.SurfaceAddVertex(p1);
         _mesh.SurfaceSetColor(c2); _mesh.SurfaceAddVertex(p2);

@@ -64,9 +64,23 @@ public static class VfxDirector
     /// two-second effect travels with the player instead of being left behind the moment they walk
     /// away — the kind of small wrongness that reads as the effect not belonging to you.
     /// </summary>
+    /// <param name="centredOnCaster">
+    /// TRUE when the skill's damage resolves around the CASTER rather than where it was aimed.
+    ///
+    /// This is not a style flag, it is a correctness one. The devastate skills run through
+    /// SkillManager.InstantAoe, which damages everything within a radius of the PLAYER — but the
+    /// effect's own target field says "area", so the assembly was being drawn at the cursor. Two
+    /// visuals, in two places, for one attack that only happened in one of them. A player reading
+    /// the screen would have aimed at the wrong thing and been right to.
+    ///
+    /// When this is set the payload stays on the caster and its journey is suppressed, because
+    /// travelling to a point where nothing happens is exactly the dishonesty the swept attacks
+    /// exist to remove — and worse here for being better-looking.
+    /// </param>
     public static void PlaySkill(Node world, Node3D? follow, SkillDefinition? def,
                                  IReadOnlyList<string> tags, Vector3 origin, Vector3 target,
-                                 float circleRadius = 3f, float coneRange = 3f)
+                                 float circleRadius = 3f, float coneRange = 3f,
+                                 bool centredOnCaster = false)
     {
         if (def is null) return;
 
@@ -80,34 +94,48 @@ public static class VfxDirector
         var toTarget = target - origin;
         toTarget.Y = 0;
 
-        // A beam is the one gesture that is defined by a direction rather than a centre: stretch it
-        // to span the gap and yaw it onto the target, so its reach is the reach the player aimed at.
+        if (centredOnCaster)
+        {
+            // The nova erupts from the caster, and the swept ring expanding outward from their feet
+            // IS the delivery — an honest one, because it is the thing the kernel is testing.
+            if (follow is not null) Spawn(follow, v, up);
+            else Spawn(world, v, origin + up);
+            return;
+        }
+
+        // A beam is the one gesture defined by a direction rather than a centre: stretch it to span
+        // the gap and yaw it onto the target, so its reach is the reach the player aimed at. The
+        // lance delivery draws the line first; the payload opens at its tip.
         if (aimed && v.Spec.Gen == GenKind.Beam && toTarget.Length() > 0.4f)
         {
             var dist = Mathf.Min(toTarget.Length(), Mathf.Max(coneRange, 2f) * 2.2f);
             v.Spec.Size = dist * 0.5f;
+            var tip = origin + toTarget.Normalized() * dist;
             var mid = origin + toTarget.Normalized() * (dist * 0.5f) + up + new Vector3(0, 0.85f, 0);
-            var node = Spawn(world, v, mid);
-            node.Rotation = new Vector3(0, Mathf.Atan2(-toTarget.Z, toTarget.X), 0);
+            SkillDelivery.Send(world, v, origin + up + new Vector3(0, 0.85f, 0), tip, _ =>
+            {
+                var node = Spawn(world, v, mid);
+                node.Rotation = new Vector3(0, Mathf.Atan2(-toTarget.Z, toTarget.X), 0);
+            });
             return;
         }
 
         switch (v.Placement)
         {
             case SkillPlacement.Self:
-                // Parented to the caster, so it rides along.
+                // Parented to the caster, so it rides along. No journey: it is already here.
                 if (follow is not null) Spawn(follow, v, up);
                 else Spawn(world, v, origin + up);
                 break;
 
-            case SkillPlacement.Target:
-            case SkillPlacement.Node:
-                Spawn(world, v, (toTarget.LengthSquared() > 0.04f ? target : origin) + up);
+            default:
+            {
+                // Aimed somewhere else: throw it, and open the payload where it lands.
+                var dest = (toTarget.LengthSquared() > 0.04f ? target : origin) + up;
+                SkillDelivery.Send(world, v, origin + up + new Vector3(0, 0.8f, 0), dest,
+                                   at => Spawn(world, v, at));
                 break;
-
-            default:   // Area — the footprint is the GAMEPLAY radius, unscaled by any feel modifier
-                Spawn(world, v, target + up);
-                break;
+            }
         }
     }
 

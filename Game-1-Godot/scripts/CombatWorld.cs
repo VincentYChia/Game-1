@@ -88,6 +88,10 @@ public partial class CombatWorld : Node3D
     /// rather than being a decision baked in at build time.</summary>
     public static bool SweptAttacksEnabled = true;
 
+    /// <summary>Set by the caster-centred AoE path during UseSkill, read by the VFX that follows it.
+    /// The two run in the same call, one immediately after the other, so this never spans a frame.</summary>
+    private bool _skillWasCasterCentred;
+
     private bool _skillDumpDone;
 
     // COMBAT_SELFTEST=1 boot check — see RunCombatSelfTest.
@@ -332,6 +336,9 @@ public partial class CombatWorld : Node3D
                 { ["tags"] = new List<string> { "physical" }, ["baseDamage"] = 10.0 };
                 SpawnSweep(ring, new List<string> { "physical" },
                            VfxBudget.Priority.PlayerTell, (float)pz + 0.08f);
+                // Tell the director this skill's damage happened HERE, not at the cursor, so the
+                // assembly is drawn on the caster instead of somewhere it would be lying.
+                _skillWasCasterCentred = true;
                 return _enemies.Count(en => en.Runtime.IsAlive
                                             && en.Runtime.DistanceTo(psim) <= radius);
             }
@@ -1137,10 +1144,14 @@ public partial class CombatWorld : Node3D
         // One derived call. The effect is assembled from what the SKILL IS — its verb, domain,
         // magnitude, target, duration, tier and rarity — so two skills are alike only where they are
         // genuinely alike. Adding a skill costs nothing here; this call site never grows.
+        var casterCentred = _skillWasCasterCentred;
+        _skillWasCasterCentred = false;
+
         VfxDirector.PlaySkill(
             this, _player, def, tags, origin, target,
             circleRadius: ParamF(def, "circle_radius", 3f),
-            coneRange: ParamF(def, "cone_range", 3f));
+            coneRange: ParamF(def, "cone_range", 3f),
+            centredOnCaster: casterCentred);
     }
 
     private static float ParamF(SkillDefinition def, string key, float fallback)
@@ -1658,7 +1669,7 @@ public partial class CombatWorld : Node3D
             byVerb[def.EffectType] = byVerb.GetValueOrDefault(def.EffectType) + 1;
             GD.Print($"[skillfx] {id,-26} {def.EffectType,-11} {def.EffectCategory,-12} " +
                      $"{def.EffectMagnitude,-9} {def.EffectTarget,-14} {v.Placement,-6} " +
-                     $"r={v.Radius:F2} t={v.LifetimeS:F2}s\n           {v.Sentence.Replace("\n", "\n           ")}");
+                     $"via {v.Delivery,-8} r={v.Radius:F2} t={v.LifetimeS:F2}s\n           {v.Sentence.Replace("\n", "\n           ")}");
         }
         GD.Print($"[skillfx] {SkillDb.Skills.Count} skills -> {seen.Count} DISTINCT assemblies " +
                  $"across {byVerb.Count} verbs " +

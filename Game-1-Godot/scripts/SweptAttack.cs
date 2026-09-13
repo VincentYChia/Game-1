@@ -35,6 +35,15 @@ public partial class SweptAttack : Node3D
     private SweepSpec _spec = null!;
     private Color _colour = Colors.White;
     private float _height;
+    /// <summary>
+    /// Vertices written this frame. An ImmediateMesh surface that is opened and closed with NOTHING
+    /// in it makes Godot log "No vertices were added, surface can't be created" every single frame,
+    /// and every one of these effects has legitimately-empty frames — a phase whose weight has just
+    /// rounded to zero, a trail with one point, a lance with no length yet. The log noise is the
+    /// mild part; the real cost is that it buries actual errors.
+    /// </summary>
+    private int _verts;
+
     private int _ribs = 3;
     private float _serration;
     private float _frontWidthK = 1f;
@@ -198,6 +207,7 @@ public partial class SweptAttack : Node3D
     {
         _mesh.ClearSurfaces();
         _mesh.SurfaceBegin(Mesh.PrimitiveType.Triangles);
+        _verts = 0;
 
         switch (_spec.Kind)
         {
@@ -208,11 +218,21 @@ public partial class SweptAttack : Node3D
             default: BuildRect(wakeAlpha); break;
         }
 
+        // An empty frame is legitimate, but an empty SURFACE is not: close it with one fully
+        // transparent degenerate triangle so the mesh is valid and nothing is drawn.
+        if (_verts == 0)
+        {
+            var none = new Color(0, 0, 0, 0);
+            _mesh.SurfaceSetColor(none); _mesh.SurfaceAddVertex(Vector3.Zero);
+            _mesh.SurfaceSetColor(none); _mesh.SurfaceAddVertex(Vector3.Zero);
+            _mesh.SurfaceSetColor(none); _mesh.SurfaceAddVertex(Vector3.Zero);
+        }
         _mesh.SurfaceEnd();
     }
 
     private void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color ab, Color cd)
     {
+        _verts += 6;
         _mesh.SurfaceSetColor(ab); _mesh.SurfaceAddVertex(a);
         _mesh.SurfaceSetColor(ab); _mesh.SurfaceAddVertex(b);
         _mesh.SurfaceSetColor(cd); _mesh.SurfaceAddVertex(c);

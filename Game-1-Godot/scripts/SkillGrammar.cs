@@ -17,6 +17,10 @@ public sealed class SkillVisual
     public string Archetype = "structure";
     /// <summary>The element's own motion word, applied as a lifetime drift by the renderer.</summary>
     public string Motion = "out";
+    /// <summary>How the payload reaches where it goes. None for anything centred on the caster.</summary>
+    public DeliveryKind Delivery = DeliveryKind.None;
+    /// <summary>Tiles per second for the journey — distance has to cost time or it means nothing.</summary>
+    public float TravelSpeed = 16f;
     /// <summary>The tree sentence, for the SKILLFX_DUMP diagnostic. Presentation only.</summary>
     public string Sentence = "";
 }
@@ -171,6 +175,45 @@ public static class SkillGrammar
         "radiant" => (24, 0.08f, 12),
         _ => (0, 0f, 0),                   // "rounded" and anything unknown: a true circle
     };
+
+    /// <summary>
+    /// DELIVERY: how the payload gets there.
+    ///
+    /// Derived from the same three things a player would use to guess it — whether the spell is aimed
+    /// at all, what verb it is, and how its element moves. A lance extends, a slam falls, a shockwave
+    /// races the ground, everything else flies.
+    ///
+    /// Self-targeted skills get <see cref="DeliveryKind.None"/> and that is not a gap: a buff on your
+    /// own body has no journey, and inventing one would put a travelling mote on screen that lands
+    /// where nothing happens.
+    /// </summary>
+    private static (DeliveryKind Kind, float Speed) Delivery(string verb, string target,
+                                                             string motion, string shape)
+    {
+        if (target == "self") return (DeliveryKind.None, 0f);
+
+        // A beam-shaped element or a piercing verb draws a LINE between two points; it does not
+        // throw anything. The tip is the contact.
+        if (verb == "pierce" || shape == "beam") return (DeliveryKind.Lance, 40f);
+
+        switch (verb)
+        {
+            case "devastate":
+                // A shockwave belongs on the ground unless its element falls, in which case it lands.
+                return motion == "down" ? (DeliveryKind.Descend, 0f) : (DeliveryKind.Rush, 13f);
+            case "elevate":
+            case "transcend":
+                return (DeliveryKind.Descend, 0f);
+        }
+
+        if (target == "area")
+            return motion == "down" ? (DeliveryKind.Descend, 0f) : (DeliveryKind.Lob, 10f);
+
+        // Gentle verbs drift over rather than being fired.
+        if (verb is "restore" or "enrich" or "regenerate") return (DeliveryKind.Lob, 8f);
+
+        return (DeliveryKind.Bolt, motion == "out" ? 20f : 15f);
+    }
 
     private static int RarityRank(string rarity) => rarity switch
     {
@@ -565,9 +608,31 @@ public static class SkillGrammar
         else if (rank == 0 && def.Tier <= 1 && spec.Binds.Count > 1)
             spec.Binds.RemoveAt(spec.Binds.Count - 1);
 
+        var motion = string.IsNullOrEmpty(row.Motion) ? "out" : row.Motion;
+        var (deliveryKind, deliverySpeed) = Delivery(def.EffectType, def.EffectTarget, motion, row.Shape);
+
+        // THE NOVA CORRECTION. A skill whose effect block says "area" does not necessarily damage an
+        // area you choose: devastate + instant + damage resolves through SkillManager.InstantAoe,
+        // which hits everything within a radius of the CASTER. Taking the effect block at its word
+        // put the assembly at the cursor while the damage happened at the player's feet — one attack
+        // drawn in a place it did not occur, which is worse than drawing nothing.
+        //
+        // The condition is predictable from the definition, so predict it here rather than patching
+        // the symptom downstream. The runtime still passes a flag as a backstop, because if this
+        // rule and SkillRuntime ever drift the flag is the one telling the truth.
+        if (def.EffectType == "devastate" && def.EffectDuration == "instant"
+            && def.EffectCategory is "damage" or "combat")
+        {
+            where = SkillPlacement.Self;
+            deliveryKind = DeliveryKind.None;   // the swept ring leaving your feet IS the delivery
+            deliverySpeed = 0f;
+        }
+
         return new SkillVisual
         {
-            Motion = string.IsNullOrEmpty(row.Motion) ? "out" : row.Motion,
+            Motion = motion,
+            Delivery = deliveryKind,
+            TravelSpeed = deliverySpeed,
             Spec = spec,
             Placement = where,
             Radius = radius,
