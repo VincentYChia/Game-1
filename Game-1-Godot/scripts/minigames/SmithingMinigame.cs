@@ -97,9 +97,14 @@ public partial class SmithingMinigame : MinigameOverlay
         public CmdMode Cmd;             // active order kind
         public Vector2 CmdPoint;        // move / attack-move destination
         public Unit? CmdFocus;          // right-click-on-enemy focus-fire target (cleared when it dies)
+        public List<Order> Queue = new(); // SHIFT-queued follow-up orders (SC2), consumed in sequence as each finishes
     }
 
     private enum CmdMode { None, Move, AttackMove }
+
+    // One SHIFT-queued command. A ground order carries Mode (Move / AttackMove) + Point; a focus-fire order carries a
+    // live Focus unit (Mode is None then). Consumed in order by TickUnits as each active order completes.
+    private struct Order { public CmdMode Mode; public Vector2 Point; public Unit? Focus; }
 
     // Ã‚Â§1.3 Ability
     private sealed class Ability
@@ -274,8 +279,6 @@ public partial class SmithingMinigame : MinigameOverlay
     private const float HERO_DMG0 = 18f;
     private const float HERO_ATTACK_CD = 0.55f;
     private const float HERO_RANGE = 120f;
-    private const float SEP_RADIUS_MUL = 2.2f;
-    private const float SEP_FORCE = 260f;
     private const float ATK_REACH = 6f;
     private const float EVASIVE = 18f;
     private const float ALLY_AGGRO = 260f;
@@ -309,6 +312,9 @@ public partial class SmithingMinigame : MinigameOverlay
     private const float GUARD_RANGE = 46f, GUARD_PROJ = 520f;  // guardian = short melee shield-bash
     private const float HERO_PROJ = 520f;                       // hero bolt speed (HERO_RANGE already 120)
     private const float SPLASH_RADIUS = 48f;                    // impact splash radius for AoE-tagged units
+    // playtest R7 role read: a unit whose attack Range is at/above this reads as RANGED (hero 120 / sprout 150); below
+    // it is MELEE (rusher 40 / bruiser 58 / guardian 46 / mini-boss ~84). Derived purely from existing per-unit Range.
+    private const float RANGED_RANGE_THRESHOLD = 100f;
 
     private const double PERF_FLOOR = 0.05;
     private const double FAILCRAFT_FLOOR = 0.0;   // disabled by default Ã¢â€ â€™ always Finish, never FailCraft (Ã‚Â§3)
@@ -631,7 +637,7 @@ public partial class SmithingMinigame : MinigameOverlay
         foreach (var a in _allies) _squadHpMaxTotal += a.HpMax;
 
         SetQuality(0);
-        SetHeaderSub($"{_loadout.HeroTheme} hero vs {_wave.Character} wave  Ã‚Â·  {DescribeWave()}");
+        SetHeaderSub($"{_loadout.HeroTheme} hero vs {_wave.Character} wave   |   {DescribeWave()}");
         HideTimer();
         _dev.BeginSession(BuildLogHeader());
         _arena.QueueRedraw(); _abilityBarCtl.QueueRedraw();
@@ -1249,8 +1255,20 @@ public partial class SmithingMinigame : MinigameOverlay
     {
         var ar = _arenaRect;
 
-        // clear any dead focus targets before steering (so a command never chases a corpse)
-        foreach (var f in Friendlies()) if (f.CmdFocus != null && !f.CmdFocus.Alive) f.CmdFocus = null;
+        // clear any dead focus targets before steering (so a command never chases a corpse), then advance the SHIFT
+        // command queue: once a unit has finished its active order (idle) pop the next queued order (skipping any queued
+        // focus whose target already died) so chained waypoints/orders execute in sequence.
+        foreach (var f in Friendlies())
+        {
+            if (f.CmdFocus != null && !f.CmdFocus.Alive) f.CmdFocus = null;
+            while (f.Cmd == CmdMode.None && f.CmdFocus == null && f.Queue.Count > 0)
+            {
+                var next = f.Queue[0];
+                f.Queue.RemoveAt(0);
+                if (next.Focus != null) { if (next.Focus.Alive) { f.CmdFocus = next.Focus; break; } continue; }
+                f.Cmd = next.Mode; f.CmdPoint = next.Point; break;
+            }
+        }
 
         // (1) hero steering Ã¢â‚¬â€ driven by its command (Move / AttackMove / focus), else it holds + auto-fires
         var hasteMul = Now < _heroBuff.HasteUntil ? _heroBuff.HasteMul : 1f;
@@ -1330,9 +1348,12 @@ public partial class SmithingMinigame : MinigameOverlay
 
     private void IntegrateUnit(Unit u, Vector2 desired, float dt, bool applySep = false, float sepWeight = 1f)
     {
-        if (applySep) desired += Separation(u) * sepWeight;
-        u.Vel = desired;                 // INSTANT acceleration + turning (no drift) â€” commands feel responsive
+        // command-only velocity: instant turn, no momentum, no residual sliding (facing + motion read straight off the
+        // order). Separation is applied as a small POSITION shove below, never folded into Vel, so a unit that reaches
+        // its point settles at once instead of gliding on lingering separation velocity (playtest R7: kill the drift).
+        u.Vel = desired;
         u.Pos += u.Vel * dt;
+        if (applySep) u.Pos += Separation(u) * sepWeight;
     }
 
     // Desired velocity for a FRIENDLY unit from its current order (SC2 command model):
@@ -1379,18 +1400,24 @@ public partial class SmithingMinigame : MinigameOverlay
         return to.Normalized() * u.MoveSpeed;
     }
 
+    // A HARD, minimal de-overlap shove (playtest R7): resolve only bodies that are ACTUALLY crowding, returning a small
+    // POSITION delta (IntegrateUnit adds it to Pos, not Vel). The old version was a wide personal-space FORCE folded into
+    // velocity, so crowded units kept sliding/spreading and never settled - that residual glide is the "drift" the
+    // player disliked. This only nudges overlapping bodies apart and is clamped, so movement stays crisp.
     private Vector2 Separation(Unit u)
     {
-        var push = Vector2.Zero;
+        var shove = Vector2.Zero;
         foreach (var o in AllUnits())
         {
             if (o == u || !o.Alive) continue;
             var to = u.Pos - o.Pos;
             var d = to.Length();
-            var range = (u.Radius + o.Radius) * SEP_RADIUS_MUL;
-            if (d > 0.1f && d < range) push += to.Normalized() * SEP_FORCE * (1 - d / range);
+            var minGap = u.Radius + o.Radius;                                       // bodies touch at this distance
+            if (d > 0.1f && d < minGap) shove += to.Normalized() * (minGap - d) * 0.5f;   // split the overlap
         }
-        return push;
+        var maxStep = u.Radius * 0.6f;                                              // clamp to a minimal nudge, never a lurch
+        if (shove.LengthSquared() > maxStep * maxStep) shove = shove.Normalized() * maxStep;
+        return shove;
     }
 
     private Vector2 Wander(int seed) => new Vector2(0, 0) + PerpSine(seed);
@@ -1918,7 +1945,7 @@ public partial class SmithingMinigame : MinigameOverlay
         }
         else if (mb.ButtonIndex == MouseButton.Right && mb.Pressed)
         {
-            OnRightClick(mb.Position);
+            OnRightClick(mb.Position, mb.ShiftPressed);
         }
     }
 
@@ -1927,7 +1954,7 @@ public partial class SmithingMinigame : MinigameOverlay
         // an armed attack-move consumes the left-click as a command, not a selection.
         if (_attackMoveArmed)
         {
-            IssueAttackMove(p);
+            IssueAttackMove(p, shift);
             _attackMoveArmed = false;
             return;
         }
@@ -1972,7 +1999,7 @@ public partial class SmithingMinigame : MinigameOverlay
         }
     }
 
-    private void OnRightClick(Vector2 p)
+    private void OnRightClick(Vector2 p, bool shift)
     {
         _attackMoveArmed = false;
         var enemy = EnemyAt(p);
@@ -1980,24 +2007,49 @@ public partial class SmithingMinigame : MinigameOverlay
         {
             // right-click ON an enemy = FOCUS-FIRE it. Order the current selection to chase + prioritise it; if nothing
             // is selected, fall back to the WHOLE living squad so the intent "fire on that enemy" ALWAYS works (R6).
-            // Clearing Cmd (not CmdFocus) lets CommandDesired steer them into range and Pick*Target lock onto it.
+            // SHIFT queues the focus after the unit's existing orders instead of replacing them.
             var targets = Selected().ToList();
             if (targets.Count == 0) targets = Friendlies().Where(f => f.Alive).ToList();
-            foreach (var u in targets) { u.CmdFocus = enemy; u.Cmd = CmdMode.None; }
+            foreach (var u in targets) GiveOrder(u, new Order { Mode = CmdMode.None, Focus = enemy }, shift);
             AddPing(enemy.Pos, true);
         }
         else
         {
-            // right-click empty ground = MOVE (ignore enemies en route)
-            foreach (var u in Selected()) { u.Cmd = CmdMode.Move; u.CmdPoint = p; u.CmdFocus = null; }
+            // right-click empty ground = MOVE (ignore enemies en route); SHIFT queues it after existing orders.
+            foreach (var u in Selected()) GiveOrder(u, new Order { Mode = CmdMode.Move, Point = p }, shift);
             AddPing(p, false);
         }
     }
 
-    private void IssueAttackMove(Vector2 p)
+    private void IssueAttackMove(Vector2 p, bool shift)
     {
-        foreach (var u in Selected()) { u.Cmd = CmdMode.AttackMove; u.CmdPoint = p; u.CmdFocus = null; }
+        foreach (var u in Selected()) GiveOrder(u, new Order { Mode = CmdMode.AttackMove, Point = p }, shift);
         AddPing(p, true);
+    }
+
+    // Issue one order to a unit. A PLAIN command REPLACES (clears the queue + becomes active, exactly as before); SHIFT
+    // QUEUES it after whatever the unit is already doing (SC2 shift-queue). A shift command to a fully idle unit just
+    // starts immediately (nothing to chain behind).
+    private void GiveOrder(Unit u, Order o, bool queue)
+    {
+        if (!queue) { u.Queue.Clear(); SetActiveOrder(u, o); return; }
+        if (u.Cmd == CmdMode.None && u.CmdFocus == null && u.Queue.Count == 0) SetActiveOrder(u, o);
+        else u.Queue.Add(o);
+    }
+
+    private static void SetActiveOrder(Unit u, Order o)
+    {
+        if (o.Focus is { Alive: true })
+        {
+            u.CmdFocus = o.Focus;   // focus-fire: CommandDesired steers into range, Pick*Target locks on
+            u.Cmd = CmdMode.None;
+        }
+        else
+        {
+            u.Cmd = o.Mode;
+            u.CmdPoint = o.Point;
+            u.CmdFocus = null;
+        }
     }
 
     private void AddPing(Vector2 pos, bool attack)
@@ -2245,6 +2297,9 @@ public partial class SmithingMinigame : MinigameOverlay
         // z3.6: command pings (green move / red attack) at the target ground
         DrawCommandPings();
 
+        // z3.65: SHIFT-queued command plan for selected units (faint waypoint line + dots so the chained plan reads)
+        DrawQueuedOrders();
+
         // z3.7: death dissolves Ã¢â‚¬â€ a themed collapsing burst where a unit just fell (drawn under living bodies)
         DrawDeaths();
 
@@ -2305,7 +2360,7 @@ public partial class SmithingMinigame : MinigameOverlay
         // z12: persistent controls legend (bottom strip) Ã¢â‚¬â€ always on-screen so nothing must be memorised
         if (font != null && _phase is Phase.Play or Phase.Ready)
         {
-            const string legend = "L-CLICK select   Ã‚Â·   DRAG box   Ã‚Â·   SHIFT add   Ã‚Â·   R-CLICK move / attack   Ã‚Â·   A attack-move   Ã‚Â·   Q W E cast";
+            const string legend = "L-CLICK select  |  DRAG box  |  SHIFT add / QUEUE cmd  |  R-CLICK move / attack  |  A attack-move  |  Q W E cast";
             float lw = font.GetStringSize(legend, HorizontalAlignment.Left, -1, 14).X;
             _arena.DrawString(font, new Vector2(_arena.Size.X * 0.5f - lw * 0.5f, _arena.Size.Y - 22),
                 legend, HorizontalAlignment.Left, -1, 14, new Color(0.85f, 0.88f, 0.95f, 0.72f));
@@ -2476,6 +2531,44 @@ public partial class SmithingMinigame : MinigameOverlay
     }
 
     // A selected friendly gets: a corner bracket (the selection read) + a reload arc (fills up Ã¢â€ â€™ ready to fire).
+    // Faintly draw each selected unit's SHIFT-queued PLAN: a thin line from the unit through its active order and every
+    // queued waypoint, with a small dot (and an X for attack orders) at each point, so the chained plan is visible.
+    // Cosmetic - reads Cmd/CmdFocus/Queue, mutates nothing.
+    private void DrawQueuedOrders()
+    {
+        if (_phase != Phase.Play) return;
+        foreach (var f in Friendlies())
+        {
+            if (!f.Selected || !f.Alive || f.Queue.Count == 0) continue;
+            var prev = f.Pos;
+            // anchor the plan line on the CURRENT active order so it connects from what the unit is doing now
+            if (f.CmdFocus is { Alive: true } af) prev = DrawPlanStep(prev, af.Pos, true);
+            else if (f.Cmd != CmdMode.None) prev = DrawPlanStep(prev, f.CmdPoint, f.Cmd == CmdMode.AttackMove);
+            foreach (var o in f.Queue)
+            {
+                if (o.Focus != null) { if (o.Focus.Alive) prev = DrawPlanStep(prev, o.Focus.Pos, true); }
+                else prev = DrawPlanStep(prev, o.Point, o.Mode == CmdMode.AttackMove);
+            }
+        }
+    }
+
+    // Draw one leg of a queued plan (faint connector + a small waypoint dot/ring, red for attack / green for move) and
+    // return the waypoint so the next leg chains from it.
+    private Vector2 DrawPlanStep(Vector2 from, Vector2 to, bool attack)
+    {
+        var col = attack ? LowRed : AllyGreen;
+        _arena.DrawLine(from, to, new Color(col, 0.28f), 1.5f);
+        CraftFx.Ring(_arena, to, 5f, new Color(col, 0.6f), 1.2f);
+        _arena.DrawCircle(to, 2.2f, new Color(col, 0.7f));
+        if (attack)
+        {
+            const float d = 3.5f;
+            _arena.DrawLine(to + new Vector2(-d, -d), to + new Vector2(d, d), new Color(col, 0.85f), 1.5f);
+            _arena.DrawLine(to + new Vector2(-d, d), to + new Vector2(d, -d), new Color(col, 0.85f), 1.5f);
+        }
+        return to;
+    }
+
     private void DrawSelectionMarks(Unit u)
     {
         var r = u.Radius + 6f;
@@ -2827,10 +2920,11 @@ public partial class SmithingMinigame : MinigameOverlay
         if (u.HpMax <= 0) return;
         var frac = Mathf.Clamp(u.Hp / u.HpMax, 0f, 1f);
 
-        // DECLUTTER: only show a bar when it's meaningful Ã¢â‚¬â€ the unit is hurt, selected, shielded, or is the mini-boss
-        // (which always shows its threat). A full-health mob in the pack draws nothing, so the field stays clean.
-        var show = frac < 0.999f || u.Selected || u.Shield > 0 || u.IsMiniBoss;
-        if (!show) return;
+        // ALWAYS-ON relative-health read (playtest R7): every living unit shows a thin HP bar so the player can gauge
+        // who is hurt at a glance. A full-health bar is drawn dimmer so a healthy pack stays uncluttered; a hurt /
+        // selected / shielded / mini-boss unit shows it at full strength.
+        var prominent = frac < 0.999f || u.Selected || u.Shield > 0 || u.IsMiniBoss;
+        var barAlpha = prominent ? 1f : 0.5f;
 
         // a thin rounded bar; fill colour lerps smoothly GREEN Ã¢â€ â€™ YELLOW Ã¢â€ â€™ RED with remaining HP so a hurt unit reads
         // instantly regardless of team (team identity is already carried by body colour + the ally/enemy shapes).
@@ -2840,15 +2934,44 @@ public partial class SmithingMinigame : MinigameOverlay
         var w = u.Radius * 2f;
         var rect = new Rect2(u.Pos.X - u.Radius, u.Pos.Y - u.Radius - (u.IsMiniBoss ? 12f : 9f), w, u.IsMiniBoss ? 4.5f : 3f);
         // track (slightly inset dark) + rounded fill
-        CraftFx.RoundRect(_arena, rect, new Color(0, 0, 0, 0.55f), null, 0, 2);
+        CraftFx.RoundRect(_arena, rect, new Color(0, 0, 0, 0.55f * barAlpha), null, 0, 2);
         var fw = rect.Size.X * frac;
-        if (fw > 1f) CraftFx.RoundRect(_arena, new Rect2(rect.Position, new Vector2(fw, rect.Size.Y)), fillCol, null, 0, 2);
+        if (fw > 1f) CraftFx.RoundRect(_arena, new Rect2(rect.Position, new Vector2(fw, rect.Size.Y)), new Color(fillCol, barAlpha), null, 0, 2);
 
         if (u.Shield > 0)
         {
             var sw = Mathf.Clamp(u.Shield / u.HpMax, 0f, 1f) * rect.Size.X;
             CraftFx.RoundRect(_arena, new Rect2(rect.Position - new Vector2(0, rect.Size.Y + 1f), new Vector2(sw, rect.Size.Y)),
                 new Color(0.78f, 0.9f, 1f, 0.85f), null, 0, 2);
+        }
+
+        // ROLE GLYPH (playtest R7): melee vs ranged, readable regardless of team colour, drawn just left of the bar.
+        DrawRoleGlyph(u, rect, barAlpha);
+    }
+
+    private static bool IsRanged(Unit u) => u.Range >= RANGED_RANGE_THRESHOLD;   // long attack Range = ranged; short = melee
+
+    // A tiny neutral-ink role symbol beside the HP bar so MELEE vs RANGED reads at a glance for every unit on both
+    // teams (role must read regardless of team colour). MELEE = a small filled blade-triangle; RANGED = a small hollow
+    // ring with a centre pip (a bolt/aim). A dark backing keeps it legible on any body/floor. Pure presentation.
+    private void DrawRoleGlyph(Unit u, Rect2 barRect, float alpha)
+    {
+        var a = Mathf.Max(0.6f, alpha);
+        var gc = new Color(0.97f, 0.96f, 0.90f, 0.95f * a);   // neutral ink, always legible
+        var back = new Color(0f, 0f, 0f, 0.5f * a);
+        var s = u.IsMiniBoss ? 5.5f : 4f;
+        var c = new Vector2(barRect.Position.X - s - 3f, barRect.Position.Y + barRect.Size.Y * 0.5f);
+
+        if (IsRanged(u))
+        {
+            _arena.DrawArc(c, s, 0f, Mathf.Tau, 14, back, 3f);
+            _arena.DrawArc(c, s, 0f, Mathf.Tau, 14, gc, 1.6f);
+            _arena.DrawCircle(c, 1.2f, gc);
+        }
+        else
+        {
+            _arena.DrawColoredPolygon(new[] { c + new Vector2(0, -s - 1f), c + new Vector2(-s - 1f, s + 1f), c + new Vector2(s + 1f, s + 1f) }, back);
+            _arena.DrawColoredPolygon(new[] { c + new Vector2(0, -s), c + new Vector2(-s * 0.9f, s * 0.8f), c + new Vector2(s * 0.9f, s * 0.8f) }, gc);
         }
     }
 
@@ -2898,7 +3021,7 @@ public partial class SmithingMinigame : MinigameOverlay
     private void DrawReadyCard(Font? font)
     {
         if (font == null) return;
-        float w = 580f, h = 392f;
+        float w = 580f, h = 418f;
         var origin = new Vector2(_arena.Size.X * 0.5f - w * 0.5f, _arena.Size.Y * 0.12f);
         CraftFx.RoundRect(_arena, new Rect2(origin, new Vector2(w, h)), new Color(0.06f, 0.05f, 0.07f, 0.95f), Accent2, 2, 16);
         float x = origin.X + 28, y = origin.Y + 42, iw = w - 56;
@@ -2906,11 +3029,12 @@ public partial class SmithingMinigame : MinigameOverlay
         _arena.DrawString(font, new Vector2(x, y), "FORGE RUSH", HorizontalAlignment.Center, iw, 27, Accent2); y += 42;
 
         y = ReadyHeader(font, x, y, iw, "GOAL");
-        _arena.DrawString(font, new Vector2(x, y), "Win the battle with your squad intact â€” the more of your hero", HorizontalAlignment.Left, iw, 15, Ink); y += 20;
+        _arena.DrawString(font, new Vector2(x, y), "Win the battle with your squad intact - the more of your hero", HorizontalAlignment.Left, iw, 15, Ink); y += 20;
         _arena.DrawString(font, new Vector2(x, y), "and allies survive at high health, the finer the craft.", HorizontalAlignment.Left, iw, 15, Ink); y += 28;
 
         y = ReadyHeader(font, x, y, iw, "CONTROLS");
         _arena.DrawString(font, new Vector2(x, y), "Left-click / drag-box = select     Shift = add to selection", HorizontalAlignment.Left, iw, 15, Sub); y += 21;
+        _arena.DrawString(font, new Vector2(x, y), "Hold SHIFT on a command = QUEUE it (chain waypoints in order)", HorizontalAlignment.Left, iw, 15, Sub); y += 21;
         _arena.DrawString(font, new Vector2(x, y), "Right-click enemy = FOCUS-FIRE it (whole squad if none picked)", HorizontalAlignment.Left, iw, 15, Sub); y += 21;
         _arena.DrawString(font, new Vector2(x, y), "Right-click ground = move", HorizontalAlignment.Left, iw, 15, Sub); y += 21;
         _arena.DrawString(font, new Vector2(x, y), "A then click = attack-move     Q  W  E = abilities", HorizontalAlignment.Left, iw, 15, Sub); y += 28;

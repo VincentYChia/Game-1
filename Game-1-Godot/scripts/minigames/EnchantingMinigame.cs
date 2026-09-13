@@ -32,6 +32,12 @@ namespace Game1.Godot;
 ///     Miss=0), boosted a little by max combo and by effect richness (fraction of specials fired). Bands: masher ~0.25,
 ///     competent ~0.60, expert ~0.95. The run ends after the LAST node resolves; a missed node just passes (no lock).
 ///
+/// ROUND-7 REWORK (player feedback): timing now TRAVELS THE LINE at a real arc-length SPEED (px/sec), not a fixed
+/// metronome, so a short segment is reached significantly sooner than a long one; the moving guide light IS that point
+/// and each approach ring closes as the point arrives. The speed is a dynamic MOMENTUM layer - a good/perfect tap
+/// accelerates it a lot, a miss decelerates it a lot (clamped fast-but-hittable, never stalls) - and the trace colour
+/// runs cool -> theme -> hot with it. SPACE fires now land a much bigger, distinct shock. The ready card is centred.
+///
 /// perf Ã¢Ë†Ë† [0,1] is produced through the sacred seam and nothing else Ã¢â‚¬â€ Game1.Core is 0-diff. The tagÃ¢â€ â€™profile
 /// derivation is preserved verbatim and REUSED to shape node count / WHICH nodes are special + their family / the
 /// approach-ring LEAD TIME (harder Ã¢â€ â€™ faster rings) / hit-window tolerance, so tag THEMES stay consistent across
@@ -69,7 +75,6 @@ public partial class EnchantingMinigame : MinigameOverlay
         public uint SeedSalt;
         public string Label;        // material name (F1 log only)
         public bool IsSpecial;      // a color-coded SPECIAL node: click as normal + SPACE fires its effect
-        public double ActivateTime; // absolute run-clock time (s) the approach ring converges onto this node
     }
 
     // Ã‚Â§3 state machine
@@ -111,14 +116,25 @@ public partial class EnchantingMinigame : MinigameOverlay
     private double _hitFlash;                 // >0 briefly after a graded input
     private Vector2 _hitFlashPos;
     private Color _hitFlashCol = Colors.White;
+    private double _fireFlash;                // >0 briefly after a SPECIAL effect fires - drives a bigger, distinct shock
+    private Vector2 _fireFlashPos;
+    private Color _fireFlashCol = Colors.White;
     private RandomNumberGenerator _rng = new();
 
     // Ã‚Â§1.8 difficulty-interpolated params (set once in OnBegin via Interp)
     private double _windowScale;              // multiplies every node's hit window (tighter with points)
     private int _nodeCountBias;
     private double _leadTime;                 // approach-ring lead time (s): harder Ã¢â€ â€™ shorter Ã¢â€ â€™ faster rings
-    private double _nodeInterval;             // seconds between consecutive node activations (the rhythm tempo)
+    private double _nodeInterval;             // seconds a base-speed point spends on an AVERAGE segment (the tempo seed)
     private double _specialFraction;          // ~ this fraction of nodes are color-coded specials
+
+    // ---- LINEAR PLAYHEAD (round-7): timing travels the sigil at a real ARC-LENGTH speed (px/sec), not a metronome, so
+    // a short segment is reached significantly sooner than a long one. The speed is DYNAMIC (accel on good, decel on miss).
+    private double[] _nodeDist = Array.Empty<double>();  // cumulative arc-length (design px) from node 0 to each node
+    private double _totalArc;                            // whole-path arc length (design px)
+    private double _playDist;                            // the travelling point's arc distance (design px); starts negative (run-up)
+    private double _speed;                               // current travel speed (design px/sec) - the momentum/difficulty layer
+    private double _baseSpeed, _minSpeed, _maxSpeed;     // per-run derived (base from tag tempo; min/max = base * MUL consts)
 
     // the tag-folded course character profile (Ã‚Â§2)
     private MinigameModifierCommon.ModProfile _profile = new(6, 0);
@@ -141,6 +157,15 @@ public partial class EnchantingMinigame : MinigameOverlay
     // hit windows (seconds) Ã¢â‚¬â€ the base Good tolerance; scaled per node by kind (tag-shaped) + difficulty.
     private const double PERFECT_FRAC = 0.42;     // Perfect band = the node's HitWindow * this
     private const double GOOD_VALUE = 0.55;       // a Good hit contributes this to the accuracy mean (Perfect = 1)
+
+    // SPEED momentum dials (round-7) - the travelling point's speed is DYNAMIC: a good/perfect tap accelerates it a LOT,
+    // a miss decelerates it a LOT, clamped to [base*MIN_SPEED_MUL, base*MAX_SPEED_MUL] so it stays fast-but-hittable and
+    // never stalls. base speed itself is the tag/difficulty tempo, re-expressed as a linear speed (avg seg / _nodeInterval).
+    private const double ACCEL_PERFECT = 1.30;    // a PERFECT tap multiplies speed by this (dramatic)
+    private const double ACCEL_GOOD = 1.18;       // a GOOD tap multiplies speed by this
+    private const double DECEL_MISS = 0.55;       // a MISS multiplies speed by this (dramatic drop)
+    private const double MIN_SPEED_MUL = 0.55;    // floor   = base * this (never stalls)
+    private const double MAX_SPEED_MUL = 3.20;    // ceiling = base * this (fast, still hittable)
 
     // approach ring geometry (design-space px; scaled by _S)
     private const float APPROACH_START_R = 74f;   // ring radius when it first appears (at activate - leadTime)
@@ -172,7 +197,7 @@ public partial class EnchantingMinigame : MinigameOverlay
     private static readonly Color NormalDot = new(0.94f, 0.86f, 0.58f); // pale-gold NORMAL node (neutral, quiet)
 
     // floating labels ("Perfect!", "Ember!", ...) spawned on graded inputs / fired effects ----
-    private sealed class FloatLabel { public Vector2 Pos; public string Text = ""; public Color Col; public double Age; public double Life = 0.9; }
+    private sealed class FloatLabel { public Vector2 Pos; public string Text = ""; public Color Col; public double Age; public double Life = 0.9; public float Size = 20f; }
     private readonly List<FloatLabel> _floats = new();
 
     // [F1] event log + [F7] playtest notes (shared harness)
@@ -331,10 +356,20 @@ public partial class EnchantingMinigame : MinigameOverlay
         wrap.AddChild(_surf);
 
         // Ready prompt box (element #14) Ã¢â‚¬â€ a PanelContainer centred on screen, built from the shared instructions card.
-        _readyBox = new PanelContainer();
+        // The box hugs its content and is kept centred by a full-rect CenterContainer (re-centres every layout). The
+        // old SetAnchorsPreset(Center) sized the box at build time when its size was still 0, so it drifted bottom-right;
+        // a CenterContainer fixes that the same way Alchemy's ready card does. MouseFilter=Ignore so a click OUTSIDE the
+        // card still falls through to _surf (begin the run); the CHANNEL button inside still gets its own clicks.
+        _readyBox = new PanelContainer
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+        };
         _readyBox.AddThemeStyleboxOverride("panel", UiTheme.Box(new Color(0.06f, 0.04f, 0.10f, 0.95f), Accent, 3, 14));
-        _readyBox.SetAnchorsPreset(Control.LayoutPreset.Center);
-        wrap.AddChild(_readyBox);
+        var readyCenter = new CenterContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        readyCenter.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        readyCenter.AddChild(_readyBox);
+        wrap.AddChild(readyCenter);
 
         var pad = new MarginContainer();
         foreach (var side in new[] { "left", "right", "top", "bottom" }) pad.AddThemeConstantOverride($"margin_{side}", 18);
@@ -357,7 +392,7 @@ public partial class EnchantingMinigame : MinigameOverlay
             {
                 "A moving light runs the path ahead of you - follow it to the next node.",
                 "Hit right as the ring meets the node for a PERFECT.",
-                "Glowing color-coded nodes want SPACE Ã¢â‚¬â€ a click still counts, it just skips the effect.",
+                "Glowing color-coded nodes want SPACE - a click still counts, it just skips the effect.",
                 "Keep the combo alive; a miss just passes, it never ends the run.",
             },
             Accent));
@@ -381,7 +416,7 @@ public partial class EnchantingMinigame : MinigameOverlay
 
         // shared F1/F7 dev harness
         _dev = new MinigameDevLog("adornments");
-        _dev.Context = () => $"t={_runClock,5:0.0} | {_phase,-6} | acc {Accuracy() * 100:0}% | combo {_combo} | fx {_effectTotal}";
+        _dev.Context = () => $"t={_runClock,5:0.0} | {_phase,-6} | acc {Accuracy() * 100:0}% | combo {_combo} | fx {_effectTotal} | spd {_speed:0}";
         _dev.NoteSubmitted += OnDevNote;
         _dev.BuildNotesPanel(wrap);
     }
@@ -429,8 +464,17 @@ public partial class EnchantingMinigame : MinigameOverlay
         _nodeInterval = Interp(INTERVAL_EASY, INTERVAL_HARD) / tagTempo;
         _nodeInterval = Math.Clamp(_nodeInterval, 0.42, 1.30);
 
-        // assign each node its activation time along the shared rhythm; the ring appears _leadTime before it.
-        AssignActivationTimes();
+        // the tempo now sets the travelling point's BASE SPEED (design-px/sec): base = AVERAGE segment length /
+        // _nodeInterval, so a SHORT segment is crossed proportionally FASTER than a long one (round-7). The speed then
+        // flexes dynamically during play. Distances (not fixed times) drive every node's convergence moment + its ring.
+        ComputeNodeDistances();
+        var avgSeg = _nodes.Count > 1 ? _totalArc / (_nodes.Count - 1) : 200.0;
+        _baseSpeed = Math.Clamp(avgSeg / Math.Max(0.05, _nodeInterval), 120.0, 900.0);
+        _minSpeed = _baseSpeed * MIN_SPEED_MUL;
+        _maxSpeed = _baseSpeed * MAX_SPEED_MUL;
+        _speed = _baseSpeed;
+        // start the point BEHIND node 0 (a run-up) so the very first approach ring has room to shrink fully on screen.
+        _playDist = -(_leadTime + 0.25) * _baseSpeed;
 
         // reset run state
         _grades = new Grade[_nodes.Count];
@@ -443,7 +487,7 @@ public partial class EnchantingMinigame : MinigameOverlay
         Array.Clear(_effectStacks, 0, _effectStacks.Length);
         _effectTotal = 0; _effectFlash = 0; _lastEffectCh = -1;
         _specialsTotal = _nodes.Count(n => n.IsSpecial);
-        _runClock = 0; _introClock = 0; _settleClock = 0; _anim = 0; _hitFlash = 0;
+        _runClock = 0; _introClock = 0; _settleClock = 0; _anim = 0; _hitFlash = 0; _fireFlash = 0;
         _phase = Phase.Ready;
         _flip = 0f; _flipRaw = 0f;
 
@@ -455,32 +499,35 @@ public partial class EnchantingMinigame : MinigameOverlay
         _hint.Visible = true;
 
         // F1 session header (Ã‚Â§10)
-        var lastActivate = _nodes.Count > 0 ? _nodes[^1].ActivateTime : 0;
+        var estRun = _baseSpeed > 1 ? (_leadTime + 0.25) + _totalArc / _baseSpeed : 0;   // at base speed (speed flexes live)
         var header = new List<string>
         {
             $"output={Recipe?.OutputId ?? "debug"} tier={DifficultyTier} pts={DifficultyPoints:0.#}",
             $"nodes={_nodes.Count} specials={_specialsTotal} dominant={MinigameTagEffects.ChannelName(_dominantChannel)}",
-            $"leadTime={_leadTime:0.00}s interval={_nodeInterval:0.00}s runLen~{lastActivate:0.0}s perfFrac={PERFECT_FRAC:0.00} goodVal={GOOD_VALUE:0.00}",
+            $"leadTime={_leadTime:0.00}s baseSpd={_baseSpeed:0}px/s spd[{_minSpeed:0}..{_maxSpeed:0}] arc={_totalArc:0}px runLen~{estRun:0.0}s perfFrac={PERFECT_FRAC:0.00} goodVal={GOOD_VALUE:0.00}",
         };
         for (var i = 0; i < _nodes.Count; i++)
-            header.Add($"n{i} {(_nodes[i].IsSpecial ? "SPECIAL" : "normal")} {_nodes[i].Kind} fam{_nodes[i].Family}({EffectName[Math.Clamp(_nodes[i].Family, 0, 5)]}) tier{_nodes[i].Tier} win{_nodes[i].HitWindow:0.00} act{_nodes[i].ActivateTime:0.0}");
+            header.Add($"n{i} {(_nodes[i].IsSpecial ? "SPECIAL" : "normal")} {_nodes[i].Kind} fam{_nodes[i].Family}({EffectName[Math.Clamp(_nodes[i].Family, 0, 5)]}) tier{_nodes[i].Tier} win{_nodes[i].HitWindow:0.00} dist{_nodeDist[i]:0}px");
         _dev.BeginSession(header);
 
         _surf.QueueRedraw();
     }
 
-    // Lay each node's convergence moment on a steady rhythm. The first node converges after the intro; each subsequent
-    // node follows _nodeInterval later. (A future tag could vary the interval per node; kept steady for readability.)
-    private void AssignActivationTimes()
+    // Precompute each node's CUMULATIVE ARC-LENGTH along the sigil (design px). The travelling point advances this same
+    // arc-length at _speed px/sec, so a node's convergence moment is "when the point's distance reaches the node's
+    // distance" - a short segment is reached proportionally sooner than a long one (round-7), not on a fixed metronome.
+    private void ComputeNodeDistances()
     {
-        var t = _leadTime + 0.25;   // first ring must have room to shrink fully on screen before it converges
-        for (var i = 0; i < _nodes.Count; i++)
+        _nodeDist = new double[_nodes.Count];
+        if (_nodes.Count == 0) { _totalArc = 0; return; }
+        _nodeDist[0] = 0;
+        for (var i = 1; i < _nodes.Count; i++)
         {
-            var n = _nodes[i];
-            n.ActivateTime = t;
-            _nodes[i] = n;
-            t += _nodeInterval;
+            // _edges are consecutive (i-1 -> i), so edge i-1 spans node i-1 to node i; fall back to a point-distance.
+            var segLen = i - 1 < _edges.Count ? _edges[i - 1].Length : _nodes[i - 1].Pos.DistanceTo(_nodes[i].Pos);
+            _nodeDist[i] = _nodeDist[i - 1] + Math.Max(1.0, segLen);
         }
+        _totalArc = _nodeDist[^1];
     }
 
     private void StartFlip()
@@ -825,7 +872,7 @@ public partial class EnchantingMinigame : MinigameOverlay
         var aDesign = _nodes[seg].Pos;
         var bDesign = _nodes[seg + 1].Pos;
         var head = D2S(aDesign.Lerp(bDesign, frac));
-        var gold = new Color(Ink.R, Ink.G, Ink.B);
+        var gold = SpeedColor();                        // round-7: the moving trace runs cool -> theme -> hot with speed
         var tint = new Color(domCol.R, domCol.G, domCol.B);
 
         // upcoming route: brighten the next few segments (fading with distance) so the way ahead reads over the dim ink.
@@ -843,31 +890,51 @@ public partial class EnchantingMinigame : MinigameOverlay
         // a short trail BEHIND the comet (from the node it just left up to the head) == "came from here".
         CraftFx.Wake(_surf, D2S(aDesign), head, new Color(gold.R, gold.G, gold.B, 0.5f), 5f * _S, 6);
 
-        // the comet head: a bright moving light, small enough it never hides the node it is pointing you toward.
-        CraftFx.Glow(_surf, head, 13f * _S, new Color(tint.R, tint.G, tint.B, 0.6f), 4);
+        // the comet head: a bright moving light, small enough it never hides the node it is pointing you toward. Its
+        // glow + core both take the SPEED colour so the trace visibly runs hotter as the momentum builds.
+        var speedFrac = SpeedFraction();
+        CraftFx.Glow(_surf, head, (13f + 5f * speedFrac) * _S, new Color(gold.R, gold.G, gold.B, 0.6f), 4);
         _surf.DrawCircle(head, 5.5f * _S, new Color(gold.R, gold.G, gold.B, 0.95f));
         _surf.DrawCircle(head, 2.6f * _S, Colors.White);
     }
 
-    // which segment the rhythm playhead is on (0..n-2) + fraction 0..1 along it, from the run clock vs node ActivateTimes.
-    // The comet therefore keeps perfect step with the approach rings (both are driven by the same ActivateTimes).
+    // 0 at min speed -> 1 at max speed (the momentum read used for the trace colour + comet size).
+    private float SpeedFraction()
+        => (float)Math.Clamp((_speed - _minSpeed) / Math.Max(1e-3, _maxSpeed - _minSpeed), 0.0, 1.0);
+
+    // COOL (slow) -> theme gold (mid) -> HOT orange -> near-white (very fast). Visual flair only; reads current speed.
+    private Color SpeedColor()
+    {
+        var t = SpeedFraction();
+        var cool = new Color(0.35f, 0.62f, 1.00f);      // calm blue - slow / recovering
+        var mid = new Color(Ink.R, Ink.G, Ink.B);       // theme gold - cruising
+        var hot = new Color(1.00f, 0.55f, 0.15f);       // hot orange - fast
+        var white = new Color(1.00f, 0.95f, 0.85f);     // near white - flat out
+        if (t < 0.5f) return cool.Lerp(mid, t / 0.5f);
+        if (t < 0.85f) return mid.Lerp(hot, (t - 0.5f) / 0.35f);
+        return hot.Lerp(white, (t - 0.85f) / 0.15f);
+    }
+
+    // which segment the travelling point is on (0..n-2) + fraction 0..1 along it, from the point's ARC DISTANCE vs the
+    // node distances. The comet therefore keeps perfect step with the approach rings (both are driven by _playDist).
     private int PlayheadSegment(out float frac)
     {
         var last = _nodes.Count - 1;
-        if (_runClock <= _nodes[0].ActivateTime) { frac = 0f; return 0; }                        // waiting at the start
-        if (_runClock >= _nodes[last].ActivateTime) { frac = 1f; return Math.Max(0, last - 1); } // rest at the end
+        if (last < 1 || _nodeDist.Length <= last) { frac = 0f; return 0; }
+        if (_playDist <= _nodeDist[0]) { frac = 0f; return 0; }              // run-up / waiting at the start
+        if (_playDist >= _nodeDist[last]) { frac = 1f; return last - 1; }    // rest at the end
         for (var i = 0; i < last; i++)
         {
-            var t0 = _nodes[i].ActivateTime;
-            var t1 = _nodes[i + 1].ActivateTime;
-            if (_runClock >= t0 && _runClock < t1)
+            var d0 = _nodeDist[i];
+            var d1 = _nodeDist[i + 1];
+            if (_playDist >= d0 && _playDist < d1)
             {
-                frac = (float)Math.Clamp((_runClock - t0) / Math.Max(1e-3, t1 - t0), 0, 1);
+                frac = (float)Math.Clamp((_playDist - d0) / Math.Max(1e-3, d1 - d0), 0, 1);
                 return i;
             }
         }
         frac = 1f;
-        return Math.Max(0, last - 1);
+        return last - 1;
     }
 
     private NodeSpec MakeNode(NodeKind kind, Vector2 pos, int index,
@@ -894,7 +961,6 @@ public partial class EnchantingMinigame : MinigameOverlay
             SeedSalt = (uint)Hash64(craftId + label + index),
             Label = label,
             IsSpecial = isSpecial,
-            ActivateTime = 0,   // set in AssignActivationTimes
         };
     }
 
@@ -926,6 +992,7 @@ public partial class EnchantingMinigame : MinigameOverlay
         var dt = delta;
         _anim += dt;
         _hitFlash = Math.Max(0, _hitFlash - dt);
+        _fireFlash = Math.Max(0, _fireFlash - dt * 1.4);
         _effectFlash = Math.Max(0, _effectFlash - dt * 1.6);
         TickFloats(dt);
 
@@ -940,7 +1007,7 @@ public partial class EnchantingMinigame : MinigameOverlay
 
             case Phase.Play:
                 _runClock += dt;
-                TickPlay();
+                TickPlay(dt);
                 if (_runClock > HARD_CAP_S) EnterSettle();
                 break;
 
@@ -976,6 +1043,8 @@ public partial class EnchantingMinigame : MinigameOverlay
             _phase = Phase.Play;
             _flip = 1f;
             _runClock = 0;
+            _speed = _baseSpeed;                              // start at the tag/difficulty base speed
+            _playDist = -(_leadTime + 0.25) * _baseSpeed;     // begin the run-up so node 0 gets a full approach ring
             _dev.Log("PLAY start");
         }
     }
@@ -987,20 +1056,24 @@ public partial class EnchantingMinigame : MinigameOverlay
 
     // ---- Ã‚Â§4 the play loop: nodes converge on their scheduled times; a node auto-misses if its window fully closes
     // without input. The run ends once the LAST node has resolved (never a soft-lock). ----
-    private void TickPlay()
+    private void TickPlay(double dt)
     {
-        // auto-miss any node whose Good window has fully closed with no input (grade still None). Only advance
+        // advance the travelling point along the sigil at the CURRENT speed (design px/sec). This IS the timing clock
+        // now: rings, the comet, grading and auto-miss all read _playDist. dt is already spiral-guarded upstream.
+        _playDist += _speed * dt;
+
+        // auto-miss any node the point has travelled PAST beyond its Good window (grade still None). Only advance
         // _nextNode past resolved nodes so "current target" always points at the earliest live node.
         for (var i = 0; i < _nodes.Count; i++)
         {
             if (_grades[i] != Grade.None) continue;
-            var closeAt = _nodes[i].ActivateTime + _nodes[i].HitWindow;   // last moment a Good could land
-            if (_runClock > closeAt)
+            var passed = _playDist - _nodeDist[i];               // >0 once the point is past this node
+            if (passed > _nodes[i].HitWindow * _speed)           // beyond the Good window (in current-speed terms)
                 ResolveMiss(i, auto: true);
         }
         AdvanceNextNode();
 
-        // end the run once every node has resolved (or the last one's window has closed)
+        // end the run once every node has resolved (or the point has run past the last one's window)
         if (_nodesResolved >= _nodes.Count)
             EnterSettle();
     }
@@ -1011,10 +1084,12 @@ public partial class EnchantingMinigame : MinigameOverlay
     }
 
     // ==================================================================== Ã‚Â§4 INPUT RESOLUTION (judgment + effects)
-    // grade an input by TIMING: |now - activateTime| vs the node's hit window. Perfect inner band, Good full band.
+    // grade an input by TIMING: how far the travelling point is from the node (arc distance / current speed = seconds)
+    // vs the node's hit window. Perfect inner band, Good full band. Faster speed = the same time window sweeps a
+    // proportionally smaller distance, so the momentum layer raises difficulty without changing the seconds-tolerance.
     private Grade GradeTiming(int node)
     {
-        var err = Math.Abs(_runClock - _nodes[node].ActivateTime);
+        var err = Math.Abs(_nodeDist[node] - _playDist) / Math.Max(1e-3, _speed);
         var tol = Math.Max(0.05, _nodes[node].HitWindow);
         if (err <= tol * PERFECT_FRAC) return Grade.Perfect;
         if (err <= tol) return Grade.Good;
@@ -1037,12 +1112,12 @@ public partial class EnchantingMinigame : MinigameOverlay
         return best;
     }
 
-    // an approach ring is "on screen" from (activate - leadTime) until its window fully closes.
+    // an approach ring is "on screen" from leadTime-before the point reaches the node until it has passed it beyond the
+    // Good window - expressed as seconds-to-arrival (arc distance to the node / current speed; negative once past).
     private bool RingVisible(int node)
     {
-        var appear = _nodes[node].ActivateTime - _leadTime;
-        var close = _nodes[node].ActivateTime + _nodes[node].HitWindow;
-        return _runClock >= appear && _runClock <= close;
+        var toArrive = (_nodeDist[node] - _playDist) / Math.Max(1e-3, _speed);
+        return toArrive <= _leadTime && -toArrive <= _nodes[node].HitWindow;
     }
 
     // resolve a LEFT-CLICK on a specific node: grade its timing Ã¢â€ â€™ Perfect/Good/Miss. (Clicking a special counts for
@@ -1085,6 +1160,8 @@ public partial class EnchantingMinigame : MinigameOverlay
         if (g == Grade.Perfect) _perfectCount++; else _goodCount++;
         _combo++;
         _maxCombo = Math.Max(_maxCombo, _combo);
+        // MOMENTUM: a good/perfect tap accelerates the travelling point sharply (Perfect > Good), clamped to the ceiling.
+        _speed = Math.Clamp(_speed * (g == Grade.Perfect ? ACCEL_PERFECT : ACCEL_GOOD), _minSpeed, _maxSpeed);
         AdvanceNextNode();
     }
 
@@ -1096,6 +1173,8 @@ public partial class EnchantingMinigame : MinigameOverlay
         _nodesResolved++;
         _missCount++;
         _combo = 0;
+        // MOMENTUM: a miss decelerates the point dramatically (recovery room), clamped to the floor so it never stalls.
+        _speed = Math.Clamp(_speed * DECEL_MISS, _minSpeed, _maxSpeed);
         AdvanceNextNode();
 
         if (!auto)
@@ -1137,23 +1216,29 @@ public partial class EnchantingMinigame : MinigameOverlay
 
         var world = _nodes[node].Pos;
         var col = NodeColor(ch);
+        var bright = CraftColor.Brighten(col, 0.3f);
         var screen = D2S(world);
 
-        // 1) a LARGE themed particle burst, family-coloured (fire=orange, ice=cyan, earth=amber, life=green, shadow=violet, air=pale)
-        var count = g == Grade.Perfect ? 34 : 22;
-        var spd = g == Grade.Perfect ? 340f : 240f;
+        // 1) a BIG themed particle burst, family-coloured, in three layers (wide spray + bright mid + white-hot core)
+        // so a SPACE fire is unmistakably stronger than a normal click's little pop.
+        var count = g == Grade.Perfect ? 56 : 40;
+        var spd = g == Grade.Perfect ? 470f : 360f;
         Burst(_surf, screen, col, count, spd);
-        Burst(_surf, screen, CraftColor.Brighten(col, 0.25f), count / 2, spd * 0.6f);
+        Burst(_surf, screen, bright, count / 2, spd * 0.62f);
+        Burst(_surf, screen, new Color(1f, 0.97f, 0.9f), count / 3, spd * 0.4f);
 
-        // 2) a bright expanding ring at the node (drawn in DrawSurface via _hitFlash; also flash the family colour)
-        _hitFlash = 0.6; _hitFlashPos = world; _hitFlashCol = col;
+        // 2) the dedicated SPECIAL SHOCK: a large expanding shock ring + a family-colour bloom pulse (drawn in
+        // DrawSurface from _fireFlash - distinct from and much bigger than the normal-hit _hitFlash ring). Also flash
+        // the regular hit ring for a layered pop.
+        _fireFlash = 0.8; _fireFlashPos = world; _fireFlashCol = col;
+        _hitFlash = 0.6; _hitFlashPos = world; _hitFlashCol = bright;
 
-        // 3) a FLOATING LABEL of the effect name ("Ember!", "Frost!", ...) rising off the node
-        _floats.Add(new FloatLabel { Pos = world + new Vector2(0, -30f), Text = $"{EffectName[ch]}!", Col = CraftColor.Brighten(col, 0.2f), Age = 0, Life = 1.1 });
+        // 3) a BOLD FLOATING LABEL of the effect name ("Ember!", "Frost!", ...) - bigger + longer than a hit label.
+        _floats.Add(new FloatLabel { Pos = world + new Vector2(0, -34f), Text = $"{EffectName[ch]}!", Col = bright, Age = 0, Life = 1.3, Size = 32f });
 
-        // 4) the stacked list flashes (handled by _effectFlash + _lastEffectCh in DrawEffectStack)
+        // 4) the stacked list gets a punchy entry (handled by _effectFlash + _lastEffectCh in DrawEffectStack)
         FlashQuality();
-        Shake(2.5f);
+        Shake(g == Grade.Perfect ? 6.5f : 5.0f);
 
         // PROVABLE in the F1 log: the effect trigger path is reached.
         _dev.Log($"EFFECT {EffectName[ch]} x{_effectStacks[ch]}  (SPACE {g} n{node})");
@@ -1164,7 +1249,7 @@ public partial class EnchantingMinigame : MinigameOverlay
         channel = Math.Clamp(channel, 0, MinigameTagEffects.N - 1);
         _effectStacks[channel]++;
         _effectTotal++;
-        _effectFlash = 0.7;
+        _effectFlash = 1.0;   // a punchier stack entry (round-7)
         _lastEffectCh = channel;
     }
 
@@ -1316,8 +1401,8 @@ public partial class EnchantingMinigame : MinigameOverlay
         var cur = _nextNode;
         if (cur < _nodes.Count && _grades[cur] == Grade.None && RingVisible(cur))
         {
-            // only penalise an off-node click if the ring is genuinely near converging (within the Good window in time)
-            var err = Math.Abs(_runClock - _nodes[cur].ActivateTime);
+            // only penalise an off-node click if the point is genuinely near the node (within the Good window in time)
+            var err = Math.Abs(_nodeDist[cur] - _playDist) / Math.Max(1e-3, _speed);
             if (err <= _nodes[cur].HitWindow) { ResolveMiss(cur, auto: false, spatial: true); return; }
         }
         _dev.Log($"CLICK (empty) at design {design.X:0},{design.Y:0}");
@@ -1376,6 +1461,18 @@ public partial class EnchantingMinigame : MinigameOverlay
         {
             var ph = (float)(1 - _hitFlash / 0.6);
             CraftFx.RingPulse(_surf, D2S(_hitFlashPos), 26f * _S, ph, new Color(_hitFlashCol.R, _hitFlashCol.G, _hitFlashCol.B, 0.85f), 3.5f * _S, 1.4f);
+        }
+
+        // the SPECIAL-fire SHOCK (round-7): a much larger expanding ring + a bright white inner ring + a family-colour
+        // bloom, so a SPACE fire visibly slams the screen far harder than a normal hit. Driven by _fireFlash.
+        if (_fireFlash > 0)
+        {
+            var fp = (float)(1 - _fireFlash / 0.8);
+            var sp = D2S(_fireFlashPos);
+            var fc = _fireFlashCol;
+            CraftFx.Glow(_surf, sp, (58f + 46f * fp) * _S, new Color(fc.R, fc.G, fc.B, 0.42f * (float)(_fireFlash / 0.8)), 6);
+            CraftFx.RingPulse(_surf, sp, 46f * _S, fp, new Color(fc.R, fc.G, fc.B, 0.95f), 5f * _S, 2.4f);
+            CraftFx.RingPulse(_surf, sp, 30f * _S, Mathf.Min(1f, fp * 1.35f), new Color(1f, 0.98f, 0.9f, 0.75f), 3f * _S, 3.0f);
         }
 
         // floating labels ("Perfect!" / "Ember!" ...) Ã¢â‚¬â€ rise + fade, in screen space via D2S
@@ -1591,16 +1688,16 @@ public partial class EnchantingMinigame : MinigameOverlay
             if (!RingVisible(i)) { if (i == _nextNode) continue; else break; }
 
             var np = D2S(_nodes[i].Pos);
-            var act = _nodes[i].ActivateTime;
             var window = _nodes[i].HitWindow;
+            var toArrive = (_nodeDist[i] - _playDist) / Math.Max(1e-3, _speed);   // seconds until the point reaches it
             var nodeR = NodeR() * (_nodes[i].IsSpecial ? 1.1f * SpecialSize(_nodes[i].Family) : 0.85f);
 
-            // approach fraction: 1 at appear (activate - lead), 0 at convergence (activate). Clamp so it rests at the
+            // approach fraction: 1 at appear (leadTime before arrival), 0 at convergence. Clamp so it rests at the
             // node radius through the (small) Good window rather than collapsing to a dot.
-            var approach = (float)Math.Clamp((act - _runClock) / Math.Max(1e-3, _leadTime), 0, 1);
+            var approach = (float)Math.Clamp(toArrive / Math.Max(1e-3, _leadTime), 0, 1);
             var ringR = nodeR + APPROACH_START_R * _S * approach;
 
-            var inWindow = Math.Abs(_runClock - act) <= window;
+            var inWindow = Math.Abs(toArrive) <= window;
             var fam = _nodes[i].IsSpecial ? NodeColor(_nodes[i].Family) : new Color(domCol.R, domCol.G, domCol.B);
             var col = inWindow
                 ? new Color(Ink.R, Ink.G, Ink.B, 0.95f)                                   // OPEN Ã¢â€ â€™ bright gold "tap now"
@@ -1625,8 +1722,9 @@ public partial class EnchantingMinigame : MinigameOverlay
             var a = 1f - t;
             var pos = D2S(fl.Pos) + new Vector2(-30f * _S, rise);
             var c = new Color(fl.Col.R, fl.Col.G, fl.Col.B, a);
-            _surf.DrawString(font, pos + new Vector2(1.5f, 1.5f), fl.Text, HorizontalAlignment.Center, 120f * _S, (int)(20 * _S), new Color(0, 0, 0, a * 0.8f));
-            _surf.DrawString(font, pos, fl.Text, HorizontalAlignment.Center, 120f * _S, (int)(20 * _S), c);
+            var fsize = (int)(fl.Size * _S);
+            _surf.DrawString(font, pos + new Vector2(1.5f, 1.5f), fl.Text, HorizontalAlignment.Center, 120f * _S, fsize, new Color(0, 0, 0, a * 0.8f));
+            _surf.DrawString(font, pos, fl.Text, HorizontalAlignment.Center, 120f * _S, fsize, c);
         }
     }
 
@@ -1733,10 +1831,13 @@ public partial class EnchantingMinigame : MinigameOverlay
             if (count <= 0) continue;
             any = true;
             var col = NodeColor(ch);
-            var pop = (_lastEffectCh == ch && _effectFlash > 0) ? 1f + 0.6f * (float)_effectFlash : 1f;
+            var fresh = _lastEffectCh == ch && _effectFlash > 0;
+            var pop = fresh ? 1f + 0.8f * (float)_effectFlash : 1f;
             var c = new Color(Mathf.Min(1, col.R * pop), Mathf.Min(1, col.G * pop), Mathf.Min(1, col.B * pop), 0.95f);
-            _surf.DrawCircle(new Vector2(x + 8, y - 5), 7f, c);
-            _surf.DrawString(font, new Vector2(x + 22, y), $"{EffectName[ch]}  x{count}", HorizontalAlignment.Left, -1, 15, c);
+            var dot = new Vector2(x + 8, y - 5);
+            if (fresh) CraftFx.Glow(_surf, dot, 13f * pop, new Color(col.R, col.G, col.B, 0.5f * (float)_effectFlash), 4);
+            _surf.DrawCircle(dot, 7f * pop, c);
+            _surf.DrawString(font, new Vector2(x + 22, y), $"{EffectName[ch]}  x{count}", HorizontalAlignment.Left, -1, (int)(15 * pop), c);
             y += 24f;
         }
         if (!any)
