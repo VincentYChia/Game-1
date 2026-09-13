@@ -6,18 +6,18 @@ using System.Linq;
 namespace Game1.Godot;
 
 /// <summary>
-/// ALCHEMY — fresh rebuild (2026-08-16). Each reagent is a glossy GLASS MARBLE with living fluid inside;
+/// ALCHEMY â€” fresh rebuild (2026-08-16). Each reagent is a glossy GLASS MARBLE with living fluid inside;
 /// drag one onto another to MERGE them into one live mixture that keeps reacting (fire builds heat, water
-/// boils to steam, earth damps the fire, life chars, shadow corrupts — see MinigameTagEffects.Evolve).
+/// boils to steam, earth damps the fire, life chars, shadow corrupts â€” see MinigameTagEffects.Evolve).
 /// Every reaction TRANSLATES into two gauges: POTENCY (a quality multiplier) and VOLATILITY (the scored axis).
 /// Each recipe wants a TARGET VOLATILITY (mostly from tags) and RESISTS raw potency (scales with tier). You
 /// steer VOLATILITY into the target band while building POTENCY, then drop your marble in the WELL to cast.
 /// Live state (composition, heat, boiling, reacting) is read from the marble itself; only IDENTITY (name /
 /// tier / rarity / tags) is shown as text. Rendering is pure 2D (no shader). Press F1 for a reaction log.
 /// </summary>
-// (B-D8) Randomness posture (master plan §0 rule 3): Alchemy is INTENTIONALLY deterministic. Replayability comes from
+// (B-D8) Randomness posture (master plan Â§0 rule 3): Alchemy is INTENTIONALLY deterministic. Replayability comes from
 // ingredient permutations + merge-order choices + the timing skill of holding volatility on the target as it destabilises
-// near the band (B-D1) — NOT bounded RNG. The telegraphed-RNG pattern is owned by Refining / Engineering / Enchanting.
+// near the band (B-D1) â€” NOT bounded RNG. The telegraphed-RNG pattern is owned by Refining / Engineering / Enchanting.
 public partial class AlchemyMinigame : MinigameOverlay
 {
     protected override string Discipline => "alchemy";
@@ -44,7 +44,7 @@ public partial class AlchemyMinigame : MinigameOverlay
         public int Tier = 1;
         public double[] E = new double[MinigameTagEffects.N];
         public double Heat, Turb, Reson, Grade, Age, P, V, PAnchor;   // P = potency (quality multiplier), V = volatility (scored axis)
-        public bool Raw = true;   // a raw ingredient is INERT — fixed P/V, no reaction; only merged mixtures evolve
+        public bool Raw = true;   // a raw ingredient is INERT â€” fixed P/V, no reaction; only merged mixtures evolve
         public double ReactTime = MinigameTagEffects.ReactionTime;
         public Dictionary<string, int> Counts = new();                       // modifier-tag counts (stack across merges)
         public MinigameTagEffects.ModProfile Prof = new();                   // base + exceptions, rebuilt each merge
@@ -73,12 +73,17 @@ public partial class AlchemyMinigame : MinigameOverlay
     private double _timeLeft, _timeLimit, _anim, _playT, _shownQuality, _bestQuality;
     private double _committed = -1, _commitAnim; private Vector2 _castFrom; private Orb? _castOrb;
 
-    // [F1] reaction log + [F7] playtest notes — the shared harness (writes res://playtest_logs/alchemy_playtest.log)
+    // [F1] reaction log + [F7] playtest notes â€” the shared harness (writes res://playtest_logs/alchemy_playtest.log)
     private MinigameDevLog _dev = null!;
 
     private enum Phase { Ready, Playing, Casting, Done }
     private Phase _phase = Phase.Ready;
     private Control _scene = null!, _glow = null!, _bg = null!;
+
+    // node-based UI overlays (mounted over the immediate-mode scene): the "how to play" splash card and the
+    // narrative GUIDE BOOK (toggled with [G]). Both are real Control nodes so they lay out + wrap text cleanly.
+    private Control _readyCard = null!;   // MinigameInstructions splash, shown during Phase.Ready
+    private Control _guide = null!;        // narrative codex, toggled with [G]
 
     protected override void BuildUi(VBoxContainer host)
     {
@@ -86,7 +91,7 @@ public partial class AlchemyMinigame : MinigameOverlay
         wrap.SetAnchorsPreset(Control.LayoutPreset.FullRect);
         host.AddChild(wrap);
 
-        // clean STATIC apothecary background (covers the base backdrop's animated fog — no noise, no motion)
+        // clean STATIC apothecary background (covers the base backdrop's animated fog â€” no noise, no motion)
         _bg = new Control { MouseFilter = Control.MouseFilterEnum.Ignore };
         _bg.SetAnchorsPreset(Control.LayoutPreset.FullRect);
         _bg.Draw += DrawBackground;
@@ -103,11 +108,140 @@ public partial class AlchemyMinigame : MinigameOverlay
         _scene.GuiInput += OnSceneInput;
         wrap.AddChild(_scene);
 
-        // shared F1/F7 dev harness — builds its own notes box into the scene, fed the live context bracket
+        // shared F1/F7 dev harness â€” builds its own notes box into the scene, fed the live context bracket
         _dev = new MinigameDevLog("alchemy");
         _dev.Context = () => $"t={_playT,5:0.0} | {_phase,-7} | {_bestQuality * 100,3:0}%";
         _dev.NoteSubmitted += OnDevNote;
         _dev.BuildNotesPanel(wrap);
+
+        BuildReadyCard(wrap);   // "how to play" splash (MinigameInstructions helper)
+        BuildGuide(wrap);        // narrative codex, toggled with [G]
+    }
+
+    // The quick "how to play" card, built with the shared MinigameInstructions helper (clean titled panel:
+    // GOAL / CONTROLS key-chips / TIPS) â€” replaces the old cramped DrawMultilineString splash. Shown during
+    // Phase.Ready, hidden the instant play begins. Mounted MouseFilter=Ignore so the click-to-begin still lands
+    // on the scene surface underneath.
+    private void BuildReadyCard(Control parent)
+    {
+        var card = MinigameInstructions.Build(
+            "The Alchemy Bench",
+            "Merge reagents into a live brew, steer its VOLATILITY into the green band while building POTENCY, then cast it in the well.",
+            new[]
+            {
+                ("Drag", "carry a marble onto another to MERGE + start a reaction"),
+                ("Hover", "read a reagent's own Potency / Volatility on the side bars"),
+                ("Click Well / Enter", "cast the best brew"),
+                ("G", "open the alchemist's guide book"),
+                ("Space / Click", "begin"),
+            },
+            new[]
+            {
+                "Raw reagents are INERT - what you see is what you get. Only a merge REACTS.",
+                "The reaction lasts a few seconds, then SETTLES and holds - work in bursts.",
+                "Watch the green target line on the VOL bar; land the fill on it while POT climbs.",
+            },
+            Gold);
+
+        var center = new CenterContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        center.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        center.AddChild(card);
+        parent.AddChild(center);
+        _readyCard = center;
+    }
+
+    // ================================================================== GUIDE BOOK ([G])
+    // A friendly, in-world narrative codex â€” not a stat table. A scrollable stack of titled prose sections that
+    // explains what Potency and Volatility are, the six essence families and their character, how a reaction plays
+    // out, and roughly how to aim for a good brew. Overlays the scene (MouseFilter=Stop so scroll + the close
+    // button work); the reaction sim keeps ticking underneath, so nothing about the chemistry/seam is paused.
+    private void BuildGuide(Control parent)
+    {
+        var panel = new PanelContainer { Visible = false, MouseFilter = Control.MouseFilterEnum.Stop };
+        panel.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+
+        // dim scrim so the codex reads over the busy chamber
+        var scrim = new ColorRect { Color = new Color(0.02f, 0.02f, 0.03f, 0.72f), MouseFilter = Control.MouseFilterEnum.Stop };
+        scrim.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        panel.AddChild(scrim);
+
+        var book = new PanelContainer { SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter, SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+        book.AddThemeStyleboxOverride("panel", UiTheme.Box(new Color(0.08f, 0.07f, 0.06f, 0.98f), Gold, 2, 14));
+        book.CustomMinimumSize = new Vector2(620, 0);   // hugs the (now concise) content
+        var bookCenter = new CenterContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        bookCenter.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        bookCenter.AddChild(book);
+        panel.AddChild(bookCenter);
+
+        var pad = new MarginContainer();
+        foreach (var s in new[] { "left", "right", "top", "bottom" }) pad.AddThemeConstantOverride($"margin_{s}", 26);
+        book.AddChild(pad);
+
+        var col = new VBoxContainer();
+        col.AddThemeConstantOverride("separation", 10);
+        pad.AddChild(col);
+
+        var title = new Label { Text = "THE ALCHEMIST'S FIELD GUIDE", HorizontalAlignment = HorizontalAlignment.Center };
+        title.AddThemeFontSizeOverride("font_size", 26);
+        title.AddThemeColorOverride("font_color", Gold);
+        col.AddChild(title);
+
+        var sub = new Label { Text = "a rough, friendly primer for the working bench  -  press [G] to close", HorizontalAlignment = HorizontalAlignment.Center };
+        sub.AddThemeFontSizeOverride("font_size", 13);
+        sub.Modulate = new Color(1, 1, 1, 0.6f);
+        col.AddChild(sub);
+
+        var scroll = new ScrollContainer { CustomMinimumSize = new Vector2(560, 300), SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        col.AddChild(scroll);
+
+        var text = new RichTextLabel
+        {
+            BbcodeEnabled = true,
+            FitContent = true,
+            ScrollActive = false,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(540, 0),
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        text.AddThemeFontSizeOverride("normal_font_size", 15);
+        text.AddThemeFontSizeOverride("bold_font_size", 16);
+        text.AddThemeConstantOverride("line_separation", 4);
+        text.Text = GuideText();
+        scroll.AddChild(text);
+
+        parent.AddChild(panel);
+        _guide = panel;
+    }
+
+    private void ToggleGuide()
+    {
+        if (_guide == null) return;
+        _guide.Visible = !_guide.Visible;
+    }
+
+    // In-world narrative prose. Deliberately conversational + qualitative (Alchemy is the one minigame allowed
+    // hard numbers, but the GUIDE stays flavourful) â€” colours + headers give it shape without a dry stat table.
+    private static string GuideText()
+    {
+        var gold = "#" + Gold.ToHtml(false);
+        var good = "#" + GoodC.ToHtml(false);
+        var bad = "#" + BadC.ToHtml(false);
+        string H(string t) => $"\n[color={gold}][b]{t}[/b][/color]\n";
+        return
+            "It's about feel, not numbers. Two gauges and six essences - that's the whole craft."
+            + H("THE TWO GAUGES")
+            + $"[color={gold}]Potency[/color]  -  how strong the brew is. Higher-tier reagents add more; stronger is worth more.\n"
+            + $"[color={bad}]Volatility[/color]  -  how wild it is. Every recipe wants it parked in the [color={good}]green band[/color]. Land there and hold."
+            + H("THE SIX ESSENCES")
+            + "[color=#ff5a33][b]Fire[/b][/color] - hot, wild.     [color=#4db8ff][b]Water[/b][/color] - calm, cooling.\n"
+            + "[color=#c9a24b][b]Earth[/b][/color] - the stabiliser.     [color=#5fd07a][b]Life[/b][/color] - grows with water, chars in heat.\n"
+            + "[color=#b07acc][b]Shadow[/b][/color] - dark, very volatile.     [color=#bfeaff][b]Air[/b][/color] - light, feeds fire."
+            + H("HOW TO PLAY")
+            + "-  Drag one marble onto another to MERGE - that's the only way to react.\n"
+            + "-  Earth or water calm a wild brew; fire, shadow or air lift a dull one.\n"
+            + "-  Hover a reagent to preview what it brings on the side gauges.\n"
+            + $"-  When the fill sits on the [color={good}]green marker[/color] and the marble glows gold, drop it in the well.";
     }
 
     protected override void OnBegin()
@@ -133,7 +267,7 @@ public partial class AlchemyMinigame : MinigameOverlay
             var counts = new Dictionary<string, int>();
             foreach (var t in tags) counts[t] = counts.GetValueOrDefault(t) + 1;
             var prof = MinigameTagEffects.BuildProfile(counts, tier);
-            var p0 = MinigameTagEffects.BasePotency(tier) * prof.Pot;   // tier potency × tag-modifier potency
+            var p0 = MinigameTagEffects.BasePotency(tier) * prof.Pot;   // tier potency Ã— tag-modifier potency
             _orbs.Add(new Orb
             {
                 Name = name, Tags = tags, Tier = tier, E = e, Counts = counts, Prof = prof, Grade = MinigameTagEffects.Grade(tags),
@@ -144,22 +278,24 @@ public partial class AlchemyMinigame : MinigameOverlay
         }
         // the recipe sets the TARGET VOLATILITY (mostly from tags) + a POTENCY RESISTANCE (scales with tier to
         // balance the greater potency of higher-tier reagents). You steer V to the target while building P.
-        // (B-D5) target from OUTPUT tags; a REAL recipe with no output tags gets a NEUTRAL target (no input leakage) —
+        // (B-D5) target from OUTPUT tags; a REAL recipe with no output tags gets a NEUTRAL target (no input leakage) â€”
         // the input-union fallback is only for the null debug sampler (Recipe==null).
         List<string> goalTags =
             Recipe?.OutputTags is { Count: > 0 } ot ? ot                       // real recipe WITH output tags
-            : Recipe != null ? new List<string>()                              // real recipe, NO output tags → neutral ~40 V
-            : _orbs.SelectMany(o => o.Tags).Distinct().ToList();               // debug sampler → input character
+            : Recipe != null ? new List<string>()                              // real recipe, NO output tags â†’ neutral ~40 V
+            : _orbs.SelectMany(o => o.Tags).Distinct().ToList();               // debug sampler â†’ input character
         _tier = Recipe?.Inputs is { Count: > 0 } inp2 ? inp2.Max(i => Math.Max(1, i.MaterialTier)) : 1;
         _targetV = MinigameTagEffects.TargetVolatility(goalTags, _tier);
         _resistance = MinigameTagEffects.PotencyResistance(goalTags, _tier);
         _timeLimit = 60 + 6 * _orbs.Count; _timeLeft = _timeLimit;
         Recompute();
         _dev.BeginSession(BuildLogHeader());
+        if (_readyCard != null) _readyCard.Visible = true;   // splash up until play begins
+        if (_guide != null) _guide.Visible = false;
         _scene.QueueRedraw(); _bg.QueueRedraw();
     }
 
-    // quality = closeness-to-target-VOLATILITY (base) × resisted-POTENCY (multiplier)
+    // quality = closeness-to-target-VOLATILITY (base) Ã— resisted-POTENCY (multiplier)
     private double CommitScore(Orb o) => MinigameTagEffects.Quality(o.V, o.P, _targetV, _resistance);
     private void Recompute()
     {
@@ -181,7 +317,7 @@ public partial class AlchemyMinigame : MinigameOverlay
         foreach (var o in _orbs)
         {
             Array.Copy(o.State, o.PrevState, o.State.Length);
-            // raw ingredients are INERT (fixed P/V, static); only merged mixtures react — and only within their window
+            // raw ingredients are INERT (fixed P/V, static); only merged mixtures react â€” and only within their window
             if (o.Raw) Array.Clear(o.State, 0, o.State.Length);
             else { MinigameTagEffects.Evolve(o.E, o.PAnchor, o.Prof, o.Age, o.ReactTime, ref o.Heat, ref o.Turb, ref o.P, ref o.V, delta, o.State, _targetV); o.Age += delta; }
             LogEdges(o);
@@ -250,7 +386,7 @@ public partial class AlchemyMinigame : MinigameOverlay
         _phase = Phase.Done;
         if (_committed < 0.12) { _dev.Log($"RESULT: FAIL (committed {_committed * 100:0}%)"); FailCraft(); return; }
         var perf = Math.Pow(_committed, 1.02);
-        _dev.Log($"RESULT: {MinigameTagEffects.RarityFromPerf(_committed).Name} — perf {perf * 100:0}%");
+        _dev.Log($"RESULT: {MinigameTagEffects.RarityFromPerf(_committed).Name} â€” perf {perf * 100:0}%");
         Finish(perf);
     }
 
@@ -266,10 +402,19 @@ public partial class AlchemyMinigame : MinigameOverlay
     protected override void OnInput(InputEvent @event)
     {
         if (@event is not InputEventKey { Pressed: true, Echo: false } k) return;
-        if (k.PhysicalKeycode == Key.Space && _phase == Phase.Ready) { _phase = Phase.Playing; GetViewport().SetInputAsHandled(); }
-        // [Enter] casts the best mixture — a reliable path that doesn't depend on dragging onto the well
+        // [G] toggles the narrative guide book (any phase; never while typing an F7 note). Doesn't touch the sim.
+        if (k.PhysicalKeycode == Key.G && !_dev.NotesEditHasFocus) { ToggleGuide(); GetViewport().SetInputAsHandled(); return; }
+        if (k.PhysicalKeycode == Key.Space && _phase == Phase.Ready) { StartPlaying(); GetViewport().SetInputAsHandled(); }
+        // [Enter] casts the best mixture â€” a reliable path that doesn't depend on dragging onto the well
         else if (k.PhysicalKeycode is Key.Enter or Key.KpEnter && _phase == Phase.Playing && !_dev.NotesEditHasFocus)
         { var best = BestOrb(); if (best != null) { BeginCast(best); GetViewport().SetInputAsHandled(); } }
+    }
+
+    // leave the Ready splash and start the play loop (single place so the splash card is always dismissed with it)
+    private void StartPlaying()
+    {
+        _phase = Phase.Playing;
+        if (_readyCard != null) _readyCard.Visible = false;
     }
     private Orb? BestOrb() { Orb? b = null; var bq = -1.0; foreach (var o in _orbs) { if (o == _drag) continue; var q = CommitScore(o); if (q > bq) { bq = q; b = o; } } return b; }
     private void OnSceneInput(InputEvent @event)
@@ -277,7 +422,7 @@ public partial class AlchemyMinigame : MinigameOverlay
         switch (@event)
         {
             case InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } mb:
-                if (_phase == Phase.Ready) { _phase = Phase.Playing; return; }
+                if (_phase == Phase.Ready) { StartPlaying(); return; }
                 if (_phase == Phase.Playing)
                 {
                     // clicking the WELL casts the best mixture directly (no drag needed)
@@ -382,7 +527,7 @@ public partial class AlchemyMinigame : MinigameOverlay
     private void DrawMarble(Orb b, Vector2 c, float R)
     {
         var col = MinigameTagEffects.DisplayColor(b.Tags, b.E);
-        // DYNAMIC HUE — a reacting brew visibly TAKES ON its dominant reaction's colour (decay→green, blaze→orange)
+        // DYNAMIC HUE â€” a reacting brew visibly TAKES ON its dominant reaction's colour (decayâ†’green, blazeâ†’orange)
         var top = b.Top;
         if (top != MinigameTagEffects.State.None) col = col.Lerp(MinigameTagEffects.StateColor(top), Mathf.Clamp((float)b.State[(int)top] * 0.55f, 0, 0.55f));
         var anim = b.Wob; var heat = b.HeatT;
@@ -391,14 +536,14 @@ public partial class AlchemyMinigame : MinigameOverlay
         // ground shadow
         _scene.DrawColoredPolygon(Ellipse(new Vector2(c.X, c.Y + R * 1.02f), R * 0.85f, R * 0.2f, 20), new Color(0, 0, 0, 0.22f));
 
-        // spherical body — a SMOOTH radial gradient (dense concentric discs, light shifted upper-left = a lit ball)
+        // spherical body â€” a SMOOTH radial gradient (dense concentric discs, light shifted upper-left = a lit ball)
         CraftColor.RadialGrad(_scene, c, R, new Vector2(-R * 0.16f, -R * 0.20f), Darken(col, 0.55f), Lighten(col, 0.30f), 16);
 
-        // living fluid inside (clipped roughly within 0.8R) — tinted toward the reagent's own tag colour so
+        // living fluid inside (clipped roughly within 0.8R) â€” tinted toward the reagent's own tag colour so
         // two same-channel reagents (e.g. lightning Storm Heart vs fire Phoenix Ash) read visibly different
         DrawInterior(c, R * 0.8f, b, anim, col);
 
-        // crystalline FACETS — count scales with TIER (higher tier = more ornate cut), hue from the tags
+        // crystalline FACETS â€” count scales with TIER (higher tier = more ornate cut), hue from the tags
         var facets = 3 + b.Tier * 3; var accent = Lighten(col, 0.3f);
         for (var i = 0; i < facets; i++)
         {
@@ -408,7 +553,7 @@ public partial class AlchemyMinigame : MinigameOverlay
         if (b.Tier >= 3) _scene.DrawArc(c, R * 0.7f, 0, Mathf.Tau, 40, new Color(accent.R, accent.G, accent.B, 0.28f), 1.5f);
         if (b.Tier >= 4) _scene.DrawArc(c, R * 0.5f, 0, Mathf.Tau, 32, new Color(accent.R, accent.G, accent.B, 0.22f), 1.5f);
 
-        // hot core — warms + whitens with heat; bubbles when boiling
+        // hot core â€” warms + whitens with heat; bubbles when boiling
         if (heat > 0.05f)
         {
             var hot = new Color(1f, 0.55f, 0.2f).Lerp(new Color(1f, 0.96f, 0.75f), Mathf.Clamp(heat - 1f, 0, 0.5f) * 2f);
@@ -418,22 +563,22 @@ public partial class AlchemyMinigame : MinigameOverlay
         {
             for (var i = 0; i < 9; i++)
             { var ph = Mathf.PosMod(anim * 1.3f + Hash(i) * 3.1f, 1f); var bx = c.X + (Hash(i * 2) - 0.5f) * R * 1.0f; var by = c.Y + R * 0.55f - ph * R * 1.25f; if ((bx - c.X) * (bx - c.X) + (by - c.Y) * (by - c.Y) < R * R * 0.7f) _scene.DrawCircle(new Vector2(bx, by), (1.3f + ph * 2.2f), new Color(1f, 1f, 0.95f, (1 - ph) * 0.6f)); }
-            // rising STEAM wisps above the marble — the visible over-time water+fire gradient
+            // rising STEAM wisps above the marble â€” the visible over-time water+fire gradient
             for (var i = 0; i < 4; i++)
             { var ph = Mathf.PosMod(anim * 0.7f + i * 0.25f, 1f); var sx = c.X + Mathf.Sin(anim * 2f + i * 1.7f) * R * 0.3f; var sy = c.Y - R - ph * R * 1.25f; _scene.DrawCircle(new Vector2(sx, sy), 2f + ph * 4.5f, new Color(0.9f, 0.93f, 0.96f, (1 - ph) * 0.22f)); }
         }
 
-        // GLASS FINISH — this is what sells the marble
+        // GLASS FINISH â€” this is what sells the marble
         _scene.DrawColoredPolygon(Ellipse(c + new Vector2(-R * 0.32f, -R * 0.36f), R * 0.30f, R * 0.19f, 18), new Color(1, 1, 1, 0.5f)); // soft specular
         _scene.DrawCircle(c + new Vector2(-R * 0.4f, -R * 0.42f), R * 0.075f, new Color(1, 1, 1, 0.85f));                                 // sharp glint
         _scene.DrawArc(c, R * 0.93f, Mathf.Pi * 0.12f, Mathf.Pi * 0.55f, 22, new Color(1, 1, 1, 0.22f), 3f);                              // rim light
         _scene.DrawArc(c, R, 0, Mathf.Tau, 44, new Color(Darken(col, 0.25f).R, Darken(col, 0.25f).G, Darken(col, 0.25f).B, 0.8f), 2f);   // glass edge
 
-        // the NAMED interaction states (resonance cue lives here now — single source, no duplicate ring)
+        // the NAMED interaction states (resonance cue lives here now â€” single source, no duplicate ring)
         DrawStates(b, c, R, anim);
     }
 
-    // Each of the 17 states renders as a DISTINCT big signature — form + colour + screen-region — so several can
+    // Each of the 17 states renders as a DISTINCT big signature â€” form + colour + screen-region â€” so several can
     // fire at once and still read (rising vapours above, flames off the top, sediment/drips low, crystals on the rim,
     // vines radiating, cores glowing). No numbers anywhere: the brew is read purely by what it is visibly doing.
     private void DrawStates(Orb b, Vector2 c, float R, float anim)
@@ -472,7 +617,7 @@ public partial class AlchemyMinigame : MinigameOverlay
             _scene.DrawArc(c, R * (1.06f + pulse * 0.12f * mag), 0, Mathf.Tau, 48, new Color(ac.R, ac.G, ac.B, (0.18f + 0.30f * pulse) * mag), 3.5f);
         }
         else _scene.DrawArc(c, R * 1.04f, 0, Mathf.Tau, 44, new Color(1, 1, 1, 0.05f), 1.5f);
-        // RESONANCE — a soft golden harmonic bloom + orbiting motes when the brew settles into a genuinely good
+        // RESONANCE â€” a soft golden harmonic bloom + orbiting motes when the brew settles into a genuinely good
         // state. This is the only success cue (qualitative, no number); the real quality lands at the cast ceremony.
         if (!b.Raw && b.Reson > 0.7)
         {
@@ -482,9 +627,9 @@ public partial class AlchemyMinigame : MinigameOverlay
         }
     }
 
-    // The per-state signatures (plume / flame / molten / ripple / crystals / vines / …) now live in the shared
+    // The per-state signatures (plume / flame / molten / ripple / crystals / vines / â€¦) now live in the shared
     // StateVisual toolkit (StateVisual.cs) so every crafting minigame draws from one set. DrawStates dispatches the
-    // 17 named states to 15 distinct primitives (Steam/Smoke→Plume, Blaze/Brimstone→Flame, Bloom/Root→Vines share).
+    // 17 named states to 15 distinct primitives (Steam/Smokeâ†’Plume, Blaze/Brimstoneâ†’Flame, Bloom/Rootâ†’Vines share).
 
     private void DrawInterior(Vector2 c, float rr, Orb b, float anim, Color accent)
     {
@@ -512,7 +657,7 @@ public partial class AlchemyMinigame : MinigameOverlay
                 case MinigameTagEffects.HEAT:    // rising warm plume + flicker
                     for (var k = 0; k < 3; k++) { var bx = c.X + (Hash(k + (int)b.Wob) - 0.5f) * rr * 0.7f; var h = rr * (0.7f + p * 0.7f) * (0.8f + 0.3f * Mathf.Sin(anim * 8f + k)); var w = rr * 0.22f; _scene.DrawColoredPolygon(new[] { new Vector2(bx - w, c.Y + rr * 0.35f), new Vector2(bx, c.Y + rr * 0.35f - h), new Vector2(bx + w, c.Y + rr * 0.35f) }, new Color(1f, 0.5f, 0.15f, 0.5f)); _scene.DrawColoredPolygon(new[] { new Vector2(bx - w * 0.5f, c.Y + rr * 0.35f), new Vector2(bx, c.Y + rr * 0.35f - h * 0.7f), new Vector2(bx + w * 0.5f, c.Y + rr * 0.35f) }, new Color(1f, 0.85f, 0.35f, 0.7f)); }
                     break;
-                default:                          // AIR — pale drifting wisps
+                default:                          // AIR â€” pale drifting wisps
                     for (var k = 0; k < 3; k++) { var prev = Vector2.Zero; var has = false; for (var t = 0; t <= 10; t++) { var tt = t / 10f; var a = anim * (1f + k * 0.3f) + tt * 3f; var pt = c + new Vector2(Mathf.Cos(a) * rr * 0.5f, -tt * rr * 0.9f + k * rr * 0.2f); if (has) _scene.DrawLine(prev, pt, new Color(col.R, col.G, col.B, 0.25f), 1.5f); prev = pt; has = true; } }
                     break;
             }
@@ -524,7 +669,7 @@ public partial class AlchemyMinigame : MinigameOverlay
         if (_drag == null || _fuseCand == null) return;
         var e = new double[Nc]; for (var i = 0; i < Nc; i++) e[i] = _drag.E[i] + _fuseCand.E[i];
         var mid = (_drag.Pos + _fuseCand.Pos) / 2f;
-        // preview: mass-weighted merge of VOLATILITY — green if the blend lands nearer the target than either parent
+        // preview: mass-weighted merge of VOLATILITY â€” green if the blend lands nearer the target than either parent
         var ma = _drag.Mass; var mb = _fuseCand.Mass; var mv = (_drag.V * ma + _fuseCand.V * mb) / Math.Max(1e-4, ma + mb);
         var closer = Math.Abs(mv - _targetV) < Math.Min(Math.Abs(_drag.V - _targetV), Math.Abs(_fuseCand.V - _targetV)) + 0.5;
         var lc = closer ? new Color(GoodC.R, GoodC.G, GoodC.B, 0.55f) : new Color(Gold.R, Gold.G, Gold.B, 0.4f);
@@ -535,21 +680,38 @@ public partial class AlchemyMinigame : MinigameOverlay
         _scene.DrawArc(mid, gr, 0, Mathf.Tau, 40, new Color(lc.R, lc.G, lc.B, 0.7f), 1.5f);
     }
 
-    // ---- POTENCY + VOLATILITY sliders — VISUAL bars only (no digits): fill height reads the value, the volatility
+    // The orb whose OWN Potency/Volatility the bars should PREVIEW: the one being carried, else the one hovered.
+    // Both already hold their P/V from the same essenceâ†’P/V math the mixture uses (raw orbs are computed in OnBegin,
+    // merged orbs in Evolve/Merge) â€” so previewing is a pure read, no chemistry is touched.
+    private Orb? PreviewOrb() => _phase == Phase.Playing ? _drag ?? _hover : null;
+
+    // ---- POTENCY + VOLATILITY sliders â€” VISUAL bars only (no digits): fill height reads the value, the volatility
     // bar shows the recipe's target band + marker so you can steer V into it. Colour = how close V is to target.
+    // A hovered/dragged reagent PREVIEWS its own P/V (ghost fill + "PREVIEW" caption); otherwise the LIVE mixture.
     private void DrawSliders(Lay l, Font font)
     {
-        var best = BestOrb();
-        var pot = best?.P ?? 0.0; var vol = best?.V ?? 0.0;
-        var acting = best != null && best.Active;
+        var preview = PreviewOrb();
+        var src = preview ?? BestOrb();
+        var pot = src?.P ?? 0.0; var vol = src?.V ?? 0.0;
+        var acting = preview == null && src != null && src.Active;   // never pulse a static preview
         var near = (float)Math.Exp(-0.5 * Math.Pow((vol - _targetV) / 18.0, 2));
         var volCol = BadC.Lerp(GoodC, near);
-        DrawGauge(l.VolBar, font, "VOL", (float)(vol / 100.0), volCol, acting, (float)(_targetV / 100.0), 18f / 100f);
-        DrawGauge(l.PotBar, font, "POT", (float)(pot / 150.0), Gold, acting, -1f, 0f);
+        var pv = preview != null;
+        DrawGauge(l.VolBar, font, "VOL", (float)(vol / 100.0), volCol, acting, (float)(_targetV / 100.0), 18f / 100f, pv);
+        DrawGauge(l.PotBar, font, "POT", (float)(pot / 150.0), Gold, acting, -1f, 0f, pv);
+        // a clear "this is a PREVIEW, not the live brew" caption spanning both bars
+        if (preview != null)
+        {
+            var cx = l.PotBar.Position.X - 6f; var cy = l.PotBar.Position.Y - 26f;
+            _scene.DrawString(font, new Vector2(cx, cy), "PREVIEW", HorizontalAlignment.Left, 160, 12, new Color(Gold.R, Gold.G, Gold.B, 0.95f));
+            _scene.DrawString(font, new Vector2(cx, cy + 13f), Trim(preview.Name, 18), HorizontalAlignment.Left, 160, 11, Sub);
+        }
     }
 
-    // one vertical slider: frame, sweet-band (volatility only), bottom-up fill, moving surface line, target marker
-    private void DrawGauge(Rect2 q, Font font, string label, float fill, Color fillCol, bool acting, float targetFrac, float bandFrac)
+    // one vertical slider: frame, sweet-band (volatility only), bottom-up fill, moving surface line, target marker.
+    // preview=true renders a distinct HOLLOW GHOST fill (hatched outline, no solid) so a hovered reagent's own P/V is
+    // never mistaken for the live mixture reading.
+    private void DrawGauge(Rect2 q, Font font, string label, float fill, Color fillCol, bool acting, float targetFrac, float bandFrac, bool preview = false)
     {
         CraftRoundRect(new Rect2(q.Position.X - 3, q.Position.Y - 3, q.Size.X + 6, q.Size.Y + 6), new Color(0.05f, 0.05f, 0.07f, 0.9f), new Color(0.35f, 0.32f, 0.30f, 0.6f));
         if (targetFrac >= 0 && bandFrac > 0)   // the sweet band you want VOLATILITY to sit inside
@@ -559,9 +721,23 @@ public partial class AlchemyMinigame : MinigameOverlay
             _scene.DrawRect(new Rect2(q.Position.X, y0, q.Size.X, y1 - y0), new Color(GoodC.R, GoodC.G, GoodC.B, 0.15f));
         }
         var fy = q.Position.Y + q.Size.Y * (1 - Mathf.Clamp(fill, 0, 1));
-        var aGlow = acting ? 0.12f + 0.13f * Mathf.Sin((float)_anim * 7f) : 0f;   // fill pulses while reacting
-        _scene.DrawRect(new Rect2(q.Position.X, fy, q.Size.X, q.Position.Y + q.Size.Y - fy), new Color(fillCol.R, fillCol.G, fillCol.B, 0.72f + aGlow));
-        _scene.DrawLine(new Vector2(q.Position.X - 2, fy), new Vector2(q.Position.X + q.Size.X + 2, fy), Lighten(fillCol, 0.3f), 2f);
+        var fillRect = new Rect2(q.Position.X, fy, q.Size.X, q.Position.Y + q.Size.Y - fy);
+        if (preview)
+        {
+            // GHOST preview fill â€” a faint translucent column + a hatched outline (NOT a solid bar), so a hovered
+            // reagent's own P/V reads as a distinct "what this brings" preview, never the live mixture value.
+            _scene.DrawRect(fillRect, new Color(fillCol.R, fillCol.G, fillCol.B, 0.18f));
+            _scene.DrawRect(fillRect, new Color(fillCol.R, fillCol.G, fillCol.B, 0.85f), false, 1.5f);
+            for (var hy = fy + 5f; hy < q.Position.Y + q.Size.Y; hy += 6f)
+                _scene.DrawLine(new Vector2(q.Position.X, hy), new Vector2(q.Position.X + q.Size.X, hy), new Color(fillCol.R, fillCol.G, fillCol.B, 0.28f), 1f);
+            _scene.DrawLine(new Vector2(q.Position.X - 3, fy), new Vector2(q.Position.X + q.Size.X + 3, fy), Lighten(fillCol, 0.4f), 2f);
+        }
+        else
+        {
+            var aGlow = acting ? 0.12f + 0.13f * Mathf.Sin((float)_anim * 7f) : 0f;   // fill pulses while reacting
+            _scene.DrawRect(fillRect, new Color(fillCol.R, fillCol.G, fillCol.B, 0.72f + aGlow));
+            _scene.DrawLine(new Vector2(q.Position.X - 2, fy), new Vector2(q.Position.X + q.Size.X + 2, fy), Lighten(fillCol, 0.3f), 2f);
+        }
         if (targetFrac >= 0)   // target marker + arrow (volatility)
         {
             var ty = q.Position.Y + q.Size.Y * (1 - Mathf.Clamp(targetFrac, 0, 1));
@@ -609,7 +785,7 @@ public partial class AlchemyMinigame : MinigameOverlay
     {
         var act = ActiveStatesOrdered(o);
         if (act.Count == 0) return;
-        var w = (float)Math.Clamp(1 - o.Age / Math.Max(0.1, o.ReactTime), 0, 1);   // reaction remaining → pulse SPEED
+        var w = (float)Math.Clamp(1 - o.Age / Math.Max(0.1, o.ReactTime), 0, 1);   // reaction remaining â†’ pulse SPEED
         var rate = 1.2f + 7f * w;                                                  // fast while active, slow as it fades
         var y = o.Pos.Y + o.R + 30f;
         for (var k = 0; k < Math.Min(act.Count, 3); k++)
@@ -622,7 +798,7 @@ public partial class AlchemyMinigame : MinigameOverlay
         }
     }
 
-    // hover card — name + tier/rarity, then the ELEMENT STATES in order (what it's DOING) for a reacting mixture,
+    // hover card â€” name + tier/rarity, then the ELEMENT STATES in order (what it's DOING) for a reacting mixture,
     // falling back to identity TAGS for a raw/inert reagent. So hovering teaches the states over the abstract tags.
     private void DrawCard(Orb o, Lay l, Font font)
     {
@@ -634,7 +810,7 @@ public partial class AlchemyMinigame : MinigameOverlay
         _scene.DrawString(font, new Vector2(x + 12, y + 22), o.Name, HorizontalAlignment.Left, w - 20, 15, Ink);
         _scene.DrawString(font, new Vector2(x + 12, y + 42), $"Tier {o.Tier}  -  {rn}", HorizontalAlignment.Left, w - 20, 12, rc);
         if (act.Count > 0)
-            _scene.DrawString(font, new Vector2(x + 12, y + 62), string.Join("  ·  ", act.Take(4).Select(a => MinigameTagEffects.StateName((MinigameTagEffects.State)a.idx))), HorizontalAlignment.Left, w - 20, 11, new Color(0.85f, 0.85f, 0.7f, 0.9f));
+            _scene.DrawString(font, new Vector2(x + 12, y + 62), string.Join("  Â·  ", act.Take(4).Select(a => MinigameTagEffects.StateName((MinigameTagEffects.State)a.idx))), HorizontalAlignment.Left, w - 20, 11, new Color(0.85f, 0.85f, 0.7f, 0.9f));
         else if (o.Tags.Count > 0)
             _scene.DrawString(font, new Vector2(x + 12, y + 62), string.Join("  ", o.Tags.Take(6)), HorizontalAlignment.Left, w - 20, 11, Sub);
     }
@@ -648,7 +824,7 @@ public partial class AlchemyMinigame : MinigameOverlay
             var tc = _timeLeft < 12 ? BadC : new Color(0.8f, 0.72f, 0.55f, 0.5f);
             _scene.DrawRect(new Rect2(0, 0, l.W * frac, 3f), new Color(tc.R, tc.G, tc.B, _timeLeft < 12 ? 0.5f + 0.4f * Mathf.Abs(Mathf.Sin((float)_anim * 6f)) : 0.4f));
         }
-        _scene.DrawString(font, new Vector2(l.W * 0.05f, 30), "merge marbles to react (raw ones are inert)  ·  click the well / [Enter] to cast  ·  [F1] log  ·  [F7] notes", HorizontalAlignment.Left, 800, 13, Sub);
+        _scene.DrawString(font, new Vector2(l.W * 0.05f, 30), "merge marbles to react (raw ones are inert)  Â·  hover to preview P/V  Â·  click the well / [Enter] to cast  Â·  [G] guide  Â·  [F1] log  Â·  [F7] notes", HorizontalAlignment.Left, 1000, 13, Sub);
         if (_phase == Phase.Casting && _castOrb != null)
         { var (rn, rc) = MinigameTagEffects.RarityFromPerf(_committed); _scene.DrawString(font, new Vector2(l.W / 2f - 150, l.H * 0.44f), rn.ToUpperInvariant(), HorizontalAlignment.Center, 300, 34, rc); }
     }
@@ -684,16 +860,11 @@ public partial class AlchemyMinigame : MinigameOverlay
         _dev.DrawLog(_scene, l.Log, font, pinned);
     }
 
+    // The Ready state now shows a node-based MinigameInstructions card (see BuildReadyCard); here we only dim the
+    // busy chamber behind it so the splash reads clearly. The card itself owns the title / goal / controls / tips.
     private void DrawReady(Lay l, Font font)
     {
-        _scene.DrawRect(new Rect2(0, 0, l.W, l.H), new Color(0.02f, 0.02f, 0.03f, 0.55f));
-        const float w = 560, h = 172; var x = l.W / 2f - w / 2f; var y = l.H * 0.36f;
-        CraftRoundRect(new Rect2(x, y, w, h), new Color(0.09f, 0.08f, 0.10f, 0.97f), Gold);
-        _scene.DrawString(font, new Vector2(x, y + 32), "THE ALCHEMY BENCH", HorizontalAlignment.Center, w, 20, Ink);
-        _scene.DrawMultilineString(font, new Vector2(x + 26, y + 58),
-            "Raw reagents are INERT - what you see is what you get. MERGE two and the combination REACTS for a few seconds (fire heats, water+fire steams, life blooms), moving POTENCY and VOLATILITY, then it SETTLES and holds. Steer VOLATILITY into the green band while building POTENCY, then click the well / [Enter] to cast.",
-            HorizontalAlignment.Center, w - 52, 13, -1, Sub);
-        _scene.DrawString(font, new Vector2(x, y + h - 28), "click  /  [Space]  to begin", HorizontalAlignment.Center, w, 18, Gold);
+        _scene.DrawRect(new Rect2(0, 0, l.W, l.H), new Color(0.02f, 0.02f, 0.03f, 0.62f));
     }
 
     // ------------------------------------------------------------------ helpers
@@ -734,7 +905,7 @@ public partial class AlchemyMinigame : MinigameOverlay
                 _dev.Log($"{MinigameTagEffects.StateName((MinigameTagEffects.State)i).ToUpperInvariant()} {o.State[i] * 100:0}%  heat{o.Heat:0} V{o.V:0} P{o.P:0}");
     }
     private static string Trim(string s, int n) => s.Length <= n ? s : s[..n];
-    // geometry + colour helpers now route through the shared toolkit (CraftFx / CraftColor) — one set for all disciplines
+    // geometry + colour helpers now route through the shared toolkit (CraftFx / CraftColor) â€” one set for all disciplines
     private static Vector2[] Ellipse(Vector2 c, float rx, float ry, int n) => CraftFx.Ellipse(c, rx, ry, n);
     private static Color Darken(Color c, float a) => CraftColor.Darken(c, a);
     private static Color Lighten(Color c, float a) => CraftColor.Lighten(c, a);

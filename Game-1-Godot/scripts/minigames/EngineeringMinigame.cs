@@ -101,6 +101,7 @@ public partial class EngineeringMinigame : MinigameOverlay
     private Control _hud = null!;
     private VBoxContainer _readyBox = null!;
     private Label _readyLabel = null!;
+    private Control _instrPanel = null!;   // structured ready-screen instructions card (rebuilt per OnBegin)
     private Button _goButton = null!;
     private Label _hint = null!;
     private readonly MinigameDevLog _dev = new("engineering");
@@ -208,11 +209,30 @@ public partial class EngineeringMinigame : MinigameOverlay
         HideTimer();
         SetQuality(0);
 
-        SetHeaderSub($"{_rows}×{_cols} board  ·  budget {_moveBudget}  ·  {_undoCharges} undo");
-        _readyLabel.Text =
-            "Reproduce the target circuit — flip tiles until every cell matches the goal.\n"
-            + "A tile's badge shows how its flip spreads (the key stays on-screen below the board).\n"
-            + "PLAN freely with no clock, then POWER ON.  Fewer moves and spare time make a cleaner device.";
+        SetHeaderSub($"{_goalText}   ·   {_rows}×{_cols} board   ·   budget {_moveBudget}");
+        _readyLabel.Visible = false;   // replaced by the structured instructions card below
+
+        _instrPanel?.QueueFree();
+        _instrPanel = MinigameInstructions.Build(
+            "Circuit Lights",
+            _goalUniform
+                ? _goalText.Replace("GOAL:  ", "") + ". Flipping a tile also flips others by its rule."
+                : "Match the target circuit. Flipping a tile toggles it and others per its rule — clear every RED cell.",
+            new[]
+            {
+                ("CLICK", "flip a tile (or arrows + Enter to move a cursor)"),
+                ("SPACE", "POWER ON when your plan is ready"),
+                ("Z", "undo the last flip"),
+            },
+            new[]
+            {
+                "PLAN with no clock first, then POWER ON to run the timer + move budget.",
+                "Plain tiles ripple (flip + 4 neighbours); only SPECIAL tiles are badged — hover the key below.",
+                "Fewer moves and spare time = a cleaner device (higher quality).",
+            },
+            Accent);
+        _readyBox.AddChild(_instrPanel);
+        _readyBox.MoveChild(_instrPanel, 0);
         _readyBox.Visible = true;
         _hint.Text = "[Space] OPEN THE BENCH";
 
@@ -392,10 +412,33 @@ public partial class EngineeringMinigame : MinigameOverlay
         _flipCount = new int[_rows, _cols];
         _matchPulse = new float[_rows, _cols];
 
-        // (1) Seed a NON-TRIVIAL target: per-cell coin-flip at TargetLitFrac.
+        // (1) Seed the target. Easy boards often get a clean UNIFORM goal (all-ON / all-OFF) — trivially
+        //     readable, labelled by the banner, no red clutter. Harder boards get a scattered pattern that
+        //     the player reads via the red "misfit" borders.
+        double uniformChance = Interp(0.55, 0.08);   // common when easy, rare when hard
+        if (_rng.Randf() < (float)uniformChance)
+        {
+            bool allOn = _rng.Randf() < 0.5f;
+            for (var r = 0; r < _rows; r++)
+                for (var c = 0; c < _cols; c++)
+                    _target[r, c] = allOn;
+        }
+        else
+        {
+            for (var r = 0; r < _rows; r++)
+                for (var c = 0; c < _cols; c++)
+                    _target[r, c] = _rng.Randf() < (float)TargetLitFrac;
+        }
+
+        // classify the goal for the banner + red-border suppression
+        _goalAllOn = true; _goalAllOff = true;
         for (var r = 0; r < _rows; r++)
             for (var c = 0; c < _cols; c++)
-                _target[r, c] = _rng.Randf() < (float)TargetLitFrac;
+                if (_target[r, c]) _goalAllOff = false; else _goalAllOn = false;
+        _goalUniform = _goalAllOn || _goalAllOff;
+        _goalText = _goalAllOn ? "GOAL:  turn EVERY light ON"
+                  : _goalAllOff ? "GOAL:  turn EVERY light OFF"
+                  : "GOAL:  clear every RED cell to match the circuit";
 
         // FEWER RULES: keep Plus + Single always, but cap the side-effect specials (Spread / Immovable /
         // Invert / Wild) to the top 1–2 by weight, so each board only ever teaches a couple of them.
@@ -846,8 +889,9 @@ public partial class EngineeringMinigame : MinigameOverlay
 
     // =============================================================== §6.1 GEOMETRY
     private const float LegendBand = 52f;   // reserved strip at the bottom so the rule key ALWAYS has room
-    private float Cell() => Mathf.Min((_grid.Size.X - 44) / _cols, (_grid.Size.Y - 44 - LegendBand) / _rows);
-    private Vector2 Origin() { var s = Cell(); return new Vector2((_grid.Size.X - _cols * s) * 0.5f, Mathf.Max(10f, (_grid.Size.Y - LegendBand - _rows * s) * 0.5f)); }
+    private const float TopBand = 34f;      // reserved strip at the top for the goal banner
+    private float Cell() => Mathf.Min((_grid.Size.X - 44) / _cols, (_grid.Size.Y - 44 - LegendBand - TopBand) / _rows);
+    private Vector2 Origin() { var s = Cell(); return new Vector2((_grid.Size.X - _cols * s) * 0.5f, TopBand + Mathf.Max(8f, (_grid.Size.Y - TopBand - LegendBand - _rows * s) * 0.5f)); }
     private Rect2 CellRect(int r, int c) { var s = Cell(); return new Rect2(Origin() + new Vector2(c * s, r * s) + new Vector2(3, 3), new Vector2(s - 6, s - 6)); }
     private Vector2 CellCenter(int r, int c) { var s = Cell(); return Origin() + new Vector2(c * s + s / 2, r * s + s / 2); }
     private Vector2 BoardCenter() => new(_grid.Size.X * 0.5f, _grid.Size.Y * 0.5f);
@@ -865,7 +909,11 @@ public partial class EngineeringMinigame : MinigameOverlay
     {
         var font = _grid.GetThemeDefaultFont();
         var s = Cell();
-        bool showMatch = _phase == Phase.Play || _phase == Phase.Settle;
+
+        // goal banner (top band) — the single clearest statement of what to do
+        float gw = font.GetStringSize(_goalText, HorizontalAlignment.Left, -1, 19).X;
+        var gcol = _goalUniform ? new Color(0.5f, 0.9f, 1f) : new Color(1f, 0.6f, 0.45f);
+        _grid.DrawString(font, new Vector2((_grid.Size.X - gw) * 0.5f, 22), _goalText, HorizontalAlignment.Left, -1, 19, gcol);
 
         // #0 board backing panel
         var boardRect = new Rect2(Origin() - new Vector2(8, 8), new Vector2(_cols * s + 16, _rows * s + 16));
@@ -883,22 +931,18 @@ public partial class EngineeringMinigame : MinigameOverlay
                 // #1 tile fill
                 CraftFx.RoundRect(_grid, rect, lit ? LitCol : DarkCol, null, 0, 8);
 
-                // #2 match/mismatch edge (only in Play/Settle; neutral in Plan)
-                if (showMatch)
-                {
-                    var edge = matched ? MatchCol : MismatchCol;
-                    CraftFx.RoundRect(_grid, rect, new Color(0, 0, 0, 0), new Color(edge.R, edge.G, edge.B, 0.7f), 2, 8);
-                }
-                else
-                {
-                    CraftFx.RoundRect(_grid, rect, new Color(0, 0, 0, 0), new Color(0.3f, 0.33f, 0.4f), 1, 8);
-                }
+                // #2 fit edge — the ONLY per-tile marking now: a RED border on cells that do NOT fit the goal.
+                // Matched/uniform cells are borderless (the cell gap already separates tiles) so the board reads
+                // clean and the eye goes straight to what's wrong. Uniform goals never show red (banner states it).
+                if (!_goalUniform && !matched)
+                    CraftFx.RoundRect(_grid, rect, new Color(0, 0, 0, 0),
+                        new Color(MismatchCol.R, MismatchCol.G, MismatchCol.B, 0.9f), 2, 8);
 
-                // #3 lit glow (idle shimmer radius from the free-running clock)
+                // #3 lit glow — subtle "powered" sheen (softened so a full board isn't busy)
                 if (lit)
                 {
-                    float shimmer = s * 0.42f * (0.9f + 0.1f * Mathf.Sin((float)_anim * 3f + r + c));
-                    CraftFx.Glow(_grid, ctr, shimmer, new Color(LitCol.R, LitCol.G, LitCol.B, 0.25f), 3);
+                    float shimmer = s * 0.38f * (0.92f + 0.08f * Mathf.Sin((float)_anim * 3f + r + c));
+                    CraftFx.Glow(_grid, ctr, shimmer, new Color(LitCol.R, LitCol.G, LitCol.B, 0.14f), 3);
                 }
 
                 // #4 match pulse ring
@@ -916,14 +960,7 @@ public partial class EngineeringMinigame : MinigameOverlay
                         CraftFx.Streak(_grid, ctr, CellCenter(wr, wc),
                             new Color(WildCol.R, WildCol.G, WildCol.B, 0.5f), 2f, 8);
                 }
-
-                // #9 target pip (bottom-right corner where the goal wants this cell LIT) — brighter/clearer
-                if (_target[r, c])
-                {
-                    var gp = rect.End - new Vector2(8, 8);
-                    _grid.DrawCircle(gp, 4.5f, new Color(Blueprint.R, Blueprint.G, Blueprint.B, 0.75f));
-                    _grid.DrawCircle(gp, 2f, new Color(1, 1, 1, 0.9f));
-                }
+                // (target pips removed — the goal now reads purely as "clear the red borders" / the goal banner)
             }
 
         // #7 plan ghosts (queued flips, Plan only)
@@ -968,6 +1005,7 @@ public partial class EngineeringMinigame : MinigameOverlay
     private void DrawRuleBadge(Font font, int r, int c, Rect2 rect, Vector2 ctr, float s)
     {
         var rule = _rule[r, c];
+        if (rule == TileRule.Plus) return;   // ripple is the DEFAULT — plain tiles are unmarked (declutters the grid)
         float chip = Mathf.Clamp(s * 0.34f, 20f, 34f);
         DrawRuleChip(rule, rect.Position + new Vector2(4, 4), chip);
         // tile-scale extra tells (kept from before)
@@ -1017,7 +1055,7 @@ public partial class EngineeringMinigame : MinigameOverlay
     // badges never have to be memorised. Shows ONLY the rules actually present on THIS board (less to read).
     private static readonly (TileRule Rule, string Glyph, string Name, string Desc)[] _legend =
     {
-        (TileRule.Plus,      "+", "ripple", "Flips this tile and its 4 side-neighbours."),
+        (TileRule.Plus,      "+", "ripple (default)", "The plain unmarked tile: flips itself and its 4 side-neighbours."),
         (TileRule.Single,    ".", "single", "Flips only this tile."),
         (TileRule.Spread,    "S", "spread", "Flips this tile and all 8 around it (3x3)."),
         (TileRule.Immovable, "X", "locked", "Can't be flipped directly - only a neighbour's ripple changes it."),
@@ -1025,6 +1063,8 @@ public partial class EngineeringMinigame : MinigameOverlay
         (TileRule.Wild,      "?", "wild",   "Flips this tile, its 4 side-neighbours, and one linked tile."),
     };
     private readonly HashSet<TileRule> _presentRules = new();   // rules that appear on the current board
+    private bool _goalAllOn, _goalAllOff, _goalUniform;         // uniform goal → labelled, no red-border clutter
+    private string _goalText = "";                              // human goal line (shown as a banner + in the header)
 
     private void DrawLegend(Font font)
     {

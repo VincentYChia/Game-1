@@ -47,32 +47,36 @@ public partial class EngineeringBoard : PlacementBoard
 
     private int TotalChips() => _lanes.Values.Sum(l => l.Count);
 
-    // ---- layout: vertically-centred typed BINS, chips stacked with a trailing ＋ ----
-    private const float TopStrip = 60f;   // title + budget pips
-    private const float HeaderH = 22f;
+    // ---- layout: content-height typed BINS, TOP-anchored (neither a block floating mid-board nor tall empty tubes) ----
+    private const float TopStrip = 60f;    // title + budget pips
+    private const float BottomStrip = 30f; // footer hint
+    private const float HeaderH = 26f;     // type label inside the bin top
     private const float RowGap = 8f;
 
     private float LaneW() => (Size.X - 24f) / _types.Length;
     private float ChipH() => Mathf.Clamp(LaneW() * 0.56f, 44f, 74f);
 
-    /// <summary>Rows a bin needs to show (existing chips + one add slot if budget remains).</summary>
-    private int MaxRows()
+    private float LaneTop() => TopStrip + 4f;
+
+    /// <summary>Rows a bin shows: the fullest lane's chips + one add slot, floored at 2 so an empty bin still
+    /// reads as a container, capped so it never overflows the board.</summary>
+    private int VisibleRows()
     {
+        var maxChips = 0;
+        foreach (var t in _types) maxChips = System.Math.Max(maxChips, _lanes[t].Count);
         var add = TotalChips() < _budget ? 1 : 0;
-        var rows = 1;
-        foreach (var t in _types) rows = System.Math.Max(rows, _lanes[t].Count + add);
-        return rows;
+        return System.Math.Clamp(maxChips + add, 2, 8);
     }
 
-    private float BlockH() => HeaderH + MaxRows() * (ChipH() + RowGap);
-    private float StartY()
+    // bins grow with their contents (top-anchored), never taller than the available board area
+    private float LaneH()
     {
-        var avail = System.Math.Max(60f, Size.Y - TopStrip);
-        return TopStrip + System.Math.Max(6f, (avail - BlockH()) * 0.5f);
+        var content = HeaderH + VisibleRows() * (ChipH() + RowGap) + 10f;
+        return System.Math.Min(content, Size.Y - LaneTop() - BottomStrip);
     }
 
     private Rect2 LaneRect(int i)
-        => new(12f + i * LaneW() + 4f, StartY(), LaneW() - 8f, BlockH());
+        => new(12f + i * LaneW() + 4f, LaneTop(), LaneW() - 8f, LaneH());
 
     private Rect2 SlotRect(int laneIdx, int chipIdx)
     {
@@ -115,7 +119,7 @@ public partial class EngineeringBoard : PlacementBoard
             var lane = LaneRect(i);
             CraftFx.RoundRect(this, lane, new Color(0.09f, 0.10f, 0.14f, 0.55f),
                 new Color(accent.R, accent.G, accent.B, 0.20f), 1, 8);
-            DrawString(font, lane.Position + new Vector2(0, -6), _types[i],
+            DrawString(font, lane.Position + new Vector2(0, 18), _types[i],
                 HorizontalAlignment.Center, lane.Size.X, 14, accentFaint);
 
             var chips = _lanes[_types[i]];

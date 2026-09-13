@@ -7,54 +7,54 @@ using System.Text;
 namespace Game1.Godot;
 
 /// <summary>
-/// SMITHING â€” "Forge Rush" â€” a top-down StarCraft-2-style micro-battle (master plan Â§3.1). You command a HERO
+/// SMITHING Ã¢â‚¬â€ "Forge Rush" Ã¢â‚¬â€ a top-down StarCraft-2-style micro-battle (master plan Ã‚Â§3.1). You command a HERO
 /// forged from the recipe and survive an enemy WAVE. Recipe KNOWLEDGE is your loadout: ingredient tags grant/tier
 /// hero abilities (precedence 4/3/2/1; tier => ability rank) and some tags spawn controllable allies; OUTPUT tags set
-/// the enemy wave character. The minigame itself is pure MICRO â€” positioning (right-click move), ability timing
+/// the enemy wave character. The minigame itself is pure MICRO Ã¢â‚¬â€ positioning (right-click move), ability timing
 /// (Q/W/E at the cursor, R passive), and ally control (left-click select/command). Difficulty scales intensity;
-/// tags scale character. perf âˆˆ [PERF_FLOOR,1] flows through the certified seam (Finish); Game1.Core is 0-diff.
+/// tags scale character. perf Ã¢Ë†Ë† [PERF_FLOOR,1] flows through the certified seam (Finish); Game1.Core is 0-diff.
 ///
-/// Everything is drawn PROCEDURALLY from CraftFx / CraftColor / StateVisual primitives â€” no raster PNG assets â€” so
-/// the game renders + plays before any art exists (Â§6, Â§9-R3). FullscreenScene owns the whole viewport.
+/// Everything is drawn PROCEDURALLY from CraftFx / CraftColor / StateVisual primitives Ã¢â‚¬â€ no raster PNG assets Ã¢â‚¬â€ so
+/// the game renders + plays before any art exists (Ã‚Â§6, Ã‚Â§9-R3). FullscreenScene owns the whole viewport.
 ///
 /// This is a FULL REWRITE of the old "Draw &amp; Temper" mechanic; only the class shell + Discipline key are kept.
 /// The doc it transcribes (SMITHING_IMPLEMENTATION.md) required inventing nothing: every constant, table, formula,
 /// layout rect and colour below is taken verbatim from that doc. Private members of the shared toolkit are NOT
-/// touched â€” the small tables MinigameTagEffects keeps private are DUPLICATED here as SmithingMinigame statics
-/// (ThemeTag / SmithModTable / SmithChExc / â€¦ / the 7 ThemeColor HSV constants), keeping the shared toolkit 0-diff.
+/// touched Ã¢â‚¬â€ the small tables MinigameTagEffects keeps private are DUPLICATED here as SmithingMinigame statics
+/// (ThemeTag / SmithModTable / SmithChExc / Ã¢â‚¬Â¦ / the 7 ThemeColor HSV constants), keeping the shared toolkit 0-diff.
 /// </summary>
 public partial class SmithingMinigame : MinigameOverlay
 {
     protected override string Discipline => "smithing";
     protected override bool FullscreenScene => true;
     protected override bool ShowAmbient => true;
-    // Forge theme â€” warm arena (CraftStyle["smithing"] Top/Bottom/Glow, Â§6).
+    // Forge theme Ã¢â‚¬â€ warm arena (CraftStyle["smithing"] Top/Bottom/Glow, Ã‚Â§6).
     protected override (Color, Color, Color)? BackdropTint =>
         (new Color(0.16f, 0.09f, 0.06f), new Color(0.03f, 0.02f, 0.02f), new Color(1f, 0.48f, 0.14f));
 
-    // ============================================================ Â§1 DATA MODEL
+    // ============================================================ Ã‚Â§1 DATA MODEL
 
-    private enum Phase { Ready, Countdown, Play, Settle, Done }              // Â§3 state machine
-    internal enum Theme { Fire, Water, Ice, Earth, Life, Shadow, Air }       // 7 elemental themes (index 0..6) â€” internal: the internal ThemeTag dict exposes it
+    private enum Phase { Ready, Countdown, Play, Settle, Done }              // Ã‚Â§3 state machine
+    internal enum Theme { Fire, Water, Ice, Earth, Life, Shadow, Air }       // 7 elemental themes (index 0..6) Ã¢â‚¬â€ internal: the internal ThemeTag dict exposes it
     private enum AbilitySlot { Q = 0, W = 1, E = 2, R = 3 }                  // 3 active + 1 passive
     private enum AbilityKind
     {
         None,
-        Nuke,        // FIRE  â€” AoE burst at cursor
-        SlowField,   // ICE   â€” radial slow/root zone
-        Bulwark,     // EARTH â€” hero shield + taunt pull
-        Rally,       // LIFE  â€” spawn/heal an ally
-        Leech,       // SHADOWâ€” lifesteal nova, self-risk
-        Blink,       // AIR   â€” dash + brief haste
-        Torrent,     // WATER â€” heal-over-time flow + cleanse hero debuffs
-        PassiveCrit, // sharp rider â†’ +crit on hero autos
-        PassiveRegen // life/water rider â†’ hero HP regen
+        Nuke,        // FIRE  Ã¢â‚¬â€ AoE burst at cursor
+        SlowField,   // ICE   Ã¢â‚¬â€ radial slow/root zone
+        Bulwark,     // EARTH Ã¢â‚¬â€ hero shield + taunt pull
+        Rally,       // LIFE  Ã¢â‚¬â€ spawn/heal an ally
+        Leech,       // SHADOWÃ¢â‚¬â€ lifesteal nova, self-risk
+        Blink,       // AIR   Ã¢â‚¬â€ dash + brief haste
+        Torrent,     // WATER Ã¢â‚¬â€ heal-over-time flow + cleanse hero debuffs
+        PassiveCrit, // sharp rider Ã¢â€ â€™ +crit on hero autos
+        PassiveRegen // life/water rider Ã¢â€ â€™ hero HP regen
     }
     private enum AllyKind { None, Sprout, Guardian }                        // Sprout=LIFE dps, Guardian=EARTH tank
     private enum EnemyKind { Rusher, Bruiser }                              // wave character from output tags
     private enum UnitTeam { Hero, Ally, Enemy }
 
-    // Â§1.2 Unit (the lightweight non-physics actor)
+    // Ã‚Â§1.2 Unit (the lightweight non-physics actor)
     private sealed class Unit
     {
         public UnitTeam Team;
@@ -79,20 +79,20 @@ public partial class SmithingMinigame : MinigameOverlay
         public bool Alive => Hp > 0;
         public int Seed;
         public bool IsMiniBoss;
-        public Vector2 PrevPos;   // for the Blink wake trail (Â§6.3)
+        public Vector2 PrevPos;   // for the Blink wake trail (Ã‚Â§6.3)
 
         // --- projectile-combat attributes (playtest rework: projectiles + readable animations) ---
-        public float Range;             // px â€” attack range (ranged units big, melee-ish units tiny)
-        public float ProjSpeed;         // px/s â€” projectile travel speed (fast for melee strikes, slow for lobs)
-        public float SplashRadius;      // px â€” >0 => this unit's projectiles deal AoE splash on impact (tag-driven)
+        public float Range;             // px Ã¢â‚¬â€ attack range (ranged units big, melee-ish units tiny)
+        public float ProjSpeed;         // px/s Ã¢â‚¬â€ projectile travel speed (fast for melee strikes, slow for lobs)
+        public float SplashRadius;      // px Ã¢â‚¬â€ >0 => this unit's projectiles deal AoE splash on impact (tag-driven)
         public Theme Tint;              // colour source for this unit's projectiles/telegraph
         public float Windup;            // s remaining in the pre-fire telegraph (lean/flash); 0 = not winding up
-        public float WindupLen;         // s â€” full windup length (for the telegraph draw ramp)
+        public float WindupLen;         // s Ã¢â‚¬â€ full windup length (for the telegraph draw ramp)
         public Vector2 AimAt;           // world point the windup is aimed at (locked when the windup starts)
         public Unit? AimTarget;         // the unit the windup is tracking (null => fixed-point strike)
-        public float MuzzleFlash;       // 0..1 fades out â€” a bright flash at the barrel the frame a shot fires
+        public float MuzzleFlash;       // 0..1 fades out Ã¢â‚¬â€ a bright flash at the barrel the frame a shot fires
 
-        // --- selection + command state (SC2 micro) â€” only meaningful for Hero/Ally units ---
+        // --- selection + command state (SC2 micro) Ã¢â‚¬â€ only meaningful for Hero/Ally units ---
         public bool Selected;           // in the current selection group (drawn with a selection bracket)
         public CmdMode Cmd;             // active order kind
         public Vector2 CmdPoint;        // move / attack-move destination
@@ -101,7 +101,7 @@ public partial class SmithingMinigame : MinigameOverlay
 
     private enum CmdMode { None, Move, AttackMove }
 
-    // Â§1.3 Ability
+    // Ã‚Â§1.3 Ability
     private sealed class Ability
     {
         public AbilitySlot Slot;
@@ -118,7 +118,7 @@ public partial class SmithingMinigame : MinigameOverlay
         public bool Ready => CdTimer <= 0 && Kind != AbilityKind.None;
     }
 
-    // Â§1.4 Active effect + hero buffs
+    // Ã‚Â§1.4 Active effect + hero buffs
     private struct FieldEffect
     {
         public AbilityKind Kind;
@@ -138,7 +138,7 @@ public partial class SmithingMinigame : MinigameOverlay
         public float LeechUntil;
     }
 
-    // Â§1.4b Projectile â€” the core of the playtest rework. Every UNIT auto-attack now spawns one of these; damage is
+    // Ã‚Â§1.4b Projectile Ã¢â‚¬â€ the core of the playtest rework. Every UNIT auto-attack now spawns one of these; damage is
     // applied ON IMPACT (finite travel time), so range + reload speed + travel are all READABLE. Ability casts stay
     // instant (they have their own VFX). Homing is soft: the shot re-aims at a living target each tick but keeps flying
     // to the last-seen point if that target dies, so it never stalls.
@@ -161,7 +161,7 @@ public partial class SmithingMinigame : MinigameOverlay
         public Vector2 PrevPos;         // for the tracer trail
     }
 
-    // Â§1.5 Loadout
+    // Ã‚Â§1.5 Loadout
     private sealed class Loadout
     {
         public Ability[] Abilities = new Ability[4];
@@ -171,7 +171,7 @@ public partial class SmithingMinigame : MinigameOverlay
         public float HeroDamageMul = 1f;
     }
 
-    // Â§1.6 Wave
+    // Ã‚Â§1.6 Wave
     private sealed class Wave
     {
         public Theme Character;
@@ -185,13 +185,13 @@ public partial class SmithingMinigame : MinigameOverlay
         public bool MiniBoss;
         public int Spawned;
         public float NextSpawnAt;
-        public float SpawnJitterAmp = 1f;   // Fire character rider Ã—1.4 (Â§4.2)
-        public float EvasiveAmp = 1f;       // Air/Shadow wander amp (Â§4.4)
+        public float SpawnJitterAmp = 1f;   // Fire character rider Ãƒâ€”1.4 (Ã‚Â§4.2)
+        public float EvasiveAmp = 1f;       // Air/Shadow wander amp (Ã‚Â§4.4)
         public bool SecondWaveTriggered;
         public bool MiniBossSpawned;
     }
 
-    // Â§1.7 Root play state
+    // Ã‚Â§1.7 Root play state
     private Phase _phase;
     private double _clock;
     private double _countdown;
@@ -213,7 +213,7 @@ public partial class SmithingMinigame : MinigameOverlay
     private bool _boxDragging;        // left-drag selection box in progress
     private Vector2 _boxStart;        // drag anchor (world)
     private Vector2 _boxCur;          // drag current (world)
-    private bool _attackMoveArmed;    // 'A' pressed â†’ next left-click issues an attack-move
+    private bool _attackMoveArmed;    // 'A' pressed Ã¢â€ â€™ next left-click issues an attack-move
     private struct CmdPing { public Vector2 Pos; public float Until; public Color Col; public bool Attack; }
     private readonly List<CmdPing> _pings = new();
     private const float SELECT_DRAG_MIN = 8f;   // px drag distance before a click becomes a box
@@ -221,7 +221,7 @@ public partial class SmithingMinigame : MinigameOverlay
 
     // --- COSMETIC ONLY: a themed death-dissolve marker per fallen unit (a shrinking body ghost + a themed ring). This
     // is pure VFX drawn over a couple of frames after a unit is culled; it holds no HP / stats and NEVER feeds scoring
-    // or the sim (CullDead already applied the kill). Kept off the tight sim loops â€” appended on cull, drawn + expired
+    // or the sim (CullDead already applied the kill). Kept off the tight sim loops Ã¢â‚¬â€ appended on cull, drawn + expired
     // in the draw pass' companion list. Capacity is naturally bounded by the enemy/ally caps + short lifetime.
     private struct DeathFx { public Vector2 Pos; public float Radius; public float Until; public float Born; public Color Col; public bool Big; public bool Enemy; }
     private readonly List<DeathFx> _deaths = new();
@@ -234,39 +234,39 @@ public partial class SmithingMinigame : MinigameOverlay
     private readonly List<ImpactRing> _impacts = new();
     private const float IMPACT_RING_DUR = 0.3f;
 
-    // Â§4.6 scoring accumulators
+    // Ã‚Â§4.6 scoring accumulators
     private float _heroDmgDealt;
     private int _enemiesKilled;
     private int _enemiesTotal;
-    private float _squadHpMaxTotal;   // starting hero+allies max HP â€” denominator of the squad-survival score
+    private float _squadHpMaxTotal;   // starting hero+allies max HP Ã¢â‚¬â€ denominator of the squad-survival score
     private int _abilitiesCast;
     private int _abilitiesLandedValue;
     private bool _heroDied;
     private double _lowestHpFrac = 1.0;
 
-    // toxic DoT bookkeeping (per-enemy, Â§2.1 toxic row): (enemy, dmgPerS, until)
+    // toxic DoT bookkeeping (per-enemy, Ã‚Â§2.1 toxic row): (enemy, dmgPerS, until)
     private readonly List<(Unit U, float Dps, float Until)> _poison = new();
     private bool _hasToxic;
-    private bool _heroSplash;   // loadout tags imply AoE â†’ hero + allies fire splash projectiles
-    private bool _waveSplash;   // wave (output) tags imply AoE â†’ enemies fire splash projectiles
+    private bool _heroSplash;   // loadout tags imply AoE Ã¢â€ â€™ hero + allies fire splash projectiles
+    private bool _waveSplash;   // wave (output) tags imply AoE Ã¢â€ â€™ enemies fire splash projectiles
 
     private MinigameDevLog _dev = null!;
 
     private System.Random _rng = new(0);
-    private int _rankJitter;   // chaos Â±1 (Â§8), applied per ability build
+    private int _rankJitter;   // chaos Ã‚Â±1 (Ã‚Â§8), applied per ability build
 
     private bool _finished;
     private double _settleT;
     private double _perf;
 
-    // pending spawn telegraphs (Â§6.6 / Â§8): the exact future spawn point drawn SPAWN_TELL before the unit exists
+    // pending spawn telegraphs (Ã‚Â§6.6 / Ã‚Â§8): the exact future spawn point drawn SPAWN_TELL before the unit exists
     private struct Telegraph { public Vector2 Pos; public float At; public bool Boss; public EnemyKind Kind; }
     private readonly List<Telegraph> _telegraphs = new();
 
     private Control _arena = null!;
     private Control _abilityBarCtl = null!;
 
-    // ============================================================ Â§4 CONSTANTS
+    // ============================================================ Ã‚Â§4 CONSTANTS
 
     private const float ARENA_MARGIN = 0.06f;
     private const float HERO_HP0 = 300f;
@@ -311,9 +311,9 @@ public partial class SmithingMinigame : MinigameOverlay
     private const float SPLASH_RADIUS = 48f;                    // impact splash radius for AoE-tagged units
 
     private const double PERF_FLOOR = 0.05;
-    private const double FAILCRAFT_FLOOR = 0.0;   // disabled by default â†’ always Finish, never FailCraft (Â§3)
+    private const double FAILCRAFT_FLOOR = 0.0;   // disabled by default Ã¢â€ â€™ always Finish, never FailCraft (Ã‚Â§3)
 
-    // Forge palette (Â§6): accent/glow/ember.
+    // Forge palette (Ã‚Â§6): accent/glow/ember.
     private static readonly Color Accent2 = new(0.98f, 0.55f, 0.32f);   // #FA8C52
     private static readonly Color GlowCol = new(1f, 0.478f, 0.14f);      // #FF7A24
     private static readonly Color EmberCol = new(1f, 0.6f, 0.22f);       // #FF9938
@@ -322,25 +322,46 @@ public partial class SmithingMinigame : MinigameOverlay
     private static readonly Color AllyGreen = new(0.42f, 1f, 0.42f);    // #6CFF6C
     private static readonly Color LowRed = new(1f, 0.3f, 0.25f);
 
-    // Â§6.0 ThemeColor â€” the 7 self-contained HSV constants (indexed by (int)Theme).
+    // --- TEAM IDENTITY palette (playtest R6: friend vs foe must read at a glance). The unit BODY colour is forced onto
+    // its team's HUE so team reads FIRST (cool for you, hot for them); the archetype SHAPE carries the second read. A
+    // bold ground ring + a per-team motif (friendly chevron-up / hostile rotating spikes) marks every unit so it stays
+    // separable even in a crowded melee. The focus-fire lock is amber so it pops on the now-red enemies. Cosmetic only.
+    private static readonly Color TeamAlly   = Color.FromHsv(0.47f, 0.72f, 0.95f);   // allies  = cool teal-cyan
+    private static readonly Color TeamHero   = Color.FromHsv(0.60f, 0.72f, 1.00f);   // hero    = bright azure (leader)
+    private static readonly Color TeamEnemy  = Color.FromHsv(0.02f, 0.88f, 1.00f);   // enemies = hot red-orange
+    private static readonly Color ReticleCol = new(1f, 0.9f, 0.35f);                  // focus-fire lock (amber)
+    private static readonly Color HeroCrown  = new(1f, 0.82f, 0.28f);                 // gold crown over the hero
+
+    // Ã‚Â§6.0 ThemeColor Ã¢â‚¬â€ the 7 self-contained HSV constants (indexed by (int)Theme).
     private static readonly Color[] ThemeColors =
     {
-        Color.FromHsv(0.03f, 0.85f, 1.00f),   // Fire   â€” red-orange
-        Color.FromHsv(0.57f, 0.72f, 0.98f),   // Water  â€” blue
-        Color.FromHsv(0.53f, 0.35f, 1.00f),   // Ice    â€” pale cyan
-        Color.FromHsv(0.09f, 0.55f, 0.80f),   // Earth  â€” earthy gold
-        Color.FromHsv(0.32f, 0.66f, 0.85f),   // Life   â€” green
-        Color.FromHsv(0.78f, 0.60f, 0.85f),   // Shadow â€” violet
-        Color.FromHsv(0.53f, 0.20f, 0.98f),   // Air    â€” near-white cyan
+        Color.FromHsv(0.03f, 0.85f, 1.00f),   // Fire   Ã¢â‚¬â€ red-orange
+        Color.FromHsv(0.57f, 0.72f, 0.98f),   // Water  Ã¢â‚¬â€ blue
+        Color.FromHsv(0.53f, 0.35f, 1.00f),   // Ice    Ã¢â‚¬â€ pale cyan
+        Color.FromHsv(0.09f, 0.55f, 0.80f),   // Earth  Ã¢â‚¬â€ earthy gold
+        Color.FromHsv(0.32f, 0.66f, 0.85f),   // Life   Ã¢â‚¬â€ green
+        Color.FromHsv(0.78f, 0.60f, 0.85f),   // Shadow Ã¢â‚¬â€ violet
+        Color.FromHsv(0.53f, 0.20f, 0.98f),   // Air    Ã¢â‚¬â€ near-white cyan
     };
     private static Color ThemeColor(Theme t) => ThemeColors[(int)t];
 
-    // ================================================= Â§2.3 RESOLUTION TABLES
+    // Lean a unit BODY colour onto its TEAM hue so friend/foe reads first; saturation/value keep a touch of the source
+    // theme for per-unit variety, floored so opposite-hue results stay vivid instead of muddy. Pure presentation - it
+    // never touches u.Tint, so projectiles / abilities / telegraphs stay themed. Playtest R6 (team distinction).
+    private static Color TeamTint(Color src, UnitTeam team)
+    {
+        var fam = team switch { UnitTeam.Enemy => TeamEnemy, UnitTeam.Hero => TeamHero, _ => TeamAlly };
+        var s = Mathf.Clamp(fam.S * 0.75f + src.S * 0.25f, 0.5f, 1f);
+        var v = Mathf.Clamp(fam.V * 0.70f + src.V * 0.30f, 0.55f, 1f);
+        return Color.FromHsv(fam.H, s, v, src.A);
+    }
 
-    // tag â†’ Theme (the seven bodies). Anything absent is a pure rider.
+    // ================================================= Ã‚Â§2.3 RESOLUTION TABLES
+
+    // tag Ã¢â€ â€™ Theme (the seven bodies). Anything absent is a pure rider.
     internal static readonly Dictionary<string, Theme> ThemeTag = new()
     {
-        // FIRE bodies (energetic riders lightning/storm/radiant/light/chaos are deliberately absent â€” riders, not bodies)
+        // FIRE bodies (energetic riders lightning/storm/radiant/light/chaos are deliberately absent Ã¢â‚¬â€ riders, not bodies)
         ["fire"] = Theme.Fire, ["flame"] = Theme.Fire, ["ember"] = Theme.Fire, ["molten"] = Theme.Fire,
         ["forge"] = Theme.Fire, ["volcanic"] = Theme.Fire,
         // WATER
@@ -370,13 +391,13 @@ public partial class SmithingMinigame : MinigameOverlay
     private static Theme? SmithTheme(string tag) => ThemeTag.TryGetValue(tag, out var t) ? t : (Theme?)null;
     private static bool IsPureRider(string tag) => !ThemeTag.ContainsKey(tag);
 
-    // Â§2.2 SmithModProfile â€” 7 channels (one per Theme), 0 states.
+    // Ã‚Â§2.2 SmithModProfile Ã¢â‚¬â€ 7 channels (one per Theme), 0 states.
     private sealed class SmithModProfile : MinigameModifierCommon.ModProfile
     {
         public SmithModProfile() : base(7, 0) { }
     }
 
-    // Â§2.1 SmithModTable â€” every base row (Pot=PowerÃ—, Vol=RiskÂ±, Time=CdÃ—, Rx=HP/vigorÃ—), transcribed literally.
+    // Ã‚Â§2.1 SmithModTable Ã¢â‚¬â€ every base row (Pot=PowerÃƒâ€”, Vol=RiskÃ‚Â±, Time=CdÃƒâ€”, Rx=HP/vigorÃƒâ€”), transcribed literally.
     internal static readonly Dictionary<string, (double Pot, double Vol, double Time, double Rx)> SmithModTable = new()
     {
         // --- Quality / Grade (strictly monotone) ---
@@ -411,7 +432,7 @@ public partial class SmithingMinigame : MinigameOverlay
         ["fishing"] = (1.00, -4, 1.05, 0.90), ["buff"] = (1.10, +2, 0.95, 1.05), ["enhancement"] = (1.12, -3, 1.00, 1.00),
     };
 
-    // Â§2.2 SmithChExc â€” per-theme emphasis riders (Ch = (int)Theme).
+    // Ã‚Â§2.2 SmithChExc Ã¢â‚¬â€ per-theme emphasis riders (Ch = (int)Theme).
     internal static readonly Dictionary<string, (int Ch, double Mul)[]> SmithChExc = new()
     {
         ["radiant"] = new[] { ((int)Theme.Fire, 1.4) },
@@ -433,11 +454,11 @@ public partial class SmithingMinigame : MinigameOverlay
     internal static readonly Dictionary<string, double> SmithStrongExc = new()
     { ["quantum"] = 1.35, ["impossible"] = 1.40, ["power"] = 1.30 };
 
-    // Â§2.2 SmithPvExc â€” feral/blood leech riders (Pri = (int)Theme). Key exists; leech is handled in Â§4.5.
+    // Ã‚Â§2.2 SmithPvExc Ã¢â‚¬â€ feral/blood leech riders (Pri = (int)Theme). Key exists; leech is handled in Ã‚Â§4.5.
     internal static readonly Dictionary<string, (int Pri, double Pot, double Vol)[]> SmithPvExc = new()
     { ["blood"] = new[] { ((int)Theme.Life, 0.0, 0.0) } };
 
-    // Â§2 function-tag â†’ RusherFrac nudge (per distinct output tag).
+    // Ã‚Â§2 function-tag Ã¢â€ â€™ RusherFrac nudge (per distinct output tag).
     private static readonly Dictionary<string, double> FunctionNudge = new()
     {
         ["weapon"] = +0.20, ["combat"] = +0.20, ["explosive"] = +0.20, ["strength"] = +0.20,
@@ -448,7 +469,7 @@ public partial class SmithingMinigame : MinigameOverlay
         ["harmony"] = -0.10,
     };
 
-    // Â§4.1 hardness set (Earth + metal/hardness tag â†’ spawns a Guardian).
+    // Ã‚Â§4.1 hardness set (Earth + metal/hardness tag Ã¢â€ â€™ spawns a Guardian).
     private static readonly HashSet<string> HARDNESS = new()
     {
         "metal", "metallic", "iron", "steel", "bronze", "copper", "tin", "mithril", "adamantine", "silver", "gold",
@@ -456,7 +477,7 @@ public partial class SmithingMinigame : MinigameOverlay
     };
     private static readonly HashSet<string> FERAL = new() { "monster", "fang", "scales", "bone", "gel", "carapace", "blood" };
 
-    // Â§2 tag-driven AoE/splash set â€” fire/explosive/volatile/heavy/chaos read "splashy" per the Tag Theme Dictionary
+    // Ã‚Â§2 tag-driven AoE/splash set Ã¢â‚¬â€ fire/explosive/volatile/heavy/chaos read "splashy" per the Tag Theme Dictionary
     // (FIRE = volatility, explosive/dangerous = big swings, heavy/dense = mass impact). A unit whose loadout/wave tags
     // overlap this fires SPLASH projectiles (impact ring + AoE) consistent with the theme across minigames.
     private static readonly HashSet<string> SPLASH_TAGS = new()
@@ -465,7 +486,7 @@ public partial class SmithingMinigame : MinigameOverlay
         "explosive", "chaos", "storm", "lightning", "dangerous", "heavy", "dense", "blast", "combat",
     };
 
-    // Â§4.5 per-kind ability base numbers.
+    // Ã‚Â§4.5 per-kind ability base numbers.
     private static readonly Dictionary<AbilityKind, float> BASE_CD = new()
     {
         [AbilityKind.Nuke] = 7f, [AbilityKind.SlowField] = 9f, [AbilityKind.Bulwark] = 11f, [AbilityKind.Rally] = 12f,
@@ -491,7 +512,7 @@ public partial class SmithingMinigame : MinigameOverlay
         [AbilityKind.Nuke] = "Nuke", [AbilityKind.SlowField] = "Frost", [AbilityKind.Bulwark] = "Bulwark",
         [AbilityKind.Rally] = "Rally", [AbilityKind.Leech] = "Leech", [AbilityKind.Blink] = "Blink",
         [AbilityKind.Torrent] = "Torrent", [AbilityKind.PassiveCrit] = "Crit", [AbilityKind.PassiveRegen] = "Regen",
-        [AbilityKind.None] = "â€”",
+        [AbilityKind.None] = "Ã¢â‚¬â€",
     };
     private static AbilityKind KindOf(Theme t) => t switch
     {
@@ -500,7 +521,7 @@ public partial class SmithingMinigame : MinigameOverlay
         Theme.Water => AbilityKind.Torrent, _ => AbilityKind.None,
     };
 
-    // ================================================================ Â§8 HASH
+    // ================================================================ Ã‚Â§8 HASH
 
     private static uint Hash(string s)
     {
@@ -524,7 +545,7 @@ public partial class SmithingMinigame : MinigameOverlay
     private double Points01 => Math.Clamp((DifficultyPoints - 1.0) / 79.0, 0.0, 1.0);
     private float Now => (float)_clock;
 
-    // ============================================================== Â§6 BUILDUI
+    // ============================================================== Ã‚Â§6 BUILDUI
 
     protected override void BuildUi(VBoxContainer host)
     {
@@ -577,7 +598,7 @@ public partial class SmithingMinigame : MinigameOverlay
         yield return $"allies=[{string.Join(", ", _loadout.StartAllies.Select(a => $"{a.Kind}r{a.Rank}"))}]";
     }
 
-    // ============================================================== Â§4.1 BEGIN
+    // ============================================================== Ã‚Â§4.1 BEGIN
 
     protected override void OnBegin()
     {
@@ -610,7 +631,7 @@ public partial class SmithingMinigame : MinigameOverlay
         foreach (var a in _allies) _squadHpMaxTotal += a.HpMax;
 
         SetQuality(0);
-        SetHeaderSub($"{_loadout.HeroTheme} hero vs {_wave.Character} wave  Â·  {DescribeWave()}");
+        SetHeaderSub($"{_loadout.HeroTheme} hero vs {_wave.Character} wave  Ã‚Â·  {DescribeWave()}");
         HideTimer();
         _dev.BeginSession(BuildLogHeader());
         _arena.QueueRedraw(); _abilityBarCtl.QueueRedraw();
@@ -653,7 +674,7 @@ public partial class SmithingMinigame : MinigameOverlay
     private SmithModProfile? _lastHeroProfile;
     private SmithModProfile? _lastWaveProfile;
 
-    // ============================================================ Â§2.2 / Â§4.5
+    // ============================================================ Ã‚Â§2.2 / Ã‚Â§4.5
 
     private struct Ing { public List<string> Tags; public int Qty; public int Tier; }
 
@@ -667,7 +688,7 @@ public partial class SmithingMinigame : MinigameOverlay
         }
         else
         {
-            // null Recipe (debug): sample a plausible loadout (Â§1.8)
+            // null Recipe (debug): sample a plausible loadout (Ã‚Â§1.8)
             list.Add(new Ing { Tags = new List<string> { "fire", "sharp" }, Qty = 1, Tier = 2 });
             list.Add(new Ing { Tags = new List<string> { "earth", "durable" }, Qty = 1, Tier = 2 });
         }
@@ -678,10 +699,10 @@ public partial class SmithingMinigame : MinigameOverlay
     {
         if (Recipe?.OutputTags is { Count: > 0 } ot) return ot;
         if (Recipe != null) return new List<string>();
-        return new List<string> { "weapon", "combat" };   // debug output tags (Â§1.8)
+        return new List<string> { "weapon", "combat" };   // debug output tags (Ã‚Â§1.8)
     }
 
-    // Â§2.2 DominantTheme â€” dominant tag by precedence 4/3/2/1; all-zero row â†’ Earth.
+    // Ã‚Â§2.2 DominantTheme Ã¢â‚¬â€ dominant tag by precedence 4/3/2/1; all-zero row Ã¢â€ â€™ Earth.
     private static Theme DominantThemeOf(IReadOnlyList<string> tags)
     {
         var weight = new double[7];
@@ -738,16 +759,16 @@ public partial class SmithingMinigame : MinigameOverlay
         var allTags = new HashSet<string>();
         foreach (var ing in inputs) foreach (var t in ing.Tags) allTags.Add(t);
         _hasToxic = allTags.Overlaps(new[] { "poison", "venom", "toxic", "acid" });
-        // tag-driven splash: a fire/explosive/heavy loadout gives the hero+allies AoE bolts (Â§2 splash set).
+        // tag-driven splash: a fire/explosive/heavy loadout gives the hero+allies AoE bolts (Ã‚Â§2 splash set).
         _heroSplash = allTags.Overlaps(SPLASH_TAGS);
 
-        // chaos rank jitter (Â±1) â€” one draw for the whole loadout (Â§8), applied per ability build
+        // chaos rank jitter (Ã‚Â±1) Ã¢â‚¬â€ one draw for the whole loadout (Ã‚Â§8), applied per ability build
         _rankJitter = allTags.Contains("chaos") ? _rng.Next(0, 3) - 1 : 0;
 
-        // temporal â†’ SlowField Duration +50% (Â§4.5); set before abilities are built (BuildWave re-sets it harmlessly).
+        // temporal Ã¢â€ â€™ SlowField Duration +50% (Ã‚Â§4.5); set before abilities are built (BuildWave re-sets it harmlessly).
         _lastTemporalPresent = allTags.Contains("temporal");
 
-        // --- ability slot assignment (Qâ†’Wâ†’E first-free; duplicate themes stack the pool) ---
+        // --- ability slot assignment (QÃ¢â€ â€™WÃ¢â€ â€™E first-free; duplicate themes stack the pool) ---
         for (var i = 0; i < 4; i++) _loadout.Abilities[i] = new Ability { Slot = (AbilitySlot)i, Kind = AbilityKind.None };
 
         var slotThemes = new Dictionary<Theme, (int Slot, int Rank)>();
@@ -758,7 +779,7 @@ public partial class SmithingMinigame : MinigameOverlay
             if (KindOf(theme) == AbilityKind.None) continue;
             if (slotThemes.ContainsKey(theme))
             {
-                // duplicate theme stacks the pool â†’ raise Rank toward this ingredient's tier
+                // duplicate theme stacks the pool Ã¢â€ â€™ raise Rank toward this ingredient's tier
                 var cur = slotThemes[theme];
                 slotThemes[theme] = (cur.Slot, Math.Max(cur.Rank, ing.Tier));
                 continue;
@@ -778,7 +799,7 @@ public partial class SmithingMinigame : MinigameOverlay
         }
 
         // --- R (passive) slot ---
-        var passive = new Ability { Slot = AbilitySlot.R, Kind = AbilityKind.None, Source = _loadout.HeroTheme, Label = "â€”" };
+        var passive = new Ability { Slot = AbilitySlot.R, Kind = AbilityKind.None, Source = _loadout.HeroTheme, Label = "Ã¢â‚¬â€" };
         if (allTags.Contains("sharp") || allTags.Contains("strength"))
         {
             var copies = (allTags.Contains("sharp") ? 1 : 0) + (allTags.Contains("strength") ? 1 : 0);
@@ -866,7 +887,7 @@ public partial class SmithingMinigame : MinigameOverlay
 
     private bool _lastTemporalPresent;
 
-    // ============================================================= Â§4.2 WAVE
+    // ============================================================= Ã‚Â§4.2 WAVE
 
     private static int TierIndexOf(string tier) => tier switch
     {
@@ -880,7 +901,7 @@ public partial class SmithingMinigame : MinigameOverlay
 
         var outputTags = OutputTagList();
         var pWave = _lastWaveProfile ?? new SmithModProfile();
-        // tag-driven splash on the enemy wave: an explosive/fiery output makes enemy shots AoE (Â§2 splash set).
+        // tag-driven splash on the enemy wave: an explosive/fiery output makes enemy shots AoE (Ã‚Â§2 splash set).
         _waveSplash = outputTags.Any(SPLASH_TAGS.Contains);
 
         // tierIndex: DifficultyTier wins whenever present; else Recipe.Tier (debug).
@@ -899,7 +920,7 @@ public partial class SmithingMinigame : MinigameOverlay
         _wave.EnemyHpMul = (float)((1 + 0.03 * DifficultyPoints) * ClampWave(pWave.Pot));
         _wave.EnemyDmgMul = (float)((0.9 + 0.35 * Points01) * (1 + pWave.Vol / 60.0));
 
-        // wave-side AmpStrongest â€” amplify the higher of Hp/Dmg gain fraction (Hp on tie).
+        // wave-side AmpStrongest Ã¢â‚¬â€ amplify the higher of Hp/Dmg gain fraction (Hp on tie).
         if (Math.Abs(pWave.AmpStrongest - 1) > 1e-6)
         {
             var hpGain = _wave.EnemyHpMul - 1;
@@ -908,13 +929,13 @@ public partial class SmithingMinigame : MinigameOverlay
             else _wave.EnemyDmgMul *= (float)pWave.AmpStrongest;
         }
 
-        // RusherFrac: 0.5 + Î£ functionNudge over distinct output tags, then Ice adj, then clamp.
+        // RusherFrac: 0.5 + ÃŽÂ£ functionNudge over distinct output tags, then Ice adj, then clamp.
         double nudge = 0;
         foreach (var tag in outputTags.Distinct()) if (FunctionNudge.TryGetValue(tag, out var v)) nudge += v;
         var iceRusherAdj = _wave.Character == Theme.Ice ? -0.15 : 0.0;
         _wave.RusherFrac = (float)Math.Clamp(0.5 + nudge + iceRusherAdj, 0.15, 0.85);
 
-        // spawn-interval sequencing: base â†’ Water rider â†’ fixed mean.
+        // spawn-interval sequencing: base Ã¢â€ â€™ Water rider Ã¢â€ â€™ fixed mean.
         var baseInterval = _wave.Duration / (_wave.TotalToSpawn + 1);
         if (_wave.Character == Theme.Water) baseInterval *= 1.15f;
         _wave.SpawnInterval = Mathf.Max(0.2f, baseInterval);
@@ -949,7 +970,7 @@ public partial class SmithingMinigame : MinigameOverlay
         var (hp, speed, dmg, cd, radius) = EnemyBase(kind);
         hp *= _wave.EnemyHpMul; dmg *= _wave.EnemyDmgMul;
 
-        // single per-theme character rider on enemy stats (Â§4.2).
+        // single per-theme character rider on enemy stats (Ã‚Â§4.2).
         switch (_wave.Character)
         {
             case Theme.Fire: speed *= 1.15f; break;
@@ -1037,7 +1058,7 @@ public partial class SmithingMinigame : MinigameOverlay
         _allies.Add(u);
     }
 
-    // ============================================================= Â§3 / Â§4 TICK
+    // ============================================================= Ã‚Â§3 / Ã‚Â§4 TICK
 
     protected override void OnTick(double delta)
     {
@@ -1171,7 +1192,7 @@ public partial class SmithingMinigame : MinigameOverlay
         else Finish(_perf);
     }
 
-    // ------------------------------------------------------------ Â§4.3 SPAWN
+    // ------------------------------------------------------------ Ã‚Â§4.3 SPAWN
 
     private void ScheduleSpawns()
     {
@@ -1222,7 +1243,7 @@ public partial class SmithingMinigame : MinigameOverlay
         }
     }
 
-    // -------------------------------------------------- Â§4.4 UNIT TICK
+    // -------------------------------------------------- Ã‚Â§4.4 UNIT TICK
 
     private void TickUnits(float dt)
     {
@@ -1231,7 +1252,7 @@ public partial class SmithingMinigame : MinigameOverlay
         // clear any dead focus targets before steering (so a command never chases a corpse)
         foreach (var f in Friendlies()) if (f.CmdFocus != null && !f.CmdFocus.Alive) f.CmdFocus = null;
 
-        // (1) hero steering â€” driven by its command (Move / AttackMove / focus), else it holds + auto-fires
+        // (1) hero steering Ã¢â‚¬â€ driven by its command (Move / AttackMove / focus), else it holds + auto-fires
         var hasteMul = Now < _heroBuff.HasteUntil ? _heroBuff.HasteMul : 1f;
         _hero.PrevPos = _hero.Pos;
         IntegrateUnit(_hero, CommandDesired(_hero) * hasteMul, dt);
@@ -1259,7 +1280,7 @@ public partial class SmithingMinigame : MinigameOverlay
             IntegrateUnit(e, desired, dt, applySep: true);
         }
 
-        // (3) ally seek â€” a command overrides the archetype behaviour (Â§5); else fall back to the archetype AI
+        // (3) ally seek Ã¢â‚¬â€ a command overrides the archetype behaviour (Ã‚Â§5); else fall back to the archetype AI
         for (var ai = 0; ai < _allies.Count; ai++)
         {
             var a = _allies[ai];
@@ -1289,7 +1310,7 @@ public partial class SmithingMinigame : MinigameOverlay
             IntegrateUnit(a, desired, dt, applySep: true, sepWeight: a.AKind == AllyKind.Guardian ? 1.6f : 1f);
         }
 
-        // (6) attacks â€” windups â†’ projectiles â†’ impact
+        // (6) attacks Ã¢â‚¬â€ windups Ã¢â€ â€™ projectiles Ã¢â€ â€™ impact
         DoAttacks(dt);
         TickProjectiles(dt);
 
@@ -1310,15 +1331,15 @@ public partial class SmithingMinigame : MinigameOverlay
     private void IntegrateUnit(Unit u, Vector2 desired, float dt, bool applySep = false, float sepWeight = 1f)
     {
         if (applySep) desired += Separation(u) * sepWeight;
-        u.Vel = desired;                 // INSTANT acceleration + turning (no drift) — commands feel responsive
+        u.Vel = desired;                 // INSTANT acceleration + turning (no drift) â€” commands feel responsive
         u.Pos += u.Vel * dt;
     }
 
     // Desired velocity for a FRIENDLY unit from its current order (SC2 command model):
-    //  â€¢ CmdFocus (right-click enemy)  â†’ chase that enemy, stop at firing range.
-    //  â€¢ Move                          â†’ beeline to point, IGNORE enemies; arriving clears the order (hold).
-    //  â€¢ AttackMove                    â†’ advance to point but PEEL OFF to engage any enemy that comes into aggro range.
-    //  â€¢ None                          â†’ hold position (auto-fire handles the rest).
+    //  Ã¢â‚¬Â¢ CmdFocus (right-click enemy)  Ã¢â€ â€™ chase that enemy, stop at firing range.
+    //  Ã¢â‚¬Â¢ Move                          Ã¢â€ â€™ beeline to point, IGNORE enemies; arriving clears the order (hold).
+    //  Ã¢â‚¬Â¢ AttackMove                    Ã¢â€ â€™ advance to point but PEEL OFF to engage any enemy that comes into aggro range.
+    //  Ã¢â‚¬Â¢ None                          Ã¢â€ â€™ hold position (auto-fire handles the rest).
     private const float ATTACK_MOVE_AGGRO = 190f;   // px an attack-moving unit will divert to engage an enemy
     private Vector2 CommandDesired(Unit u)
     {
@@ -1376,7 +1397,7 @@ public partial class SmithingMinigame : MinigameOverlay
 
     private Vector2 PerpSine(int seed)
     {
-        // deterministic small perpendicular sine â€” replay-safe (no GD.Randf)
+        // deterministic small perpendicular sine Ã¢â‚¬â€ replay-safe (no GD.Randf)
         var amp = EVASIVE;
         var s = Mathf.Sin((float)_anim * 1.7f + seed);
         return new Vector2(s * amp * 0.5f, Mathf.Cos((float)_anim * 1.3f + seed) * amp * 0.5f);
@@ -1438,7 +1459,7 @@ public partial class SmithingMinigame : MinigameOverlay
 
     private float _activeTauntUntil;
 
-    // Â§1.2b damage application â€” Shield-then-HP; returns HP actually removed (leech-eligible).
+    // Ã‚Â§1.2b damage application Ã¢â‚¬â€ Shield-then-HP; returns HP actually removed (leech-eligible).
     private float Hurt(Unit u, float dmg)
     {
         if (dmg <= 0 || !u.Alive) return 0;
@@ -1457,8 +1478,8 @@ public partial class SmithingMinigame : MinigameOverlay
         _hero.Hp = Mathf.Min(_hero.HpMax, _hero.Hp + x);
     }
 
-    // Â§4.4a PROJECTILE ATTACK MODEL (playtest rework). Every unit auto-attack is now: reload (AttackTimer) â†’ a short
-    // WINDUP telegraph (lean/flash) â†’ spawn a Projectile that flies at finite speed â†’ damage ON IMPACT. This makes
+    // Ã‚Â§4.4a PROJECTILE ATTACK MODEL (playtest rework). Every unit auto-attack is now: reload (AttackTimer) Ã¢â€ â€™ a short
+    // WINDUP telegraph (lean/flash) Ã¢â€ â€™ spawn a Projectile that flies at finite speed Ã¢â€ â€™ damage ON IMPACT. This makes
     // range + reload + travel all READABLE. Ability casts are unchanged (they keep their own instant AoE VFX).
     private void DoAttacks(float dt)
     {
@@ -1472,7 +1493,7 @@ public partial class SmithingMinigame : MinigameOverlay
     {
         if (u.MuzzleFlash > 0) u.MuzzleFlash = Mathf.Max(0, u.MuzzleFlash - dt * 5f);
 
-        // resolve an in-progress windup â€” fire when it elapses (re-aim at the live target so a strafing shot tracks)
+        // resolve an in-progress windup Ã¢â‚¬â€ fire when it elapses (re-aim at the live target so a strafing shot tracks)
         if (u.Windup > 0)
         {
             if (target != null) { u.AimTarget = target; u.AimAt = target.Pos; }
@@ -1484,13 +1505,13 @@ public partial class SmithingMinigame : MinigameOverlay
         if (u.AttackTimer > 0) u.AttackTimer -= dt;
         if (u.AttackTimer > 0) return;
 
-        // reload ready â€” begin a windup if we have a target in range, else stay hot (fire the instant one appears)
+        // reload ready Ã¢â‚¬â€ begin a windup if we have a target in range, else stay hot (fire the instant one appears)
         if (target != null)
         {
             u.Windup = windupLen; u.WindupLen = windupLen;
             u.AimTarget = target; u.AimAt = target.Pos;
         }
-        else u.AttackTimer = 0f;   // ready â€” no cooldown drain while there's nothing to shoot
+        else u.AttackTimer = 0f;   // ready Ã¢â‚¬â€ no cooldown drain while there's nothing to shoot
     }
 
     // Fire the windup's shot: spawn a Projectile toward the locked aim, reset reload, muzzle flash.
@@ -1518,7 +1539,7 @@ public partial class SmithingMinigame : MinigameOverlay
             SplashRadius = u.SplashRadius,
             Crit = crit,
             Leech = isHero,
-            Toxic = friendly && _hasToxic,     // only the smith's side carries the toxic rider (Â§2.1)
+            Toxic = friendly && _hasToxic,     // only the smith's side carries the toxic rider (Ã‚Â§2.1)
             Tint = u.Tint,
             Life = 0f,
         });
@@ -1561,7 +1582,7 @@ public partial class SmithingMinigame : MinigameOverlay
             p.PrevPos = p.Pos;
 
             // soft homing: gently re-steer toward a living target so a moving foe still gets hit (kept subtle so
-            // dodging by repositioning still works â€” the shot curves a little, not a guaranteed lock)
+            // dodging by repositioning still works Ã¢â‚¬â€ the shot curves a little, not a guaranteed lock)
             if (p.AimTarget is { Alive: true } tgt && Now >= tgt.Phased)
             {
                 p.Target = tgt.Pos;
@@ -1598,7 +1619,7 @@ public partial class SmithingMinigame : MinigameOverlay
         return best;
     }
 
-    // Apply a projectile's damage at impact â€” direct hit + optional splash + impact VFX.
+    // Apply a projectile's damage at impact Ã¢â‚¬â€ direct hit + optional splash + impact VFX.
     private void ResolveImpact(Projectile p, Vector2 at)
     {
         var col = ThemeColor(p.Tint);
@@ -1606,7 +1627,7 @@ public partial class SmithingMinigame : MinigameOverlay
 
         if (p.SplashRadius > 0)
         {
-            // AoE: hit every opposing unit within SplashRadius, full at centre â†’ half at the rim
+            // AoE: hit every opposing unit within SplashRadius, full at centre Ã¢â€ â€™ half at the rim
             foreach (var u in AllUnits())
             {
                 if (!u.Alive) continue;
@@ -1617,7 +1638,7 @@ public partial class SmithingMinigame : MinigameOverlay
                 var falloff = 1f - 0.5f * (d / p.SplashRadius);
                 ApplyProjectileDamage(p, u, p.Damage * falloff, friendly);
             }
-            // impact â€” a hot themed spark burst + a white flash core burst (bigger than a single hit). These are
+            // impact Ã¢â‚¬â€ a hot themed spark burst + a white flash core burst (bigger than a single hit). These are
             // particle NODES (they persist + render on their own); a matching draw-time shock ring is queued below so
             // the AoE footprint is readable inside the draw pass too.
             CraftFx.Burst(_arena, at, col, 20, 300f, 0.5f, 4f, 40f);
@@ -1638,7 +1659,7 @@ public partial class SmithingMinigame : MinigameOverlay
                 if (d < u.Radius + p.Radius + PROJ_HIT_PAD && d < bd) { bd = d; victim = u; }
             }
             if (victim != null) ApplyProjectileDamage(p, victim, p.Damage, friendly);
-            // single-hit impact â€” a small spark burst (particle node) + a quick contact ring (draw-pass). A crit is
+            // single-hit impact Ã¢â‚¬â€ a small spark burst (particle node) + a quick contact ring (draw-pass). A crit is
             // brighter + a touch bigger so a lucky hit reads.
             var sparkCol = p.Crit ? CraftColor.Lighten(col, 0.4f) : col;
             CraftFx.Burst(_arena, at, sparkCol, p.Crit ? 14 : 7, p.Crit ? 260f : 170f, 0.4f, p.Crit ? 4f : 3f, 30f);
@@ -1773,7 +1794,7 @@ public partial class SmithingMinigame : MinigameOverlay
     // COSMETIC: register a death-dissolve marker at a culled unit's last position (drawn + expired in the draw layer).
     private void AddDeathFx(Unit u, bool enemy)
     {
-        if (_deaths.Count > 48) _deaths.RemoveAt(0);   // hard cap â€” never let VFX unbounded-grow
+        if (_deaths.Count > 48) _deaths.RemoveAt(0);   // hard cap Ã¢â‚¬â€ never let VFX unbounded-grow
         _deaths.Add(new DeathFx
         {
             Pos = u.Pos,
@@ -1808,11 +1829,11 @@ public partial class SmithingMinigame : MinigameOverlay
         => new(Mathf.Clamp(p.X, ar.Position.X, ar.Position.X + ar.Size.X),
                Mathf.Clamp(p.Y, ar.Position.Y, ar.Position.Y + ar.Size.Y));
 
-    // ============================================================= Â§4.6 SCORING
+    // ============================================================= Ã‚Â§4.6 SCORING
 
     private double ComputePerf()
     {
-        // SQUAD SURVIVAL â€” how many of your combatants live AND how healthy they end (hero + allies).
+        // SQUAD SURVIVAL Ã¢â‚¬â€ how many of your combatants live AND how healthy they end (hero + allies).
         // Dead allies are culled from _allies, so they contribute 0 HP: this captures "combatants alive
         // and health" directly. Summoned reinforcements can offset losses (capped at full).
         float squadHpNow = _hero.Alive ? _hero.Hp : 0f;
@@ -1822,9 +1843,9 @@ public partial class SmithingMinigame : MinigameOverlay
         double waveClearedFrac = _enemiesTotal > 0 ? Math.Clamp((double)_enemiesKilled / _enemiesTotal, 0, 1) : 1;
 
         // You must WIN (clear the wave) to score well; squad health then sets the band.
-        //   cleared + full squad            â†’ ~1.00  (Legendary)
-        //   cleared + ~88% squad health     â†’ ~0.90  (Legendary floor)
-        //   cleared + ~65% squad health     â†’ ~0.69  (Superior)
+        //   cleared + full squad            Ã¢â€ â€™ ~1.00  (Legendary)
+        //   cleared + ~88% squad health     Ã¢â€ â€™ ~0.90  (Legendary floor)
+        //   cleared + ~65% squad health     Ã¢â€ â€™ ~0.69  (Superior)
         //   enemies left alive multiplies everything down, so a sloppy/pyrrhic win can't reach Legendary.
         double raw = waveClearedFrac * (0.12 + 0.88 * squadHealthFrac);
         if (_heroDied) raw *= 0.5;   // losing the hero can never be a great craft
@@ -1832,7 +1853,7 @@ public partial class SmithingMinigame : MinigameOverlay
         return Math.Clamp(Math.Max(raw, PERF_FLOOR), 0, 1);
     }
 
-    // ================================================================ Â§5 INPUT
+    // ================================================================ Ã‚Â§5 INPUT
 
     public override void _Input(InputEvent @event)
     {
@@ -1857,13 +1878,13 @@ public partial class SmithingMinigame : MinigameOverlay
                 case Key.Q: if (_phase == Phase.Play) { CastAbility(AbilitySlot.Q); GetViewport().SetInputAsHandled(); } break;
                 case Key.W: if (_phase == Phase.Play) { CastAbility(AbilitySlot.W); GetViewport().SetInputAsHandled(); } break;
                 case Key.E: if (_phase == Phase.Play) { CastAbility(AbilitySlot.E); GetViewport().SetInputAsHandled(); } break;
-                case Key.R: break;   // passive â€” ignored
+                case Key.R: break;   // passive Ã¢â‚¬â€ ignored
                 case Key.A:
                     // SC2 attack-move: arm it; the next left-click issues the attack-move to that point.
                     if (_phase == Phase.Play) { _attackMoveArmed = true; GetViewport().SetInputAsHandled(); }
                     break;
                 case Key.Escape:
-                    // let the base handle abandon; but cancel an armed attack-move first (harmless â€” no SetInputAsHandled)
+                    // let the base handle abandon; but cancel an armed attack-move first (harmless Ã¢â‚¬â€ no SetInputAsHandled)
                     _attackMoveArmed = false;
                     break;
             }
@@ -1957,8 +1978,12 @@ public partial class SmithingMinigame : MinigameOverlay
         var enemy = EnemyAt(p);
         if (enemy != null)
         {
-            // right-click ON an enemy = focus-attack it with the whole selection
-            foreach (var u in Selected()) { u.CmdFocus = enemy; u.Cmd = CmdMode.None; }
+            // right-click ON an enemy = FOCUS-FIRE it. Order the current selection to chase + prioritise it; if nothing
+            // is selected, fall back to the WHOLE living squad so the intent "fire on that enemy" ALWAYS works (R6).
+            // Clearing Cmd (not CmdFocus) lets CommandDesired steer them into range and Pick*Target lock onto it.
+            var targets = Selected().ToList();
+            if (targets.Count == 0) targets = Friendlies().Where(f => f.Alive).ToList();
+            foreach (var u in targets) { u.CmdFocus = enemy; u.Cmd = CmdMode.None; }
             AddPing(enemy.Pos, true);
         }
         else
@@ -1995,17 +2020,20 @@ public partial class SmithingMinigame : MinigameOverlay
 
     private Unit? EnemyAt(Vector2 p)
     {
+        // GENEROUS pick radius so right-click-to-focus-fire is easy to land on a small/moving foe (playtest R6). Still
+        // nearest-wins, so a click between two enemies picks the closer one rather than mis-targeting.
         Unit? best = null; var bd = float.MaxValue;
         foreach (var e in _enemies)
         {
             if (!e.Alive) continue;
             var d = p.DistanceTo(e.Pos);
-            if (d < e.Radius + 10f && d < bd) { bd = d; best = e; }
+            var pick = Mathf.Max(e.Radius + 16f, 26f);
+            if (d < pick && d < bd) { bd = d; best = e; }
         }
         return best;
     }
 
-    // ============================================================= Â§5 CASTING
+    // ============================================================= Ã‚Â§5 CASTING
 
     private void CastAbility(AbilitySlot slot)
     {
@@ -2131,7 +2159,7 @@ public partial class SmithingMinigame : MinigameOverlay
         _fields.Add(new FieldEffect { Kind = kind, Pos = pos, Radius = radius, Magnitude = mag, Until = Now + dur, Started = Now, Source = src });
     }
 
-    // ================================================================ Â§6 DRAW
+    // ================================================================ Ã‚Â§6 DRAW
 
     private void DrawArena()
     {
@@ -2139,7 +2167,7 @@ public partial class SmithingMinigame : MinigameOverlay
         var font = _arena.GetThemeDefaultFont();
         var ar = _arenaRect;
 
-        // z0: floor plate â€” a warm forge-stone bed with a soft topâ†’bottom vertical shade so the arena reads as a lit
+        // z0: floor plate Ã¢â‚¬â€ a warm forge-stone bed with a soft topÃ¢â€ â€™bottom vertical shade so the arena reads as a lit
         // surface rather than a flat card. Bands are cheap (no shader); the round outer plate frames it.
         CraftFx.RoundRect(_arena, ar, new Color(0.10f, 0.06f, 0.04f), new Color(0.30f, 0.18f, 0.11f), 2, 14);
         {
@@ -2159,14 +2187,14 @@ public partial class SmithingMinigame : MinigameOverlay
         for (var gy = ar.Position.Y; gy < ar.Position.Y + ar.Size.Y; gy += aw * 0.08f)
             _arena.DrawLine(new Vector2(ar.Position.X, gy), new Vector2(ar.Position.X + ar.Size.X, gy), new Color(0, 0, 0, 0.10f), 1f);
 
-        // z1: forge-heat pool â€” a gently breathing warm glow pooled toward the lower-centre (where the hero stands), so
+        // z1: forge-heat pool Ã¢â‚¬â€ a gently breathing warm glow pooled toward the lower-centre (where the hero stands), so
         // the middle of the arena reads hotter/brighter and the important action pops out of a darker rim.
         var heatPos = ar.Position + new Vector2(ar.Size.X * 0.5f, ar.Size.Y * 0.62f);
         var breathe = 0.09f + 0.025f * Mathf.Sin((float)_anim * 1.3f);
         CraftFx.Glow(_arena, heatPos, ar.Size.Y * 0.34f, new Color(GlowCol, breathe), 7);
         CraftFx.Glow(_arena, heatPos, ar.Size.Y * 0.16f, new Color(EmberCol, 0.07f), 5);
 
-        // z1.1: contact vignette â€” darken the four inner edges so units near the middle feel lit and the rim recedes.
+        // z1.1: contact vignette Ã¢â‚¬â€ darken the four inner edges so units near the middle feel lit and the rim recedes.
         {
             var vig = new Color(0, 0, 0, 0.05f);
             for (var b = 6; b >= 1; b--)
@@ -2179,7 +2207,7 @@ public partial class SmithingMinigame : MinigameOverlay
             }
         }
 
-        // z2: spawn telegraphs â€” a warning glow pool + a converging pulse ring + a "!" so an incoming foe reads early.
+        // z2: spawn telegraphs Ã¢â‚¬â€ a warning glow pool + a converging pulse ring + a "!" so an incoming foe reads early.
         foreach (var tg in _telegraphs)
         {
             var remaining = tg.At - Now;
@@ -2203,7 +2231,7 @@ public partial class SmithingMinigame : MinigameOverlay
         // z3: field effects
         DrawFields();
 
-        // z3.5: RANGE RINGS under selected units â€” a faint filled disc + a crisper ring showing each selected unit's
+        // z3.5: RANGE RINGS under selected units Ã¢â‚¬â€ a faint filled disc + a crisper ring showing each selected unit's
         // attack reach (so the player can read who threatens what). Kept subtle so it never muddies the action.
         if (_phase == Phase.Play)
             foreach (var f in Friendlies())
@@ -2217,16 +2245,17 @@ public partial class SmithingMinigame : MinigameOverlay
         // z3.6: command pings (green move / red attack) at the target ground
         DrawCommandPings();
 
-        // z3.7: death dissolves â€” a themed collapsing burst where a unit just fell (drawn under living bodies)
+        // z3.7: death dissolves Ã¢â‚¬â€ a themed collapsing burst where a unit just fell (drawn under living bodies)
         DrawDeaths();
 
-        // z4-7: shadows, enemies, allies, hero
+        // z4-7: shadows, TEAM MARKERS (friend/foe ground read), enemies, allies, hero
         foreach (var u in AllUnits()) DrawShadow(u);
+        foreach (var u in AllUnits()) DrawTeamMarker(u);
         foreach (var e in _enemies) DrawEnemy(e);
         foreach (var a in _allies) DrawAlly(a);
         if (_hero.Alive || _phase == Phase.Settle) DrawHero();
 
-        // z7.5: PROJECTILES + tracers (over bodies so the shots read clearly) â€” the heart of "animations matter"
+        // z7.5: PROJECTILES + tracers (over bodies so the shots read clearly) Ã¢â‚¬â€ the heart of "animations matter"
         DrawProjectiles();
 
         // z7.6: impact shock rings (expand + fade over the bodies where shots landed)
@@ -2239,6 +2268,9 @@ public partial class SmithingMinigame : MinigameOverlay
         if (_phase == Phase.Play)
             foreach (var f in Friendlies())
                 if (f.Selected && f.Alive) DrawSelectionMarks(f);
+
+        // z8.6: FOCUS-FIRE reticle on every enemy the squad is told to kill (right-click-enemy) - persistent + labelled
+        DrawTargetReticle(font);
 
         // z9: aim reticle
         DrawReticle();
@@ -2255,7 +2287,7 @@ public partial class SmithingMinigame : MinigameOverlay
             _arena.DrawRect(rect, new Color(AllyGreen, 0.7f), false, 1.5f);
         }
 
-        // z11.5: attack-move armed hint â€” a red reticle at the cursor telling the player the next click is an A-move
+        // z11.5: attack-move armed hint Ã¢â‚¬â€ a red reticle at the cursor telling the player the next click is an A-move
         if (_attackMoveArmed && font != null)
         {
             CraftFx.Ring(_arena, _cursor, 14, new Color(LowRed, 0.85f), 2f);
@@ -2270,10 +2302,10 @@ public partial class SmithingMinigame : MinigameOverlay
             CraftFx.Bar(_arena, barRect, frac, new Color(0, 0, 0, 0.55f), Accent2, 4);
         }
 
-        // z12: persistent controls legend (bottom strip) â€” always on-screen so nothing must be memorised
+        // z12: persistent controls legend (bottom strip) Ã¢â‚¬â€ always on-screen so nothing must be memorised
         if (font != null && _phase is Phase.Play or Phase.Ready)
         {
-            const string legend = "L-CLICK select   Â·   DRAG box   Â·   SHIFT add   Â·   R-CLICK move / attack   Â·   A attack-move   Â·   Q W E cast";
+            const string legend = "L-CLICK select   Ã‚Â·   DRAG box   Ã‚Â·   SHIFT add   Ã‚Â·   R-CLICK move / attack   Ã‚Â·   A attack-move   Ã‚Â·   Q W E cast";
             float lw = font.GetStringSize(legend, HorizontalAlignment.Left, -1, 14).X;
             _arena.DrawString(font, new Vector2(_arena.Size.X * 0.5f - lw * 0.5f, _arena.Size.Y - 22),
                 legend, HorizontalAlignment.Left, -1, 14, new Color(0.85f, 0.88f, 0.95f, 0.72f));
@@ -2312,17 +2344,66 @@ public partial class SmithingMinigame : MinigameOverlay
         _arena.DrawColoredPolygon(core, new Color(0, 0, 0, 0.34f * a));
     }
 
-    // Themed death dissolve â€” a collapsing body ghost + an outward ring, tinted by the fallen unit's theme. Cosmetic.
+    // TEAM GROUND MARKER (playtest R6): a bold, persistent friend/foe read under EVERY unit, drawn beneath the bodies
+    // so it haloes each one even in a crowded melee. Friendlies (hero + allies) = a COOL ring + an upward chevron
+    // ("ours"); enemies = a HOT red ring + outward rotating spikes ("threat"); the hero also gets a small gold crown so
+    // it stays unmistakable among the teal allies. Pure presentation - reads no scoring state, mutates nothing.
+    private void DrawTeamMarker(Unit u)
+    {
+        var a = SpawnAlpha(u) * (u.Team == UnitTeam.Enemy && Now < u.Phased ? 0.4f : 1f);
+        if (a <= 0.01f) return;
+        var r = u.Radius + 4.5f;
+        var pulse = 0.5f + 0.5f * Mathf.Sin((float)_anim * 4f);
+
+        if (u.Team == UnitTeam.Enemy)
+        {
+            _arena.DrawCircle(u.Pos, r, new Color(TeamEnemy, 0.10f * a));
+            CraftFx.Ring(_arena, u.Pos, r, new Color(TeamEnemy, (0.55f + 0.25f * pulse) * a), 2.2f);
+            // outward hostile spikes, slowly rotating = an active threat
+            const int spikes = 8;
+            for (var i = 0; i < spikes; i++)
+            {
+                var ang = Mathf.Tau * i / spikes + (float)_anim * 0.4f;
+                var dir = new Vector2(Mathf.Cos(ang), Mathf.Sin(ang));
+                _arena.DrawLine(u.Pos + dir * r, u.Pos + dir * (r + 4.5f), new Color(TeamEnemy, 0.85f * a), 2f);
+            }
+            return;
+        }
+
+        // friendly (hero + allies): a cool ring + an upward chevron below the unit ("this one is ours")
+        var fam = u.Team == UnitTeam.Hero ? TeamHero : TeamAlly;
+        _arena.DrawCircle(u.Pos, r, new Color(fam, 0.09f * a));
+        CraftFx.Ring(_arena, u.Pos, r, new Color(fam, (0.55f + 0.22f * pulse) * a), 2.2f);
+        var cx = u.Pos.X; var cy = u.Pos.Y + r + 6.5f;   // chevron apex points UP
+        _arena.DrawLine(new Vector2(cx - 7f, cy), new Vector2(cx, cy - 5.5f), new Color(fam, 0.95f * a), 2.5f);
+        _arena.DrawLine(new Vector2(cx + 7f, cy), new Vector2(cx, cy - 5.5f), new Color(fam, 0.95f * a), 2.5f);
+
+        if (u.Team == UnitTeam.Hero)
+        {
+            // a small gold crown above the leader - keeps the hero distinct from the teal allies at a glance
+            var gy = u.Pos.Y - u.Radius - 9f;
+            var gold = new Color(HeroCrown, 0.95f * a);
+            for (var i = -1; i <= 1; i++)
+            {
+                var bx = u.Pos.X + i * 6f;
+                _arena.DrawLine(new Vector2(bx, gy + 5f), new Vector2(bx, gy), gold, 2.2f);
+                _arena.DrawCircle(new Vector2(bx, gy - 1f), 1.8f, gold);
+            }
+            _arena.DrawLine(new Vector2(u.Pos.X - 7f, gy + 5f), new Vector2(u.Pos.X + 7f, gy + 5f), gold, 2.2f);
+        }
+    }
+
+    // Themed death dissolve Ã¢â‚¬â€ a collapsing body ghost + an outward ring, tinted by the fallen unit's theme. Cosmetic.
     private void DrawDeaths()
     {
         foreach (var d in _deaths)
         {
-            var life = Mathf.Clamp((Now - d.Born) / DEATH_FX_DUR, 0f, 1f);   // 0 â†’ 1
+            var life = Mathf.Clamp((Now - d.Born) / DEATH_FX_DUR, 0f, 1f);   // 0 Ã¢â€ â€™ 1
             var fade = 1f - life;
             // shrinking, brightening body ghost
             var ghostR = d.Radius * (1f - 0.7f * life);
             _arena.DrawCircle(d.Pos, ghostR, new Color(CraftColor.Lighten(d.Col, 0.4f), 0.5f * fade));
-            // outward shock ring â€” bigger for a boss
+            // outward shock ring Ã¢â‚¬â€ bigger for a boss
             var ringBase = d.Radius * (d.Big ? 1.6f : 1.1f);
             CraftFx.RingPulse(_arena, d.Pos, ringBase, life, new Color(d.Col, 0.85f), d.Big ? 3.5f : 2f, d.Big ? 1.4f : 0.9f);
             // a bright core spark that fades fast
@@ -2352,7 +2433,7 @@ public partial class SmithingMinigame : MinigameOverlay
             var col = ThemeColor(p.Tint);
             var head = p.Crit ? CraftColor.Lighten(col, 0.4f) : CraftColor.Lighten(col, 0.15f);
             var vdir = p.Vel.LengthSquared() > 1e-3f ? p.Vel.Normalized() : Vector2.Right;
-            // tracer trail â€” a longer TAPERED streak (thick at the head â†’ thin + fading at the tail) so even fast
+            // tracer trail Ã¢â‚¬â€ a longer TAPERED streak (thick at the head Ã¢â€ â€™ thin + fading at the tail) so even fast
             // shots leave a readable comet-tail. A soft under-glow along the streak gives it body.
             var tailLen = p.Radius * 5f + 10f + (p.Crit ? 6f : 0f);
             var tail = p.Pos - vdir * tailLen;
@@ -2362,7 +2443,7 @@ public partial class SmithingMinigame : MinigameOverlay
             CraftFx.Glow(_arena, p.Pos, p.Radius * 2.7f, new Color(head, 0.55f), 5);
             _arena.DrawCircle(p.Pos, p.Radius, new Color(head, 0.97f));
             _arena.DrawCircle(p.Pos, p.Radius * 0.5f, new Color(1, 1, 1, 0.95f));
-            // splash marker â€” a faint pulsing ring hint that this projectile is AoE (will burst)
+            // splash marker Ã¢â‚¬â€ a faint pulsing ring hint that this projectile is AoE (will burst)
             if (p.SplashRadius > 0)
             {
                 var ph = (float)((_anim * 2.2 + p.Life) % 1.0);
@@ -2371,12 +2452,12 @@ public partial class SmithingMinigame : MinigameOverlay
         }
     }
 
-    // Green move ping / red attack ping â€” a quick shrinking ring at the commanded ground point.
+    // Green move ping / red attack ping Ã¢â‚¬â€ a quick shrinking ring at the commanded ground point.
     private void DrawCommandPings()
     {
         foreach (var ping in _pings)
         {
-            var t = Mathf.Clamp((ping.Until - Now) / CMD_PING_DUR, 0f, 1f);   // 1 â†’ 0 as it ages
+            var t = Mathf.Clamp((ping.Until - Now) / CMD_PING_DUR, 0f, 1f);   // 1 Ã¢â€ â€™ 0 as it ages
             var age = 1f - t;
             // a crisp expanding ring + a faint trailing echo ring for a satisfying "command landed" pop
             var r = 6f + 18f * age;
@@ -2386,7 +2467,7 @@ public partial class SmithingMinigame : MinigameOverlay
             _arena.DrawCircle(ping.Pos, 2.5f, new Color(ping.Col, 0.5f + 0.4f * t));
             if (ping.Attack)
             {
-                // a small red X for attack pings (plain diagonal lines â€” no glyph tofu)
+                // a small red X for attack pings (plain diagonal lines Ã¢â‚¬â€ no glyph tofu)
                 var d = 5f;
                 _arena.DrawLine(ping.Pos + new Vector2(-d, -d), ping.Pos + new Vector2(d, d), new Color(ping.Col, 0.7f * t + 0.2f), 2f);
                 _arena.DrawLine(ping.Pos + new Vector2(-d, d), ping.Pos + new Vector2(d, -d), new Color(ping.Col, 0.7f * t + 0.2f), 2f);
@@ -2394,11 +2475,11 @@ public partial class SmithingMinigame : MinigameOverlay
         }
     }
 
-    // A selected friendly gets: a corner bracket (the selection read) + a reload arc (fills up â†’ ready to fire).
+    // A selected friendly gets: a corner bracket (the selection read) + a reload arc (fills up Ã¢â€ â€™ ready to fire).
     private void DrawSelectionMarks(Unit u)
     {
         var r = u.Radius + 6f;
-        // a soft pulsing under-glow ring + crisp corner brackets â€” the classic RTS selection read (no glyphs).
+        // a soft pulsing under-glow ring + crisp corner brackets Ã¢â‚¬â€ the classic RTS selection read (no glyphs).
         var pulse = 0.5f + 0.5f * Mathf.Sin((float)_anim * 5f);
         CraftFx.Ring(_arena, u.Pos, r + 1.5f, new Color(AllyGreen, 0.18f + 0.16f * pulse), 3f);
         var col = new Color(AllyGreen, 0.98f);
@@ -2413,11 +2494,11 @@ public partial class SmithingMinigame : MinigameOverlay
             _arena.DrawLine(corner, corner - new Vector2(0, cy * arm), col, 2f);
         }
 
-        // reload arc â€” a thin ring that FILLS as the unit's attack cools down (empty = just fired, full = ready).
+        // reload arc Ã¢â‚¬â€ a thin ring that FILLS as the unit's attack cools down (empty = just fired, full = ready).
         var reloadR = r + 4f;
         var frac = 1f;   // ready
         if (u.Windup > 0 && u.WindupLen > 0)
-            frac = 1f;   // winding up = charged (about to fire) â†’ show full + a hot tint
+            frac = 1f;   // winding up = charged (about to fire) Ã¢â€ â€™ show full + a hot tint
         else if (u.AttackTimer > 0 && u.AttackCd > 0)
             frac = Mathf.Clamp(1f - u.AttackTimer / u.AttackCd, 0f, 1f);
         var start = -Mathf.Pi / 2f;
@@ -2430,9 +2511,62 @@ public partial class SmithingMinigame : MinigameOverlay
         }
     }
 
-    // The attack TELL every unit shares (allies AND enemies â€” the player's top ask). Two beats:
-    //  â€¢ WINDUP: a hot charging spark at the muzzle that grows + a lean/flash on the body as the shot readies.
-    //  â€¢ MUZZLE FLASH: a bright pop at the barrel the frame the shot leaves.
+    // True while ANY living friendly is focus-firing this enemy (right-click-enemy sets Unit.CmdFocus). Drives the
+    // persistent target reticle so the player always sees exactly what the squad is told to kill.
+    private bool IsFocusTarget(Unit e)
+    {
+        foreach (var f in Friendlies())
+            if (f.Alive && ReferenceEquals(f.CmdFocus, e)) return true;
+        return false;
+    }
+
+    // FOCUS-FIRE LOCK (playtest R6, the player's top ask): a bold, persistent AMBER reticle on every enemy the squad is
+    // ordered to attack - a pulsing halo + four inward "closing" ticks + a "TARGET" tell. Amber (not red) so it pops on
+    // the now red-orange enemy bodies, and its ring/tick style never mimics the green axis-corner SELECTION bracket that
+    // marks YOUR units. It clears itself the instant the focus ends (target dies, or a move/attack-move order is given).
+    private void DrawTargetReticle(Font? font)
+    {
+        if (_phase != Phase.Play) return;
+        foreach (var e in _enemies)
+        {
+            if (!e.Alive || Now < e.Phased || !IsFocusTarget(e)) continue;
+            var r = e.Radius + 12f;
+            var pulse = 0.5f + 0.5f * Mathf.Sin((float)_anim * 6f);
+            var col = new Color(ReticleCol, 0.95f);
+            var back = new Color(0, 0, 0, 0.5f);
+
+            // pulsing lock halo
+            CraftFx.Ring(_arena, e.Pos, r + 2f * pulse, col, 2.5f);
+            CraftFx.Ring(_arena, e.Pos, r + 6f, new Color(ReticleCol, 0.30f), 1.5f);
+
+            // four diagonal ticks pointing INWARD ("closing on target") - dark backing then bright so they read on any body
+            for (var i = 0; i < 4; i++)
+            {
+                var ang = Mathf.Pi / 4f + i * Mathf.Pi / 2f;
+                var dir = new Vector2(Mathf.Cos(ang), Mathf.Sin(ang));
+                var outer = e.Pos + dir * (r + 9f + 2f * pulse);
+                var inner = e.Pos + dir * (r + 1f);
+                _arena.DrawLine(outer, inner, back, 4f);
+                _arena.DrawLine(outer, inner, col, 2f);
+            }
+            // white-hot centre pip
+            _arena.DrawCircle(e.Pos, 2f, new Color(1, 1, 1, 0.9f));
+
+            // "TARGET" tell above the enemy (ASCII word - no glyphs)
+            if (font != null)
+            {
+                const string txt = "TARGET";
+                var tw = font.GetStringSize(txt, HorizontalAlignment.Left, -1, 12).X;
+                var tp = new Vector2(e.Pos.X - tw * 0.5f, e.Pos.Y - r - 8f);
+                _arena.DrawString(font, tp + new Vector2(1, 1), txt, HorizontalAlignment.Left, -1, 12, new Color(0, 0, 0, 0.75f));
+                _arena.DrawString(font, tp, txt, HorizontalAlignment.Left, -1, 12, col);
+            }
+        }
+    }
+
+    // The attack TELL every unit shares (allies AND enemies Ã¢â‚¬â€ the player's top ask). Two beats:
+    //  Ã¢â‚¬Â¢ WINDUP: a hot charging spark at the muzzle that grows + a lean/flash on the body as the shot readies.
+    //  Ã¢â‚¬Â¢ MUZZLE FLASH: a bright pop at the barrel the frame the shot leaves.
     // Returns the body draw offset (the "lean" toward the aim) so the caller can shift the body a couple px.
     private Vector2 DrawAttackTell(Unit u, float bodyR, float alpha = 1f)
     {
@@ -2443,9 +2577,9 @@ public partial class SmithingMinigame : MinigameOverlay
 
         if (u.Windup > 0 && u.WindupLen > 0)
         {
-            var charge = Mathf.Clamp(1f - u.Windup / u.WindupLen, 0f, 1f);   // 0 â†’ 1 as it nears firing
+            var charge = Mathf.Clamp(1f - u.Windup / u.WindupLen, 0f, 1f);   // 0 Ã¢â€ â€™ 1 as it nears firing
             var lit = CraftColor.Lighten(col, 0.35f);
-            // ANTICIPATION: the body pulls BACK from the aim early in the windup, then eases FORWARD as it releases â€”
+            // ANTICIPATION: the body pulls BACK from the aim early in the windup, then eases FORWARD as it releases Ã¢â‚¬â€
             // classic anticipation read. (Pure draw offset; the sim body position is unchanged.)
             lean = aimDir * (-2.5f * (1f - charge) + 4.5f * charge);
             // a converging charge halo that TIGHTENS onto the muzzle as the shot readies (energy gathering)
@@ -2460,7 +2594,7 @@ public partial class SmithingMinigame : MinigameOverlay
         if (u.MuzzleFlash > 0)
         {
             var m = u.MuzzleFlash;
-            // bright bloom + a hot ring kick + a white-hot core â€” a satisfying "crack" on release
+            // bright bloom + a hot ring kick + a white-hot core Ã¢â‚¬â€ a satisfying "crack" on release
             CraftFx.Glow(_arena, muzzle, (8f + 9f * m), new Color(1f, 0.95f, 0.72f, 0.9f * m * alpha), 6);
             CraftFx.Ring(_arena, muzzle, 4f + 9f * m, new Color(CraftColor.Lighten(col, 0.6f), 0.7f * m * alpha), 2f);
             _arena.DrawCircle(muzzle, 3.5f + 2.5f * m, new Color(1, 1, 1, 0.9f * m * alpha));
@@ -2468,7 +2602,7 @@ public partial class SmithingMinigame : MinigameOverlay
         return lean;
     }
 
-    // COSMETIC: a small body-scale pulse driven by attack state â€” a brief squash on windup and a recoil pop on the
+    // COSMETIC: a small body-scale pulse driven by attack state Ã¢â‚¬â€ a brief squash on windup and a recoil pop on the
     // muzzle flash. Returns a multiplier around 1.0; pure presentation (feeds only the body draw radius).
     private float AttackSquash(Unit u)
     {
@@ -2482,7 +2616,7 @@ public partial class SmithingMinigame : MinigameOverlay
         return s;
     }
 
-    // A short facing spike (a rendered "nose") toward the aim â€” the small facing indicator every unit shares.
+    // A short facing spike (a rendered "nose") toward the aim Ã¢â‚¬â€ the small facing indicator every unit shares.
     private void DrawFacingSpike(Vector2 pos, float facing, float bodyR, Color col, float alpha, float lenMul = 0.95f)
     {
         var dir = AngleVec(facing);
@@ -2495,37 +2629,39 @@ public partial class SmithingMinigame : MinigameOverlay
 
     private void DrawHero()
     {
-        var themeCol = ThemeColor(_loadout.HeroTheme);
+        // TEAM-tint the hero body to bright azure so "this is me / friendly" reads first; the theme still shows via S/V,
+        // the ability bar, projectiles and the ready card. A gold crown (DrawTeamMarker) keeps it distinct from allies.
+        var bodyCol = TeamTint(ThemeColor(_loadout.HeroTheme), UnitTeam.Hero);
         var lean = DrawAttackTell(_hero, _hero.Radius);
         var pos = _hero.Pos + lean;
         var r = _hero.Radius * AttackSquash(_hero);
         var dir = new Vector2(Mathf.Cos(_hero.Facing), Mathf.Sin(_hero.Facing));
 
-        // an ambient hero aura â€” a soft themed halo so the player's own unit always reads as the brightest thing on
+        // an ambient hero aura Ã¢â‚¬â€ a soft themed halo so the player's own unit always reads as the brightest thing on
         // the field (allies/enemies get no aura), plus a hero-marker ring at the base.
-        CraftFx.Glow(_arena, pos, r * 2.1f, new Color(CraftColor.Lighten(themeCol, 0.2f), 0.16f), 5);
+        CraftFx.Glow(_arena, pos, r * 2.1f, new Color(CraftColor.Lighten(bodyCol, 0.2f), 0.16f), 5);
 
         // facing spike UNDER the body (points the way the hero aims)
-        DrawFacingSpike(pos, _hero.Facing, r, CraftColor.Lighten(themeCol, 0.25f), 0.95f);
+        DrawFacingSpike(pos, _hero.Facing, r, CraftColor.Lighten(bodyCol, 0.25f), 0.95f);
 
-        // body â€” lit sphere (dark base â†’ bright top-left highlight)
+        // body Ã¢â‚¬â€ lit sphere (dark base Ã¢â€ â€™ bright top-left highlight)
         CraftColor.RadialGrad(_arena, pos, r, new Vector2(-r * 0.28f, -r * 0.34f),
-            CraftColor.DeMuddy(CraftColor.Darken(themeCol, 0.5f), themeCol),
-            CraftColor.Lighten(themeCol, 0.5f));
+            CraftColor.DeMuddy(CraftColor.Darken(bodyCol, 0.5f), bodyCol),
+            CraftColor.Lighten(bodyCol, 0.5f));
 
-        // rim light â€” a bright crescent on the lit side + an inner-shadow crescent on the far side (depth)
+        // rim light Ã¢â‚¬â€ a bright crescent on the lit side + an inner-shadow crescent on the far side (depth)
         _arena.DrawArc(pos, r - 1f, _hero.Facing + 2.0f, _hero.Facing + 4.3f, 22, new Color(0, 0, 0, 0.30f), 2.5f);
-        _arena.DrawArc(pos, r - 1f, _hero.Facing - 2.3f, _hero.Facing - 0.1f, 22, new Color(CraftColor.Lighten(themeCol, 0.55f), 0.8f), 2f);
+        _arena.DrawArc(pos, r - 1f, _hero.Facing - 2.3f, _hero.Facing - 0.1f, 22, new Color(CraftColor.Lighten(bodyCol, 0.55f), 0.8f), 2f);
 
         // plating chips (kept, but tighter + a bright top chip)
-        var chip = CraftColor.Brighten(themeCol, 0.12f);
+        var chip = CraftColor.Brighten(bodyCol, 0.12f);
         foreach (var off in new[] { new Vector2(r * 0.42f, r * 0.34f), new Vector2(-r * 0.42f, r * 0.34f), new Vector2(0, -r * 0.42f) })
             _arena.DrawRect(new Rect2(pos + off - new Vector2(r * 0.22f, r * 0.22f), new Vector2(r * 0.44f, r * 0.44f)), chip);
         // specular dot
         _arena.DrawCircle(pos + new Vector2(-r * 0.32f, -r * 0.36f), r * 0.16f, new Color(1, 1, 1, 0.7f));
 
         // facing / weapon line (bright forward stroke)
-        CraftFx.Streak(_arena, pos, pos + dir * r * 1.5f, new Color(CraftColor.Lighten(themeCol, 0.4f), 1f), 4.5f);
+        CraftFx.Streak(_arena, pos, pos + dir * r * 1.5f, new Color(CraftColor.Lighten(bodyCol, 0.4f), 1f), 4.5f);
 
         // shield
         if (_hero.Shield > 0)
@@ -2537,7 +2673,7 @@ public partial class SmithingMinigame : MinigameOverlay
 
         // haste wake
         if (Now < _heroBuff.HasteUntil)
-            CraftFx.Wake(_arena, _hero.PrevPos, pos, new Color(themeCol, 0.5f));
+            CraftFx.Wake(_arena, _hero.PrevPos, pos, new Color(bodyCol, 0.5f));
 
         // hit flash
         if (_hero.HitFlash > 0) _arena.DrawCircle(pos, r, new Color(1, 1, 1, _hero.HitFlash * 0.7f));
@@ -2556,25 +2692,29 @@ public partial class SmithingMinigame : MinigameOverlay
         // enemies read as a HOT, angry palette leaning to the wave theme but pushed away from muddiness so ally-green
         // vs enemy is never ambiguous. A thin dark outline separates enemy bodies from the warm floor.
         var waveCol = CraftColor.DeMuddy(ThemeColor(_wave.Character), ThemeColor(_wave.Character), 0f, 0.6f, 0.62f);
+        // TEAM-tint every enemy body onto a HOT red-orange hue so foes NEVER read cool like your squad, whatever the
+        // wave theme is (a Life / Water wave used to look green / blue = ally-like). Theme still shows in telegraphs,
+        // projectiles, fields, death FX and the wave label; the archetype SHAPE (dart vs hexagon) is the second read.
+        var bodyCol = TeamTint(waveCol, UnitTeam.Enemy);
         var a = SpawnAlpha(e);
         var r = e.Radius * (0.4f + 0.6f * a) * AttackSquash(e);
         var alpha = a * (Now < e.Phased ? 0.4f : 1f);
         var facingDir = new Vector2(Mathf.Cos(e.Facing), Mathf.Sin(e.Facing));
 
-        // enemy attack tell (windup spark + muzzle flash + lean) â€” enemies telegraph exactly like allies (Â§ player ask)
+        // enemy attack tell (windup spark + muzzle flash + lean) Ã¢â‚¬â€ enemies telegraph exactly like allies (Ã‚Â§ player ask)
         var bpos = e.Pos + DrawAttackTell(e, r, alpha);
-        var lit = new Color(CraftColor.Lighten(waveCol, 0.45f), alpha);
-        var dark = new Color(CraftColor.Darken(waveCol, 0.45f), alpha);
+        var lit = new Color(CraftColor.Lighten(bodyCol, 0.45f), alpha);
+        var dark = new Color(CraftColor.Darken(bodyCol, 0.45f), alpha);
 
         if (e.EKind == EnemyKind.Rusher)
         {
-            // a sharp forward-swept dart (asymmetric diamond leaning toward the aim) â€” reads as fast + aggressive
+            // a sharp forward-swept dart (asymmetric diamond leaning toward the aim) Ã¢â‚¬â€ reads as fast + aggressive
             var perp = new Vector2(-facingDir.Y, facingDir.X);
             var nose = bpos + facingDir * r * 1.35f;
             var tailC = bpos - facingDir * r * 0.9f;
             var wingL = bpos + perp * r * 0.9f;
             var wingR = bpos - perp * r * 0.9f;
-            _arena.DrawColoredPolygon(new[] { nose, wingL, tailC, wingR }, new Color(waveCol, alpha));
+            _arena.DrawColoredPolygon(new[] { nose, wingL, tailC, wingR }, new Color(bodyCol, alpha));
             // outline + a bright leading edge on the nose
             _arena.DrawPolyline(new[] { nose, wingL, tailC, wingR, nose }, new Color(0, 0, 0, 0.35f * alpha), 1.5f);
             _arena.DrawLine(wingL, nose, lit, 2f);
@@ -2584,7 +2724,7 @@ public partial class SmithingMinigame : MinigameOverlay
         else
         {
             // a heavy plated hexagon: shaded outer plate, a darker recessed core, a bright top-left facet = mass + depth
-            var hexCol = waveCol;
+            var hexCol = bodyCol;
             var hex = new Vector2[6];
             for (var i = 0; i < 6; i++) { var ang = Mathf.Tau * i / 6f + 0.26f; hex[i] = bpos + new Vector2(Mathf.Cos(ang), Mathf.Sin(ang)) * r; }
             _arena.DrawColoredPolygon(hex, new Color(hexCol, alpha));
@@ -2617,15 +2757,15 @@ public partial class SmithingMinigame : MinigameOverlay
     {
         var alpha = SpawnAlpha(a);
         var r = a.Radius * (0.4f + 0.6f * alpha) * AttackSquash(a);
-        // ally attack tell (windup spark + muzzle flash + lean) â€” mirrors enemies + hero
+        // ally attack tell (windup spark + muzzle flash + lean) Ã¢â‚¬â€ mirrors enemies + hero
         var bpos = a.Pos + DrawAttackTell(a, r, alpha);
 
-        // a faint cool-green base ring on EVERY ally so friendlies are instantly separable from the warm enemies.
-        CraftFx.Ring(_arena, bpos, r + 2f, new Color(AllyGreen, 0.35f * alpha), 1.5f);
+        // (the bold teal team ground ring + upward chevron is drawn by DrawTeamMarker at z4.5, so no faint ring here)
 
         if (a.AKind == AllyKind.Sprout)
         {
-            var col = ThemeColor(Theme.Life);
+            // TEAM-tint the ally body cool teal so friendlies read cool at a glance vs the hot red enemies.
+            var col = TeamTint(ThemeColor(Theme.Life), UnitTeam.Ally);
             // lit round body + specular + facing spike, then the vine flourish on top
             CraftColor.RadialGrad(_arena, bpos, r, new Vector2(-r * 0.3f, -r * 0.34f),
                 CraftColor.DeMuddy(CraftColor.Darken(col, 0.45f), col), CraftColor.Lighten(col, 0.45f));
@@ -2633,9 +2773,9 @@ public partial class SmithingMinigame : MinigameOverlay
             _arena.DrawCircle(bpos + new Vector2(-r * 0.3f, -r * 0.32f), r * 0.16f, new Color(1, 1, 1, 0.6f * alpha));
             StateVisual.Vines(_arena, bpos, r * 1.2f, col, 0.6f, (float)_anim);
         }
-        else // Guardian â€” a heavy shaded block + a bright shield facet arc toward the aim
+        else // Guardian Ã¢â‚¬â€ a heavy shaded block + a bright shield facet arc toward the aim
         {
-            var col = ThemeColor(Theme.Earth);
+            var col = TeamTint(ThemeColor(Theme.Earth), UnitTeam.Ally);
             var rect = new Rect2(bpos - new Vector2(r, r), new Vector2(r * 2, r * 2));
             _arena.DrawRect(rect, new Color(col, alpha));
             // inner recess + a bright top-left plate for depth
@@ -2687,16 +2827,16 @@ public partial class SmithingMinigame : MinigameOverlay
         if (u.HpMax <= 0) return;
         var frac = Mathf.Clamp(u.Hp / u.HpMax, 0f, 1f);
 
-        // DECLUTTER: only show a bar when it's meaningful â€” the unit is hurt, selected, shielded, or is the mini-boss
+        // DECLUTTER: only show a bar when it's meaningful Ã¢â‚¬â€ the unit is hurt, selected, shielded, or is the mini-boss
         // (which always shows its threat). A full-health mob in the pack draws nothing, so the field stays clean.
         var show = frac < 0.999f || u.Selected || u.Shield > 0 || u.IsMiniBoss;
         if (!show) return;
 
-        // a thin rounded bar; fill colour lerps smoothly GREEN â†’ YELLOW â†’ RED with remaining HP so a hurt unit reads
+        // a thin rounded bar; fill colour lerps smoothly GREEN Ã¢â€ â€™ YELLOW Ã¢â€ â€™ RED with remaining HP so a hurt unit reads
         // instantly regardless of team (team identity is already carried by body colour + the ally/enemy shapes).
         var fillCol = frac > 0.5f
-            ? AllyGreen.Lerp(new Color(0.95f, 0.85f, 0.30f), (1f - frac) * 2f)   // green â†’ yellow
-            : new Color(0.95f, 0.85f, 0.30f).Lerp(LowRed, (0.5f - frac) * 2f);   // yellow â†’ red
+            ? AllyGreen.Lerp(new Color(0.95f, 0.85f, 0.30f), (1f - frac) * 2f)   // green Ã¢â€ â€™ yellow
+            : new Color(0.95f, 0.85f, 0.30f).Lerp(LowRed, (0.5f - frac) * 2f);   // yellow Ã¢â€ â€™ red
         var w = u.Radius * 2f;
         var rect = new Rect2(u.Pos.X - u.Radius, u.Pos.Y - u.Radius - (u.IsMiniBoss ? 12f : 9f), w, u.IsMiniBoss ? 4.5f : 3f);
         // track (slightly inset dark) + rounded fill
@@ -2758,26 +2898,38 @@ public partial class SmithingMinigame : MinigameOverlay
     private void DrawReadyCard(Font? font)
     {
         if (font == null) return;
-        var w = 470f; var h = 288f;
-        var origin = new Vector2(_arena.Size.X * 0.5f - w * 0.5f, _arena.Size.Y * 0.16f);
-        CraftFx.RoundRect(_arena, new Rect2(origin, new Vector2(w, h)), new Color(0.06f, 0.05f, 0.07f, 0.92f), Accent2, 2, 14);
-        var x = origin.X + 22; var y = origin.Y + 30;
-        _arena.DrawString(font, new Vector2(x, y), "FORGE RUSH â€” command your hero", HorizontalAlignment.Left, w - 40, 20, Accent2); y += 30;
-        _arena.DrawString(font, new Vector2(x, y), $"Hero: {_loadout.HeroTheme}", HorizontalAlignment.Left, w - 40, 15, Ink); y += 22;
-        foreach (var a in _loadout.Abilities)
-        {
-            if (a.Kind == AbilityKind.None) continue;
-            var kd = a.Kind is AbilityKind.PassiveCrit or AbilityKind.PassiveRegen ? "passive" : $"cd {a.Cooldown:0.0}s";
-            _arena.DrawString(font, new Vector2(x + 8, y), $"[{a.Slot}] {a.Label}  r{a.Rank}  ({kd})", HorizontalAlignment.Left, w - 60, 14, Sub); y += 18;
-        }
-        if (_loadout.StartAllies.Count > 0)
-        { _arena.DrawString(font, new Vector2(x, y), $"Allies: {string.Join(", ", _loadout.StartAllies.Select(s => s.Kind))}", HorizontalAlignment.Left, w - 40, 14, new Color(AllyGreen, 0.9f)); y += 20; }
-        _arena.DrawString(font, new Vector2(x, y), $"Wave: {DescribeWave()}", HorizontalAlignment.Left, w - 40, 14, new Color(ThemeColor(_wave.Character))); y += 24;
-        _arena.DrawString(font, new Vector2(x, y), "Left-click / drag-box select Â· Shift adds Â· Right-click move or attack", HorizontalAlignment.Left, w - 40, 13, Sub); y += 18;
-        _arena.DrawString(font, new Vector2(x, y), "[A] then click = attack-move Â· Q/W/E abilities Â· [Space] BEGIN", HorizontalAlignment.Left, w - 40, 13, Sub);
+        float w = 580f, h = 392f;
+        var origin = new Vector2(_arena.Size.X * 0.5f - w * 0.5f, _arena.Size.Y * 0.12f);
+        CraftFx.RoundRect(_arena, new Rect2(origin, new Vector2(w, h)), new Color(0.06f, 0.05f, 0.07f, 0.95f), Accent2, 2, 16);
+        float x = origin.X + 28, y = origin.Y + 42, iw = w - 56;
+
+        _arena.DrawString(font, new Vector2(x, y), "FORGE RUSH", HorizontalAlignment.Center, iw, 27, Accent2); y += 42;
+
+        y = ReadyHeader(font, x, y, iw, "GOAL");
+        _arena.DrawString(font, new Vector2(x, y), "Win the battle with your squad intact â€” the more of your hero", HorizontalAlignment.Left, iw, 15, Ink); y += 20;
+        _arena.DrawString(font, new Vector2(x, y), "and allies survive at high health, the finer the craft.", HorizontalAlignment.Left, iw, 15, Ink); y += 28;
+
+        y = ReadyHeader(font, x, y, iw, "CONTROLS");
+        _arena.DrawString(font, new Vector2(x, y), "Left-click / drag-box = select     Shift = add to selection", HorizontalAlignment.Left, iw, 15, Sub); y += 21;
+        _arena.DrawString(font, new Vector2(x, y), "Right-click enemy = FOCUS-FIRE it (whole squad if none picked)", HorizontalAlignment.Left, iw, 15, Sub); y += 21;
+        _arena.DrawString(font, new Vector2(x, y), "Right-click ground = move", HorizontalAlignment.Left, iw, 15, Sub); y += 21;
+        _arena.DrawString(font, new Vector2(x, y), "A then click = attack-move     Q  W  E = abilities", HorizontalAlignment.Left, iw, 15, Sub); y += 28;
+
+        y = ReadyHeader(font, x, y, iw, "YOUR FORGE");
+        string allies = _loadout.StartAllies.Count > 0 ? string.Join(", ", _loadout.StartAllies.Select(s => s.Kind)) : "none";
+        _arena.DrawString(font, new Vector2(x, y), $"Hero: {_loadout.HeroTheme}     Allies: {allies}", HorizontalAlignment.Left, iw, 14, new Color(AllyGreen, 0.9f)); y += 20;
+        _arena.DrawString(font, new Vector2(x, y), $"Wave: {DescribeWave()}", HorizontalAlignment.Left, iw, 14, new Color(ThemeColor(_wave.Character))); y += 34;
+
+        _arena.DrawString(font, new Vector2(x, y), "[ SPACE ]  BEGIN", HorizontalAlignment.Center, iw, 20, Accent2);
     }
 
-    // ---- Â§6.8 ability bar -----------------------------------------------------
+    private float ReadyHeader(Font font, float x, float y, float w, string title)
+    {
+        _arena.DrawString(font, new Vector2(x, y), title, HorizontalAlignment.Left, w, 13, new Color(Accent2.R, Accent2.G, Accent2.B, 0.85f));
+        return y + 20;
+    }
+
+    // ---- Ã‚Â§6.8 ability bar -----------------------------------------------------
 
     private void DrawAbilityBar()
     {
@@ -2814,7 +2966,7 @@ public partial class SmithingMinigame : MinigameOverlay
             {
                 var slotName = ((AbilitySlot)i).ToString();
                 _abilityBarCtl.DrawString(font, rect.Position + new Vector2(4, 14), slotName, HorizontalAlignment.Left, -1, 12, Sub);
-                var label = empty ? "â€”" : a.Label;
+                var label = empty ? "Ã¢â‚¬â€" : a.Label;
                 _abilityBarCtl.DrawString(font, rect.Position + new Vector2(0, slotH * 0.55f), label, HorizontalAlignment.Center, (int)slotW, 13, empty ? Sub : Ink);
             }
 

@@ -146,7 +146,9 @@ public partial class RefiningMinigame : MinigameOverlay
     private Phase _phase = Phase.Ready;
     private readonly double[] _flashLane = new double[5];       // one per possible lane (max 5)
     private int _laneCount = 2;                                 // 2..5 (primary count + 1 accent), set per tier in OnBegin
-    private Key[] _laneKeys = System.Array.Empty<Key>();        // lane index → physical key (last is always Space)
+    private Key[] _laneKeys = System.Array.Empty<Key>();        // lane index → WASD key (last is always Space)
+    private Key[] _laneAltKeys = System.Array.Empty<Key>();     // lane index → arrow-key equivalent (accent's alt = Space)
+    private Control _instrPanel = null!;                        // ready-screen instructions card (rebuilt per OnBegin)
     private Color _lastGradeCol = Colors.White;
     private bool _sharpInPool;
     private bool _temporalInPool;
@@ -366,13 +368,20 @@ public partial class RefiningMinigame : MinigameOverlay
         => easy + (hard - easy) * Math.Clamp((DifficultyPoints - 1.0) / 79.0, 0.0, 1.0);
 
     // ---- lane geometry / identity ------------------------------------------------------------
-    // Primary finger keys by count. Left hand (W,D) grows first, right hand (O,K) joins at 3/4 lanes.
+    // Primary finger lanes use WASD (arrow keys work too — see ArrowFor). Grows toward the full W/A/S/D at 4 lanes.
     private static Key[] PrimaryKeysFor(int p) => p switch
     {
-        1 => new[] { Key.D },
-        2 => new[] { Key.D, Key.K },
-        3 => new[] { Key.W, Key.D, Key.K },
-        _ => new[] { Key.W, Key.D, Key.O, Key.K },
+        1 => new[] { Key.W },
+        2 => new[] { Key.W, Key.A },
+        3 => new[] { Key.W, Key.A, Key.S },
+        _ => new[] { Key.W, Key.A, Key.S, Key.D },
+    };
+
+    // arrow-key equivalent for each WASD lane key (so both control schemes work)
+    private static Key ArrowFor(Key wasd) => wasd switch
+    {
+        Key.W => Key.Up, Key.A => Key.Left, Key.S => Key.Down, Key.D => Key.Right,
+        _ => Key.None,
     };
 
     private bool IsAccentLane(int lane) => lane == _laneCount - 1;   // last lane is always the Space accent
@@ -391,7 +400,7 @@ public partial class RefiningMinigame : MinigameOverlay
     private static string KeyGlyph(Key k) => k switch
     {
         Key.Space => "SPACE",
-        Key.W => "W", Key.D => "D", Key.O => "O", Key.K => "K",
+        Key.W => "W", Key.A => "A", Key.S => "S", Key.D => "D",
         _ => k.ToString(),
     };
 
@@ -444,14 +453,9 @@ public partial class RefiningMinigame : MinigameOverlay
         _readyBox.AddThemeConstantOverride("separation", 10);
         host.AddChild(_readyBox);
 
-        _readyLabel = new Label
-        {
-            Text = "Beat the impurities out of the metal.\n"
-                 + "Keep the rhythm as each fold speeds up — Perfect / Close / Okay / Miss per strike.\n"
-                 + "Misses leave slag; long streaks purify faster. The forge never stops.",
-            HorizontalAlignment = HorizontalAlignment.Center,
-        };
-        _readyLabel.AddThemeFontSizeOverride("font_size", 16);
+        // the structured instructions card is built per-tier in OnBegin (keys depend on lane count);
+        // _readyLabel is kept but hidden so nothing references a dangling field.
+        _readyLabel = new Label { Visible = false };
         _readyBox.AddChild(_readyLabel);
 
         _beginBtn = new Button { Text = "BEGIN FOLDING   [Space]", FocusMode = Control.FocusModeEnum.None };
@@ -471,9 +475,12 @@ public partial class RefiningMinigame : MinigameOverlay
     {
         int tierInt = TierIntOf(Recipe?.Tier ?? DifficultyTier);
 
-        // --- lanes: W/D/O/K primary finger lanes scale 1→4 with tier; Space accent spine is always present ---
+        // --- lanes: WASD primary finger lanes scale 1→4 with tier; Space accent spine is always present.
+        //     Arrow keys mirror WASD (both schemes work); the accent's alt is Space too. ---
         int primaryCount = Math.Clamp(tierInt, 1, 4);          // T1→1 … T4/T5→4 primaries
-        _laneKeys = PrimaryKeysFor(primaryCount).Append(Key.Space).ToArray();
+        var primaries = PrimaryKeysFor(primaryCount);
+        _laneKeys = primaries.Append(Key.Space).ToArray();
+        _laneAltKeys = primaries.Select(ArrowFor).Append(Key.Space).ToArray();
         _laneCount = _laneKeys.Length;                         // 2..5
 
         // --- gather ingredients (null-recipe degrade, §1.1) ---
@@ -591,8 +598,28 @@ public partial class RefiningMinigame : MinigameOverlay
         _anim = 0;
         _phase = Phase.Ready;
 
-        var primaryGlyphs = string.Join(" · ", _laneKeys.Take(_laneCount - 1).Select(KeyGlyph));
-        _hint.Text = $"Fingers: {primaryGlyphs}      Accent: SPACE (downbeat spine)      ·      hit each lane's key as its token reaches the line";
+        var primaryGlyphs = string.Join(" ", _laneKeys.Take(_laneCount - 1).Select(KeyGlyph));
+        _hint.Text = $"Lanes: {primaryGlyphs}  (or Arrow keys)      Accent: SPACE      ·      hit each lane as its bar reaches the line";
+
+        // structured instructions card (rebuilt each OnBegin so the key list matches this tier's lanes)
+        _instrPanel?.QueueFree();
+        _instrPanel = MinigameInstructions.Build(
+            "Impurity Folds",
+            "Beat the impurities out of the metal: hit each lane's key the instant its bar crosses the hit line. The forge never stops — a miss just costs points and leaves slag.",
+            new[]
+            {
+                (primaryGlyphs, "the finger lanes (Arrow keys work too)"),
+                ("SPACE", "the accent downbeat (the brass diamond)"),
+            },
+            new[]
+            {
+                "Perfect / Close / Okay / Miss per strike — tighter timing scores more.",
+                "Long clean streaks purify faster and heat the rail.",
+                "The faint ghost bars mark the beat — use them to lock the rhythm.",
+            },
+            Accent);
+        _readyBox.AddChild(_instrPanel);
+        _readyBox.MoveChild(_instrPanel, 0);   // above the BEGIN button
         SetHeaderSub($"{_nFolds} folds · {_laneCount} lanes · {ChannelName(_domChannel)} · bps {_bps0:0.0}");
         SetQuality(0);
         SetTimer(TimeBackstop, 12);
@@ -901,10 +928,9 @@ public partial class RefiningMinigame : MinigameOverlay
         }
         if (_phase != Phase.Play) return;
 
-        // KEYBOARD ONLY — mouse is gone (its clicks were eaten by the overlay's GUI panel before
-        // reaching gameplay). Each physical key drives its lane; Space plays the accent lane.
+        // KEYBOARD ONLY. Each lane accepts its WASD key OR its arrow-key equivalent; Space plays the accent lane.
         for (var i = 0; i < _laneCount; i++)
-            if (_laneKeys[i] == key) { JudgeLane(i); GetViewport().SetInputAsHandled(); return; }
+            if (_laneKeys[i] == key || _laneAltKeys[i] == key) { JudgeLane(i); GetViewport().SetInputAsHandled(); return; }
     }
 
     // ============================================================ §4.4 INPUT JUDGING
