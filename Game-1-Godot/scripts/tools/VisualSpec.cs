@@ -30,6 +30,14 @@ public sealed class VisualSpec
     public GenKind Gen = GenKind.Circle;
     public float Size = 1.5f;
 
+    /// <summary>
+    /// Ring resolution. 0 = smooth (48). Small values are the POINT, not a saving: six segments is a
+    /// hexagon, seven is a chunk of rock, eight is a faceted crystal. This is what lets the elements'
+    /// shipped "shape" word (hex, faceted, chunked, runic) mean something geometric instead of
+    /// sitting unread in the JSON.
+    /// </summary>
+    public int Segments;
+
     // deform (applied in this order, then tilt)
     public float Bow;
     public float WaveAmp;
@@ -56,7 +64,9 @@ public sealed class VisualSpec
     {
         var pad = new string(' ', indent * 2);
         var sb = new StringBuilder();
-        sb.Append(pad).Append(Gen.ToString().ToLowerInvariant()).Append($"[size={Size:0.0}, {Colour}]");
+        sb.Append(pad).Append(Gen.ToString().ToLowerInvariant()).Append($"[size={Size:0.0}, {Colour}");
+        if (Segments > 2) sb.Append($", {Segments}-gon");
+        sb.Append(']');
         if (!Mathf.IsZeroApprox(Bow)) sb.Append($" ▸ bow({Bow:0.0})");
         if (!Mathf.IsZeroApprox(WaveAmp)) sb.Append($" ▸ wave({WaveAmp:0.0}×{WaveFreq:0})");
         if (!Mathf.IsZeroApprox(TwistDeg)) sb.Append($" ▸ twist({TwistDeg:0}°)");
@@ -123,7 +133,7 @@ public static class Assembler
         // 1. generate (local frame)
         var s = spec.Gen switch
         {
-            GenKind.Circle => Gen.Circle(spec.Size),
+            GenKind.Circle => Gen.Circle(spec.Size, spec.Segments > 2 ? spec.Segments : 48),
             GenKind.Beam => Gen.Beam(spec.Size * 2f),
             GenKind.Arc => Gen.Arc(spec.Size, 0.6f),
             _ => Gen.Point(0.5f * Mathf.Max(0.2f, spec.Size)),

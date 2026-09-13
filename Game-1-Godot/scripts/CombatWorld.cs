@@ -88,6 +88,8 @@ public partial class CombatWorld : Node3D
     /// rather than being a decision baked in at build time.</summary>
     public static bool SweptAttacksEnabled = true;
 
+    private bool _skillDumpDone;
+
     // COMBAT_SELFTEST=1 boot check — see RunCombatSelfTest.
     private bool _selfTestDone;
     private LiveEnemy? _selfTestTarget;
@@ -1132,11 +1134,11 @@ public partial class CombatWorld : Node3D
             ? ct.Select(t => t?.GetValue<string>() ?? "").Where(t => t.Length > 0).ToList()
             : new List<string>();
 
-        // One derived call: the visual row supplies colour + archetype feel, the geometry table
-        // supplies the generator, and the budget is asked once. Adding an element is a JSON row and
-        // adding a geometry is one table entry — neither touches this call site.
+        // One derived call. The effect is assembled from what the SKILL IS — its verb, domain,
+        // magnitude, target, duration, tier and rarity — so two skills are alike only where they are
+        // genuinely alike. Adding a skill costs nothing here; this call site never grows.
         VfxDirector.PlaySkill(
-            _skillVfx, tags, origin, target,
+            this, _player, def, tags, origin, target,
             circleRadius: ParamF(def, "circle_radius", 3f),
             coneRange: ParamF(def, "cone_range", 3f));
     }
@@ -1623,6 +1625,64 @@ public partial class CombatWorld : Node3D
     }
 
     /// <summary>
+    /// SKILLFX_DUMP=1 — print the derived visual sentence for every loaded skill, and say how many
+    /// are distinct.
+    ///
+    /// This exists because "the effects all look the same" is a claim about the WHOLE CATALOGUE, and
+    /// no amount of looking at one cast in the running game can confirm or refute it. The previous
+    /// director genuinely did collapse all thirty skills onto one shape, and it did so silently —
+    /// nothing logged, nothing failed, every individual effect looked fine in isolation. A count of
+    /// distinct assemblies is the cheapest thing that would have caught it, so it is worth keeping.
+    /// </summary>
+    private void DumpSkillGrammar()
+    {
+        if (SkillDb is null) { GD.Print("[skillfx] no skill database"); return; }
+        var seen = new HashSet<string>();
+        var byVerb = new Dictionary<string, int>();
+        foreach (var (id, def) in SkillDb.Skills)
+        {
+            var v = SkillGrammar.Derive(def);
+            seen.Add(v.Sentence);
+            byVerb[def.EffectType] = byVerb.GetValueOrDefault(def.EffectType) + 1;
+            GD.Print($"[skillfx] {id,-26} {def.EffectType,-11} {def.EffectCategory,-12} " +
+                     $"{def.EffectMagnitude,-9} {def.EffectTarget,-14} {v.Placement,-6} " +
+                     $"r={v.Radius:F2} t={v.LifetimeS:F2}s\n           {v.Sentence.Replace("\n", "\n           ")}");
+        }
+        GD.Print($"[skillfx] {SkillDb.Skills.Count} skills -> {seen.Count} DISTINCT assemblies " +
+                 $"across {byVerb.Count} verbs " +
+                 $"({string.Join(", ", byVerb.OrderByDescending(k => k.Value).Select(k => $"{k.Key}x{k.Value}"))})");
+
+        // Deriving a spec proves the GRAMMAR; it proves nothing about whether the thing can be drawn.
+        // Queue every skill to actually render, a few at a time, so a headless run exercises the
+        // assembler, the tube mesher, both MultiMeshes and the lifetime sequence for real. Anything
+        // that throws, leaks a reservation or builds a degenerate mesh surfaces here rather than in
+        // front of the player.
+        _skillCastQueue = SkillDb.Skills.Values.ToList();
+        _skillCastAt = _now + 0.5;
+    }
+
+    private List<SkillDefinition>? _skillCastQueue;
+    private int _skillCastIndex;
+    private double _skillCastAt;
+
+    /// <summary>Fire the next queued diagnostic cast (SKILLFX_DUMP only).</summary>
+    private void PumpSkillCastProbe()
+    {
+        if (_skillCastQueue is null || _player is null) return;
+        if (_skillCastIndex >= _skillCastQueue.Count)
+        {
+            GD.Print($"[skillfx] rendered {_skillCastIndex} casts without error");
+            _skillCastQueue = null;
+            return;
+        }
+        _skillCastAt = _now + 0.25;
+        var def = _skillCastQueue[_skillCastIndex++];
+        var origin = _player.GlobalPosition;
+        var target = origin + new Vector3(3.5f, 0, 0);
+        VfxDirector.PlaySkill(this, _player, def, new List<string>(), origin, target);
+    }
+
+    /// <summary>
     /// COMBAT_SELFTEST=1 — exercise the swept path once at boot and print what happened.
     ///
     /// A headless run has no mouse, so the whole engine-side half of this feature (mesh building,
@@ -1795,6 +1855,13 @@ public partial class CombatWorld : Node3D
         // Advance every live carrier one tick and apply what it touched.
         StepSweeps(dtMs);
 
+        if (!_skillDumpDone && _now > 1.0)
+        {
+            _skillDumpDone = true;
+            if (global::System.Environment.GetEnvironmentVariable("SKILLFX_DUMP") == "1")
+                DumpSkillGrammar();
+        }
+        if (_skillCastQueue is not null && _now >= _skillCastAt) PumpSkillCastProbe();
         if (!_selfTestDone
             && global::System.Environment.GetEnvironmentVariable("COMBAT_SELFTEST") == "1"
             && (_selfTestPhase == 0 ? _now > 3.0 : _selfTestNextAt > 0 && _now >= _selfTestNextAt))

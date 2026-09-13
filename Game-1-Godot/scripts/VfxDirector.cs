@@ -1,162 +1,142 @@
 using Godot;
 using Game1.Core.Data;
-using Game1.Core.Vfx;
 
 namespace Game1.Godot;
 
 /// <summary>
-/// Drives a Core <see cref="Sequence"/> from the frame clock and hands the blended phase weights
-/// back to a callback. The timing model stays in Core (pure, testable, tick-rate independent); this
-/// node only supplies dt and applies the result — render reads the sim, never the reverse.
-/// </summary>
-public partial class SequenceRunner : Node
-{
-    private Sequence _seq = null!;
-    private Action<Sequence>? _onTick;
-    private Action? _onDone;
-
-    public static SequenceRunner Play(Node parent, SequenceSpec spec,
-                                      Action<Sequence> onTick, Action? onDone = null)
-    {
-        var r = new SequenceRunner { _seq = new Sequence(spec), _onTick = onTick, _onDone = onDone };
-        parent.AddChild(r);
-        return r;
-    }
-
-    public void Release() => _seq.Release();
-
-    public override void _Process(double delta)
-    {
-        _seq.Advance(delta * 1000.0);
-        _onTick?.Invoke(_seq);
-        if (_seq.Finished)
-        {
-            _onDone?.Invoke();
-            QueueFree();
-        }
-    }
-}
-
-/// <summary>
-/// THE DERIVED ENTRY POINT. One call turns a tag set into a finished effect.
+/// THE DERIVED ENTRY POINT. One call turns a skill into a finished effect.
 ///
-/// This is where "adding content stops costing art" actually happens. Before it, each call site
-/// hand-picked a generator in an if/else chain, hardcoded its colour, and chose its own sizes — so a
-/// new element or a new geometry meant editing every site that could produce one. Here the geometry
-/// is a TABLE, the colour and feel come from the visual ROW, and the budget is asked once. Adding an
-/// element is a JSON row; adding a geometry is one table entry.
+/// This used to resolve a skill's look by scanning its `combatTags` for "circle" / "beam" / "cone"
+/// and picking one of six hardcoded generators. The fatal detail: **not one of the thirty shipped
+/// skills carries a combat tag**, so every single one fell through to the same self-ring in the same
+/// neutral blue. A modular grammar was installed and the game was drawing one effect with it.
+///
+/// Now the look is DERIVED from what a skill actually is — its effect verb, domain, magnitude,
+/// target, duration, tier and rarity (see <see cref="SkillGrammar"/>) — and rendered through the
+/// real assembly engine (deform, echo, recursive binds). Combat tags are still honoured where they
+/// exist, but only for the two things they genuinely know better than the effect block: which
+/// element to paint with, and whether the skill is aimed rather than centred.
 ///
 /// Nothing here may affect gameplay: the kernel owns what an attack hits (Combat/Sweep), and the
 /// budget is free to refuse or thin anything below the Critical class.
 /// </summary>
 public static class VfxDirector
 {
-    /// <summary>How a geometry tag becomes a generator. A table, so a new geometry is a row, not a branch.</summary>
-    private enum Geo { SelfRing, Circle, Beam, Cone, Chain, Slash }
-
-    private static readonly (string Tag, Geo Kind)[] GeometryTable =
+    /// <summary>
+    /// Element tags that should override the domain palette when a skill carries one. A skill that
+    /// declares itself fire should look like fire, whatever category it files under — the element is
+    /// the more specific claim.
+    /// </summary>
+    private static readonly string[] ElementTags =
     {
-        ("circle", Geo.Circle),
-        ("beam",   Geo.Beam),
-        ("line",   Geo.Beam),
-        ("cone",   Geo.Cone),
-        ("chain",  Geo.Chain),
-        ("splash", Geo.Circle),
-        ("single", Geo.Slash),
-        ("pierce", Geo.Slash),
+        "fire", "frost", "ice", "lightning", "poison", "holy", "shadow", "arcane", "chaos",
+        "energy", "water", "void", "earth", "air", "heal", "shield", "physical",
     };
 
-    /// <summary>
-    /// Archetype seeds the axis defaults BEFORE any per-tag modulator — this is the bridge that makes
-    /// "fire feels like pressure" data rather than a hope. One row per archetype, four rows total.
-    /// </summary>
-    private static (float Size, float Intensity, Ease Ease, double TelegraphMs) Feel(string archetype) =>
-        archetype switch
-        {
-            "pressure" => (1.12f, 1.15f, Ease.Out, 90),    // fast, hot, arrives early
-            "deliberate" => (0.94f, 0.90f, Ease.In, 170),  // dwells, then commits
-            "structure" => (1.00f, 1.00f, Ease.Linear, 120),
-            "volatile" => (1.18f, 1.10f, Ease.InOut, 110), // swings wider
-            _ => (1.00f, 1.00f, Ease.Linear, 120),
-        };
+    /// <summary>Geometry tags that mean "this is aimed at something", not "centred on me".</summary>
+    private static readonly string[] AimedTags = { "beam", "line", "pierce", "cone", "chain" };
 
     /// <summary>
-    /// An untagged effect is not an ERROR — every one of the 30 shipped base skills carries no
-    /// combat tags at all, so treating "no tags" as a miss painted every skill cast magenta. The loud
-    /// miss colour is reserved for a tag we were GIVEN and could not resolve; absence gets this
-    /// neutral arcane-blue, which is what the hand-written code used before.
+    /// An untagged effect is not an ERROR — every one of the thirty shipped base skills carries no
+    /// combat tags at all. Absence simply means "the effect block is the whole story", which it now
+    /// is. The loud miss colour stays reserved for a tag we were GIVEN and could not resolve.
     /// </summary>
-    private static readonly Color Untagged = new(0.55f, 0.85f, 1f);
-
-    private static Geo Resolve(IReadOnlyCollection<string> tags)
+    private static bool Has(IReadOnlyList<string> tags, string[] set)
     {
-        if (tags.Count == 0) return Geo.SelfRing;
-        foreach (var (tag, kind) in GeometryTable)
-            foreach (var t in tags)
-                if (string.Equals(t, tag, StringComparison.OrdinalIgnoreCase))
-                    return kind;
-        return Geo.Slash;   // single / pierce / untagged melee
+        foreach (var t in tags)
+            foreach (var s in set)
+                if (string.Equals(t, s, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    private static string? ElementIn(IReadOnlyList<string> tags)
+    {
+        foreach (var t in tags)
+            foreach (var e in ElementTags)
+                if (string.Equals(t, e, StringComparison.OrdinalIgnoreCase)) return e;
+        return null;
     }
 
     /// <summary>
-    /// Play the effect a tag set implies. <paramref name="circleRadius"/> / <paramref name="coneRange"/>
-    /// come from the skill's own params so gameplay reach and visual reach cannot drift apart.
+    /// Play the effect this skill implies.
+    ///
+    /// <paramref name="follow"/> is the caster's node: a self-targeted buff parents to it so a
+    /// two-second effect travels with the player instead of being left behind the moment they walk
+    /// away — the kind of small wrongness that reads as the effect not belonging to you.
     /// </summary>
-    public static void PlaySkill(SkillVfx vfx, IReadOnlyList<string> tags,
-                                 Vector3 origin, Vector3 target,
+    public static void PlaySkill(Node world, Node3D? follow, SkillDefinition? def,
+                                 IReadOnlyList<string> tags, Vector3 origin, Vector3 target,
                                  float circleRadius = 3f, float coneRange = 3f)
     {
-        if (vfx is null) return;
+        if (def is null) return;
 
-        var row = VisualTheme.RowFor(tags);
-        var colour = tags.Count == 0
-            ? Untagged
-            : new Color(row.Hue.R / 255f, row.Hue.G / 255f, row.Hue.B / 255f);
-        var (sizeK, intensityK, _, _) = Feel(row.Archetype);
+        var v = SkillGrammar.Derive(def, areaRadiusHint: circleRadius);
 
-        var dir = target - origin;
-        var yaw = Mathf.RadToDeg(Mathf.Atan2(-dir.Z, dir.X));
-        var up = new Vector3(0, 1.0f, 0);
+        // A declared element beats the domain palette, and recolours the whole tree with it.
+        if (ElementIn(tags) is { } element) Repaint(v, element);
 
-        switch (Resolve(tags))
+        var up = new Vector3(0, 0.12f, 0);
+        var aimed = v.Spec.Gen == GenKind.Beam || Has(tags, AimedTags);
+        var toTarget = target - origin;
+        toTarget.Y = 0;
+
+        // A beam is the one gesture that is defined by a direction rather than a centre: stretch it
+        // to span the gap and yaw it onto the target, so its reach is the reach the player aimed at.
+        if (aimed && v.Spec.Gen == GenKind.Beam && toTarget.Length() > 0.4f)
         {
-            case Geo.SelfRing:
-                vfx.Circle(origin, 1.6f * sizeK, colour, intensityK);
+            var dist = Mathf.Min(toTarget.Length(), Mathf.Max(coneRange, 2f) * 2.2f);
+            v.Spec.Size = dist * 0.5f;
+            var mid = origin + toTarget.Normalized() * (dist * 0.5f) + up + new Vector3(0, 0.85f, 0);
+            var node = Spawn(world, v, mid);
+            node.Rotation = new Vector3(0, Mathf.Atan2(-toTarget.Z, toTarget.X), 0);
+            return;
+        }
+
+        switch (v.Placement)
+        {
+            case SkillPlacement.Self:
+                // Parented to the caster, so it rides along.
+                if (follow is not null) Spawn(follow, v, up);
+                else Spawn(world, v, origin + up);
                 break;
 
-            case Geo.Circle:
-                // Radius is the GAMEPLAY radius, unscaled. Archetype may shape brightness and timing,
-                // never the footprint: a drawn area that disagrees with the area that hits is the
-                // exact dishonesty this system exists to remove.
-                vfx.Circle(target, circleRadius, colour, intensityK);
+            case SkillPlacement.Target:
+            case SkillPlacement.Node:
+                Spawn(world, v, (toTarget.LengthSquared() > 0.04f ? target : origin) + up);
                 break;
 
-            case Geo.Beam:
-                vfx.Beam(origin + up, target + up, colour, intensityK);
+            default:   // Area — the footprint is the GAMEPLAY radius, unscaled by any feel modifier
+                Spawn(world, v, target + up);
                 break;
+        }
+    }
 
-            case Geo.Cone:
-                vfx.Wedge(origin, yaw, Mathf.DegToRad(30f), coneRange, colour, intensityK);
-                break;
+    private static SkillCast Spawn(Node parent, SkillVisual v, Vector3 at)
+        => SkillCast.Play(parent, v, at);
 
-            case Geo.Chain:
-                vfx.Beam(origin + up, target + up, colour, intensityK);
-                vfx.Burst(target, colour, intensityK);
-                break;
+    /// <summary>Repaint an assembly with a declared element, leaving deliberate accents alone.</summary>
+    private static void Repaint(SkillVisual v, string element)
+    {
+        v.Spec.Colour = element;
+        v.Archetype = VisualTheme.ArchetypeFor(new[] { element });
+        Walk(v.Spec, element);
 
-            default:
-                vfx.Wedge(origin, yaw, 0.45f, 2.2f * sizeK, colour, intensityK);
-                break;
+        static void Walk(VisualSpec s, string element)
+        {
+            foreach (var b in s.Binds)
+            {
+                if (b.Child.Colour != "holy") b.Child.Colour = element;   // "holy" cores stay accents
+                Walk(b.Child, element);
+            }
         }
     }
 
     // NOTE — there is deliberately no telegraph here. An earlier version drew an anticipation ring
     // and delayed the impact behind a Sequence, which was wrong on this path in three ways: the
-    // damage has ALREADY resolved by the time SpawnSkillVfx runs, so the "anticipation" landed after
-    // the hit; the handover fired on a sampled weight threshold, making it frame-rate dependent; and
-    // it reserved a budget slot it never released, leaking one instance per cast.
+    // damage has ALREADY resolved by the time this runs, so the "anticipation" landed after the hit;
+    // the handover fired on a sampled weight threshold, making it frame-rate dependent; and it
+    // reserved a budget slot it never released, leaking one instance per cast.
     //
     // A telegraph is only honest where a real windup precedes the damage — the enemy attack phases,
-    // or the swept player attack (Combat/Sweep). It belongs there, driven by the sim's own progress,
-    // not invented here.
+    // or the swept player attack (Combat/Sweep). It belongs there, driven by the sim's own progress.
 }
