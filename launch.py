@@ -7,6 +7,10 @@ Game-1 launcher — the single, clean way to start the Godot (3D) build.
                                   streaming all engine / C# / sidecar output so a
                                   crash is fully visible. Blocks until the game exits.
     python launch.py --editor     open the Godot editor on the project instead.
+    python launch.py --scene VfxLab
+                                  play ONE scene instead of the main game (here the
+                                  VFX Lab, res://scenes/VfxLab.tscn). Accepts a bare
+                                  name, a scenes/-relative path, or a full res:// path.
     python launch.py --detached   play windowless + detached (survives the launcher,
                                   tied to no terminal). No log output - use for a
                                   clean "just play" launch once things are stable.
@@ -114,6 +118,21 @@ def find_godot(minor: str | None, want_console: bool) -> Path | None:
     return sorted(pool, key=lambda p: _score(p, minor), reverse=True)[0]
 
 
+def resolve_scene(name: str) -> str:
+    """Turn a friendly --scene value into the res:// path Godot expects.
+    'VfxLab' -> 'res://scenes/VfxLab.tscn'; 'scenes/Foo.tscn' and full res:// paths
+    are passed through."""
+    n = name.strip().replace("\\", "/")
+    if n.startswith("res://"):
+        return n
+    if not n.endswith(".tscn"):
+        n = n if "/" in n else f"scenes/{n}"
+        n += ".tscn"
+    elif "/" not in n:
+        n = f"scenes/{n}"
+    return f"res://{n}"
+
+
 def build_csharp(config: str) -> None:
     if which("dotnet") is None:
         print("[launch] dotnet not on PATH - skipping C# build (Godot will use the "
@@ -129,10 +148,12 @@ def build_csharp(config: str) -> None:
         sys.exit(result.returncode)
 
 
-def launch(godot: Path, *, editor: bool, detached: bool) -> int:
+def launch(godot: Path, *, editor: bool, detached: bool, scene: str | None = None) -> int:
     args = [str(godot), "--path", str(GODOT_DIR)]
     if editor:
         args.append("-e")
+    elif scene:
+        args.append(scene)   # Godot runs this scene instead of the project's main scene
     print(f"[launch] run: {subprocess.list2cmdline(args)}")
 
     if not detached:
@@ -174,7 +195,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="dotnet build configuration (default: Debug)")
     ap.add_argument("--dry-run", action="store_true",
                     help="locate Godot and build, but don't launch")
+    ap.add_argument("--scene", metavar="NAME",
+                    help="play a single scene instead of the main game "
+                         "(e.g. --scene VfxLab)")
     args = ap.parse_args(argv)
+
+    scene = resolve_scene(args.scene) if args.scene else None
 
     if not CSPROJ.exists():
         print(f"[launch] can't find {CSPROJ}\n         run this from the Game-1 repo "
@@ -199,13 +225,20 @@ def main(argv: list[str] | None = None) -> int:
         build_csharp(args.config)
 
     if args.dry_run:
-        cmd = [str(godot), "--path", str(GODOT_DIR)] + (["-e"] if args.editor else [])
+        cmd = [str(godot), "--path", str(GODOT_DIR)]
+        if args.editor:
+            cmd.append("-e")
+        elif scene:
+            cmd.append(scene)
         print(f"[launch] dry run - would launch: {' '.join(cmd)}")
         return 0
 
-    mode = "editor" if args.editor else ("detached play" if args.detached else "play")
+    mode = ("editor" if args.editor
+            else f"scene {scene}" if scene
+            else "detached play" if args.detached
+            else "play")
     print(f"[launch] starting Game-1 ({mode}) ...")
-    return launch(godot, editor=args.editor, detached=args.detached)
+    return launch(godot, editor=args.editor, detached=args.detached, scene=scene)
 
 
 if __name__ == "__main__":

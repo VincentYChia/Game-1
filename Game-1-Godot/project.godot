@@ -10,6 +10,13 @@ config/name="Game-1"
 run/main_scene="res://scenes/Main.tscn"
 config/features=PackedStringArray("4.4", "C#")
 
+[autoload]
+
+; Global VFX budget arbiter (Modular Visual Theory backlog [0]). Owns the per-frame
+; instance ceiling every procedural effect reserves against. Degrades to permissive
+; if absent. Set VFX_VERBOSE=1 for the periodic [vfx] diagnostic line.
+VfxBudget="*res://scripts/VfxBudget.cs"
+
 [display]
 
 ; Scale the whole UI to the window so menus/HUD aren't tiny on high-res

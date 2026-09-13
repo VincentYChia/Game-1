@@ -16,6 +16,8 @@ public partial class FxManager : Node3D
     /// <summary>Rising, fading billboard text (damage numbers, loot, events).</summary>
     public void FloatText(Vector3 worldPos, string text, Color color, float scale = 1f)
     {
+        // Damage numbers are player-facing tells — highest priority, dropped only at the hard ceiling.
+        if (!VfxBudget.TryReserve(1, VfxBudget.Priority.PlayerTell)) return;
         var label = new Label3D
         {
             Text = text,
@@ -27,6 +29,7 @@ public partial class FxManager : Node3D
             Position = worldPos + new Vector3(0, 1.9f, 0),
         };
         AddChild(label);
+        label.TreeExiting += () => VfxBudget.Release(1);
         var tween = CreateTween();
         tween.TweenProperty(label, "position:y", label.Position.Y + 1.3f, TextLifetime)
              .SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);

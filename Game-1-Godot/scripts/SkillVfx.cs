@@ -44,6 +44,7 @@ public partial class SkillVfx : Node3D
     /// <summary>Expanding flat ring on the ground (circle/AoE skills).</summary>
     public void Circle(Vector3 pos, float radius, Color color)
     {
+        if (!VfxBudget.TryReserve(1, VfxBudget.Priority.EnemyTell)) return;
         var mat = Mat(color);
         var mesh = new MeshInstance3D
         {
@@ -54,6 +55,7 @@ public partial class SkillVfx : Node3D
             Scale = new Vector3(0.2f, 0.2f, 0.2f),
         };
         AddChild(mesh);
+        mesh.TreeExiting += () => VfxBudget.Release(1);
         var tw = CreateTween();
         tw.TweenProperty(mesh, "scale", Vector3.One, 0.28f)
             .SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
@@ -65,6 +67,7 @@ public partial class SkillVfx : Node3D
     /// <summary>A bright thrust cylinder from origin to target (beam/line).</summary>
     public void Beam(Vector3 from, Vector3 to, Color color)
     {
+        if (!VfxBudget.TryReserve(1, VfxBudget.Priority.EnemyTell)) return;
         var mid = (from + to) * 0.5f;
         var len = from.DistanceTo(to);
         if (len < 0.05f) len = 0.05f;
@@ -82,6 +85,7 @@ public partial class SkillVfx : Node3D
             mesh.LookAtFromPosition(mid, to, Vector3.Up);
         mesh.RotateObjectLocal(Vector3.Right, Mathf.Pi / 2);   // +Z → +Y axis
         AddChild(mesh);
+        mesh.TreeExiting += () => VfxBudget.Release(1);
         var tw = CreateTween();
         tw.TweenProperty(mat, "albedo_color:a", 0f, 0.3f).SetEase(Tween.EaseType.In);
         tw.Parallel().TweenProperty(mesh, "scale",
@@ -93,6 +97,7 @@ public partial class SkillVfx : Node3D
     public void Wedge(Vector3 origin, float yawDeg, float halfAngle, float range,
                       Color color)
     {
+        if (!VfxBudget.TryReserve(1, VfxBudget.Priority.EnemyTell)) return;
         var mat = Mat(color, 0.7f);
         var pivot = new Node3D
         {
@@ -102,6 +107,7 @@ public partial class SkillVfx : Node3D
         pivot.AddChild(new MeshInstance3D
         { Mesh = BuildFan(halfAngle, range), MaterialOverride = mat });
         AddChild(pivot);
+        pivot.TreeExiting += () => VfxBudget.Release(1);
         var tw = CreateTween();
         tw.TweenProperty(pivot, "scale", Vector3.One * 1.15f, 0.14f)
             .SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
@@ -113,6 +119,7 @@ public partial class SkillVfx : Node3D
     /// <summary>A small burst sphere at a point (single-target / chain node).</summary>
     public void Burst(Vector3 pos, Color color)
     {
+        if (!VfxBudget.TryReserve(1, VfxBudget.Priority.EnemyTell)) return;
         var mat = Mat(color);
         var mesh = new MeshInstance3D
         {
@@ -122,6 +129,7 @@ public partial class SkillVfx : Node3D
             Scale = Vector3.One * 0.3f,
         };
         AddChild(mesh);
+        mesh.TreeExiting += () => VfxBudget.Release(1);
         var tw = CreateTween();
         tw.TweenProperty(mesh, "scale", Vector3.One * 1.4f, 0.22f)
             .SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
