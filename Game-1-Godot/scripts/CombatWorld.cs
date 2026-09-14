@@ -1506,10 +1506,25 @@ public partial class CombatWorld : Node3D
         if (!_byId.TryGetValue(targetId, out var target) || !target.Runtime.IsAlive) return;
 
         // The CERTIFIED path: full composition + defense + loot + EXP
+        var hpBefore = target.Runtime.CurrentHealth;
         var res = _orch.PlayerAttackEnemyWithTags(
             target.Runtime, new List<string>(tags),
             new Dictionary<string, object?> { ["baseDamage"] = baseDamage });
         var name = target.Runtime.Definition.Name;
+
+        // WHAT THE NUMBER SHOULD SAY.
+        //
+        // TagAttackResult.TotalDamage only accumulates inside a death branch
+        // (TagAttackOrchestrator.cs:249-253) — it is a kill-reporting field, not a per-hit one. So
+        // rendering it directly floated a literal "0" over the enemy on every blow that did not kill,
+        // which is every blow. It survived my own self-test because that measures the health delta
+        // rather than the number on screen, and it survived review because 0 is a plausible-looking
+        // value rather than a crash.
+        //
+        // The health delta is the truthful per-hit figure; on a killing blow it is capped at the
+        // remaining health, so take whichever is larger to show the full force of the blow.
+        var dealt = Math.Max(0.0, hpBefore - Math.Max(0.0, target.Runtime.CurrentHealth));
+        var shown = Math.Max(dealt, res.TotalDamage);
 
         // Impact feedback: white flash + punch + damage number
         target.FlashUntil = _now + 0.13;
@@ -1517,7 +1532,7 @@ public partial class CombatWorld : Node3D
         // Colour derived from the element row rather than a literal, so a fire strike's numbers match
         // its effect automatically and a new element needs no edit here.
         _fx?.FloatText(target.Node.GlobalPosition,
-            $"{res.TotalDamage:F0}" + (res.IsCrit ? "!" : ""),
+            $"{shown:F0}" + (res.IsCrit ? "!" : ""),
             VisualTheme.DamageColor(tags, res.IsCrit),
             res.IsCrit ? FxManager.CritScale : 1f);
 
@@ -1674,22 +1689,56 @@ public partial class CombatWorld : Node3D
     /// nothing logged, nothing failed, every individual effect looked fine in isolation. A count of
     /// distinct assemblies is the cheapest thing that would have caught it, so it is worth keeping.
     /// </summary>
+    /// <summary>
+    /// What a player could actually point at and call different: generator, silhouette, echo depth,
+    /// what is bound where, where it is placed and how it gets there. Deliberately EXCLUDES the
+    /// per-skill jitter, which is what made the old distinctness count unable to fail.
+    /// </summary>
+    private static string StructureKey(SkillVisual v)
+    {
+        var b = new System.Text.StringBuilder();
+        b.Append(v.Spec.Gen).Append('/').Append(v.Spec.Segments).Append('/')
+         .Append(v.Spec.EchoCount).Append('/')
+         .Append(v.Spec.TiltDeg > 45 ? "upright" : "flat").Append('/')
+         .Append(v.Spec.EchoStride.LengthSquared() > 1e-4f ? "stride" : "-").Append('/')
+         .Append(v.Spec.EchoOffset.LengthSquared() > 1e-4f ? "offset" : "-").Append('/')
+         .Append(v.Spec.EchoScaleStep > 1.02f ? "grow" : v.Spec.EchoScaleStep < 0.98f ? "shrink" : "-").Append('/')
+         .Append(v.Spec.WaveAmp > 0.01f ? "wavy" : "-").Append('/')
+         .Append(v.Placement).Append('/').Append(v.Delivery).Append('/').Append(v.Spec.Colour);
+        foreach (var bind in v.Spec.Binds)
+            b.Append('|').Append(bind.Mode).Append(':').Append(bind.Anchor)
+             .Append(bind.Orbit ? ":orbit" : "").Append(':').Append(bind.Child.Gen);
+        return b.ToString();
+    }
+
     private void DumpSkillGrammar()
     {
         if (SkillDb is null) { GD.Print("[skillfx] no skill database"); return; }
         var seen = new HashSet<string>();
+        var shapes = new HashSet<string>();
         var byVerb = new Dictionary<string, int>();
         foreach (var (id, def) in SkillDb.Skills)
         {
             var v = SkillGrammar.Derive(def);
             seen.Add(v.Sentence);
+            shapes.Add(StructureKey(v));
             byVerb[def.EffectType] = byVerb.GetValueOrDefault(def.EffectType) + 1;
             GD.Print($"[skillfx] {id,-26} {def.EffectType,-11} {def.EffectCategory,-12} " +
                      $"{def.EffectMagnitude,-9} {def.EffectTarget,-14} {v.Placement,-6} " +
                      $"via {v.Delivery,-8} r={v.Radius:F2} t={v.LifetimeS:F2}s\n           {v.Sentence.Replace("\n", "\n           ")}");
         }
-        GD.Print($"[skillfx] {SkillDb.Skills.Count} skills -> {seen.Count} DISTINCT assemblies " +
-                 $"across {byVerb.Count} verbs " +
+        // TWO counts, because the first one on its own is worthless.
+        //
+        // "distinct sentences" is what this used to report, and it is CIRCULAR: the sentence contains
+        // the per-skill jitter (echo step, stagger, spin) which is drawn from a hash of the skill id,
+        // so every skill gets a unique string whether or not its actual shape differs. It would have
+        // reported 41/41 even in the original broken state where every skill drew the same ring.
+        //
+        // The structure count strips the jitter and keeps only what a player could point at: the
+        // generator, silhouette, echo depth, bind kinds, placement and delivery. THAT is the number
+        // that would have read 1 before this work, and it is the one worth watching.
+        GD.Print($"[skillfx] {SkillDb.Skills.Count} skills -> {shapes.Count} DISTINCT STRUCTURES " +
+                 $"({seen.Count} distinct sentences incl. per-skill jitter) across {byVerb.Count} verbs " +
                  $"({string.Join(", ", byVerb.OrderByDescending(k => k.Value).Select(k => $"{k.Key}x{k.Value}"))})");
 
         // Deriving a spec proves the GRAMMAR; it proves nothing about whether the thing can be drawn.

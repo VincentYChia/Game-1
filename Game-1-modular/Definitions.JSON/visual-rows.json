@@ -47,7 +47,7 @@
       "motion": "across",
       "archetype": "pressure",
       "sibling": "streak",
-      "rank": 0.3
+      "rank": 0.4
     },
     "piercing": {
       "hue": [
@@ -59,7 +59,7 @@
       "motion": "in",
       "archetype": "deliberate",
       "sibling": "streak",
-      "rank": 0.3
+      "rank": 0.4
     },
     "crushing": {
       "hue": [
@@ -71,7 +71,7 @@
       "motion": "down",
       "archetype": "structure",
       "sibling": "dust",
-      "rank": 0.3
+      "rank": 0.4
     },
     "fire": {
       "hue": [
