@@ -1374,7 +1374,18 @@ public partial class CombatWorld : Node3D
     /// </summary>
     private List<string> MeleeTags()
     {
-        var weapon = _pc?.Equipment.Slots.TryGetValue("weapon", out var w) == true ? w : null;
+        // "mainHand", not "weapon".
+        //
+        // EquipmentManager's slot dictionary is keyed by the ten shipped slot names
+        // (EquipmentManager.cs:15-19: mainHand, offHand, helmet, ... axe, pickaxe). There is no
+        // "weapon" key, so TryGetValue silently returned false on EVERY call and this method always
+        // fell through to the unarmed default. Equipping a sword changed nothing: not the arc colour,
+        // not the blade profile, not the damage number's hue, and not the tags the damage itself was
+        // resolved with. It failed quietly because the fallback is a legitimate value.
+        var eq = _pc?.Equipment.Slots;
+        var weapon = eq is not null && eq.TryGetValue("mainHand", out var main) && main is not null
+            ? main
+            : eq is not null && eq.TryGetValue("offHand", out var off) ? off : null;
         if (weapon?.EffectTags is JsonArray arr)
         {
             var tags = arr
@@ -1817,6 +1828,25 @@ public partial class CombatWorld : Node3D
         _hitboxes.UpdateHurtboxPosition("player", psim.X, psim.Y, _player.Position.Y);
 
         var hpBefore = nearest.Runtime.CurrentHealth;
+
+        // Equip a real weapon before reporting, because a fresh character's mainHand is EMPTY and an
+        // empty hand resolves to the same "physical" the broken slot lookup used to return. Without
+        // something actually in hand this check could not tell the fix from the bug.
+        if (_selfTestPhase == 1 && EquipDb is not null)
+            foreach (var id in new[] { "iron_shortsword", "copper_pickaxe", "iron_axe" })
+                if (EquipDb.CreateEquipmentFromId(id) is { } w)
+                {
+                    _pc.Equipment.Equip(w, _pc);
+                    break;
+                }
+
+        // Print what the equipped weapon actually resolves to. A silent fallback to "physical" here
+        // is what hid the wrong-slot-key bug, so the resolution is now stated out loud.
+        var mainHand = _pc.Equipment.Slots.TryGetValue("mainHand", out var mh) ? mh : null;
+        var row = VisualTheme.RowFor(MeleeTags());
+        GD.Print($"[selftest] mainHand={(mainHand?.ItemId ?? "(empty)")} " +
+                 $"-> melee tags [{string.Join(", ", MeleeTags())}] " +
+                 $"-> row shape '{row.Shape}' motion '{row.Motion}'");
         GD.Print($"[selftest] pass {_selfTestPhase} (swept={SweptAttacksEnabled}): swinging at " +
                  $"{nearest.Runtime.Definition.Name} {nearest.Runtime.DistanceTo(psim):F2} tiles " +
                  $"away, hp {hpBefore:F0}");
