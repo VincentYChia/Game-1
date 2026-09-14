@@ -1827,6 +1827,13 @@ public partial class CombatWorld : Node3D
         _playerFacingDeg = PyMath.Degrees(Math.Atan2(ey - psim.Y, ex - psim.X));
         _hitboxes.UpdateHurtboxPosition("player", psim.X, psim.Y, _player.Position.Y);
 
+        // Full health before EACH pass, or the second one is measured against a corpse.
+        //
+        // Damage is read as a health delta, and a delta is capped by whatever health remains. Once a
+        // real weapon was equipped, pass 1's 37.9 left a 50 HP slime with 12, so pass 2 could not
+        // report more than 12 however hard it hit -- and the A/B called that a mismatch between the
+        // two code paths when it was only a mismatch between two starting healths.
+        nearest.Runtime.CurrentHealth = nearest.Runtime.MaxHealth;
         var hpBefore = nearest.Runtime.CurrentHealth;
 
         // Equip a real weapon before reporting, because a fresh character's mainHand is EMPTY and an
@@ -1850,13 +1857,6 @@ public partial class CombatWorld : Node3D
         GD.Print($"[selftest] pass {_selfTestPhase} (swept={SweptAttacksEnabled}): swinging at " +
                  $"{nearest.Runtime.Definition.Name} {nearest.Runtime.DistanceTo(psim):F2} tiles " +
                  $"away, hp {hpBefore:F0}");
-        // Also drive the aura path: statuses only reach an enemy through an enchanted weapon, so a
-        // headless run would otherwise never build a single ring and the motion animation below
-        // would go untested until someone pressed F9 by hand.
-        foreach (var st in new[] { "burn", "freeze", "shock" })
-            nearest.Runtime.StatusManager.ApplyStatus(st, new JsonObject
-            { ["duration"] = 8.0, ["damage_per_second"] = 2.0 });
-
         StartMeleeSwing(nearest, psim);
         _selfTestTarget = nearest;
         _selfTestHpBefore = hpBefore;
@@ -1886,6 +1886,7 @@ public partial class CombatWorld : Node3D
         _selfTestReportAt = 0;
         var t = _selfTestTarget;
         if (t is null) return;
+        _selfTestTarget = t;   // keep the handle: the post-comparison probes still need a subject
         var dealt = _selfTestHpBefore - t.Runtime.CurrentHealth;
         GD.Print($"[selftest] pass {_selfTestPhase} swept={SweptAttacksEnabled} damage={dealt:F1} " +
                  $"carriers-live={_sweeps.Active.Count} visuals-live={_sweptVisuals.Count} " +
@@ -1908,10 +1909,20 @@ public partial class CombatWorld : Node3D
                        : "*** MISMATCH: the two paths disagree ***"));
         SweptAttacksEnabled = true;
 
-        // AFTER the comparison, never during it. Casting the nova between the two passes added its
-        // damage to the same enemy in pass 1 only — its cooldown blocked the second cast — and the
-        // A/B duly reported a mismatch that was entirely the test's own fault.
+        // AFTER the comparison, never during it — and this now covers BOTH side-effecting probes.
+        //
+        // The nova came out first: its cooldown let it fire in pass 1 only, so its damage landed on
+        // one side of the comparison. The statuses were the same mistake wearing different clothes,
+        // and I did not spot it until a weapon made the numbers large enough to be obviously wrong:
+        // burn and shock tick damage into the very enemy whose health delta IS the measurement.
+        //
+        // The rule this keeps arriving at: a probe that changes the thing being measured belongs
+        // outside the measurement, always.
         CastNovaForSelfTest();
+        if (_selfTestTarget is { } t2)
+            foreach (var st in new[] { "burn", "freeze", "shock" })
+                t2.Runtime.StatusManager.ApplyStatus(st, new JsonObject
+                { ["duration"] = 8.0, ["damage_per_second"] = 2.0 });
         _selfTestDone = true;
     }
 
