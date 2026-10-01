@@ -192,6 +192,46 @@ public static class LiveCarrierField
     }
 
     /// <summary>
+    /// Re-root one mapped stroke sample on a body socket: the socket becomes the limb frame's origin.
+    ///
+    /// For 0 &lt;= x &lt;= 1 the answer is <c>lerp(S, F, x)</c> plus the sample's own lateral and
+    /// vertical offset, where F = R_auth + reach is the authored front point. Written as a correction
+    /// to W_auth rather than rebuilt from a frame, so the sample's offset is carried through without
+    /// this function having to know the frame that produced it - which is what lets Front, Wake and
+    /// Pivot strokes, band strokes and telegraph gathers all go through one call. It is exact at the
+    /// root, zero at the front, the identity when S equals R_auth, and linear in x, so a straight
+    /// stroke whose samples share one mount parameter stays straight.
+    ///
+    /// WHAT IT CANNOT DO, BY DESIGN. x &gt;= 1 is untouched. Most enemy primaries are FRONT figures -
+    /// jaws, heads, fists drawn at x &gt;= 0.58 - and dragging their ends back toward the mouth would
+    /// fold two jaw arcs into one long loop. A socket moves only what has a root; a front figure
+    /// stays where the hit is, and the body follows it in time and direction instead of the stroke
+    /// following the body in position.
+    ///
+    /// BEHIND THE ROOT THE REACH COLLAPSES. A sample authored at x &lt; 0 (dragon_tail_sweep's beam
+    /// starts at -0.35) would, under the x &gt;= 0 rule, run back through the body and out of its
+    /// head. So the negative share of the reach is dropped and only the sample's lateral and vertical
+    /// offset survives: the tail starts ON the socket. At x = 0 the two branches give the same point.
+    ///
+    /// A NON-FINITE SOCKET CHANGES NOTHING. A broken pose must not become a NaN vertex in a mesh far
+    /// from its cause, so the sample is returned exactly as authored.
+    /// </summary>
+    /// <param name="wAuth">The sample's world point as mapped today, without a socket.</param>
+    /// <param name="rAuth">The authored root at the sample's own frame:
+    /// <c>P(OriginX + Er.X * R0, OriginY + Er.Y * R0, 0)</c>, in world space.</param>
+    /// <param name="reach">The authored root-to-front vector at that frame:
+    /// <c>(Er.X * (R1 - R0), 0, Er.Y * (R1 - R0))</c> - sim x to world X, sim y to world Z.</param>
+    /// <param name="socket">The body socket's world point for this Build.</param>
+    /// <param name="x">The sample's local x from TryLocal: 0 at the root, 1 at the front. Callers
+    /// never pass a Field stroke; a field has no root to move.</param>
+    public static Vector3 SocketRoot(Vector3 wAuth, Vector3 rAuth, Vector3 reach, Vector3 socket, float x)
+    {
+        if (!float.IsFinite(socket.X) || !float.IsFinite(socket.Y) || !float.IsFinite(socket.Z)) return wAuth;
+        if (x < 0f) return wAuth + (socket - rAuth) - reach * x;
+        return wAuth + (socket - rAuth) * (1f - Math.Min(x, 1f));
+    }
+
+    /// <summary>
     /// The drawn root, for every kind that publishes a frame.
     ///
     /// ONE RULE, NOT A PER-KIND EXCEPTION. An expanding carrier's outer radius is small early -

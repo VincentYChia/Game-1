@@ -72,6 +72,22 @@
          SurfaceTool, and this project's whole compile set is the files that touch no engine service. -->
     <Compile Include="..\..\scripts\LiveCarrierField.cs" Link="linked\LiveCarrierField.cs" />
     <Compile Include="..\..\scripts\AttackRig.cs" Link="linked\AttackRig.cs" />
+    <!-- The one seed stream and the creature-body socket vocabulary. StableSeed replaces the private
+         copies inside SkillGrammar and AttackRig (both linked above), so it must be linked wherever
+         they are or the pair stops compiling here. Every engine-free file under scripts/body/ is
+         linked into BOTH test projects (spec section 10); the Headless probe lists the same set. -->
+    <Compile Include="..\..\scripts\StableSeed.cs" Link="linked\StableSeed.cs" />
+    <Compile Include="..\..\scripts\body\BodySocket.cs" Link="linked\body\BodySocket.cs" />
+    <!-- The engine-free creature-body core (spec 2.2, 10): every file under scripts/body/ that touches no
+         engine service. The same list, in the same order, is in the Headless probe's project. -->
+    <Compile Include="..\..\scripts\body\BodyRecipe.cs" Link="linked\body\BodyRecipe.cs" />
+    <Compile Include="..\..\scripts\body\BodyConfig.cs" Link="linked\body\BodyConfig.cs" />
+    <Compile Include="..\..\scripts\body\BodyGeometry.cs" Link="linked\body\BodyGeometry.cs" />
+    <Compile Include="..\..\scripts\body\BodyMesher.cs" Link="linked\body\BodyMesher.cs" />
+    <Compile Include="..\..\scripts\body\BodyRig.cs" Link="linked\body\BodyRig.cs" />
+    <Compile Include="..\..\scripts\body\BodyPose.cs" Link="linked\body\BodyPose.cs" />
+    <Compile Include="..\..\scripts\body\BodyResolver.cs" Link="linked\body\BodyResolver.cs" />
+    <Compile Include="..\..\scripts\body\BodyFixtures.cs" Link="linked\body\BodyFixtures.cs" />
     <!-- The two engine-free declarations that live inside engine-bound files, shared with the probe
          rather than copied - one shim, two projects, and ShimFidelityTests holds it to the real
          sources. It is inside the excluded Headless\ subtree, so it is named explicitly. -->

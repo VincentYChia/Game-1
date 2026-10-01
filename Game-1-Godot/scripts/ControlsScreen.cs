@@ -55,6 +55,7 @@ public partial class ControlsScreen : CanvasLayer
             ("F8", "Toggle infinite durability"),
             ("F10", "A/B: swept hitbox vs instant hitbox"),
             ("F11", "Combat sandbox (hp/mana pinned, no cooldowns, self-restocking roster)"),
+            ("F12", "A/B: body mode (sprite / portrait / mesh)"),
         }),
     };
 

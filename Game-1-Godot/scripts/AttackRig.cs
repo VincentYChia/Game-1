@@ -447,6 +447,27 @@ public sealed class RigPlan
     /// </summary>
     public string StructureKey = "";
 
+    /// <summary>
+    /// Where on a body this limb takes its root: an ordered preference list, first published wins,
+    /// chosen by <see cref="BodySockets.Pick"/> - the one picker the body also calls, so the drawn
+    /// limb and the posed chain can never choose different sockets (spec D9, 6.3).
+    ///
+    /// Empty on <see cref="None"/> and on every absence: nothing claimed a verb, so there is no limb
+    /// to root. Every enemy list ends in a socket every body publishes, so an enemy with a body
+    /// never falls back to the body radius; a player strike has no body and uses today's root.
+    ///
+    /// DELIBERATELY OUTSIDE <see cref="StructureKey"/>. The key measures what the limb IS, and where a
+    /// creature grows it from is a property of the body, not of the figure - letting sockets in would
+    /// make two identical figures on different anatomy count as distinct, and the distinctness metric
+    /// would pass by inflating itself, which is the defect it was rebuilt to refuse.
+    /// </summary>
+    public BodySocket[] SocketPrefs = Array.Empty<BodySocket>();
+
+    /// <summary>Which body degree of freedom carries this verb (spec D10, 5.7). None on absences,
+    /// and on the miss rig, which declares [CORE] None so the body substitutes a Brace (5.7.4)
+    /// rather than acting out a verb nobody authored.</summary>
+    public StrikeStyle Style;
+
     /// <summary>Non-null when the plan is a miss: what failed, in words a warning can print.</summary>
     public string? MissReason;
 
@@ -486,15 +507,7 @@ public sealed class RigPlan
     {
         x = y = z = lag = 0f;
         if (index < 0 || index >= stroke.Count) return false;
-
-        var uu = double.IsFinite(u) ? Math.Clamp(u, 0.0, 1.0) : 0.0;
-        if (stroke.Appear > 0f)
-        {
-            if (uu < stroke.Appear) return false;
-            // Re-base rather than gate alone, so the seven curves cover every terminal event without
-            // an eighth one shaped like (u - 0.85) / 0.15.
-            uu = (uu - stroke.Appear) / Math.Max(1e-4, 1.0 - stroke.Appear);
-        }
+        if (!TryRebase(stroke, u, out var uu)) return false;
 
         var o = (stroke.First + index) * 4;
         var sx = Samples[o];
@@ -522,6 +535,91 @@ public sealed class RigPlan
         y = sy * hg * rad * sc + stroke.OffY * sep + lift;
         return true;
     }
+
+    /// <summary>
+    /// The appear gate and re-base, written once for <see cref="TryLocal"/> and <see cref="DriveAt"/>.
+    /// The body poses from the drive the renderer applied; two copies of this arithmetic would agree
+    /// the day they were written and let the jaw and the drawn jaws drift apart after (spec D11).
+    /// Returns false while the stroke is gated off, with <paramref name="uu"/> at 0.
+    /// </summary>
+    private static bool TryRebase(in RigStroke stroke, double u, out double uu)
+    {
+        uu = double.IsFinite(u) ? Math.Clamp(u, 0.0, 1.0) : 0.0;
+        if (stroke.Appear > 0f)
+        {
+            if (uu < stroke.Appear)
+            {
+                uu = 0.0;
+                return false;
+            }
+            // Re-base rather than gate alone, so the seven curves cover every terminal event without
+            // an eighth one shaped like (u - 0.85) / 0.15.
+            uu = (uu - stroke.Appear) / Math.Max(1e-4, 1.0 - stroke.Appear);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// The stroke's drive value at progress u, through the same appear re-base TryLocal applies:
+    /// the number the body normalises its strike progress from (spec 5.7.2, D11), so the posed jaw
+    /// opens and closes with the drawn one rather than with a curve of its own.
+    ///
+    /// NaN when the drive is inactive - a stroke with no drive has no progress to report, and a 0 or
+    /// a 1 here would be a plausible number the body could not tell from a real one. Below the appear
+    /// gate it answers the drive at the re-based origin (Evaluate(0)), where the stroke will start
+    /// when it appears. No shipped primary has an appear gate today; this is the rule, not a fix.
+    /// </summary>
+    public double DriveAt(in RigStroke stroke, double u)
+    {
+        if (!stroke.Drive.Active) return double.NaN;
+        TryRebase(stroke, u, out var uu);
+        return stroke.Drive.Evaluate(uu);
+    }
+
+    /// <summary>
+    /// Where the primary stroke's root sits at u = 0, in limb units: the least local x over its
+    /// samples, and whether that sample has no lateral or vertical offset. This is what decides what
+    /// a body socket can move (spec 6.4, D39): a primary starting at the root with no offset is
+    /// ROOTED (the socket becomes its origin), one starting within 0.4 of the reach - or at the root
+    /// but offset - is NEAR, and one living further out is a FRONT figure that stays on the carrier's
+    /// front, because dragging two jaw arcs' ends back to the mouth would turn them into a loop.
+    ///
+    /// XMin is NaN when there is no root to move: no strokes, or a FIELD primary, which is a rim
+    /// placement the socket mapping never corrects. A FIELD rim's own x runs negative, and reporting
+    /// that as a root would class every ooze as ROOTED - a plausible answer that is wrong - so the
+    /// caller tests the mount first and gets a NaN it cannot mistake for a position if it does not.
+    /// The primary is the stroke flagged Primary, else Strokes[0] (the rule spec 5.7.2 also uses).
+    /// </summary>
+    public (float XMin, bool ZeroOffsetAtRoot) PrimaryRoot()
+    {
+        if (Strokes.Length == 0) return (float.NaN, false);
+        var primary = Strokes[0];
+        foreach (var s in Strokes)
+            if (s.Primary) { primary = s; break; }
+        if (primary.Mount == RigMount.Field) return (float.NaN, false);
+
+        var xMin = float.NaN;
+        var zero = false;
+        for (var i = 0; i < primary.Count; i++)
+        {
+            if (!TryLocal(primary, i, 0.0, out var x, out var y, out var z, out _)) continue;
+            // Strictly less, so a tie keeps the earlier sample: sample 0 is the root on every row
+            // the rule classes as ROOTED.
+            if (float.IsNaN(xMin) || x < xMin)
+            {
+                xMin = x;
+                // A tolerance, not an exact zero: the aberration family twist rotates even a root
+                // sample (by an angle of zero) about the curve's centroid, and that round trip
+                // leaves ~1e-7 behind. The smallest real root offset a row authors is
+                // dragon_breath's 0.027, so the two cannot be confused.
+                zero = Math.Abs(y) <= RootOffsetEpsilon && Math.Abs(z) <= RootOffsetEpsilon;
+            }
+        }
+        return (xMin, zero);
+    }
+
+    /// <summary>What counts as "no offset" at a root, in limb units. See <see cref="PrimaryRoot"/>.</summary>
+    public const float RootOffsetEpsilon = 1e-4f;
 
     /// <summary>
     /// The one mount formula, for every mount.
@@ -791,6 +889,11 @@ public static class AttackRig
         build.MarkMiss(reason);
         build.Declare(RigGen.Beam, RigMount.Front, 3);
 
+        // [CORE] with no style. The body turns that into its own [CORE] Brace substitution (5.7.4)
+        // and prints it as one: a marked failure must not act out the verb it failed to find, and
+        // CORE is published by every body, the MISS body included.
+        build.Socket(StrikeStyle.None, BodySocket.Core);
+
         // Two crossed bars and one upright, all short, all through the front. Nothing about this
         // figure is derived from the attack: a marked failure that inherited the creature's own
         // proportions would start to look like a design.
@@ -1000,40 +1103,6 @@ public static class AttackRig
            && jv.TryGetValue<double>(out var d) && double.IsFinite(d)
             ? d : fallback;
 
-    // ---- the deterministic seed -----------------------------------------------------------------
-
-    /// <summary>
-    /// FNV-1a over StrikeIdentity.SeedKey, then xorshift. The house pattern, lifted from
-    /// SkillGrammar's Seed for the documented reason: string.GetHashCode is randomised per process in
-    /// .NET, so a seed taken from it would give the same creature a different silhouette in a replay,
-    /// on another machine and in a headless dump, while looking perfectly stable in any one session.
-    ///
-    /// The salt is the DEFINITION id, never the live entity id - two wolves in one pack must bite
-    /// identically, a wolf and a dire wolf must not.
-    /// </summary>
-    private struct Seed
-    {
-        private uint _h;
-
-        public Seed(string key)
-        {
-            _h = 2166136261u;
-            foreach (var ch in key) { _h ^= ch; _h *= 16777619u; }
-            if (_h == 0) _h = 0x9E3779B9u;
-        }
-
-        public float Next()
-        {
-            _h ^= _h << 13; _h ^= _h >> 17; _h ^= _h << 5;
-            return (_h & 0xFFFFFF) / (float)0x1000000;
-        }
-
-        public float Range(float lo, float hi) => lo + (hi - lo) * Next();
-        public int Int(int lo, int hiInclusive) => lo + (int)(Next() * (hiInclusive - lo + 1)) % (hiInclusive - lo + 1);
-        public bool Chance(float p) => Next() < p;
-        public int Sign() => Next() < 0.5f ? -1 : 1;
-    }
-
     // ---- local deformers -------------------------------------------------------------------------
 
     /// <summary>
@@ -1124,7 +1193,19 @@ public static class AttackRig
         private readonly VisualRow? _row;
         private readonly ShapeProfile _shape;
         private readonly RigMaterial _mat;
-        private Seed _seed;
+
+        /// <summary>
+        /// FNV-1a over StrikeIdentity.SeedKey, then xorshift: THE shared StableSeed stream. This file
+        /// used to carry a private byte-identical copy of it, and so did SkillGrammar; two copies of
+        /// one algorithm is the defect this codebase keeps paying for, so both now point at the one
+        /// type (spec D33), which StableSeedTests holds bit-identical to the old copy - every shipped
+        /// strike keeps its silhouette. Never string.GetHashCode: it is randomised per process in
+        /// .NET, so the same creature would draw a different limb in a replay and a headless dump.
+        ///
+        /// The salt is the DEFINITION id, never the live entity id - two wolves in one pack must bite
+        /// identically, a wolf and a dire wolf must not. Not readonly: Next() advances it in place.
+        /// </summary>
+        private StableSeed _seed;
 
         private readonly List<float> _samples = new(192);
         private readonly List<RigStroke> _strokes = new(9);
@@ -1142,6 +1223,8 @@ public static class AttackRig
         private string? _missReason;
         private bool _noOrnament;
         private float _lateralScale = 1f;
+        private BodySocket[]? _socketPrefs;
+        private StrikeStyle _style;
 
         internal RigBuild(RigConfig cfg, StrikeIdentity id, SweepSpec? spec, ForceProfile force,
                           VisualRow? row, ShapeProfile shape, RigMaterial mat)
@@ -1153,7 +1236,7 @@ public static class AttackRig
             _row = row;
             _shape = shape;
             _mat = mat;
-            _seed = new Seed(id.SeedKey);
+            _seed = new StableSeed(id.SeedKey);
         }
 
         // ---- what a row may read -----------------------------------------------------------------
@@ -1205,6 +1288,26 @@ public static class AttackRig
         internal void LateralScale(float k) => _lateralScale = k;
 
         internal void NoOrnament() => _noOrnament = true;
+
+        /// <summary>
+        /// Declare where on a body this limb roots and which body degree of freedom carries it (spec
+        /// 6.3): one call per gesture, ordered preferences first-published-wins, ending in a socket
+        /// every body publishes.
+        ///
+        /// A second call THROWS rather than overwriting. A row that declared twice - a shared helper
+        /// declaring on the row's behalf, say - would otherwise keep whichever call ran last, and the
+        /// body would pose a socket nobody can find by reading the row. The throw lands in the rig
+        /// tests, which build all 37 rows, not in a play session.
+        /// </summary>
+        internal void Socket(StrikeStyle style, params BodySocket[] prefs)
+        {
+            ArgumentNullException.ThrowIfNull(prefs);
+            if (_socketPrefs is not null)
+                throw new InvalidOperationException(
+                    $"gesture '{_id.Key}' declares its socket list twice; each row declares exactly one");
+            _socketPrefs = prefs;
+            _style = style;
+        }
 
         internal void MarkMiss(string reason)
         {
@@ -1429,6 +1532,10 @@ public static class AttackRig
                 NoRigBeyond = _cfg.NoRigBeyond,
                 Key = _id.Key,
                 Family = _id.Family,
+                // Empty when a row declared nothing, never a default list: a plausible [CORE] here
+                // would root an undeclared row somewhere and hide the omission the rig tests look for.
+                SocketPrefs = _socketPrefs ?? Array.Empty<BodySocket>(),
+                Style = _style,
             };
 
             // AMPLITUDE IS APPLIED ONCE, HERE. ForceProfile already decided and clamped the heft; a
@@ -1591,6 +1698,13 @@ public static class AttackRig
     //     translated by +len/2 on +X. Get it wrong and the rig pokes backwards out of the creature.
     //   * Gen.Arc publishes ARC-EDGE and an APEX point at the ORIGIN. The apex is a jaw's hinge, not
     //     the arc's midpoint, so rows that want only the edge take Curves[0] rather than the scaffold.
+    //
+    // Every row's FIRST line is its b.Socket(style, prefs...) declaration (spec 6.3): which body
+    // socket the limb roots at, first published wins, and which body degree of freedom acts the verb
+    // out. It sits in the row itself, never in a shared helper, so reading one row answers "where
+    // does this attack come from" without chasing Blade or Lance. Enemy lists end in MAW, CORE or
+    // BASE, which every body publishes; weapon lists end in CORE, and the player has no body, so for
+    // weapons the list is inert until one exists.
 
     private static readonly Dictionary<string, Action<RigBuild>> Gestures = new(StringComparer.Ordinal)
     {
@@ -1600,6 +1714,7 @@ public static class AttackRig
         // a wave along the closing edge, at the family's own tooth frequency.
         ["beast_bite"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.Maw);
             b.Declare(RigGen.Arc, RigMount.Front, 2, RigEcho.Reach);
             var jaw = Gen.Arc(1.0f, 0.55f, 14);
             if (b.Mat.Teeth > 0) Deform.Wave(jaw, b.FrayAmp * 0.6f, b.Mat.Teeth, Up);
@@ -1615,6 +1730,7 @@ public static class AttackRig
         // than along any one rake, so the outermost claw is furthest behind the front.
         ["beast_claw"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.LimbF, BodySocket.HandR, BodySocket.Maw);
             var n = b.NextInt(3, 4);
             b.Declare(RigGen.Beam, RigMount.Wake, 3, 4, RigEcho.Lateral);
             var rake = Gen.Beam(0.85f, 10);
@@ -1634,6 +1750,7 @@ public static class AttackRig
         // the limb leaves it.
         ["beast_lunge"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.Maw);
             b.Declare(RigGen.Beam, RigMount.Front, 1);
             b.Declare(RigGen.Arc, RigMount.Pivot, 1);
             var lead = Gen.Beam(1.0f, 12);
@@ -1652,6 +1769,7 @@ public static class AttackRig
         // No limb at all: the body bulges outward in slow lobes. One rim, no echo - one body.
         ["ooze_engulf"] = b =>
         {
+            b.Socket(StrikeStyle.Bulge, BodySocket.Base);
             b.Declare(RigGen.Ring, RigMount.Field, 1);
             var rim = Gen.Circle(1.0f, b.RingN);
             Deform.Wave(rim, 0.30f, 3, Up);
@@ -1664,6 +1782,7 @@ public static class AttackRig
         // function shaped like u-squared.
         ["ooze_splash"] = b =>
         {
+            b.Socket(StrikeStyle.Bulge, BodySocket.Core);
             var n = b.NextInt(5, 7);
             b.Declare(RigGen.Ring, RigMount.Field, 1);
             b.Declare(RigGen.Beam, RigMount.Field, 5, 7, RigEcho.Bearing);
@@ -1686,6 +1805,7 @@ public static class AttackRig
         // shockwave - which is what a second, in-phase ring would have looked like.
         ["ooze_dissolve"] = b =>
         {
+            b.Socket(StrikeStyle.Bulge, BodySocket.Base);
             b.Declare(RigGen.Ring, RigMount.Field, 2, RigEcho.Phase | RigEcho.Scale);
             var rim = Gen.Circle(1.0f, b.RingN);
             Deform.Wave(rim, 0.20f, Math.Max(4f, b.FrayFreq), Up);
@@ -1703,6 +1823,7 @@ public static class AttackRig
         // bought nothing the renderer cannot do with a gap.
         ["insect_mandible"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.Maw);
             b.Declare(RigGen.Arc, RigMount.Front, 2, RigEcho.Reach);
             var jaw = Gen.Arc(1.0f, 0.45f, 12);
             var jaws = EchoOp.Echo(jaw, 2, Reach, 180f, Vector3.Zero, Vector3.Zero, 1f, 0f);
@@ -1717,6 +1838,7 @@ public static class AttackRig
         // expressible only because length is a function of u rather than a baked shape.
         ["insect_sting"] = b =>
         {
+            b.Socket(StrikeStyle.WhipOver, BodySocket.Tail, BodySocket.Maw);
             b.Declare(RigGen.Beam, RigMount.Front, 1);
             b.Declare(RigGen.Point, RigMount.Front, 1);
             var shaft = Gen.Beam(1.0f, 10);
@@ -1733,6 +1855,7 @@ public static class AttackRig
         // A segmented body driving forward with two feelers held ahead of it.
         ["insect_charge"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.Maw);
             b.Declare(RigGen.Arc, RigMount.Pivot, 1);
             b.Declare(RigGen.Beam, RigMount.Front, 2, RigEcho.Lateral);
             var collar = Gen.Arc(0.35f, 1.2f, 10);
@@ -1750,6 +1873,7 @@ public static class AttackRig
         // A mass descends and stops dead on the ground; at contact the ground answers with a ring.
         ["construct_slam"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.HandR, BodySocket.LimbF, BodySocket.Core);
             b.Declare(RigGen.Arc, RigMount.Front, 1);
             var head = Gen.Arc(1.0f, 0.90f, 14);
             b.Curve(head.Curves[0], RigMount.Front, primary: true, width: 1.2f, taper: 0f,
@@ -1762,6 +1886,7 @@ public static class AttackRig
         // construct sweeps one thing.
         ["construct_sweep"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.HandR, BodySocket.LimbF, BodySocket.Core);
             b.Declare(RigGen.Beam, RigMount.Wake, 1);
             var bar = Gen.Beam(1.0f, 12);
             Deform.Translate(bar, Reach * 0.5f);
@@ -1773,6 +1898,7 @@ public static class AttackRig
         // rate in the table, by the construct material.
         ["construct_smash"] = b =>
         {
+            b.Socket(StrikeStyle.AimBoth, BodySocket.HandR, BodySocket.LimbF, BodySocket.Core);
             var n = b.NextInt(4, 6);
             b.Declare(RigGen.Arc, RigMount.Front, 1);
             b.Declare(RigGen.Beam, RigMount.Front, 4, 6, RigEcho.Up);
@@ -1801,6 +1927,7 @@ public static class AttackRig
         // rather than Deform.Wave's centred one.
         ["undead_swipe"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.HandR, BodySocket.LimbF, BodySocket.Maw);
             b.Declare(RigGen.Beam, RigMount.Wake, 2, RigEcho.Lateral);
             for (var i = 0; i < 2; i++)
             {
@@ -1818,6 +1945,7 @@ public static class AttackRig
         // separation axis is the entire distinction from a bite: a bite converges in y, a grab in z.
         ["undead_grab"] = b =>
         {
+            b.Socket(StrikeStyle.AimBoth, BodySocket.HandR, BodySocket.LimbF, BodySocket.Maw);
             b.Declare(RigGen.Arc, RigMount.Front, 2, RigEcho.Up);
             b.Declare(RigGen.Point, RigMount.Front, 1);
             var finger = Gen.Arc(1.0f, 0.50f, 12);
@@ -1837,6 +1965,7 @@ public static class AttackRig
         // only which group passes above the other.
         ["undead_rend"] = b =>
         {
+            b.Socket(StrikeStyle.AimBoth, BodySocket.HandR, BodySocket.LimbF, BodySocket.Maw);
             var top = b.NextChance(0.5f) ? 0 : 1;
             var rake = Gen.Beam(0.85f, 10);
             Deform.Translate(rake, Reach * (0.85f * 0.5f + 0.12f));
@@ -1861,6 +1990,7 @@ public static class AttackRig
         // in the catalogue, so eruption reads as its escalation rather than as a different creature.
         ["elemental_pulse"] = b =>
         {
+            b.Socket(StrikeStyle.Brace, BodySocket.Core);
             b.Declare(RigGen.Ring, RigMount.Field, 2, RigEcho.Phase);
             var rim = Gen.Circle(1.0f, b.RingN);
             Deform.Wave(rim, b.FrayAmp, b.FrayFreq, Up);
@@ -1874,6 +2004,7 @@ public static class AttackRig
         // facet count, so a faceted element gives a spikier wall than a smooth one.
         ["elemental_blast"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.HandR, BodySocket.Core);
             b.Declare(RigGen.Beam, RigMount.Front, 5, RigEcho.Lateral);
             var odd = (b.Shape.Facets & 1) == 1;
             var ray = Gen.Beam(1.0f, 8);
@@ -1891,6 +2022,7 @@ public static class AttackRig
         // the element's MOTION word decides direction here exactly as it already does for the motes.
         ["elemental_eruption"] = b =>
         {
+            b.Socket(StrikeStyle.Stomp, BodySocket.Base);
             var n = b.NextInt(6, 8);
             b.Declare(RigGen.Ring, RigMount.Field, 1);
             b.Declare(RigGen.Beam, RigMount.Field, 6, 8, RigEcho.Bearing);
@@ -1917,6 +2049,7 @@ public static class AttackRig
         // reach the attack does not have. The overshoot lives in the carrier's Finish() fade instead.
         ["aberration_lash"] = b =>
         {
+            b.Socket(StrikeStyle.WhipOver, BodySocket.Tail, BodySocket.HandR, BodySocket.Maw);
             b.Declare(RigGen.Beam, RigMount.Wake, 1);
             var whip = Gen.Beam(1.0f, 14);
             Deform.Translate(whip, Reach * 0.5f);
@@ -1930,6 +2063,7 @@ public static class AttackRig
         // meaningless. The aberration material twists every other stroke in the family too.
         ["aberration_warp_strike"] = b =>
         {
+            b.Socket(StrikeStyle.Stomp, BodySocket.Base);
             b.Declare(RigGen.Ring, RigMount.Field, 2, RigEcho.Phase | RigEcho.Scale);
             var rim = Gen.Circle(1.0f, b.RingN);
             var rims = EchoOp.Echo(rim, 2, Up, 0f, Vector3.Zero, Vector3.Zero, 0.88f, 0.14f);
@@ -1943,6 +2077,7 @@ public static class AttackRig
         // not-an-animal.
         ["aberration_devour"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.Maw);
             b.Declare(RigGen.Arc, RigMount.Front, 3, RigEcho.Reach);
             var jaw = Gen.Arc(1.0f, 0.60f, 12);
             var jaws = EchoOp.Echo(jaw, 3, Reach, 120f, Vector3.Zero, Vector3.Zero, 1f, 0f);
@@ -1962,6 +2097,7 @@ public static class AttackRig
         // is bought with a wider jaw and the dragon material's heavier stroke.
         ["dragon_bite"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.Maw);
             b.Declare(RigGen.Arc, RigMount.Front, 4, RigEcho.Reach);
             b.Declare(RigGen.Arc, RigMount.Front, 1);
             var jaw = Gen.Arc(1.0f, 0.70f, 14);
@@ -1982,6 +2118,7 @@ public static class AttackRig
         // unchanged element path, so nothing here names a colour.
         ["dragon_breath"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.Maw);
             b.Declare(RigGen.Arc, RigMount.Pivot, 1);
             b.Declare(RigGen.Beam, RigMount.Front, 6, RigEcho.Lateral);
             var mouth = Gen.Arc(0.35f, 1.0f, 12);
@@ -2011,6 +2148,7 @@ public static class AttackRig
         // creature. Needs no echo at all.
         ["dragon_tail_sweep"] = b =>
         {
+            b.Socket(StrikeStyle.Spin, BodySocket.Tail, BodySocket.Core);
             b.Declare(RigGen.Beam, RigMount.Wake, 1);
             var tail = Gen.Beam(1.35f, 14);
             Deform.Translate(tail, Reach * 0.325f);
@@ -2025,6 +2163,7 @@ public static class AttackRig
         // and unfrayed, which is what separates a wielded edge from a grown one.
         ["humanoid_swing"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.HandR, BodySocket.LimbF, BodySocket.Maw);
             Blade(b, from: 0.10f, to: 1.0f, lagSpan: 0f, lag: LagShape.None);
             Guard(b, 0.18f, 0.10f);
         },
@@ -2033,6 +2172,7 @@ public static class AttackRig
         // invisible next to the extension, which is exactly the read.
         ["humanoid_thrust"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.HandR, BodySocket.LimbF, BodySocket.Maw);
             Lance(b, 0.25f, 1.0f, waveAmp: 0f);
         },
 
@@ -2040,6 +2180,7 @@ public static class AttackRig
         // bar is laid flat at the contact radius as it lands.
         ["humanoid_overhead"] = b =>
         {
+            b.Socket(StrikeStyle.AimBoth, BodySocket.HandR, BodySocket.LimbF, BodySocket.Maw);
             b.Declare(RigGen.Beam, RigMount.Front, 1);
             b.LateralScale(0.15f);
             var blade = Gen.Beam(0.9f, 12);
@@ -2061,6 +2202,7 @@ public static class AttackRig
         // SweepDir - the same number the kernel swings with - rather than a second copy of it.
         ["weapon:sword_1h"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.HandR, BodySocket.Core);
             Blade(b, 0.10f, 1.0f, 0f, LagShape.None);
             Guard(b, 0.18f * b.SweepDir, 0.10f);
         },
@@ -2069,6 +2211,7 @@ public static class AttackRig
         // hands, a wider guard, and lag on the outer half only, so the tip trails the grip.
         ["weapon:sword_2h"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.HandR, BodySocket.Core);
             Blade(b, 0.0f, 1.0f, 0.18f, LagShape.OuterHalf);
             Guard(b, 0.28f * b.SweepDir, 0.02f);
         },
@@ -2077,6 +2220,7 @@ public static class AttackRig
         // so the difference from a greatsword is silhouette and not merely timing.
         ["weapon:dagger"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.HandR, BodySocket.Core);
             b.Declare(RigGen.Beam, RigMount.Front, 1);
             b.Declare(RigGen.Point, RigMount.Front, 1);
             var blade = Gen.Beam(0.45f, 8);
@@ -2093,6 +2237,7 @@ public static class AttackRig
         // after the haft rather than the whole weapon lagging as one piece.
         ["weapon:axe"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.HandR, BodySocket.Core);
             b.Declare(RigGen.Arc, RigMount.Wake, 1);
             Haft(b, 0.80f);
             var bit = Gen.Arc(0.22f, 1.3f, 10);
@@ -2104,6 +2249,7 @@ public static class AttackRig
         // makes a chunked head read as lumpy and a faceted one as cut.
         ["weapon:mace"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.HandR, BodySocket.Core);
             b.Declare(RigGen.Ring, RigMount.Wake, 1);
             Haft(b, 0.80f);
             var head = Gen.Circle(0.16f, b.RingN);
@@ -2115,6 +2261,7 @@ public static class AttackRig
         // enemy verb's terminal, because it is the same physical event.
         ["weapon:hammer_2h"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.HandR, BodySocket.Core);
             b.Declare(RigGen.Ring, RigMount.Wake, 2, RigEcho.Lateral);
             Haft(b, 0.80f);
             var head = Gen.Circle(0.15f, b.RingN);
@@ -2128,6 +2275,7 @@ public static class AttackRig
         // spear is not a dead line; anything more would start to read as a whip.
         ["weapon:spear"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.HandR, BodySocket.Core);
             Lance(b, 0.35f, 1.0f, waveAmp: 0.022f);
         },
 
@@ -2136,6 +2284,7 @@ public static class AttackRig
         // only in hue.
         ["weapon:staff"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.HandR, BodySocket.Core);
             b.Declare(RigGen.Ring, RigMount.Front, 1);
             Haft(b, 0.75f);
             var ring = Gen.Circle(0.30f, b.RingN);
@@ -2154,6 +2303,7 @@ public static class AttackRig
         // limb is one curve in the vertical plane and the string is the second stroke.
         ["weapon:bow"] = b =>
         {
+            b.Socket(StrikeStyle.AimBoth, BodySocket.HandR, BodySocket.Core);
             b.Declare(RigGen.Arc, RigMount.Front, 1);
             b.Declare(RigGen.Beam, RigMount.Front, 1);
             var limbs = Gen.Arc(1.0f, 0.80f, 14);
@@ -2179,6 +2329,7 @@ public static class AttackRig
         // `basic` branch applies, so equipping anything at all reads as MORE.
         ["weapon:unarmed"] = b =>
         {
+            b.Socket(StrikeStyle.Aim, BodySocket.HandR, BodySocket.Core);
             b.Declare(RigGen.Beam, RigMount.Front, 1);
             b.Declare(RigGen.Point, RigMount.Front, 1);
             var arm = Gen.Beam(0.35f, 6);

@@ -78,6 +78,14 @@ public static class BillboardCube
                     AlbedoColor = Colors.White,
                     TextureFilter = BaseMaterial3D.TextureFilterEnum.Linear,
                     Transparency = BaseMaterial3D.TransparencyEnum.AlphaDepthPrePass,
+                    // Emission on, and black. The hit flash cannot live in the albedo of a textured
+                    // face: albedo MULTIPLIES the art, so the flash colour - white - is exactly the
+                    // resting colour, and the flash was invisible on every creature with a sprite.
+                    // Brightening past the art means adding light, which is what emission is. Black
+                    // adds nothing, so a face at rest, and every station built from this cube,
+                    // looks exactly as it did; the enemy tint block lifts it for the flash window.
+                    EmissionEnabled = true,
+                    Emission = Colors.Black,
                 };
                 parent.AddChild(new MeshInstance3D
                 {

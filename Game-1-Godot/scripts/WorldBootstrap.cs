@@ -101,6 +101,11 @@ public partial class WorldBootstrap : Node3D
     // in over the next frames from this queue, so crossing a chunk boundary no longer
     // hard-freezes — it loads smoothly instead.
     private readonly Queue<System.Action> _streamQueue = new();
+
+    /// <summary>No world-build steps are pending. The combat parity trace waits for this before it
+    /// resets and starts hashing: streaming finishes on render frames, so a trace that began while
+    /// steps were still queued would start from a state that depends on frame pacing.</summary>
+    public bool StreamingIdle => _streamQueue.Count == 0;
     private const int StreamStepsPerFrame = 3;
 
     // Per-tier road half-basis for the terrain GRADE corridor + visual ribbon
@@ -193,7 +198,14 @@ public partial class WorldBootstrap : Node3D
         GD.Print($"Roads: {_roadNet.Edges.Count} edges across {_villages.Count} settlements");
 
         // Sky + player (origin fixtures).
+        var lookFrom = GetChildCount();
         AddSun();
+        if (System.Environment.GetEnvironmentVariable("WORLDLOOK_DUMP") != null)
+        {
+            DumpWorldLook(lookFrom);
+            GetTree().Quit();
+            return;
+        }
         var player = AddPlayer();
         _streamPlayer = player;
         player.AddChild(new AmbientLife(BiomeTypeAt, () => _dayNight?.Fraction ?? 0.5f)
@@ -1558,7 +1570,7 @@ public partial class WorldBootstrap : Node3D
             return c00.Lerp(c10, tx).Lerp(c01.Lerp(c11, tx), ty);
         }
 
-        var grassCol = new Color(0.30f, 0.45f, 0.22f);
+        var grassCol = WorldLook.GrassAlbedo;
         var forestCol = new Color(0.19f, 0.34f, 0.17f);
         var stoneCol = new Color(0.42f, 0.40f, 0.38f);
         var screeCol = new Color(0.55f, 0.53f, 0.49f);
@@ -1853,96 +1865,72 @@ public partial class WorldBootstrap : Node3D
     // =====================================================================
     private void AddSun()
     {
-        _sun = new DirectionalLight3D
+        // The look lives in WorldLook so that anything previewing a creature (BodyLab) lights it
+        // with exactly the game's sun, sky and environment rather than a hand-made copy of the
+        // numbers - creature palettes are calibrated under this light (spec D17). One behavioural
+        // note: with day/night off, the old body left _dayNight untouched and this assigns null.
+        // AddSun runs once at startup, while _dayNight is still null, so the game cannot tell.
+        var look = WorldLook.Build(this, Saturation, Contrast, GlowStrength,
+                                   EnableVolumetricFog, EnableSdfgi, EnableDayNight);
+        _sun = look.Sun;
+        _skyMat = look.Sky;
+        _env = look.Env;
+        _dayNight = look.DayNight;
+    }
+
+    /// <summary>Env-gated (WORLDLOOK_DUMP): print the look the running game just built, then the
+    /// look under all eight fog/SDFGI/day-night combinations, so a refactor of the look build can
+    /// be proved byte-identical including the branches the default config never takes. Each
+    /// combination's nodes are freed before the next so the new Sun is not auto-renamed, and the
+    /// four atmosphere fields are cleared before each build: the old AddSun left a stale
+    /// _dayNight when day/night was off, a builder that returns null clears it, and a dump that
+    /// inherited the previous combination's field would report that difference as a change.</summary>
+    private void DumpWorldLook(int from)
+    {
+        var lines = new List<string>();
+        lines.AddRange(DescribeLookBuild("configured", from));
+
+        var (fog, sdfgi, dayNight) = (EnableVolumetricFog, EnableSdfgi, EnableDayNight);
+        var (sun, skyMat, env, cycle) = (_sun, _skyMat, _env, _dayNight);
+        for (var mask = 0; mask < 8; mask++)
         {
-            Name = "Sun",
-            ShadowEnabled = true,
-            // Shadows only in the near field (2 splits, ~180u) instead of the default 4-split
-            // full-range cascade — far terrain + distant forests no longer pay for shadow passes,
-            // a big win with the huge merged terrain mesh, and near shadows still read.
-            DirectionalShadowMode = DirectionalLight3D.ShadowMode.Parallel2Splits,
-            DirectionalShadowMaxDistance = 180f,
-            LightColor = new Color(1f, 0.96f, 0.87f),
-            LightEnergy = 1.25f,
-            Rotation = new Vector3(Mathf.DegToRad(-48), Mathf.DegToRad(35), 0),
-            LightVolumetricFogEnergy = 1.0f,
-        };
-        AddChild(_sun);
-
-        _skyMat = new ProceduralSkyMaterial
-        {
-            SkyTopColor = new Color(0.28f, 0.48f, 0.78f),
-            SkyHorizonColor = new Color(0.72f, 0.80f, 0.86f),
-            GroundHorizonColor = new Color(0.68f, 0.72f, 0.74f),
-            GroundBottomColor = new Color(0.30f, 0.33f, 0.35f),
-            SunAngleMax = 12f,
-        };
-
-        _env = new global::Godot.Environment
-        {
-            BackgroundMode = global::Godot.Environment.BGMode.Sky,
-            Sky = new Sky { SkyMaterial = _skyMat, ProcessMode = Sky.ProcessModeEnum.Realtime },
-            AmbientLightSource = global::Godot.Environment.AmbientSource.Sky,
-            AmbientLightEnergy = 0.6f,
-            TonemapMode = global::Godot.Environment.ToneMapper.Filmic,
-            TonemapExposure = 1.0f,
-
-            FogEnabled = true,
-            FogLightColor = new Color(0.76f, 0.83f, 0.90f),
-            // Gentle distance haze only — was 0.00045 (~36% opaque by 1km), which buried
-            // every mid/far vista in murk. At 0.00014 distant mountains read through a
-            // soft atmospheric veil instead of a brown wall.
-            FogDensity = 0.00014f,
-            FogSkyAffect = 0.1f,
-
-            AdjustmentEnabled = true,
-            AdjustmentSaturation = Saturation,
-            AdjustmentContrast = Contrast,
-            AdjustmentBrightness = 1.0f,
-
-            GlowEnabled = true,
-            GlowIntensity = 0.9f,
-            GlowStrength = GlowStrength,
-            GlowBloom = 0.15f,
-            GlowBlendMode = global::Godot.Environment.GlowBlendModeEnum.Softlight,
-            GlowHdrThreshold = 1.0f,
-
-            // SSAO kept but lighter (contact shadows without the full cost); SSIL (screen-space
-            // indirect light) is very expensive for a subtle bounce, so it is OFF for speed.
-            SsaoEnabled = true,
-            SsaoRadius = 1.0f,
-            SsaoIntensity = 1.2f,
-            SsaoPower = 1.5f,
-            SsilEnabled = false,
-        };
-        _env.SetGlowLevel(0, 1.0f);
-        _env.SetGlowLevel(1, 1.0f);
-        _env.SetGlowLevel(2, 0.6f);
-
-        if (EnableVolumetricFog)
-        {
-            _env.VolumetricFogEnabled = true;
-            // Was 0.015 over 120u — ~83% extinction by 120u, i.e. a pea-soup wall that
-            // hid the whole world past arm's reach. 0.0022 over 200u is a soft, godray-
-            // carrying haze that adds depth without erasing the vista.
-            _env.VolumetricFogDensity = 0.0022f;
-            _env.VolumetricFogAlbedo = new Color(0.90f, 0.93f, 1f);
-            _env.VolumetricFogLength = 200f;
-            _env.VolumetricFogAnisotropy = 0.3f;
+            EnableVolumetricFog = (mask & 1) != 0;
+            EnableSdfgi = (mask & 2) != 0;
+            EnableDayNight = (mask & 4) != 0;
+            (_sun, _skyMat, _env, _dayNight) = (null, null, null, null);
+            var at = GetChildCount();
+            AddSun();
+            lines.AddRange(DescribeLookBuild(
+                $"fog={EnableVolumetricFog},sdfgi={EnableSdfgi},daynight={EnableDayNight}", at));
+            for (var i = GetChildCount() - 1; i >= at; i--)
+            {
+                var c = GetChild(i);
+                RemoveChild(c);
+                c.Free();
+            }
         }
-        if (EnableSdfgi)
-        {
-            _env.SdfgiEnabled = true;
-            _env.SdfgiUseOcclusion = true;
-        }
+        (EnableVolumetricFog, EnableSdfgi, EnableDayNight) = (fog, sdfgi, dayNight);
+        (_sun, _skyMat, _env, _dayNight) = (sun, skyMat, env, cycle);
 
-        AddChild(new WorldEnvironment { Environment = _env });
+        foreach (var line in lines) GD.Print("worldlook " + line);
+        GD.Print($"worldlook lines={lines.Count}");
+    }
 
-        if (EnableDayNight)
-        {
-            _dayNight = new DayNightCycle(_sun, _skyMat, _env) { Name = "DayNightCycle" };
-            AddChild(_dayNight);
-        }
+    // The added nodes' full property dump plus how the four retained fields are wired to them:
+    // the day/night cycle and the screenshot harness drive the look through those fields, so a
+    // build that made the right nodes but left a field pointing elsewhere would still be broken.
+    private List<string> DescribeLookBuild(string tag, int from)
+    {
+        var lines = WorldLook.DescribeAdded(this, from, tag);
+        var added = new List<Node>();
+        for (var i = from; i < GetChildCount(); i++) added.Add(GetChild(i));
+        var worldEnv = added.OfType<WorldEnvironment>().ToList();
+        lines.Add($"{tag}|field.sun = {(_sun is null ? "null" : $"n{added.IndexOf(_sun)}")}");
+        lines.Add($"{tag}|field.env = " + (_env is null ? "null"
+            : $"n{added.IndexOf(worldEnv.FirstOrDefault(w => ReferenceEquals(w.Environment, _env))!)}"));
+        lines.Add($"{tag}|field.sky_is_env_sky = {ReferenceEquals(_skyMat, _env?.Sky?.SkyMaterial)}");
+        lines.Add($"{tag}|field.daynight = {(_dayNight is null ? "null" : $"n{added.IndexOf(_dayNight)}")}");
+        return lines;
     }
 
     private PlayerController AddPlayer()

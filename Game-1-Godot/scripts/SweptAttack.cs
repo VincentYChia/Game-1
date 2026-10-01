@@ -187,6 +187,76 @@ public partial class SweptAttack : Node3D
     private double _lastStep;
     private bool _advanced;
 
+    // ---- the body the limb grows out of (spec 6.5) ----------------------------------------------
+
+    /// <summary>
+    /// Session-wide counters a dump can print. <see cref="UnpublishedPrefs"/> counts attacks whose
+    /// rig named a preference list and whose body published none of it, so the limb fell back to the
+    /// body radius. Every enemy list ends in a socket every body publishes (spec 6.3), so the
+    /// acceptance bar is 0 - and a counter rather than only the once-per-message warning, because a
+    /// warning deduplicated by text says "it happened" and never "how often".
+    /// </summary>
+    public static class Stats
+    {
+        public static int UnpublishedPrefs;
+    }
+
+    /// <summary>The body this attack was shown with. Null for the player, an ability, a body that is
+    /// not Ready, and every caller that predates bodies.</summary>
+    private IBodySocketSource? _sockets;
+
+    /// <summary>The socket chosen once at Show by the one picker the body also calls, so the drawn
+    /// limb and the posed chain cannot root on different sockets. Null leaves the mapping as it was
+    /// before bodies existed.</summary>
+    private BodySocket? _socketChoice;
+
+    /// <summary>
+    /// The socket's world point for the current Build, resolved ONCE per Build rather than per
+    /// sample: every stroke in one frame must root on the same point, and a per-sample query would
+    /// put an interop call on the innermost loop for an answer that cannot change inside a Build.
+    ///
+    /// It keeps the LAST VALID answer when the body stops answering. A freed body answers null, and
+    /// falling back to the body radius then would make a fading afterimage jump from the creature's
+    /// mouth to a ring round its feet on the frame the corpse was freed.
+    /// </summary>
+    private Vector3? _socketPos;
+
+    /// <summary>The primary stroke's index - the one flagged Primary, else stroke 0, the rule
+    /// RigPlan.PrimaryRoot and the body's pose (spec 5.7.2) both use - or -1 for a plan with no
+    /// strokes. Found once at Show so the per-frame loop compares an int.</summary>
+    private int _primaryStroke = -1;
+
+    // PROBE GETTERS. Debug reads for the lock gates of spec 9.4 and nothing else; no behaviour reads
+    // them back. Each records what the renderer ACTUALLY used while drawing, never a recomputation:
+    // a lock that compared the body against the same formula the body aims with could not fail.
+
+    /// <summary>The socket point the last Build that had one mapped with.</summary>
+    public Vector3? LastSocket { get; private set; }
+
+    /// <summary>Which socket <see cref="LastSocket"/> is.</summary>
+    public BodySocket? LastSocketChoice { get; private set; }
+
+    /// <summary>The physics frame on which <see cref="LastSocket"/> was read: the tick lock's proof
+    /// that the draw ran after the body was posed on the same tick, not one tick behind it.</summary>
+    public ulong LastSocketTick { get; private set; }
+
+    /// <summary>The primary stroke's sample 0, as mapped and drawn this Build. Null when the primary
+    /// did not draw this Build.</summary>
+    public Vector3? LastPrimaryAnchor { get; private set; }
+
+    /// <summary>The front point the primary was drawn against this Build: its mount's local (1, 0, 0)
+    /// at the mount parameter of s = 0, through the same mapping every sample takes. Null when the
+    /// primary did not draw this Build.</summary>
+    public Vector3? LastPrimaryFront { get; private set; }
+
+    /// <summary>The drive value applied to the primary this Build, after the appear re-base. NaN when
+    /// the drive is inactive or the primary did not draw this Build.</summary>
+    public double LastPrimaryDrive { get; private set; } = double.NaN;
+
+    public RigPlan Plan => _rig;
+    public SweepSpec Spec => _spec;
+    public ForceProfile Force => _force;
+
     /// <summary>
     /// Attach a renderer for <paramref name="spec"/>, styled by <paramref name="tags"/>. Returns the
     /// node even when the budget refuses, so callers never branch on it — a refused effect simply
@@ -199,21 +269,22 @@ public partial class SweptAttack : Node3D
     /// WHO is striking does NOT arrive through this parameter list: it rides on
     /// <see cref="SweepSpec.Strike"/>, which is why adding a whole creature-identity channel left all
     /// six call sites of this method and all three of CombatWorld.SpawnSweep compiling untouched. The
-    /// one parameter that was added is <paramref name="socket"/>, and it is a seam rather than a
-    /// feature - see the field it is stored in.
+    /// one parameter that was added is <paramref name="sockets"/>: the body the limb grows out of.
     /// </summary>
-    /// <param name="socket">THE SPLINE-SKELETON SEAM. Resolves a named body socket - MAW, HAND.R,
-    /// BASE, TAIL - to a world point. It is NULL at all six call sites today and this method
-    /// consumes it in exactly one place: a warning saying it steers nothing, because no rig row
-    /// publishes a socket name yet. It is deliberately not stored on the instance: a field that
-    /// nothing reads is the silent dead channel this whole design exists to refuse, and the seam that
-    /// matters is the SIGNATURE - the mounts the rig names (FRONT, WAKE, PIVOT, FIELD) already
-    /// outlive their implementation, so when a body publishes real sockets only their resolver
-    /// changes and neither this parameter list nor any of the nine call sites behind it moves.</param>
+    /// <param name="sockets">THE BODY, as one object (spec D46). Null for the player, for an ability,
+    /// for an enemy whose body is not Ready (D43) and at every one of the eight call sites that
+    /// predate bodies - and null means exactly today's mapping, to the bit, because nothing below
+    /// reads a socket unless a choice was made from this object.
+    ///
+    /// ONE OBJECT RATHER THAN A NULLABLE RESOLVER. The seam this replaces was a
+    /// Func&lt;string, Vector3?&gt;, and a null from it had two meanings - "this plan has no such
+    /// socket", which is routine, and "the body is gone", which is a bug - that no caller could tell
+    /// apart. Publication is now asked of <see cref="IBodySocketSource.Publishes"/>, fixed for the
+    /// body's life, and never inferred from a missing position.</param>
     public static SweptAttack Show(Node parent, SweepSpec spec, IReadOnlyList<string> tags,
                                    VfxBudget.Priority priority, float height,
                                    Color? colourOverride = null,
-                                   Func<string, Vector3?>? socket = null)
+                                   IBodySocketSource? sockets = null)
     {
         var row = VisualTheme.RowFor(tags);
 
@@ -259,7 +330,7 @@ public partial class SweptAttack : Node3D
             // as what its edge sheds while travelling. Bounded so a `starburst` cannot turn the blade
             // into a cloud.
             _moteCount = Math.Clamp(shape.Streaks, 2, 6),
-            _seed = StableSeed(spec),
+            _seed = SpecSeed(spec),
             _force = force,
             _rig = rig,
             _bodyRadius = spec.Strike?.BodyRadius ?? 0.0,
@@ -324,16 +395,29 @@ public partial class SweptAttack : Node3D
         // saying it twice costs nothing.
         if (AttackRig.ConfigWarning is { } cfg) SayOnce(cfg, warn: true);
 
-        // A socket provider today steers nothing, because no rig row publishes a socket NAME yet - the
-        // closed set (MAW, HAND.R, BASE, CORE, TAIL...) arrives with the bodies. A callback accepted
-        // and silently never called is precisely the silent-plausible-default this system's audit
-        // found sixty-eight of, so a caller that believes it is steering the limb is told that it is
-        // not, once.
-        if (socket is not null)
-            SayOnce("[rig] a body-socket provider was supplied to SweptAttack.Show, but no rig row " +
-                    "publishes a socket name yet, so mounts still resolve through the identity's " +
-                    "body radius. The parameter is the seam for spline-skeleton bodies, not a hook.",
-                    warn: true);
+        for (var i = 0; i < rig.Strokes.Length; i++)
+            if (rig.Strokes[i].Primary) { n._primaryStroke = i; break; }
+        if (n._primaryStroke < 0 && rig.Strokes.Length > 0) n._primaryStroke = 0;
+
+        // THE SOCKET, chosen once. The miss rig is excluded because its [CORE] None is not a verb
+        // anyone authored - the body substitutes a Brace for it (spec 5.7.4) and the magenta figure
+        // stays exactly where the alarm put it. An absence has no limb to root.
+        //
+        // A null choice is not quietly absorbed: the limb then draws from the body radius as it did
+        // before bodies, which is a plausible-looking root on the wrong part of the creature, so it
+        // is both counted and said. Every enemy list ends in a universal socket, so for an enemy with
+        // a body this cannot fire unless a body's publication is broken.
+        n._sockets = sockets;
+        if (sockets != null && !rig.IsNone && !rig.IsMiss && rig.SocketPrefs.Length > 0)
+        {
+            n._socketChoice = BodySockets.Pick(rig.SocketPrefs, sockets.Publishes);
+            if (n._socketChoice is null)
+            {
+                Stats.UnpublishedPrefs++;
+                SayOnce($"[rig] no preferred socket published for '{rig.Key}' by " +
+                        $"'{spec.Strike?.IdentitySalt}' - root falls back to the body radius", warn: true);
+            }
+        }
 
         parent.AddChild(n);
         return n;
@@ -523,6 +607,24 @@ public partial class SweptAttack : Node3D
     private void Build(double uFrom, double uTo, double edge, float wakeAlpha, float frontAlpha,
                        bool live = false)
     {
+        // The probes describe THIS Build only; one that kept last frame's anchor after the primary
+        // stopped drawing would let a lock pass against a stroke that is no longer on screen.
+        LastPrimaryAnchor = null;
+        LastPrimaryFront = null;
+        LastPrimaryDrive = double.NaN;
+
+        // The socket, read once per Build and before any stroke maps, so every stroke this frame
+        // roots on one point. A null answer (the body was freed) keeps the last valid one; see
+        // _socketPos. With no choice at all nothing is read and the mapping is the pre-body one.
+        var socket = _socketChoice is { } choice ? _sockets!.SocketWorld(choice) : null;
+        if (socket is { } at)
+        {
+            _socketPos = at;
+            LastSocket = at;
+            LastSocketChoice = _socketChoice;
+            LastSocketTick = Engine.GetPhysicsFrames();
+        }
+
         _mesh.ClearSurfaces();
         _mesh.SurfaceBegin(Mesh.PrimitiveType.Triangles);
         _verts = 0;
@@ -722,7 +824,8 @@ public partial class SweptAttack : Node3D
             // a hole in it, which reads as broken rather than as thinned, and the player has no way
             // to know a rake is missing rather than the creature being damaged.
             if (primaryOnly && !_rig.Strokes[s].Primary) continue;
-            DrawStroke(_rig.Strokes[s], pose, pose, frontAlpha, dash: true);
+            var drew = DrawStroke(_rig.Strokes[s], pose, pose, frontAlpha, dash: true, out var root);
+            if (s == _primaryStroke && drew) RecordPrimary(_rig.Strokes[s], pose, pose, root);
         }
 
         if (live) return;
@@ -738,7 +841,26 @@ public partial class SweptAttack : Node3D
         // has to survive six overlapping telegraphs summing to clipped white.
         var bandAlpha = Mathf.Min(1f, frontAlpha * 1.4f);
         for (var b = 0; b < _rig.Bands.Length; b++)
-            DrawStroke(_rig.Bands[b], _windup01, 0.0, bandAlpha, dash: false);
+            DrawStroke(_rig.Bands[b], _windup01, 0.0, bandAlpha, dash: false, out _);
+    }
+
+    /// <summary>
+    /// What the primary was drawn with this Build, for the lock gates (spec 9.4, D41): its sample 0
+    /// as mapped, its front point, and the drive value it was posed by.
+    ///
+    /// The front goes through <see cref="TryMap"/>, the same mapping every drawn sample takes, rather
+    /// than through the formula the body aims with - comparing the body against its own formula is a
+    /// lock that cannot fail. The socket re-root leaves x = 1 untouched by construction, so this is
+    /// the authored front whether or not a socket is in play.
+    /// </summary>
+    private void RecordPrimary(in RigStroke primary, double driveU, double carrierU, Vector3? root)
+    {
+        LastPrimaryAnchor = root;
+        LastPrimaryDrive = _rig.DriveAt(primary, driveU);
+        LastPrimaryFront = TryMap(primary, 1f, 0f, 0f, _rig.MountParam(primary, carrierU, 0f),
+                                  out var front, out _)
+            ? front
+            : null;
     }
 
     /// <summary>
@@ -748,11 +870,16 @@ public partial class SweptAttack : Node3D
     /// <paramref name="carrierU"/> says where the carrier's front IS. They are the same number
     /// everywhere except on a telegraph, where the limb is posed by the windup meter while the
     /// carrier has not moved at all.
+    ///
+    /// Returns whether anything was emitted, and <paramref name="root"/> is sample 0 as mapped - the
+    /// centreline point, before the ribbon widens it - when it mapped at all. Both exist only for
+    /// <see cref="RecordPrimary"/>; drawing does not read them.
     /// </summary>
-    private void DrawStroke(in RigStroke stroke, double driveU, double carrierU, float alpha,
-                            bool dash)
+    private bool DrawStroke(in RigStroke stroke, double driveU, double carrierU, float alpha,
+                            bool dash, out Vector3? root)
     {
-        if (stroke.Count < 1) return;
+        root = null;
+        if (stroke.Count < 1) return false;
 
         var ring = stroke.Kind == RigStrokeKind.Ring;
         var half = CarrierHalf * stroke.Width;
@@ -760,20 +887,23 @@ public partial class SweptAttack : Node3D
 
         if (stroke.Kind == RigStrokeKind.Point)
         {
-            if (!TryWorld(stroke, 0, driveU, carrierU, out var centre, out var r1)) return;
+            if (!TryWorld(stroke, 0, driveU, carrierU, out var centre, out var r1)) return false;
             // A point's radius is authored in limb units like every other quantity on the stroke, so
             // it maps to the world by the same factor the lateral and vertical axes do. One rule, not
             // a per-kind exception.
             var pr = _rig.PointRadiusAt(stroke, driveU) * r1;
-            if (pr <= 1e-4f) return;
+            if (pr <= 1e-4f) return false;
             Glyphlet(centre, Vector3.Right, pr, 1f, colour);
-            return;
+            root = centre;
+            return true;
         }
 
         var segments = ring ? stroke.Count : stroke.Count - 1;
-        if (segments < 1) return;
+        if (segments < 1) return false;
 
+        var drew = false;
         var haveA = TryWorld(stroke, 0, driveU, carrierU, out var a, out _);
+        if (haveA) root = a;
         for (var i = 0; i < segments; i++)
         {
             var next = (i + 1) % stroke.Count;
@@ -787,10 +917,12 @@ public partial class SweptAttack : Node3D
                 var w0 = half * (1f - stroke.Taper * t0);
                 var w1 = half * (1f - stroke.Taper * t1);
                 Ribbon(a, b, w0, w1, colour);
+                drew = true;
             }
             a = b;
             haveA = haveB;
         }
+        return drew;
     }
 
     /// <summary>
@@ -803,8 +935,20 @@ public partial class SweptAttack : Node3D
         outer = 0f;
         if (!_rig.TryLocal(stroke, index, driveU, out var x, out var y, out var z, out var lag))
             return false;
+        return TryMap(stroke, x, y, z, _rig.MountParam(stroke, carrierU, lag), out world, out outer);
+    }
 
-        var p = _rig.MountParam(stroke, carrierU, lag);
+    /// <summary>
+    /// One limb-frame point (<paramref name="x"/> along the reach, <paramref name="y"/> up,
+    /// <paramref name="z"/> lateral) mapped into the world at mount parameter <paramref name="p"/>.
+    /// Split out of <see cref="TryWorld"/> so the primary's front point is recorded through exactly
+    /// the mapping the drawn samples take, not a second copy of it.
+    /// </summary>
+    private bool TryMap(in RigStroke stroke, float x, float y, float z, double p,
+                        out Vector3 world, out float outer)
+    {
+        world = Vector3.Zero;
+        outer = 0f;
         var frame = LiveCarrierField.FrontFrame(_spec, p, _bodyRadius, stroke.BearingDeg);
         // A carrier kind that publishes no leading edge - a Rect, or any kind added after
         // LiveCarrierField was written - has nothing for a limb to ride. Skipping is the honest
@@ -819,6 +963,22 @@ public partial class SweptAttack : Node3D
         var up = y * _rig.VerticalK * (float)frame.R1;
         world = P(_spec.OriginX + frame.Er.X * r + frame.Et.X * lat,
                   _spec.OriginY + frame.Er.Y * r + frame.Et.Y * lat, up);
+
+        // THE SOCKET BECOMES THE LIMB FRAME'S ORIGIN (spec 6.4, D8). Guarded, not defaulted: with no
+        // socket this line is skipped and the point above stands to the bit, which is what keeps every
+        // body-less attack identical to the pre-body renderer. FIELD strokes are rim placements on the
+        // ground and are never re-rooted - a pool does not spread from a mouth.
+        //
+        // R_auth is the authored root at THIS sample's own frame (its own mount parameter, its own
+        // lag), so a lagged sample re-roots against where its root was, not the primary's.
+        if (_socketPos is { } socket && stroke.Mount != RigMount.Field)
+        {
+            var rAuth = P(_spec.OriginX + frame.Er.X * frame.R0, _spec.OriginY + frame.Er.Y * frame.R0);
+            var span = frame.R1 - frame.R0;
+            var reach = new Vector3((float)(frame.Er.X * span), 0f, (float)(frame.Er.Y * span));
+            world = LiveCarrierField.SocketRoot(world, rAuth, reach, socket, x);
+        }
+
         outer = (float)frame.R1;
         return true;
     }
@@ -1239,8 +1399,13 @@ public partial class SweptAttack : Node3D
     /// than as variety - and it made a fight look different from two camera angles for no reason
     /// anyone could have named. Owner, hit group, radius, direction and kind are what identify a
     /// sweep; where it is aimed is not part of that.
+    ///
+    /// NAMED SpecSeed, NOT StableSeed. It hashes a different input from the shared seed stream in
+    /// StableSeed.cs and stays exactly as it was (migrating it would move every mote in the game), but
+    /// while a method here carried that name, the simple name StableSeed inside this class bound to
+    /// the method and hid the type, so StableSeed.Hash01(...) could not have compiled here.
     /// </summary>
-    private static int StableSeed(SweepSpec spec)
+    private static int SpecSeed(SweepSpec spec)
     {
         unchecked
         {

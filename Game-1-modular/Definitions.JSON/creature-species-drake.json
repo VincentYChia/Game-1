@@ -1,0 +1,1122 @@
+{
+ "metadata": {
+  "version": "1.0",
+  "purpose": "SYSTEM CONFIGURATION, not game content. What a creature LOOKS like in 3D. Adds no content, no tags, and never changes what an attack hits.",
+  "degrade": "Missing or unparseable -> ONE warning. Every enemy with art stays on its sprite; every art-less enemy draws the magenta MISS body. There is deliberately no built-in C# copy of this data.",
+  "strict": "Every key is consumed or it is a NOTICE. Keys starting with '_' are documentation and are skipped. A missing REQUIRED key invalidates its entry; a species that depends on an invalid entry draws the MISS body.",
+  "units": "Plan units per BL/H/D/L (see CREATURE_BODIES_BUILD_SPEC.md 2.1). Body space +X forward, +Y up, +Z right. Colours are sRGB hex as authored; the shader converts to linear exactly once."
+ },
+ "_source": "Wave 5 (W5g): inferno_drake, CREATURE_BODIES_BUILD_SPEC.md 2.9 (compact notation 2.5; keys of Appendix A). Built by the W5g checkpoint's build_rows.py.",
+ "species": {
+  "inferno_drake": {
+   "_notes": "Spec 2.9 inferno_drake, translated 1:1 (2.5 compact -> Appendix A keys). Plan dragon overridden to units H / fit 0.95 (s = 0.95 x VS 2.0 = 1.90); the category stays beast. The row's bones and parts REPLACE the dragon default. gait: only stride .30 / trotStride .45 (E4: the plan's 0.55 is a BL number; against the drake's H legs no rest crouch gives stance slack). Readings: 'O footH.R ... same m' repeats footF.R's radii/swatch and rides legH.R.2 (2.5 'same' + leg-letter swap). 'talonF{0..2}.R ... (hind at x=.03)': the hind talons sit at x .03 and are centred on the HIND foot's z (.12 +- .02), not the fore foot's .10, because 2.5's leg-pair note swaps the leg and 'hind at' restates only x, and the hind foot and its bone are at z .12 (literal z .08 would float the inner talon off the foot's edge). The beak loft (ctrl + rides) has no frame key, so it takes App. A's default (rmf). The membrane wing.R is ordered before wingarm.R (see the part's comment in build_rows.py: fixture F10's pinned removal order). review.camera.fov is not given by 2.9; 38 is golem_stone's. ONE deviation from the literal row: the torso's cream-bib region carries soft 0.20. Without it the region takes 3.7's default widths (regionSoftParam 0.04 on s and cos), which on a torso of radius ~0.11 plan units is a hard step far narrower than a cell, and the red-to-cream step (0.57 in a channel) failed spec 9.1's region-soft invariant (no colour jump > 0.5 between vertices closer than a cell) at LOD1 of this row and at LOD0/LOD2 of fixture F10 (wingless_drake, this row's template). Measured max jump by soft (drake L0/L1/L2, F10 L0/L1/L2): 0 -> .44/.57/.46, .57/.46/.56; 0.15 -> .20/.23/.39, .37/.21/.37; 0.20 -> .17/.22/.33, .27/.18/.31 (W5g checkpoint).",
+   "plan": "dragon",
+   "units": "H",
+   "fit": 0.95,
+   "idle": "Breathe",
+   "death": "ToppleSide",
+   "rim": 0.35,
+   "bodySwatch": "body",
+   "gait": {
+    "stride": 0.3,
+    "trotStride": 0.45
+   },
+   "review": {
+    "features": [
+     "raised membrane wings in a V",
+     "cream-feathered head with crescent horns and a hooked beak",
+     "long tail wrapping forward with a glowing flame fin",
+     "cream feather bib"
+    ],
+    "camera": {
+     "az": 25,
+     "pitch": -5,
+     "fov": 38
+    }
+   },
+   "palette": {
+    "body": {
+     "hex": "#A2463A",
+     "mat": "vinyl"
+    },
+    "membrane": {
+     "hex": "#D8452F",
+     "mat": "membrane"
+    },
+    "wingEdge": {
+     "hex": "#F58A38",
+     "mat": "vinyl",
+     "emit": 0.7
+    },
+    "ruff": {
+     "hex": "#F0D9A0",
+     "mat": "matte"
+    },
+    "horn": {
+     "hex": "#E0612F",
+     "mat": "gloss"
+    },
+    "legs": {
+     "hex": "#5A2436",
+     "mat": "vinyl"
+    },
+    "talon": {
+     "hex": "#2A1824",
+     "mat": "gloss"
+    },
+    "fin": {
+     "hex": "#F87E35",
+     "mat": "flame",
+     "emit": 0.9
+    },
+    "eye": {
+     "hex": "#FFE45A",
+     "mat": "gloss",
+     "emit": 1.0
+    }
+   },
+   "bones": [
+    {
+     "id": "spine",
+     "role": "Spine",
+     "ctrl": [
+      [
+       -0.14,
+       0.34,
+       0
+      ],
+      [
+       -0.02,
+       0.42,
+       0
+      ],
+      [
+       0.1,
+       0.52,
+       0
+      ],
+      [
+       0.16,
+       0.6,
+       0
+      ]
+     ],
+     "joints": [
+      0,
+      1,
+      2
+     ]
+    },
+    {
+     "id": "neck",
+     "role": "Neck",
+     "parent": "spine",
+     "parentJoint": 2,
+     "ctrl": [
+      [
+       0.16,
+       0.6,
+       0
+      ],
+      [
+       0.2,
+       0.7,
+       0
+      ],
+      [
+       0.22,
+       0.8,
+       0
+      ]
+     ],
+     "joints": [
+      0,
+      1
+     ]
+    },
+    {
+     "id": "head",
+     "role": "Head",
+     "parent": "neck",
+     "parentJoint": 1,
+     "ctrl": [
+      [
+       0.2,
+       0.82,
+       0
+      ],
+      [
+       0.36,
+       0.86,
+       0
+      ]
+     ],
+     "joints": [
+      0
+     ]
+    },
+    {
+     "id": "jaw",
+     "role": "Jaw",
+     "parent": "head",
+     "parentJoint": 0,
+     "ctrl": [
+      [
+       0.28,
+       0.84,
+       0
+      ],
+      [
+       0.38,
+       0.82,
+       0
+      ]
+     ],
+     "joints": [
+      0
+     ]
+    },
+    {
+     "id": "tail",
+     "role": "Tail",
+     "parent": "spine",
+     "parentJoint": 0,
+     "ctrl": [
+      [
+       -0.16,
+       0.3,
+       0
+      ],
+      [
+       -0.3,
+       0.22,
+       0
+      ],
+      [
+       -0.36,
+       0.1,
+       0
+      ],
+      [
+       -0.26,
+       0.03,
+       0.12
+      ],
+      [
+       -0.08,
+       0.03,
+       0.24
+      ],
+      [
+       0.08,
+       0.05,
+       0.28
+      ]
+     ],
+     "joints": [
+      0,
+      1,
+      2,
+      3,
+      4
+     ]
+    },
+    {
+     "id": "legF.R",
+     "role": "LegFore",
+     "parent": "spine",
+     "parentJoint": 2,
+     "mirror": true,
+     "ctrl": [
+      [
+       0.08,
+       0.44,
+       0.08
+      ],
+      [
+       0.12,
+       0.28,
+       0.1
+      ],
+      [
+       0.1,
+       0.14,
+       0.1
+      ],
+      [
+       0.14,
+       0.04,
+       0.1
+      ]
+     ],
+     "joints": [
+      0,
+      1,
+      2
+     ],
+     "foot": [
+      0.17,
+      0,
+      0.1
+     ]
+    },
+    {
+     "id": "legH.R",
+     "role": "LegHind",
+     "parent": "spine",
+     "parentJoint": 0,
+     "mirror": true,
+     "ctrl": [
+      [
+       -0.1,
+       0.3,
+       0.1
+      ],
+      [
+       -0.02,
+       0.18,
+       0.12
+      ],
+      [
+       -0.1,
+       0.08,
+       0.12
+      ],
+      [
+       -0.06,
+       0.03,
+       0.12
+      ]
+     ],
+     "joints": [
+      0,
+      1,
+      2
+     ],
+     "foot": [
+      -0.03,
+      0,
+      0.12
+     ]
+    },
+    {
+     "id": "wing.R",
+     "role": "Wing",
+     "parent": "spine",
+     "parentJoint": 2,
+     "mirror": true,
+     "ctrl": [
+      [
+       0.1,
+       0.58,
+       0.08
+      ],
+      [
+       0,
+       0.78,
+       0.2
+      ],
+      [
+       -0.1,
+       0.96,
+       0.3
+      ]
+     ],
+     "joints": [
+      0,
+      1
+     ],
+     "module": "wings.membrane"
+    }
+   ],
+   "parts": [
+    {
+     "id": "torso",
+     "kind": "loft",
+     "bone": "spine",
+     "prof": [
+      [
+       0,
+       0.1,
+       0.1
+      ],
+      [
+       0.3,
+       0.12,
+       0.115
+      ],
+      [
+       0.7,
+       0.12,
+       0.11
+      ],
+      [
+       1,
+       0.09,
+       0.09
+      ]
+     ],
+     "swatch": "body",
+     "regions": [
+      {
+       "kind": "set",
+       "swatch": "ruff",
+       "when": {
+        "s": [
+         0.6,
+         1
+        ],
+        "cos": [
+         -1,
+         0.2
+        ]
+       },
+       "soft": 0.2
+      }
+     ]
+    },
+    {
+     "id": "neck",
+     "kind": "loft",
+     "bone": "neck",
+     "prof": [
+      [
+       0,
+       0.08,
+       0.075
+      ],
+      [
+       1,
+       0.065,
+       0.06
+      ]
+     ],
+     "join": {
+      "part": "torso",
+      "k": 0.05
+     },
+     "swatch": "ruff"
+    },
+    {
+     "id": "skull",
+     "kind": "blob",
+     "center": [
+      0.25,
+      0.88,
+      0
+     ],
+     "radii": [
+      0.085,
+      0.075,
+      0.075
+     ],
+     "rides": "head.0",
+     "join": {
+      "part": "neck",
+      "k": 0.04
+     },
+     "swatch": "ruff"
+    },
+    {
+     "id": "beak",
+     "kind": "loft",
+     "ctrl": [
+      [
+       0.31,
+       0.88,
+       0
+      ],
+      [
+       0.37,
+       0.87,
+       0
+      ],
+      [
+       0.4,
+       0.83,
+       0
+      ],
+      [
+       0.39,
+       0.8,
+       0
+      ]
+     ],
+     "rides": "head.0",
+     "prof": [
+      [
+       0,
+       0.035,
+       0.03
+      ],
+      [
+       0.5,
+       0.028,
+       0.024
+      ],
+      [
+       1,
+       0.006,
+       0.005
+      ]
+     ],
+     "caps": [
+      "round",
+      "point"
+     ],
+     "join": {
+      "part": "skull",
+      "k": 0.02
+     },
+     "swatch": "horn",
+     "module": "beak"
+    },
+    {
+     "id": "jawlow",
+     "kind": "loft",
+     "fuse": "detail",
+     "ctrl": [
+      [
+       0.31,
+       0.85,
+       0
+      ],
+      [
+       0.37,
+       0.83,
+       0
+      ]
+     ],
+     "rides": "jaw.0",
+     "prof": [
+      [
+       0,
+       0.02,
+       0.018
+      ],
+      [
+       1,
+       0.008,
+       0.007
+      ]
+     ],
+     "swatch": "horn"
+    },
+    {
+     "id": "horn.R",
+     "kind": "loft",
+     "fuse": "detail",
+     "mirror": true,
+     "lod2": false,
+     "ctrl": [
+      [
+       0.22,
+       0.93,
+       0.04
+      ],
+      [
+       0.2,
+       1.0,
+       0.07
+      ],
+      [
+       0.14,
+       1.05,
+       0.08
+      ]
+     ],
+     "rides": "head.0",
+     "prof": [
+      [
+       0,
+       0.018,
+       0.018
+      ],
+      [
+       1,
+       0.003,
+       0.003
+      ]
+     ],
+     "caps": [
+      "round",
+      "point"
+     ],
+     "swatch": "horn",
+     "module": "horns.swept"
+    },
+    {
+     "gen": "clump",
+     "id": "crest",
+     "count": 4,
+     "anchor": [
+      [
+       0.22,
+       0.95,
+       0
+      ]
+     ],
+     "dir": [
+      -0.3,
+      1,
+      0
+     ],
+     "spreadDeg": 20,
+     "len": 0.06,
+     "radius": 0.015,
+     "rides": "head.0",
+     "swatch": "horn"
+    },
+    {
+     "id": "eye.R",
+     "kind": "blob",
+     "fuse": "detail",
+     "mirror": true,
+     "center": [
+      0.3,
+      0.9,
+      0.05
+     ],
+     "radii": [
+      0.012,
+      0.012,
+      0.012
+     ],
+     "rides": "head.0",
+     "swatch": "eye"
+    },
+    {
+     "gen": "clump",
+     "id": "ruff",
+     "count": [
+      12,
+      14
+     ],
+     "anchor": [
+      [
+       0.24,
+       0.8,
+       0
+      ],
+      [
+       0.14,
+       0.56,
+       0
+      ]
+     ],
+     "lateral": 0.09,
+     "dir": [
+      0.35,
+      -0.9,
+      0
+     ],
+     "fanZ": 0.8,
+     "len": 0.14,
+     "radius": 0.035,
+     "flat": 0.35,
+     "sag": 0.05,
+     "rides": "nearest",
+     "host": "torso",
+     "swatch": "ruff",
+     "lod2": false,
+     "module": "ruff.chest"
+    },
+    {
+     "id": "legF.R",
+     "kind": "loft",
+     "bone": "legF.R",
+     "mirror": true,
+     "prof": [
+      [
+       0,
+       0.05,
+       0.05
+      ],
+      [
+       0.3,
+       0.04,
+       0.04
+      ],
+      [
+       1,
+       0.03,
+       0.03
+      ]
+     ],
+     "join": {
+      "part": "torso",
+      "k": 0.04
+     },
+     "swatch": "legs"
+    },
+    {
+     "id": "legH.R",
+     "kind": "loft",
+     "bone": "legH.R",
+     "mirror": true,
+     "prof": [
+      [
+       0,
+       0.05,
+       0.05
+      ],
+      [
+       0.3,
+       0.045,
+       0.045
+      ],
+      [
+       1,
+       0.03,
+       0.03
+      ]
+     ],
+     "join": {
+      "part": "torso",
+      "k": 0.04
+     },
+     "swatch": "legs"
+    },
+    {
+     "id": "footF.R",
+     "kind": "blob",
+     "mirror": true,
+     "center": [
+      0.18,
+      0.02,
+      0.1
+     ],
+     "radii": [
+      0.05,
+      0.02,
+      0.035
+     ],
+     "rides": "legF.R.2",
+     "swatch": "legs"
+    },
+    {
+     "id": "footH.R",
+     "kind": "blob",
+     "mirror": true,
+     "center": [
+      -0.01,
+      0.02,
+      0.12
+     ],
+     "radii": [
+      0.05,
+      0.02,
+      0.035
+     ],
+     "rides": "legH.R.2",
+     "swatch": "legs"
+    },
+    {
+     "id": "talonF0.R",
+     "kind": "facet",
+     "mirror": true,
+     "center": [
+      0.22,
+      0.01,
+      0.08
+     ],
+     "rot": [
+      0,
+      0,
+      -110
+     ],
+     "sides": 4,
+     "radius": 0.008,
+     "tip": [
+      0.025,
+      0
+     ],
+     "rides": "legF.R.2",
+     "swatch": "talon",
+     "halfDepth": 0.015
+    },
+    {
+     "id": "talonF1.R",
+     "kind": "facet",
+     "mirror": true,
+     "center": [
+      0.22,
+      0.01,
+      0.1
+     ],
+     "rot": [
+      0,
+      0,
+      -110
+     ],
+     "sides": 4,
+     "radius": 0.008,
+     "tip": [
+      0.025,
+      0
+     ],
+     "rides": "legF.R.2",
+     "swatch": "talon",
+     "halfDepth": 0.015
+    },
+    {
+     "id": "talonF2.R",
+     "kind": "facet",
+     "mirror": true,
+     "center": [
+      0.22,
+      0.01,
+      0.12
+     ],
+     "rot": [
+      0,
+      0,
+      -110
+     ],
+     "sides": 4,
+     "radius": 0.008,
+     "tip": [
+      0.025,
+      0
+     ],
+     "rides": "legF.R.2",
+     "swatch": "talon",
+     "halfDepth": 0.015
+    },
+    {
+     "id": "talonH0.R",
+     "kind": "facet",
+     "mirror": true,
+     "center": [
+      0.03,
+      0.01,
+      0.1
+     ],
+     "rot": [
+      0,
+      0,
+      -110
+     ],
+     "sides": 4,
+     "radius": 0.008,
+     "tip": [
+      0.025,
+      0
+     ],
+     "rides": "legH.R.2",
+     "swatch": "talon",
+     "halfDepth": 0.015
+    },
+    {
+     "id": "talonH1.R",
+     "kind": "facet",
+     "mirror": true,
+     "center": [
+      0.03,
+      0.01,
+      0.12
+     ],
+     "rot": [
+      0,
+      0,
+      -110
+     ],
+     "sides": 4,
+     "radius": 0.008,
+     "tip": [
+      0.025,
+      0
+     ],
+     "rides": "legH.R.2",
+     "swatch": "talon",
+     "halfDepth": 0.015
+    },
+    {
+     "id": "talonH2.R",
+     "kind": "facet",
+     "mirror": true,
+     "center": [
+      0.03,
+      0.01,
+      0.14
+     ],
+     "rot": [
+      0,
+      0,
+      -110
+     ],
+     "sides": 4,
+     "radius": 0.008,
+     "tip": [
+      0.025,
+      0
+     ],
+     "rides": "legH.R.2",
+     "swatch": "talon",
+     "halfDepth": 0.015
+    },
+    {
+     "id": "tail",
+     "kind": "loft",
+     "bone": "tail",
+     "prof": [
+      [
+       0,
+       0.045,
+       0.045
+      ],
+      [
+       0.4,
+       0.035,
+       0.035
+      ],
+      [
+       0.8,
+       0.02,
+       0.02
+      ],
+      [
+       1,
+       0.012,
+       0.012
+      ]
+     ],
+     "join": {
+      "part": "torso",
+      "k": 0.04
+     },
+     "swatch": "body"
+    },
+    {
+     "gen": "clump",
+     "id": "fin",
+     "count": 3,
+     "anchor": [
+      [
+       0.08,
+       0.05,
+       0.28
+      ]
+     ],
+     "dir": [
+      0.3,
+      0.8,
+      0.3
+     ],
+     "spreadDeg": 25,
+     "len": 0.18,
+     "radius": 0.045,
+     "flat": 0.25,
+     "rides": "tail.4",
+     "swatch": "fin",
+     "lod2": true,
+     "module": "tail.fin"
+    },
+    {
+     "gen": "tines",
+     "id": "ridge",
+     "host": "tail",
+     "at": [
+      0.1,
+      0.25,
+      0.4,
+      0.55,
+      0.7,
+      0.85
+     ],
+     "side": [
+      0,
+      1,
+      0
+     ],
+     "len": [
+      0.03,
+      0.02
+     ],
+     "radius": [
+      0.01,
+      0.002
+     ],
+     "swatch": "horn",
+     "module": "spines.back"
+    },
+    {
+     "id": "wing.R",
+     "kind": "membrane",
+     "mirror": true,
+     "spars": [
+      [
+       [
+        0.1,
+        0.58,
+        0.08
+       ],
+       [
+        0,
+        0.78,
+        0.2
+       ],
+       [
+        -0.1,
+        0.96,
+        0.3
+       ]
+      ],
+      [
+       [
+        0,
+        0.78,
+        0.2
+       ],
+       [
+        -0.2,
+        0.9,
+        0.34
+       ]
+      ],
+      [
+       [
+        0,
+        0.78,
+        0.2
+       ],
+       [
+        -0.26,
+        0.78,
+        0.36
+       ]
+      ],
+      [
+       [
+        0,
+        0.78,
+        0.2
+       ],
+       [
+        -0.26,
+        0.64,
+        0.34
+       ]
+      ],
+      [
+       [
+        0,
+        0.78,
+        0.2
+       ],
+       [
+        -0.2,
+        0.54,
+        0.26
+       ]
+      ],
+      [
+       [
+        0.1,
+        0.58,
+        0.08
+       ],
+       [
+        -0.06,
+        0.5,
+        0.1
+       ]
+      ]
+     ],
+     "thickness": 0.008,
+     "scallop": [
+      4,
+      0.03
+     ],
+     "rides": "wing.R.0",
+     "swatch": "membrane",
+     "lod2": true,
+     "module": "wings.membrane",
+     "regions": [
+      {
+       "kind": "set",
+       "swatch": "wingEdge",
+       "when": {
+        "v": [
+         0,
+         0.08
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "id": "wingarm.R",
+     "kind": "loft",
+     "bone": "wing.R",
+     "mirror": true,
+     "prof": [
+      [
+       0,
+       0.025,
+       0.02
+      ],
+      [
+       1,
+       0.012,
+       0.01
+      ]
+     ],
+     "join": {
+      "part": "torso",
+      "k": 0.03
+     },
+     "swatch": "legs",
+     "module": "wings.membrane"
+    }
+   ],
+   "sockets": {
+    "MAW": {
+     "joint": "head.0",
+     "at": [
+      0.39,
+      0.82,
+      0
+     ]
+    },
+    "LIMB.F": {
+     "joint": "legF.R.2",
+     "foot": true
+    },
+    "LIMB.R": {
+     "joint": "legH.R.2",
+     "foot": true
+    },
+    "TAIL": {
+     "joint": "tail.4",
+     "at": [
+      0.08,
+      0.08,
+      0.28
+     ]
+    },
+    "CORE": {
+     "joint": "spine.1",
+     "at": [
+      0.05,
+      0.48,
+      0
+     ]
+    },
+    "BASE": {
+     "joint": "root",
+     "at": [
+      0,
+      0,
+      0
+     ]
+    }
+   },
+   "_rounds": [
+    "r1 talons halfDepth .015 (2.9 gives none; App. A's default .02): a facet's MaxRadius is halfDepth + tip = .045, exactly lod2DropRadiusRef, so the 12 talons (48 verts each, facets take no ring scale) stayed at LOD2 and the row's LOD2 was 1984 vertices against spec 8's 1200 (a 9.1 invariant). At .015 they drop at LOD2 only; LOD0/LOD1 lose .005 of prism depth.",
+    "r1 ruff and horn.R lose 'lod2' (2.9 sets it): still over the LOD2 budget after the talons (1408). At LOD2 (48-90 tiles, the drake ~12 px tall) the ruff is cream on the cream-bib torso region and a horn is 1-2 px; the wings and the flame fin keep lod2.",
+    "r1 fin len .12 -> .18, radius .03 -> .045: review feature 3 ('glowing flame fin') read as a faint dot at game8 (w5g-r0)."
+   ]
+  }
+ }
+}

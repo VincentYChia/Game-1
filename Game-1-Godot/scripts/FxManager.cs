@@ -15,6 +15,15 @@ public partial class FxManager : Node3D
 
     /// <summary>Rising, fading billboard text (damage numbers, loot, events).</summary>
     public void FloatText(Vector3 worldPos, string text, Color color, float scale = 1f)
+        => FloatTextAt(worldPos + new Vector3(0, 1.9f, 0), text, color, scale);
+
+    /// <summary>
+    /// FloatText at an exact world position. FloatText's fixed +1.9 lift assumes
+    /// a billboard of fixed height; a meshed creature body is as tall as its
+    /// skeleton, so the caller passes its own apex and the number starts there
+    /// instead of inside a golem or floating far above a rat.
+    /// </summary>
+    public void FloatTextAt(Vector3 exactWorldPos, string text, Color color, float scale = 1f)
     {
         // Damage numbers are player-facing tells — highest priority, dropped only at the hard ceiling.
         if (!VfxBudget.TryReserve(1, VfxBudget.Priority.PlayerTell)) return;
@@ -26,7 +35,7 @@ public partial class FxManager : Node3D
             OutlineSize = 14,
             Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
             NoDepthTest = true,
-            Position = worldPos + new Vector3(0, 1.9f, 0),
+            Position = exactWorldPos,
         };
         AddChild(label);
         label.TreeExiting += () => VfxBudget.Release(1);

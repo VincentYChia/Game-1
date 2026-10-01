@@ -99,7 +99,8 @@ public class AttackRigTests
     private sealed record Case(
         string Key, SweepSpec Carrier, StrikeIdentity Id, ForceProfile Force, RigPlan Plan);
 
-    private static Case BuildEnemy(string category, EnemyAttackDef a, string salt)
+    private static Case BuildEnemy(string category, EnemyAttackDef a, string salt,
+                                   IReadOnlyList<string>? tags = null)
     {
         var def = Probe(category, salt);
         var carrier = EnemyCarrier(a);
@@ -117,7 +118,7 @@ public class AttackRigTests
             RecoveryMs: a.Recovery,
             Claimed: true);
         var force = ForceProfile.From(id, carrier, AttackRig.Tuning);
-        var row = Env.Rows.Resolve(a.Tags);
+        var row = Env.Rows.Resolve(tags ?? a.Tags);
         return new Case(id.Key, carrier, id, force,
                         AttackRig.For(id, carrier, force, row, Env.Rows.ShapeFor(row.Shape)));
     }
@@ -898,6 +899,290 @@ public class AttackRigTests
             Assert.DoesNotContain(plan.Bands, s => s.Primary);
         }
     }
+
+    // ---- body sockets (spec 6.3, 6.4) -------------------------------------------------------------------
+
+    /// <summary>
+    /// EVERY ROW SAYS WHERE ON A BODY IT COMES FROM, AND WHICH BODY DEGREE OF FREEDOM ACTS IT OUT.
+    ///
+    /// A row with no list would reach a body with nothing to root at and fall back to the body radius
+    /// - the limb drawn from a point on a circle while the creature's jaw sits somewhere else, which
+    /// renders, ships, and reads as "the attack looks a bit detached". A style of None would leave the
+    /// body with no verb to pose. "Exactly one" is enforced where it is declared: RigBuild.Socket
+    /// throws on a second call, so a row that declared twice fails here as an exception naming its key
+    /// rather than passing with whichever list happened to run last.
+    /// </summary>
+    [Fact]
+    public void EveryGestureDeclaresExactlyOneSocketListAndStyle()
+    {
+        var rows = 0;
+        foreach (var key in AttackRig.GestureKeys.OrderBy(k => k, StringComparer.Ordinal))
+        {
+            var plan = BuildKey(key, "socket_probe").Plan;
+            Assert.False(plan.IsMiss, $"{key}: {plan.MissReason}");
+            Assert.True(plan.SocketPrefs.Length > 0,
+                $"'{key}' declares no socket list, so a body would root it at the body radius and "
+                + "the drawn limb would leave from nowhere the creature has anatomy");
+            Assert.True(plan.Style != StrikeStyle.None,
+                $"'{key}' declares no strike style, so the body has no degree of freedom to act it out");
+            rows++;
+        }
+        Assert.Equal(37, rows);
+    }
+
+    /// <summary>
+    /// Every enemy list ENDS in a socket every body publishes, and every weapon list ends in CORE.
+    ///
+    /// The tail of the list is the guarantee that the renderer's "no preferred socket published"
+    /// warning never fires for an enemy that has a body (spec 6.3, 6.5). A list ending in HAND.R would
+    /// resolve on a golem and fall through on a slime, and the slime would silently draw from its body
+    /// radius. Checked against AllAttackKeys and WeaponProfiles rather than a list typed here, for the
+    /// same both-directions reason as the coverage test.
+    /// </summary>
+    [Fact]
+    public void EnemySocketListsEndInAUniversalSocket()
+    {
+        var enemyKeys = AttackProfileGenerator.AllAttackKeys().ToList();
+        Assert.Equal(27, enemyKeys.Count);
+        foreach (var key in enemyKeys)
+        {
+            var prefs = BuildKey(key, "socket_probe").Plan.SocketPrefs;
+            Assert.True(prefs.Length > 0 && BodySockets.Universal.Contains(prefs[^1]),
+                $"'{key}' ends its socket list in {Names(prefs)}, which not every body publishes; "
+                + "an enemy whose plan lacks it would fall back to the body radius");
+        }
+
+        Assert.Equal(10, CombatGen.WeaponProfiles.Count);
+        foreach (var cls in CombatGen.WeaponProfiles.Keys)
+        {
+            var prefs = BuildWeapon(cls, "socket_probe").Plan.SocketPrefs;
+            Assert.True(prefs.Length > 0 && prefs[^1] == BodySocket.Core,
+                $"weapon '{cls}' ends its socket list in {Names(prefs)} rather than CORE");
+        }
+    }
+
+    /// <summary>APEX is body-only: it carries the nameplate and the float text, and a strike rooted at
+    /// the top of a creature's head is not an anatomy any row describes (spec 6.1).</summary>
+    [Fact]
+    public void NoRowNamesApex()
+    {
+        foreach (var key in AttackRig.GestureKeys.OrderBy(k => k, StringComparer.Ordinal))
+            Assert.DoesNotContain(BodySocket.Apex, BuildKey(key, "socket_probe").Plan.SocketPrefs);
+        Assert.DoesNotContain(BodySocket.Apex, MissPlan().SocketPrefs);
+    }
+
+    /// <summary>
+    /// SOCKETS ARE NOT STRUCTURE. The distinctness key measures what the limb IS; where a creature
+    /// grows it from is a property of the body. A key that carried the socket list would count one
+    /// figure on two anatomies as two structures, and the metric would pass by inflating itself -
+    /// the defect it was rebuilt to refuse. The socket spellings are uppercase and dotted, and no
+    /// structure token is, so their absence from every key is a real check rather than a pun.
+    /// </summary>
+    [Fact]
+    public void SocketDeclarationsDoNotEnterTheStructureKey()
+    {
+        var words = new[] { "MAW", "HAND", "CORE", "BASE", "TAIL", "LIMB" };
+        foreach (var key in AttackRig.GestureKeys.OrderBy(k => k, StringComparer.Ordinal))
+        {
+            var plan = BuildKey(key, "socket_probe").Plan;
+            Assert.True(plan.SocketPrefs.Length > 0, $"'{key}' declares no sockets, so this proves nothing");
+            foreach (var w in words)
+                Assert.False(plan.StructureKey.Contains(w, StringComparison.Ordinal),
+                    $"'{key}' structure key carries the socket word {w}: {plan.StructureKey}");
+        }
+    }
+
+    /// <summary>
+    /// The marked failure declares [CORE] and NO style; an absence declares nothing at all.
+    ///
+    /// CORE because every body publishes it, the MISS body included. No style because the miss rig
+    /// must not act out the verb it failed to find: the body substitutes its own [CORE] Brace and
+    /// prints it as a substitution (spec 5.7.4). An absence is not a limb, so it roots nowhere - a
+    /// plausible default list there would give an ability a socket it never claimed.
+    /// </summary>
+    [Fact]
+    public void MissRigDeclaresCore()
+    {
+        var misses = new List<(string Why, RigPlan Plan)> { ("a claimed word with no gesture", MissPlan()) };
+
+        var degenerateCarrier = EnemyCarrier(new EnemyAttackDef
+        { AttackId = "beast_bite", Shape = "arc", Arc = 55, Range = 1.4, Active = 200 });
+        var degenerate = new StrikeIdentity(
+            Key: "beast_bite", Family: "beast", IdentitySalt: "degenerate_probe",
+            BodyRadius: 0.4, VisualSize: 1.0, Tier: 1, Weight: 3, DamageMult: 1.0,
+            ShippedWindupMs: 0.0, ActiveMs: 200, RecoveryMs: 350, Claimed: true);
+        var physical = Env.Rows.Resolve(new[] { "physical" });
+        misses.Add(("degenerate numbers", AttackRig.For(
+            degenerate, degenerateCarrier, ForceProfile.From(degenerate, degenerateCarrier, AttackRig.Tuning),
+            physical, Env.Rows.ShapeFor(physical.Shape))));
+
+        foreach (var (why, plan) in misses)
+        {
+            Assert.True(plan.IsMiss, why + " did not come back as the marked failure");
+            Assert.Equal(new[] { BodySocket.Core }, plan.SocketPrefs);
+            Assert.Equal(StrikeStyle.None, plan.Style);
+        }
+
+        var absent = RigPlan.None;
+        Assert.Empty(absent.SocketPrefs);
+        Assert.Equal(StrikeStyle.None, absent.Style);
+
+        var rect = SweepCompiler.FromFootprint(
+            "rect", 2.0, 90, 1.5, 0.5, 2.0, 0.0, 0.0, 300,
+            ownerId: "rig_probe", attackerX: 0, attackerY: 0, attackerZ: 0, facingDeg: 0);
+        var onRect = new StrikeIdentity(
+            Key: "beast_bite", Family: "beast", IdentitySalt: "wolf",
+            BodyRadius: 0.4, VisualSize: 1.0, Tier: 1, Weight: 3, DamageMult: 1.0,
+            ShippedWindupMs: 500, ActiveMs: 200, RecoveryMs: 350, Claimed: true);
+        var rectPlan = AttackRig.For(onRect, rect, ForceProfile.From(onRect, rect, AttackRig.Tuning),
+                                     physical, Env.Rows.ShapeFor(physical.Shape));
+        Assert.True(rectPlan.IsNone);
+        Assert.Empty(rectPlan.SocketPrefs);
+        Assert.Equal(StrikeStyle.None, rectPlan.Style);
+    }
+
+    /// <summary>
+    /// WHAT A SOCKET CAN MOVE, PINNED PER ROW (spec 6.4, D39).
+    ///
+    /// Only a primary that starts at its own root can be re-rooted on a body; a jaw pair drawn at the
+    /// reach stays on the carrier's front, where the hit is. The class is measured from what each row
+    /// BUILT (PrimaryRoot, at u = 0), not declared, so a row edit that moves a root - a blade that
+    /// starts at 0.5 instead of 0.1 - moves a row between classes here, on purpose, instead of quietly
+    /// changing whether the body can carry it. elemental_blast is the one row whose class is decided
+    /// by content: its comb's parity follows the element's facet count, so it is checked on one odd
+    /// and one even element, each asserted to still have that parity so the check cannot go vacuous.
+    /// </summary>
+    [Fact]
+    public void PrimaryRootClassesArePinned()
+    {
+        var byClass = new SortedDictionary<string, List<string>>(StringComparer.Ordinal)
+        {
+            ["ROOTED"] = new(), ["NEAR"] = new(), ["FRONT"] = new(), ["FIELD"] = new(),
+        };
+        foreach (var c in EnemyCases())
+        {
+            if (c.Key == "elemental_blast") continue;
+            Assert.False(c.Plan.IsMiss, $"{c.Key}: {c.Plan.MissReason}");
+            byClass[RootClass(c.Plan, c.Key)].Add(c.Key);
+        }
+        foreach (var list in byClass.Values) list.Sort(StringComparer.Ordinal);
+        foreach (var (cls, members) in byClass)
+            _out.WriteLine($"{cls}: {string.Join(", ", members)}");
+
+        Assert.Equal(new[] { "aberration_lash", "beast_lunge", "construct_sweep", "dragon_tail_sweep",
+                             "humanoid_thrust", "insect_sting" }, byClass["ROOTED"].ToArray());
+        Assert.Equal(new[] { "beast_claw", "dragon_breath", "humanoid_overhead", "humanoid_swing",
+                             "insect_charge", "undead_rend", "undead_swipe" }, byClass["NEAR"].ToArray());
+        Assert.Equal(new[] { "aberration_devour", "beast_bite", "construct_slam", "construct_smash",
+                             "dragon_bite", "insect_mandible", "undead_grab" }, byClass["FRONT"].ToArray());
+        Assert.Equal(new[] { "aberration_warp_strike", "elemental_eruption", "elemental_pulse",
+                             "ooze_dissolve", "ooze_engulf", "ooze_splash" }, byClass["FIELD"].ToArray());
+
+        // The one row whose root lies BEHIND the pivot: the beam that SocketRoot collapses onto the
+        // TAIL socket instead of running it back through the body.
+        var tail = BuildKey("dragon_tail_sweep", "socket_probe").Plan.PrimaryRoot();
+        Assert.True(Math.Abs(tail.XMin - (-0.35f)) < 1e-3f,
+            $"dragon_tail_sweep's primary should start 0.35 behind the root, not at {tail.XMin}");
+
+        // A FIELD primary has no root at all, and says so with a value no comparison mistakes for one.
+        Assert.True(float.IsNaN(BuildKey("ooze_engulf", "socket_probe").Plan.PrimaryRoot().XMin));
+
+        var blast = AttackProfileGenerator.Generate(Probe("elemental", "seed_socket"))
+            .Single(a => a.AttackId == "elemental_blast");
+        foreach (var (tags, odd, expected) in new[]
+                 {
+                     (new[] { "arcane" }, true, "ROOTED"),
+                     (new[] { "frost" }, false, "NEAR"),
+                 })
+        {
+            var facets = Env.Rows.ShapeFor(Env.Rows.Resolve(tags).Shape).Facets;
+            Assert.True(((facets & 1) == 1) == odd,
+                $"'{tags[0]}' now resolves to {facets} facets, so it no longer exercises the "
+                + (odd ? "odd" : "even") + " comb; pick another element");
+            var plan = BuildEnemy("elemental", blast, "seed_socket", tags).Plan;
+            Assert.Equal(expected, RootClass(plan, "elemental_blast/" + tags[0]));
+        }
+    }
+
+    /// <summary>
+    /// DriveAt answers the drive TryLocal actually applied, appear gate and re-base included.
+    ///
+    /// The body normalises its strike progress from this number (spec 5.7.2), so it must be the
+    /// renderer's own: a re-base written twice would open the body's jaw on a different schedule from
+    /// the drawn one the first time anyone gated a primary. The comparison against TryLocal is the
+    /// half that can fail - a sample of (1, 0, 0) on the Scale channel makes TryLocal's x the applied
+    /// drive itself, so the two are compared bit for bit rather than re-derived by formula.
+    /// </summary>
+    [Fact]
+    public void DriveAtAppliesTheAppearRebase()
+    {
+        var drive = new RigDrive(RigUFunc.Extend, RigChannel.Scale, 0.2f, 1.0f);
+        var stroke = new RigStroke(0, 1, RigMount.Front, RigStrokeKind.Curve, 1f, 0f, true,
+                                   0f, 0f, 0f, 0f, 0f, 0f, 0.8f, drive, 0f, 0f);
+        var plan = new RigPlan { Samples = new[] { 1f, 0f, 0f, 0f }, Strokes = new[] { stroke } };
+
+        foreach (var u in new[] { 0.0, 0.25, 0.5, 0.79 })
+        {
+            Assert.Equal(drive.Evaluate(0.0), plan.DriveAt(stroke, u), 12);
+            Assert.False(plan.TryLocal(stroke, 0, u, out _, out _, out _, out _),
+                $"the stroke is gated off below appear 0.8 and drew at u={u}");
+        }
+
+        foreach (var u in new[] { 0.81, 0.85, 0.9, 0.95, 1.0 })
+        {
+            var d = plan.DriveAt(stroke, u);
+            Assert.True(Math.Abs(d - drive.Evaluate((u - 0.8) / 0.2)) < 1e-5,
+                $"DriveAt({u}) = {d} is not the drive re-based from the appear gate");
+            Assert.True(plan.TryLocal(stroke, 0, u, out var x, out _, out _, out _));
+            Assert.Equal((float)d, x);
+        }
+
+        // A non-finite progress is progress 0, exactly as TryLocal reads it.
+        Assert.Equal(drive.Evaluate(0.0), plan.DriveAt(stroke, double.NaN), 12);
+
+        // An ungated stroke is the identity re-base.
+        var open = new RigStroke(0, 1, RigMount.Front, RigStrokeKind.Curve, 1f, 0f, true,
+                                 0f, 0f, 0f, 0f, 0f, 0f, 0f, drive, 0f, 0f);
+        foreach (var u in new[] { 0.0, 0.3, 0.7, 1.0 })
+            Assert.Equal(drive.Evaluate(u), plan.DriveAt(open, u), 12);
+
+        // No drive, no progress: NaN, never a plausible 0 or 1 the body could mistake for a stroke.
+        var still = new RigStroke(0, 1, RigMount.Front, RigStrokeKind.Curve, 1f, 0f, true,
+                                  0f, 0f, 0f, 0f, 0f, 0f, 0f, RigDrive.None, 0f, 0f);
+        Assert.True(double.IsNaN(plan.DriveAt(still, 0.5)));
+    }
+
+    /// <summary>
+    /// The spec 6.4 classification, over what PrimaryRoot measured. FIELD is decided by the mount
+    /// first: a rim has no root, and PrimaryRoot answers NaN there precisely so this order matters.
+    /// </summary>
+    private static string RootClass(RigPlan plan, string what)
+    {
+        var primaries = plan.Strokes.Where(s => s.Primary).ToArray();
+        Assert.True(primaries.Length == 1, $"{what} has {primaries.Length} primary strokes");
+        if (primaries[0].Mount == RigMount.Field) return "FIELD";
+
+        var (xMin, zero) = plan.PrimaryRoot();
+        Assert.False(float.IsNaN(xMin), $"{what}: a non-FIELD primary reported no root");
+        if (xMin <= 0.02f && zero) return "ROOTED";
+        return xMin <= 0.4f ? "NEAR" : "FRONT";
+    }
+
+    /// <summary>The marked failure for a claimed weapon word nothing authors.</summary>
+    private static RigPlan MissPlan()
+    {
+        var carrier = PlayerCarrier();
+        var id = new StrikeIdentity(
+            Key: AttackRig.WeaponKey("cutlass"), Family: "player", IdentitySalt: "socket_probe",
+            BodyRadius: 0.35, VisualSize: 1.0, Tier: 1, Weight: 2, DamageMult: 1.0,
+            ShippedWindupMs: 300, ActiveMs: 200, RecoveryMs: 240, Claimed: true);
+        var row = Env.Rows.Resolve(new[] { "physical" });
+        return AttackRig.For(id, carrier, ForceProfile.From(id, carrier, AttackRig.Tuning),
+                             row, Env.Rows.ShapeFor(row.Shape));
+    }
+
+    private static string Names(BodySocket[] prefs)
+        => prefs.Length == 0 ? "(nothing)" : "[" + string.Join(", ", prefs.Select(BodySockets.Name)) + "]";
 
     // ---- shared machinery ------------------------------------------------------------------------------
 

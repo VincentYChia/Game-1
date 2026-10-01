@@ -10,7 +10,11 @@
      when the code does. Several §12 backlog marks, §16.7's shipped/spec split, two rows of the §10 audit and §17.7's
      open list were wrong in BOTH directions — things called unbuilt that exist, things called shipped that are half
      shipped — and are corrected in place. Wrong claims are struck through, never deleted: this document's value is
-     that it keeps the record of what it used to believe and what falsified it. -->
+     that it keeps the record of what it used to believe and what falsified it.
+     v0.5 — 2026-09-30. The 3D creature bodies were built (CREATURE_BODIES_BUILD_SPEC.md, waves 0-5, gated). As that
+     spec's section 10 asks, the claims it falsified are struck through and point at the as-built state: §4.2, the
+     3D-body row of §10, §12 [2], [3] and [12], and §14's GolemProbe. The spec, not this document, is the reference
+     for how bodies work; its Appendix D records where the build departed from it. -->
 
 # Modular Visual Theory v0.2 — Scaffold → Accretion → Modulation, done invisibly
 
@@ -172,15 +176,41 @@ passes:**
    hewn mass; `undead=high-jitter/low-overlap` → gappy exposed-bone; `ooze=volatile` → soft-overlap dissolve. Finish:
    MultiMesh batch → `SurfaceTool` merge → seam-AO.
 
-It publishes the **identical AnchorField** (joints=Points, bones=Paths, swept tube=Surfaces), so the same
-binders/decorators staple over it — proving the non-fork. **Honest status: 0% built** — `CombatWorld.SpawnEnemy`
+~~It publishes the **identical AnchorField** (joints=Points, bones=Paths, swept tube=Surfaces), so the same
+binders/decorators staple over it — proving the non-fork.~~ ~~**Honest status: 0% built** — `CombatWorld.SpawnEnemy`
 renders every enemy as one `BillboardCube` keyed on Category/VisualSize (`CombatWorld.cs:568`); Tier only scales;
-CombatTags are present-but-unused. **Correction (F2/F3):** that BillboardCube is **not bare** — `BillboardCube.Build`
+CombatTags are present-but-unused.~~ **Correction (F2/F3):** that BillboardCube is **not bare** — `BillboardCube.Build`
 textures a hand-drawn `IconCache` sprite onto the quads (`BillboardCube.cs:41`), and *that sprite is the current
 recognizability source.* So this mode is not just unbuilt, it must be **additive to the sprite, not a replacement**
 (F2), and it is really **three body strategies** — merged-solid accretion (proven), profile-swept mesh (muscled
-animals), implicit-surface (oozes) — not one grammar (F3). Architecturally promising; today it exists only as design,
-and its headline claim is **unverified until the GolemProbe (§14) passes.**
+animals), implicit-surface (oozes) — not one grammar (F3). ~~Architecturally promising; today it exists only as design,
+and its headline claim is **unverified until the GolemProbe (§14) passes.**~~
+
+**Status (2026-09-30): built, as specified in `docs/CREATURE_BODIES_BUILD_SPEC.md`.** Read that document, not this section, for how
+bodies work.
+
+- **What is built.** Waves 0–5 are built and gated. All 16 shipped species have 3D bodies, in combat and in the
+  proving ground.
+- **The sprite floor (F2) holds.**
+  - F12 cycles Sprite → Portrait → Mesh.
+  - Sprite stays the default for species with art until the owner's blind naming (spec §12.3).
+  - Art-less species get the mesh in every arm.
+- **How the three passes were really built.** Not as `SplineLibrary` + one `BoxMesh` per anchor + `MultiMesh`.
+  - **Scaffold:** bone splines (`BoneSpline`). The skeleton comes from data: eight plans plus species rows, in
+    `creature-bodies.json` and `creature-species-*.json`.
+  - **Accretion:** 5 part kinds and 4 generators (§12 [12]).
+  - **Merge:** every MASS part is fused into one signed-distance field per body and meshed by Surface Nets at three
+    LODs (`BodyMesher`). So a seam is never stitched; there is one surface.
+  - **Animation:** a skinned rig and an engine-free pose solver (`BodyRig`, `BodyPose`).
+  - **Sockets** tie the pose to §17's attack carrier.
+  - **An unseen species** derives its body from its definition (`BodyResolver`).
+- **F3's three strategies became one field.** Lofts are the profile sweeps, and blobs are the implicit surfaces.
+  F3's testable invariant held at Gate 2: the wolf added data, not geometry code.
+- **AnchorField publication is deferred (spec D31).** A body publishes sockets, not an AnchorField, because a field
+  with no consumer would be a dead channel. `CreatureBody.Field()` is reserved (spec §6.8) and deliberately not
+  stubbed.
+- **Where to read more.** The GolemProbe's measured result is in spec §11. The places the build departed from the
+  spec are in its Appendix D.
 
 ---
 
@@ -317,17 +347,18 @@ modes with a strict verdict. Headline: **~28 reachable (24 MET + 4 with one new 
 | **Status & auras** | 6 | 6 | 2 | **Moved (2026-09-18).** ~~*no enemy-aura render path exists at all*~~ — `StatusAura` renders statuses as pooled, shape-built, cross-faded ground rings on the **3D** path (a child of the entity, so occlusion and perspective come free), decorated from the row's `sibling` word and driven by live stacks/remaining rather than a boolean. Still GAP: silhouette-CONFORMING encasement (freeze, shield), which needs OVER bound to a body, and OVER has no body to bind to. |
 | **Combat skill VFX** | 0 | 8 | 2 | **Moved (2026-09-18).** ~~PARTIAL until `void→AnchorField` + binders land~~ — they landed and they are on the shipped path: every skill assembles through `SkillGrammar` → `Assembler` → `SkillCast`, with AT-point and ALONG-path binds, deform, echo, recursion to depth 3 and a derived field. Radial patterning (the firework) is reachable now via echo+offset. Still GAP: surface-auras (no OVER caller). The 0/8/2 split itself is **stale, not corrected** — the 63 needs were not re-traced one by one this pass, so read the prose, not the numbers. |
 | **Item sprites & icons** | 1 | 3 | 2 | Tier frame MET; element wash/core need SurfaceAnchor; family-silhouette + per-material identity are GAP (shape channel + theme-collapse). |
-| **3D entity bodies** | 0 | 2 | 8 | **GAP on the core 3D promise.** Spline scaffold + accretion + merge are ~0% built; every enemy is a **sprite-textured** `BillboardCube` (the current recognizability source — F2). The 2D decorators also need a full 3D **port**, not reuse. |
+| **3D entity bodies** | ~~0~~ | ~~2~~ | ~~8~~ | ~~**GAP on the core 3D promise.** Spline scaffold + accretion + merge are ~0% built; every enemy is a **sprite-textured** `BillboardCube` (the current recognizability source — F2).~~ **Moved (2026-09-30): built.** The 16 shipped species have skinned, socketed 3D bodies, and unseen species derive one (see `docs/CREATURE_BODIES_BUILD_SPEC.md`). Sprite stays the default arm until the owner's blind naming. The 0/2/8 split is struck, not re-traced. Still GAP: silhouette-conforming encasement, because no body publishes a surface (§12 [2], spec D31). The 2D decorators also need a full 3D **port**, not reuse. |
 
 **What this says plainly:** the theory is *earned* on the 2D crafting surface, *nearly earned* on combat VFX (blocked on
 one keystone primitive), and *entirely aspirational* on 3D bodies (the biggest, highest-value build). The ambient layer
 is best left alone.
 
 **Re-read (2026-09-18):** the middle clause has moved and the outer two have not. Combat VFX is now *earned* — the
-keystone landed and all 41 skills run through it. 3D bodies are exactly as aspirational as they were: no scaffold, no
+keystone landed and all 41 skills run through it. ~~3D bodies are exactly as aspirational as they were: no scaffold, no
 accretion, no idle, walk or hurt motion; an enemy is still a sprite on billboard quads, improved this pass only in
 that the quads are alpha-masked into a figure and the body box shrank to a core, so the silhouette is no longer a
-square poster. And one row that the original audit did not have a column for has appeared underneath all of it: a
+square poster.~~ *(2026-09-30: no longer true. The 3D bodies are built, with idle, walk, hit, status, death and attack
+motion; see the 3D-body row above and §4.2.)* And one row that the original audit did not have a column for has appeared underneath all of it: a
 **screen-space** family — shake, damage direction, low-health wash — which is not PARTIAL or GAP but *absent*, with
 no entry in this table at all. A table that cannot express "we never listed this" is its own small version of the
 failure §18 is about.
@@ -407,9 +438,24 @@ started, and say which half is missing.*
    **◐ Half-shipped, and the easy half.** A **disc** anchor derived from any closed curve, sampled by golden-angle
    spiral — no `Contains` predicate, no Poisson, no arbitrary region. **No in-game caller.** The four combat tells it
    was ordered for are still GAP, and will stay GAP until something publishes a surface worth covering.
+   **The body surface sampler is reserved, not built (2026-09-30).** The creature bodies now exist, so a surface
+   worth covering exists.
+   - The sampler that would publish it is reserved API only: spec §6.8 names `CreatureBody.Field()`, whose surface is
+     256 rest samples skinned through the pose.
+   - The body spec defers it (D31).
+   - So OVER still has no body to bind to, and freeze/shield encasement and golem moss/undead rot stay GAP.
 3. **spline-SKELETON scaffold** + SplineLibrary + accretion driver + invisible merge/seam-AO. Unblocks the *entire* 3D
-   surface. **Prove on ONE golem; verify the merge kills the cube-pile tell before authoring a library.** **✖ 0% built**
-   — parked by R1, and correctly parked until the sprite floor is beaten.
+   surface. **Prove on ONE golem; verify the merge kills the cube-pile tell before authoring a library.** ~~**✖ 0% built**
+   — parked by R1, and correctly parked until the sprite floor is beaten.~~
+   **✅ Built (2026-09-30), under other names.** See `docs/CREATURE_BODIES_BUILD_SPEC.md`.
+   - **The scaffold is `BoneSpline`:** centripetal Catmull-Rom bones with sagittal or rotation-minimising frames.
+   - **There is no `SplineLibrary`.** The skeletons are data: eight plans and the species rows.
+   - **The accretion driver and the merge are one piece, `BodyMesher`.** It fuses every MASS part into one
+     signed-distance field and meshes it with Surface Nets, so no merge seam exists to hide. DETAIL parts are separate
+     meshes, filleted and interior-culled.
+   - **Seam AO is the union-field AO** (spec §3.7): it samples `min(F_mass, F_detail)` along the normal.
+   - **The proof ran on one golem first, as asked.** The GolemProbe (spec §11) measured the golem at 0.099
+     straight-edge against 0.205 for its own box control, so the cube-pile tell is gone.
 4. **Global effect-overlay service** *(D2)* — one reusable 2D billboard/CanvasItem layer that any decorator/effect binds
    through, driving **enemy auras + minigame effects + screen-space effects** alike (reads `visual_effects`/frame).
    Gates all 14 status tells *and* unifies the minigame + on-screen effect surfaces; cheaper than [3]. Architected as a
@@ -458,7 +504,14 @@ started, and say which half is missing.*
 12. **Non-cube accretion primitives — UP FRONT** *(D1)*: box + faceted prism + curved carapace plate + organic
     ellipsoid/wedge + metaball/soft-hull (ooze). Now a *co-prerequisite* of [3], not downstream — beasts/oozes read
     authored on the first body pass. **Keep the set bounded (≤~6)**; new creatures come from permutation, not new solids.
-    *(Parked with [3] by R1.)*
+    ~~*(Parked with [3] by R1.)*~~
+    **✅ Built (2026-09-30)** as **5 part kinds** and **4 generators** (spec D3; `PartKind` and `BodyGenKind`, each
+    pinned by a test).
+    - The part kinds are `Loft`, `Blob`, `Slab`, `Facet` and `Membrane`. A loft is a profile sweep, a blob a
+      superellipsoid, a slab a rounded tapered box, a facet a jittered prism, and a membrane a wing.
+    - The generators are `Clump`, `Radial`, `Scatter` and `Tines`.
+    - The set stayed bounded: 16 species and every derived body are permutations of these, plus a MASS-only subtract.
+    - Gate 2 tested the "new creature = new data" invariant. Moving the wolf into the shipped data needed no body code.
 13. **WorldEmberBeacon.** **✖ Not built.**
 14. **Shape / silhouette channel.** **✅ Built for effects, ✖ absent for item icons.** Every row ships a `shape` word and
     a `motion` word and both are read now: shape through one `shapes` block in `visual-rows.json` parsed into
@@ -571,14 +624,28 @@ auras on the 3D path (a billboarded `Sprite3D`/`MeshInstance3D` child of the ene
 vocabulary, **not** one coordinate space.
 
 ### The first proof to run — `GolemProbe` (before backlog [1])
-A merged-solid seam-invisibility + budget harness forked from `ResourceArt.Rock`, using only in-repo tech
+A merged-solid seam-invisibility + budget harness ~~forked from `ResourceArt.Rock`, using only in-repo tech
 (`SurfaceTool` + `OrbitCamera`, no AnchorField, no binders): ring `BoxMesh` on a straight `Curve3D`, merge, apply M1
-overlap-floor(18–25%) + rotation-jitter + **real** vertex-AO seam-darkening, orbit under 3 light angles **held static**
+overlap-floor(18–25%) + rotation-jitter + **real** vertex-AO seam-darkening~~, orbit under 3 light angles **held static**
 (the true scrutiny condition, not a 0.3s transient), and instrument a `[vfx]` draw-call counter. **Binary pass/fail: if
 you can't kill the "cube-pile" read here, M1 is falsified and D1 falls back to F2 (sprite floor).** One probe settles
 recognizability + invisibility + body-budget at once — which is why it beats the old "sparkler-AT-TIP" first bind (a
 low-risk re-expose that de-risks nothing structural). *Note: the M1 "proof" the doc previously cited — StateVisual.Flame's
 dark rim — is a category error: a 2D CanvasItem arc, not 3D mesh seam-AO, which exists nowhere in the repo.*
+
+**Re-specified and run (2026-09-30).** The probe was re-specified as §11 of `docs/CREATURE_BODIES_BUILD_SPEC.md`.
+- **What changed.** It runs the real pipeline: resolve, mesh, rig, pose, sockets, combat. It judges the golem against
+  a **box-accretion control** built from the golem's own parts. That replaces `BoxMesh` rings on a `Curve3D`.
+- **Its measured result is recorded there.** In short:
+  - **Not a cube pile:** 0.099 against the box control's 0.205; the cube control read 0.697.
+  - **Invisible seams:** passed after one AO data round.
+  - **Deterministic and presentation-only:** both passed.
+  - **Affordable:** 150 golems at A0 hold 60 fps.
+  - **Feet stay planted:** failed on the body spec's own airborne-foot rule, and passed after a rule change the owner
+    must accept (spec Appendix D, AD-26).
+  - **Recognisable:** the owner's naming is still pending.
+- **The bottom line below did not come true.** The 3D promise did not collapse to "sprite + silhouette-breaking
+  detail". The sprite remains the default arm only until that naming.
 
 ### Decisions: validated vs stressed
 | Decision | Verdict | Why |

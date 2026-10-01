@@ -1,0 +1,138 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "purpose": "SYSTEM CONFIGURATION, not game content. What a creature LOOKS like in 3D. Adds no content, no tags, and never changes what an attack hits.",
+    "degrade": "Missing or unparseable -> ONE warning. Every enemy with art stays on its sprite; every art-less enemy draws the magenta MISS body. There is deliberately no built-in C# copy of this data.",
+    "strict": "Every key is consumed or it is a NOTICE. Keys starting with '_' are documentation and are skipped. A missing REQUIRED key invalidates its entry; a species that depends on an invalid entry draws the MISS body.",
+    "units": "Plan units per BL/H/D/L (see CREATURE_BODIES_BUILD_SPEC.md 2.1). Body space +X forward, +Y up, +Z right. Colours are sRGB hex as authored; the shader converts to linear exactly once."
+  },
+  "_source": "Wave 5 (W5c): slime_green, slime_acid, slime_crystal translated from CREATURE_BODIES_BUILD_SPEC.md 2.9 (compact notation 2.5 -> Appendix A key names). Each row's _notes lists every reading the notation left open and every change a BodyLab round made. plans.blob (creature-bodies.json) copies slime_green's dome, lobes, eye.R and mouth: renaming those parts or their swatches breaks the blob plan.",
+  "species": {
+    "slime_green": {
+      "plan": "blob",
+      "units": "D",
+      "fit": 0.85,
+      "idle": "Pulse",
+      "death": "Melt",
+      "rim": 0.06,
+      "bodySwatch": "gel",
+      "review": {
+        "features": ["tall rounded bell dome, not a puddle", "ring of bulbous foot lobes", "vertical eye slits", "glowing mouth and cheeks"],
+        "camera": {"az": 20, "pitch": -10, "fov": 38}
+      },
+      "palette": {
+        "gel": {"hex": "#37882B", "mat": "gel", "emit": 0.0, "back": 0.4, "rough": 0.38, "_art": "#5CC83F"},
+        "gelBase": {"hex": "#1F6024", "mat": "gel", "rough": 0.38, "_art": "#2F8832"},
+        "gelTop": {"hex": "#62A636", "mat": "gel", "rough": 0.38, "_art": "#B8F060"},
+        "eye": {"hex": "#2E7A24", "mat": "gloss"},
+        "glow": {"hex": "#DDF28A", "mat": "gloss", "emit": 0.9}
+      },
+      "bones": [
+        {"id": "core", "role": "Core", "ctrl": [[0, 0.02, 0], [0, 0.45, 0], [0, 0.62, 0]], "joints": [0, 1]}
+      ],
+      "parts": [
+        {"id": "dome", "kind": "loft", "bone": "core", "prof": [[0, 0.335, 0.335], [0.35, 0.335, 0.335], [0.75, 0.326, 0.326], [1, 0.31, 0.31]], "caps": ["flat", "round"], "swatch": "gel", "regions": [{"kind": "gradient", "axis": "y", "stops": [[0.05, "gelBase"], [0.95, "gelTop"]]}]},
+        {"gen": "radial", "id": "lobes", "count": 6, "center": [0, 0.075, 0], "axis": [0, 1, 0], "radius": 0.375, "jitter": 0.35, "sizeJitter": 0.12, "template": {"kind": "blob", "radii": [0.125, 0.082, 0.105]}, "rides": "root", "group": {"name": "lobes", "k": 0.09}, "join": {"part": "dome", "k": 0.09}, "swatch": "gel"},
+        {"id": "eye.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.296, 0.56, 0.135], "radii": [0.022, 0.062, 0.034], "rot": [0, -24, 0], "rides": "core.1", "swatch": "eye"},
+        {"id": "eyedent.R", "kind": "blob", "fuse": "mass", "mirror": true, "center": [0.296, 0.56, 0.135], "radii": [0.0286, 0.0806, 0.0442], "rot": [0, -24, 0], "rides": "core.1", "swatch": "eye", "op": "subtract", "join": {"part": "dome", "k": 0.01}},
+        {"id": "mouth", "kind": "blob", "fuse": "detail", "center": [0.322, 0.405, 0], "radii": [0.014, 0.02, 0.045], "rides": "core.1", "swatch": "glow"},
+        {"id": "cheek.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.3, 0.44, 0.165], "radii": [0.012, 0.017, 0.03], "rot": [0, -30, 0], "rides": "core.1", "swatch": "glow"}
+      ],
+      "sockets": {
+        "MAW": {"joint": "core.1", "at": [0.33, 0.405, 0]},
+        "CORE": {"joint": "core.1", "at": [0, 0.45, 0]},
+        "BASE": {"joint": "root", "at": [0, 0, 0]}
+      },
+      "_notes": "2.9 literal. Readings: 'O eyedent.R same R*1.3 op=sub j=dome:.01 M' repeats eye.R (mirror, rot, rides core.1, swatch) with radii x1.3, op subtract and fuse mass (M overrides the D it inherits). The lobes ride root (r=root); their radial group 'lobes' k .09 fuses the six into one ring. plans.blob copies dome, lobes, eye.R and mouth and maps gel/gelBase/gelTop/eye/glow to roles: keep those ids and swatch keys. r1: rim .30->.12, gel #5CC83F->#4DB038 emit .10->.04, gelBase #2F8832->#2A7A2D, gelTop #B8F060->#98D04E, rough .38 (edge contrast vs the pale noon ground; softer highlights). r2: rim .06; gel #3F9A30 emit 0, gelBase #236A28, gelTop #74B83E (edge 1.29/1.25/1.18 after r1; the lit top was a quarter of the edge band). r3: gel #37882B, gelBase #1F6024, gelTop #62A636 (edge 1.42/1.35/1.28 after r2)."
+    },
+    "slime_acid": {
+      "plan": "blob",
+      "units": "D",
+      "fit": 0.85,
+      "idle": "Pulse",
+      "death": "Melt",
+      "rim": 0.3,
+      "bodySwatch": "gel",
+      "review": {
+        "features": ["hooked teardrop tip curling sideways", "bubble-studded outline", "big round kawaii eyes", "blue-to-pink glossy gradient"],
+        "camera": {"az": 15, "pitch": -8, "fov": 38}
+      },
+      "palette": {
+        "gel": {"hex": "#9A70B8", "mat": "gel", "back": 0.4, "rough": 0.4},
+        "base": {"hex": "#3A7CB2", "mat": "gel", "_art": "#3878B0", "rough": 0.4},
+        "mid": {"hex": "#9A70B8", "mat": "gel", "rough": 0.4},
+        "top": {"hex": "#B85CA2", "mat": "gel", "rough": 0.4, "_art": "#E07CC8"},
+        "bubble": {"hex": "#4BA3BA", "mat": "gel", "_art": "#7FD4E4"},
+        "eyeDark": {"hex": "#3A0848", "mat": "gloss"},
+        "iris": {"hex": "#C0306A", "mat": "gloss"},
+        "white": {"hex": "#F4F0F8", "mat": "gloss", "emit": 0.3},
+        "puddle": {"hex": "#7D417C", "mat": "gel"}
+      },
+      "bones": [
+        {"id": "core", "role": "Core", "ctrl": [[0, 0.02, 0], [0, 0.39, 0], [0, 0.7, 0]], "joints": [0, 1]},
+        {"id": "tip", "role": "Tentacle", "parent": "core", "parentJoint": 1, "joints": [0, 1, 2, 3], "module": "hooked.tip", "ctrl": [[0, 0.7, 0], [0, 0.95, 0.03], [0, 1.13, 0.12], [0, 1.23, 0.25], [0, 1.2, 0.34]]}
+      ],
+      "parts": [
+        {"id": "body", "kind": "blob", "center": [0, 0.32, 0], "radii": [0.5, 0.46, 0.5], "rides": "core.0", "swatch": "gel", "regions": [{"kind": "gradient", "axis": "y", "stops": [[0.4, "base"], [0.85, "mid"], [1.25, "top"]]}]},
+        {"id": "neck", "kind": "loft", "bone": "tip", "prof": [[0, 0.25, 0.25], [0.3, 0.175, 0.175], [0.7, 0.1, 0.1], [1, 0.06, 0.06]], "caps": ["round", "round"], "join": {"part": "body", "k": 0.1}, "swatch": "gel", "module": "hooked.tip", "regions": [{"kind": "gradient", "axis": "y", "stops": [[0.4, "base"], [0.85, "mid"], [1.25, "top"]]}]},
+        {"id": "puddle", "kind": "blob", "fuse": "detail", "skirt": true, "center": [0, 0.01, 0], "radii": [0.8, 0.015, 0.8], "rides": "root", "swatch": "puddle"},
+        {"gen": "scatter", "id": "bubbles", "count": [18, 22], "host": "body", "where": {"y": [0.1, 1.2]}, "template": {"kind": "blob", "radii": [1, 1, 1]}, "size": [0.04, 0.1], "sink": [0.22, 0.32], "swatch": "bubble", "module": "bubbles"},
+        {"id": "eyeW.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.476, 0.42, 0.155], "radii": [0.03, 0.09, 0.09], "rot": [0, -18, 0], "rides": "core.0", "swatch": "eyeDark"},
+        {"id": "iris.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.505, 0.41, 0.165], "radii": [0.012, 0.05, 0.05], "rot": [0, -18, 0], "rides": "core.0", "swatch": "iris"},
+        {"id": "hl.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.515, 0.45, 0.18], "radii": [0.01, 0.02, 0.02], "rot": [0, -18, 0], "rides": "core.0", "swatch": "white"},
+        {"id": "mouth", "kind": "loft", "fuse": "detail", "ctrl": [[0.47, 0.3, -0.1], [0.49, 0.26, 0], [0.47, 0.3, 0.1]], "rides": "core.0", "prof": [[0, 0.02, 0.015], [1, 0.02, 0.015]], "swatch": "eyeDark"}
+      ],
+      "sockets": {
+        "MAW": {"joint": "core.0", "at": [0.5, 0.27, 0]},
+        "CORE": {"joint": "core.1", "at": [0, 0.45, 0]},
+        "TAIL": {"bone": "tip", "tip": true},
+        "BASE": {"joint": "root", "at": [0, 0, 0]}
+      },
+      "_notes": "2.9 literal. Readings: the bone 'tip' carries module hooked.tip (mod= on a B line); iris.R and hl.R are on a ' ; ' line with eyeW.R, so they ride its joint core.0; the mouth loft has no cap so it is round/round; the puddle is a skirt part (the resolver's skirt clamp scales its horizontal radii and lists the clamp). r1: body ramp rough .40 (terracing streaks in the gel highlight); bubbles size .04-.10 sink .22-.32 (they must stud the outline, as in the art). r2: body prof end .25 -> .20: the body's round end cap coincided with the neck's round start cap (same centre (0,.70), same radius), and the two surfaces meshed a zig-zag band across the shoulder; bubble #5CB8CC, top #C866B0 (edge high14 1.32). r3: the body is an ellipsoid blob (centre y .32, radii .50/.46/.50, rides core.0) instead of the 2.9 loft: the loft's steep taper (.50 -> .20 over the top 45%) drew contour-line banding across the whole shoulder under the gel highlight, which r1 (roughness) and r2 (end cap) did not remove; the blob keeps the footprint and the teardrop into the neck. bubble #4BA3BA, top #B85CA2."
+    },
+    "slime_crystal": {
+      "plan": "blob",
+      "units": "D",
+      "fit": 0.85,
+      "idle": "Pulse",
+      "death": "Melt",
+      "rim": 0.06,
+      "bodySwatch": "mantle",
+      "review": {
+        "features": ["faceted glowing crystal cap as wide as the mantle", "radiating tentacle skirt", "two raised arm tentacles", "cyan-to-blue gel mantle"],
+        "camera": {"az": 20, "pitch": -12, "fov": 38}
+      },
+      "palette": {
+        "mantle": {"hex": "#2E92AE", "mat": "gel", "back": 0.4, "rough": 0.38, "_art": "#4CDCEE"},
+        "lower": {"hex": "#3D66AA", "mat": "gel", "rough": 0.38, "_art": "#4579C1"},
+        "tentacle": {"hex": "#A8639A", "mat": "gel", "_art": "#E6A8CC"},
+        "tentacle2": {"hex": "#80499A", "mat": "gel", "_art": "#B97CC9"},
+        "crystal": {"hex": "#4FA0CC", "mat": "crystal", "emit": 0.06, "_art": "#DDF8FF"},
+        "eye": {"hex": "#C04ABF", "mat": "gloss"}
+      },
+      "bones": [
+        {"id": "core", "role": "Core", "ctrl": [[0, 0.02, 0], [0, 0.3, 0], [0, 0.62, 0]], "joints": [0, 1]},
+        {"id": "arm.R", "role": "Tentacle", "parent": "core", "parentJoint": 1, "mirror": true, "joints": [0, 1, 2], "ctrl": [[0.1, 0.35, 0.28], [0.12, 0.5, 0.4], [0.1, 0.66, 0.44], [0.04, 0.72, 0.4]]},
+        {"id": "prob", "role": "Tentacle", "parent": "core", "parentJoint": 1, "joints": [0, 1], "ctrl": [[0.3, 0.4, 0], [0.4, 0.3, 0], [0.42, 0.18, 0]]}
+      ],
+      "parts": [
+        {"id": "mantle", "kind": "loft", "bone": "core", "prof": [[0, 0.34, 0.34], [0.35, 0.3, 0.3], [0.75, 0.35, 0.35], [1, 0.33, 0.33]], "caps": ["flat", "round"], "swatch": "mantle", "regions": [{"kind": "gradient", "axis": "y", "stops": [[0.1, "lower"], [0.4, "mantle"]]}]},
+        {"id": "cap", "kind": "facet", "center": [0.02, 0.8, 0.03], "rot": [8, 0, 15], "sides": 5, "radius": 0.36, "halfDepth": 0.05, "tip": [0.33, 0], "jitter": 0.2, "rides": "core.1", "swatch": "crystal", "lod2": true, "module": "crystal.cap"},
+        {"id": "shard0", "kind": "facet", "center": [-0.2, 0.7, 0.22], "rot": [20, 0, 25], "sides": 4, "radius": 0.07, "tip": [0.14, 0], "jitter": 0.2, "rides": "core.1", "swatch": "crystal"},
+        {"id": "shard1", "kind": "facet", "center": [0.14, 0.72, -0.24], "rot": [-20, 0, -25], "sides": 4, "radius": 0.07, "tip": [0.14, 0], "jitter": 0.2, "rides": "core.1", "swatch": "crystal"},
+        {"gen": "radial", "id": "skirt", "count": 9, "center": [0, 0.03, 0], "axis": [0, 1, 0], "radius": 0.2, "jitter": 0.35, "rides": "root", "join": {"part": "mantle", "k": 0.05}, "swatch": "tentacle", "lod2": true, "module": "tentacles.skirt", "template": {"bones": [{"id": "t", "role": "Tentacle", "ctrl": [[0, 0, 0], [0.12, -0.02, 0], [0.24, 0, 0], [0.3, 0.06, 0]], "joints": [0, 1, 2]}], "parts": [{"kind": "loft", "bone": "t", "prof": [[0, 0.07, 0.06], [0.5, 0.05, 0.045], [1, 0.012, 0.01]], "caps": ["round", "point"]}]}, "regions": [{"kind": "gradient", "axis": "s", "stops": [[0, "tentacle"], [1, "tentacle2"]]}]},
+        {"id": "arm.R", "kind": "loft", "bone": "arm.R", "mirror": true, "prof": [[0, 0.06, 0.06], [1, 0.012, 0.012]], "caps": ["round", "point"], "join": {"part": "mantle", "k": 0.05}, "swatch": "tentacle"},
+        {"id": "prob", "kind": "loft", "bone": "prob", "prof": [[0, 0.05, 0.05], [1, 0.015, 0.015]], "join": {"part": "mantle", "k": 0.04}, "swatch": "tentacle"},
+        {"id": "eye.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.34, 0.58, 0.12], "radii": [0.035, 0.04, 0.04], "rides": "core.1", "swatch": "eye"},
+        {"id": "beak", "kind": "facet", "center": [0.37, 0.5, 0], "rot": [0, 0, 180], "sides": 3, "radius": 0.035, "halfDepth": 0.012, "tip": [0.04, 0], "rides": "core.1", "swatch": "crystal"}
+      ],
+      "sockets": {
+        "MAW": {"joint": "core.1", "at": [0.38, 0.5, 0]},
+        "CORE": {"joint": "core.1", "at": [0, 0.35, 0]},
+        "TAIL": {"bone": "prob", "tip": true},
+        "BASE": {"joint": "root", "at": [0, 0, 0]}
+      },
+      "_notes": "2.9 literal. Readings: the skirt radial has no r= and a radial must ride a joint; it rides root, like slime_green's lobes, because its tentacles lie on the ground and must not bob with the core (the W5a scratch translation used core.1). shard0/shard1 take facet halfDepth's default .02; prob's caps are round/round (none written). r1: rim .30->.12; crystal #DDF8FF emit .8 -> #8FD3EE emit .30 (the cap rendered pure white, facets lost); mantle #4CDCEE->#3FB9D6, lower #4579C1->#3D66AA (rough .38), tentacle #E6A8CC->#D08AB8, tentacle2 #B97CC9->#A267B6 (edge contrast). r2: crystal #5FB4DE emit .08 (emit is x emitMax 4.0, so .30 still washed the cap white); mantle #33A0BE, tentacle #B870A2, tentacle2 #8E559F; rim .06 (edge 1.28/1.29/1.20 after r1). r3: crystal #4FA0CC emit .06, mantle #2E92AE, tentacle #A8639A, tentacle2 #80499A (edge 1.40/1.40/1.32 after r2)."
+    }
+  }
+}

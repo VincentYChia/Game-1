@@ -33,7 +33,13 @@ public sealed class LiveNpc
 
 public partial class CombatWorld : Node3D
 {
-    private sealed class LiveEnemy
+    /// <summary>
+    /// One streamed or sandbox hostile: the certified runtime plus everything drawn for it.
+    ///
+    /// Partial because the creature bodies attach their per-enemy state in their own file
+    /// (CombatWorld.Bodies.cs, build spec 7.1) rather than threading it through this one.
+    /// </summary>
+    private sealed partial class LiveEnemy
     {
         public required EnemyRuntime Runtime;
         public required Node3D Node;
@@ -57,6 +63,44 @@ public partial class CombatWorld : Node3D
         /// <summary>Compiled when the windup starts, spawned when the strike starts: one object
         /// drawn during the tell and tested during the strike.</summary>
         public SweepSpec? PendingSweep;
+
+        /// <summary>
+        /// The strike this enemy launched: the carrier and the node drawing it, the same pair
+        /// <see cref="_sweptVisuals"/> holds, handed back by SpawnSweep at active_start.
+        ///
+        /// Held rather than looked up, because the only other route to them is a scan of
+        /// _sweptVisuals by owner id, and entity ids are reused by a respawned roster: a scan can
+        /// find a stale carrier of the same id, and nothing about the pair it returned would say so.
+        /// The creature-body adapter poses the attack on StrikeInst.UNow and reads the rig plan off
+        /// StrikeVis (build spec 7.1). Presentation only; the kernel owns the carrier either way.
+        /// </summary>
+        public SweepInstance? StrikeInst;
+        public SweptAttack? StrikeVis;
+
+        /// <summary>
+        /// The windup the telegraph is drawn at this tick, or -1 for "draws nothing this tick".
+        ///
+        /// Recorded in the enemy loop at the exact point the draw used to happen - the same value,
+        /// read at the same point - and drawn in DrawPass, after everything that moves the enemy this
+        /// tick (build spec D7). Reset to -1 at the top of every enemy's iteration, so a telegraph
+        /// nothing recorded this tick (a corpse's, or one retired in the same iteration) is never
+        /// redrawn from a value left over from an earlier tick.
+        /// </summary>
+        public double TelegraphW = -1;
+
+        /// <summary>The root node position exactly as the enemy loop wrote it this tick,
+        /// (x, H(x, y), y): the one place a body is posed from, so a drawn body can never stand
+        /// anywhere its hurtbox does not.</summary>
+        public Vector3 RootWorld;
+
+        /// <summary>
+        /// Health and knockback sampled BEFORE UpdateAi, because both change inside it and the change
+        /// is the information. A health drop that happened inside UpdateAi was a status tick rather
+        /// than a blow; and UpdateKnockback zeroes its timer on the very tick it applies the last
+        /// displacement, so the timer read after UpdateAi misses the final tick of every knockback.
+        /// </summary>
+        public double HpBeforeAi;
+        public bool KnockbackBeforeAi;
     }
 
     private readonly HitboxSystem _hitboxes = new();
@@ -110,6 +154,30 @@ public partial class CombatWorld : Node3D
     private int _selfTestPhase;
     private double _selfTestSweptDamage = -1;
 
+    // SELFTEST_QUIT=1 - see QuitWhenDiagnosticsSettle. Read once: the check runs every tick.
+    private static readonly bool QuitOnSettle =
+        global::System.Environment.GetEnvironmentVariable("SELFTEST_QUIT") == "1";
+    private static readonly bool AskedCombatSelfTest =
+        global::System.Environment.GetEnvironmentVariable("COMBAT_SELFTEST") == "1";
+    private static readonly bool AskedSkillDump =
+        global::System.Environment.GetEnvironmentVariable("SKILLFX_DUMP") == "1";
+    private static readonly bool AskedAttackDump =
+        global::System.Environment.GetEnvironmentVariable("ATTACKFX_DUMP") == "1";
+
+    /// <summary>How long the process stays up after the last verdict. The combat self-test's final
+    /// probe holds burn, freeze and shock on an enemy for 8 seconds so the aura path runs headless;
+    /// quitting on the verdict line would end that exercise before its first tick, and an error
+    /// inside it would never print.</summary>
+    private const double DiagnosticGraceSeconds = 10.0;
+    private double _diagSettledAt = -1;
+
+    /// <summary>The combat self-test's verdict, for the exit code. It passes only if the comparison
+    /// actually ran, said IDENTICAL, and both passes hit with nothing left alive afterwards - a
+    /// run that never reached the comparison (no player, no enemy in range) is a failure, not a
+    /// silent pass.</summary>
+    private bool _selfTestCompared;
+    private bool _selfTestHealthy = true;
+
     private readonly CombatDataLoader _combatData = new();
     private readonly List<LiveEnemy> _enemies = new();
     private readonly Dictionary<string, LiveEnemy> _byId = new();
@@ -117,6 +185,21 @@ public partial class CombatWorld : Node3D
     // Enemy AI draws from _rng every frame; spawn PLACEMENT gets its own isolated
     // stream so re-spawning on each window recenter can't perturb live AI behaviour.
     private PythonRandom _spawnRng = new(0);
+
+    /// <summary>The orchestrator's crit stream and effect stream. Held rather than constructed inline
+    /// so the parity trace's reset can reseed them in place (build spec §9.4): the orchestrator keeps
+    /// both for its whole life, so a replacement object would never reach it.</summary>
+    private PythonRandom _orchManagerRng = new(0);
+    private PythonRandom _orchGlobalRng = new(0);
+
+    /// <summary>
+    /// The seed of every combat stream, derived once from the world seed. Build constructs the four
+    /// streams from these and the parity trace reseeds them from the same four values, so "the Build
+    /// seed" has one definition - a second copy of the XOR salts in the trace would agree the day it
+    /// was written and drift the first time either one was edited.
+    /// </summary>
+    private (long Ai, long Spawn, long OrchManager, long OrchGlobal) _combatSeeds;
+    private long _worldSeed;
 
     // Streamed-enemy refs — the certified origin spawn, replayed per window.
     private EnemyDatabase? _enemyDb;
@@ -302,8 +385,11 @@ public partial class CombatWorld : Node3D
                       Game1.Core.World.Geography.WorldMap? worldMap = null)
     {
         _player = player;
-        _rng = new PythonRandom(worldSeed ^ 0x5DEECE66D);
-        _spawnRng = new PythonRandom(worldSeed ^ 0x5DEECE66D ^ 0x9E3779B9);
+        _worldSeed = worldSeed;
+        _combatSeeds = (worldSeed ^ 0x5DEECE66D, worldSeed ^ 0x5DEECE66D ^ 0x9E3779B9,
+                        worldSeed ^ 101, worldSeed ^ 202);
+        _rng = new PythonRandom(_combatSeeds.Ai);
+        _spawnRng = new PythonRandom(_combatSeeds.Spawn);
         _fx = new FxManager { Name = "Fx" };
         AddChild(_fx);
         _skillVfx = new SkillVfx { Name = "SkillVfx" };
@@ -334,9 +420,9 @@ public partial class CombatWorld : Node3D
         { Health = 100, MaxHealthValue = 100 };
         _pc.Equipment.Slots["axe"] = equipDb.CreateEquipmentFromId("copper_axe");
         _pc.Equipment.Slots["pickaxe"] = equipDb.CreateEquipmentFromId("copper_pickaxe");
-        _orch = new TagAttackOrchestrator(_pc, registry,
-                                          new PythonRandom(worldSeed ^ 101),
-                                          new PythonRandom(worldSeed ^ 202));
+        _orchManagerRng = new PythonRandom(_combatSeeds.OrchManager);
+        _orchGlobalRng = new PythonRandom(_combatSeeds.OrchGlobal);
+        _orch = new TagAttackOrchestrator(_pc, registry, _orchManagerRng, _orchGlobalRng);
         _orch.Config.LoadFromFile(System.IO.Path.Combine(
             contentRoot, "Definitions.JSON", "combat-config.JSON"));
         _orch.ActiveEnemies = _runtimes;
@@ -420,11 +506,15 @@ public partial class CombatWorld : Node3D
             {
                 if (!e.Runtime.IsAlive) continue;
                 if (e.Runtime.DistanceTo(psim) > radius) continue;
+                var hpBefore = e.Runtime.CurrentHealth;
                 _orch.PlayerAttackEnemyWithTags(e.Runtime,
                     new List<string> { "physical" },
                     new Dictionary<string, object?> { ["baseDamage"] = 10.0 });
                 e.FlashUntil = _now + 0.13;
-                _fx?.PunchScale(e.Visual ?? e.Node);
+                // The Sprite arm's punch, or the body's own hit layer (7.1, PunchScale row): no tween ever
+                // targets a body (D15). A ring has no contact point, so the push runs from the player out.
+                if (!e.BodyActive) _fx?.PunchScale(e.Visual ?? e.Node);
+                else BodyHitFromPlayer(e, hpBefore, null, crit: false, Colors.White);
                 hits++;
             }
             return hits;
@@ -514,6 +604,10 @@ public partial class CombatWorld : Node3D
         // rather than silently rendering every element magenta the first time something is cast.
         GD.Print($"[vfx] visual rows: {VisualTheme.Rows.Keys.Count} loaded"
                  + (VisualTheme.Rows.Loaded ? "" : "  (FAILED — elements will render as the miss colour)"));
+
+        // Last, after the rows above: the body resolver reads them, and no enemy has spawned yet, so every
+        // body is created after BodyLibrary.Init (build spec 7.1, Build row).
+        InitBodies(contentRoot, enemyDb);
     }
 
     /// <summary>Build the F5/F6 tour by sampling the ACTUAL elevation field so
@@ -742,7 +836,7 @@ public partial class CombatWorld : Node3D
     }
 
     private void SpawnEnemy(EnemyDefinition def, (double X, double Y) pos,
-                            (long X, long Y) chunk)
+                            (long X, long Y) chunk, SpawnReason reason = SpawnReason.Streamed)
     {
         var runtime = new EnemyRuntime(def, pos, chunk, _rng)
         {
@@ -790,10 +884,16 @@ public partial class CombatWorld : Node3D
         {
             Runtime = runtime, Node = node, EntityId = entityId, Label = label,
             SideMats = sideMats, BodyMat = bodyMat, Visual = visual,
+            Spawn = reason, Art = tex,
         };
         _enemies.Add(live);
         _runtimes.Add(runtime);
         _byId[entityId] = live;
+
+        // The sprite or cube above is built in every arm and stays drawn until the body is Ready and the
+        // enemy is idle (D43). A body is made only when this arm will show one: the Sprite arm keeps its
+        // sprites, and an art-less species has no sprite to keep (7.1 SpawnEnemy row, 7.3).
+        if (Mode != BodyMode.Sprite || tex is null) AttachBody(live);
     }
 
     /// <summary>Quick forward lunge toward the player when an enemy strikes
@@ -902,7 +1002,7 @@ public partial class CombatWorld : Node3D
                     var dy = ey - TerrainHeightField.SpawnY;
                     if (dx * dx + dy * dy < SpawnSafeRadius * SpawnSafeRadius)
                         continue;
-                    SpawnEnemy(def, (ex, ey), (cx, cy));
+                    SpawnEnemy(def, (ex, ey), (cx, cy), SpawnReason.Streamed);
                     spawned++;
                 }
             }
@@ -987,11 +1087,16 @@ public partial class CombatWorld : Node3D
 
     public override void _UnhandledInput(InputEvent @event)
     {
+        // A parity trace scripts the only combat input (build spec §9.4). A stray click or key would
+        // be a second, unrecorded input stream, and the hash mismatch it caused would read as a sim
+        // nondeterminism. Escape still passes, so a traced session can be paused and closed.
+        if (TraceIgnores(@event)) return;
+
         // Debug keys work anytime (before the menu guard)
         if (@event is InputEventKey { Pressed: true, Echo: false } dbg
             && dbg.PhysicalKeycode is Key.F1 or Key.F2 or Key.F3
                 or Key.F4 or Key.F5 or Key.F6 or Key.F7 or Key.F8 or Key.F9 or Key.F10
-                or Key.F11)
+                or Key.F11 or Key.F12)
         {
             HandleDebugKey(dbg.PhysicalKeycode);
             // CLAIM THE KEY. The bare return let the event keep propagating, and PauseScreen binds
@@ -1161,6 +1266,9 @@ public partial class CombatWorld : Node3D
                 break;
             case Key.F11:
                 ToggleCombatSandbox();
+                break;
+            case Key.F12:
+                CycleBodyMode();
                 break;
         }
     }
@@ -1345,7 +1453,7 @@ public partial class CombatWorld : Node3D
             _sandboxCycle++;
             if (!placed) continue;
             SpawnEnemy(def, (ex, ey),
-                       ((long)Math.Floor(ex / 16.0), (long)Math.Floor(ey / 16.0)));
+                       ((long)Math.Floor(ex / 16.0), (long)Math.Floor(ey / 16.0)), SpawnReason.Sandbox);
         }
     }
 
@@ -1641,17 +1749,22 @@ public partial class CombatWorld : Node3D
             : dir;
         _playerFacingDeg = PyMath.Degrees(Math.Atan2(aim.Z, aim.X));
 
-        if (hitEnemy is not null)
+        if (hitEnemy is not null && OutOfSwingReach(hitEnemy, playerSim))
         {
-            var reach = MeleeReach + hitEnemy.Runtime.HurtboxRadius + 0.5;
-            if (hitEnemy.Runtime.DistanceTo(playerSim) > reach)
-            {
-                _lastEvent = $"{hitEnemy.Runtime.Definition.Name}: out of reach";
-                return;
-            }
+            _lastEvent = $"{hitEnemy.Runtime.Definition.Name}: out of reach";
+            return;
         }
         StartMeleeSwing(hitEnemy, playerSim);
     }
+
+    /// <summary>
+    /// The click path's reach guard: a swing at an enemy starts only within the unarmed reach plus the
+    /// target's own hurtbox and half a tile of grace. One definition, because the parity trace's
+    /// scripted swing stands behind this same guard - a trace that swung at targets a click refuses
+    /// would be measuring a game nobody plays, and a copy of the sum would drift from this one.
+    /// </summary>
+    private static bool OutOfSwingReach(LiveEnemy target, (double X, double Y) playerSim)
+        => target.Runtime.DistanceTo(playerSim) > MeleeReach + target.Runtime.HurtboxRadius + 0.5;
 
     /// <summary>
     /// Begin a melee swing at <paramref name="hitEnemy"/> (null = swinging at air).
@@ -1972,13 +2085,24 @@ public partial class CombatWorld : Node3D
         // the status aura, so punching it inflated the creature's own label and its status rings in
         // lockstep with the hit - a reaction that belonged to the flesh, applied to the UI attached
         // to it.
-        _fx?.PunchScale(target.Visual ?? target.Node);
+        //
+        // An active body takes the blow through its own hit layer instead (7.1 PunchScale row): a tween on
+        // the node would be a second writer fighting the one composer (D15). The push runs along the
+        // contact normal when the carrier supplied one, else from the player out.
+        if (!target.BodyActive) _fx?.PunchScale(target.Visual ?? target.Node);
+        else BodyHitFromPlayer(target, hpBefore, at is not null ? outward : null, res.IsCrit,
+                               VisualTheme.DamageColor(look, res.IsCrit));
         // Colour derived from the element row rather than a literal, so a fire strike's numbers match
-        // its effect automatically and a new element needs no edit here.
-        _fx?.FloatText(target.Node.GlobalPosition,
-            $"{shown:F0}" + (res.IsCrit ? "!" : ""),
-            VisualTheme.DamageColor(look, res.IsCrit),
-            res.IsCrit ? FxManager.CritScale : 1f);
+        // its effect automatically and a new element needs no edit here. Over a body the number rises
+        // from its drawn top (APEX, 6.1) rather than the sprite's fixed 1.9.
+        var number = $"{shown:F0}" + (res.IsCrit ? "!" : "");
+        var numberColour = VisualTheme.DamageColor(look, res.IsCrit);
+        var numberScale = res.IsCrit ? FxManager.CritScale : 1f;
+        if (target.BodyActive)
+            _fx?.FloatTextAt(target.Node.GlobalPosition + Vector3.Up * (target.Body!.Apex + 0.25f),
+                number, numberColour, numberScale);
+        else
+            _fx?.FloatText(target.Node.GlobalPosition, number, numberColour, numberScale);
 
         // An impact exactly where the blade met the body, opening along the direction the blade was
         // pushing. Both facts are information the swept path has and the static one never did: an
@@ -2044,21 +2168,36 @@ public partial class CombatWorld : Node3D
     }
 
     /// <summary>Spawn a carrier and the node that draws it, as one act — there is no way to get one
-    /// without the other, which is what keeps the drawn attack and the tested attack the same object.</summary>
-    private void SpawnSweep(SweepSpec spec, IReadOnlyList<string> tags, VfxBudget.Priority priority,
-                            float drawHeight, Color? colourOverride = null)
+    /// without the other, which is what keeps the drawn attack and the tested attack the same object.
+    ///
+    /// Returns the pair it added, so a caller that has to remember THIS attack - an enemy's strike,
+    /// which its body poses on - keeps the very objects _sweptVisuals holds instead of finding them
+    /// again later by an owner id that a respawned roster reuses.
+    ///
+    /// <paramref name="sockets"/> is the body the limb grows out of (D46), handed straight to Show and
+    /// read by nothing on the sim side: null for the player, a skill, and an enemy whose body is not
+    /// active, which is exactly the pre-body mapping.</summary>
+    private (SweepInstance Inst, SweptAttack? Vis) SpawnSweep(
+        SweepSpec spec, IReadOnlyList<string> tags, VfxBudget.Priority priority,
+        float drawHeight, Color? colourOverride = null, IBodySocketSource? sockets = null)
     {
         var inst = _sweeps.Spawn(spec);
-        _sweptVisuals.Add((inst,
-            SweptAttack.Show(this, spec, tags, priority, drawHeight, colourOverride)));
+        SweptAttack? vis = SweptAttack.Show(this, spec, tags, priority, drawHeight, colourOverride, sockets);
+        _sweptVisuals.Add((inst, vis));
+        return (inst, vis);
     }
 
     /// <summary>
-    /// Advance every carrier one physics tick, apply its contacts, then let the renderers catch up to
-    /// the progress the kernel just produced. Order matters: the sim moves first and render reads it,
-    /// never the reverse.
+    /// Advance every carrier one physics tick and apply what it touched. This is the contact half of
+    /// what was StepSweeps, moved verbatim; nothing in it draws.
+    ///
+    /// The renderer half moved to <see cref="DrawPass"/>, after the enemy loop (build spec D7). A limb
+    /// that starts at a body socket has to be drawn after the body has moved this tick, or it trails
+    /// the body by a tick of movement. Splitting HERE, at the line between testing and drawing, is
+    /// what keeps that reorder provable: every hit still resolves at the same point in the tick, so
+    /// the parity trace can show that no hit moved.
     /// </summary>
-    private void StepSweeps(double dtMs)
+    private void StepSweepKernel(double dtMs)
     {
         if (_sweeps.Active.Count > 0)
         {
@@ -2070,9 +2209,11 @@ public partial class CombatWorld : Node3D
                     ? bd : 10.0;
 
                 // sim (x, y) maps to world (x, height, y); the contact normal is flat by
-                // construction, so it carries straight across with a zero Y.
+                // construction, so it carries straight across with a zero Y. An impact on an active
+                // body lands at half its drawn height instead of the sprite's fixed 0.9 (7.1, contact
+                // impact row). `at` feeds only the impact burst: the hit was decided by the kernel above.
                 var at = new Vector3((float)c.HitPoint.X,
-                    TerrainHeightField.H(c.HitPoint.X, c.HitPoint.Y) + 0.9f,
+                    ImpactHeight(c.AttackerId == "player" ? c.TargetId : null, c.HitPoint.X, c.HitPoint.Y),
                     (float)c.HitPoint.Y);
                 var outward = new Vector3((float)c.Normal.X, 0, (float)c.Normal.Y);
 
@@ -2085,6 +2226,27 @@ public partial class CombatWorld : Node3D
                 else if (c.TargetId == "player") ApplyEnemyHit(c.AttackerId, at, outward);
             }
         }
+    }
+
+    /// <summary>
+    /// Everything combat draws this tick, after everything that moved it (build spec 5.3, step 9):
+    /// the telegraphs the enemy loop recorded, then every carrier renderer catching up to the progress
+    /// the kernel produced. The renderer loop is StepSweeps' second half, moved verbatim; only its
+    /// place in the tick changed. The sim still moves first and render still reads it, never the
+    /// reverse - render now simply reads it after the enemy loop rather than before.
+    ///
+    /// Two consequences of the new place, both presentation only. A strike spawned in the enemy loop
+    /// is drawn at its spawn progress on the tick it spawns, where it used to first appear a tick
+    /// later. And a carrier the kernel finished this tick is still listed through the static hitboxes
+    /// and the enemy loop, so a kill there can retire it through CancelSweepsOwnedBy before its
+    /// terminal Advance. That order is safe because SweptAttack.Finish draws the terminal pose itself
+    /// for a swing that was within a step of its end - it was written so that no caller's order could
+    /// leave the end of a swing undrawn.
+    /// </summary>
+    private void DrawPass()
+    {
+        foreach (var e in _enemies)
+            if (e.Telegraph is not null && e.TelegraphW >= 0) e.Telegraph.Telegraph(e.TelegraphW);
 
         for (var i = _sweptVisuals.Count - 1; i >= 0; i--)
         {
@@ -2171,8 +2333,11 @@ public partial class CombatWorld : Node3D
         e.PendingSweep = spec;
         // Critical: a tell the player is expected to react to may not be thinned away by a busy
         // frame. This is the class's first real caller, and the reason it exists.
+        // The body, when this enemy is drawn as one, so the tell's limb roots on the posed socket (7.1).
+        // BodyActive changes only while the enemy is idle, so this attack keeps the source it starts with.
         e.Telegraph = SweptAttack.Show(this, spec, EnemyAttackTags(rt), VfxBudget.Priority.Critical,
-                                       (float)z + 0.07f, new Color(1f, 0.38f, 0.30f));
+                                       (float)z + 0.07f, new Color(1f, 0.38f, 0.30f),
+                                       sockets: e.BodyActive ? e.Body : null);
     }
 
     /// <summary>
@@ -2390,7 +2555,8 @@ public partial class CombatWorld : Node3D
                 var blind = ProbeRig(id, spec, ProbeElement);
 
                 GD.Print($"[attackfx] {atk.AttackId,-24} {atk.Shape,-6} arc {arc,5:0} reach {reach:0.00} " +
-                         $"{atk.Windup:0}/{atk.Active:0}/{atk.Recovery:0}ms w{atk.Weight} x{atk.DamageMultiplier:0.00}" +
+                         $"{atk.Windup:0}/{atk.Active:0}/{atk.Recovery:0}ms w{atk.Weight} x{atk.DamageMultiplier:0.00} " +
+                         $"root {RootClass(plan)}" +
                          $"\n           {ProbeSentence(plan)}");
                 if (plan.IsMiss) GD.Print("[attackfx]   MISS: " + plan.MissReason);
                 if (plan.IsNone) GD.Print("[attackfx]   NO RIG: " + plan.AbsenceReason);
@@ -2429,6 +2595,12 @@ public partial class CombatWorld : Node3D
                  $"({enemyByElement.Count} at each row's own shipped element) - " +
                  $"threshold {enemyThreshold} of 27 -> {(enemyDistinct >= enemyThreshold ? "PASS" : "FAIL")}");
         PrintStructureCollisions("enemy", enemyBlind);
+
+        // Printed before the weapon half can return early. This dump shows no renderer, so the figure is
+        // the session's own count so far: attacks drawn with a body that published none of their
+        // preferred sockets (6.5; 12.1 requires 0).
+        GD.Print($"[attackfx] unpublishedPrefs={SweptAttack.Stats.UnpublishedPrefs} " +
+                 "(attacks whose body published none of the rig's preferred sockets; must be 0)");
 
         var unarmed = _unarmed;
         if (unarmed is null)
@@ -2476,7 +2648,8 @@ public partial class CombatWorld : Node3D
             var label = AttackRig.WeaponKey(cls);
             GD.Print($"[attackfx] {label,-24} {unarmed.HitboxShape,-6} " +
                      $"arc {spec.ArcDegrees,5:0} reach {spec.Radius:0.00} " +
-                     $"{unarmed.WindupMs:0}/{unarmed.ActiveMs:0}/{unarmed.RecoveryMs:0}ms" +
+                     $"{unarmed.WindupMs:0}/{unarmed.ActiveMs:0}/{unarmed.RecoveryMs:0}ms " +
+                     $"root {RootClass(plan)}" +
                      $"\n           {ProbeSentence(plan)}");
             if (plan.IsMiss) GD.Print("[attackfx]   MISS: " + plan.MissReason);
             if (plan.IsNone) GD.Print("[attackfx]   NO RIG: " + plan.AbsenceReason);
@@ -2674,6 +2847,7 @@ public partial class CombatWorld : Node3D
         GD.Print($"[selftest] pass {_selfTestPhase} swept={SweptAttacksEnabled} damage={dealt:F1} " +
                  $"carriers-live={_sweeps.Active.Count} visuals-live={_sweptVisuals.Count} " +
                  $"(both should be 0) verdict={(dealt > 0 ? "HIT" : "MISS")}");
+        if (dealt <= 0 || _sweeps.Active.Count != 0 || _sweptVisuals.Count != 0) _selfTestHealthy = false;
         _selfTestTarget = null;
 
         if (_selfTestPhase == 1)
@@ -2687,6 +2861,8 @@ public partial class CombatWorld : Node3D
         // difference here means the swept route is composing damage differently — the one failure
         // mode that would be invisible in play until the numbers were already wrong.
         var same = Math.Abs(_selfTestSweptDamage - dealt) < 0.01;
+        _selfTestCompared = true;
+        if (!same) _selfTestHealthy = false;
         GD.Print($"[selftest] swept={_selfTestSweptDamage:F1} vs static={dealt:F1} — " +
                  (same ? "IDENTICAL (both paths resolve damage the same way)"
                        : "*** MISMATCH: the two paths disagree ***"));
@@ -2712,6 +2888,38 @@ public partial class CombatWorld : Node3D
         GD.Print($"[selftest] applied 3 statuses to {t.Runtime.Definition.Name} " +
                  $"- the enemy aura path now has headless exercise");
         _selfTestDone = true;
+    }
+
+    /// <summary>
+    /// SELFTEST_QUIT=1 - end the process once every diagnostic this run asked for has printed its
+    /// verdict, instead of idling until an outer timeout kills it.
+    ///
+    /// None of the diagnostics ever quit, so every scripted run sat out its whole timeout (180 s for a
+    /// check that is finished in about 15) and then reported exit 124, "killed", for a run that
+    /// passed. Across a wave gate that runs four of them, that was most of the gate's wall clock.
+    /// Opt-in rather than the default: someone who starts a self-test by hand is usually watching
+    /// the window and wants it to stay up.
+    /// </summary>
+    private void QuitWhenDiagnosticsSettle()
+    {
+        // Nothing asked of THIS scene: another scene's self-test (PG_SELFTEST) owns the quit.
+        if (!AskedCombatSelfTest && !AskedSkillDump && !AskedAttackDump && !AskedBodyDump) return;
+        var settled = (!AskedCombatSelfTest || _selfTestDone)
+                      && (!AskedSkillDump || (_skillDumpDone && _skillCastQueue is null))
+                      && (!AskedAttackDump || _attackDumpDone)
+                      && (!AskedBodyDump || _bodyDumpDone);
+        if (!settled) return;
+        if (_diagSettledAt < 0) { _diagSettledAt = _now; return; }
+        if (_now - _diagSettledAt < DiagnosticGraceSeconds) return;
+        // The socket lock's tally for the whole run (9.4); a failure already printed its own FAIL line
+        // and cleared _selfTestHealthy when it happened.
+        if (AskedCombatSelfTest) PrintSelfTestSocketLock();
+        // The exit code carries the combat verdict, so a script need not grep for it. The dumps have
+        // no verdict of their own; an error inside them is pushed to the log as it happens.
+        var failed = AskedCombatSelfTest && !(_selfTestCompared && _selfTestHealthy);
+        GD.Print("[selftest] every requested diagnostic has settled - quitting (SELFTEST_QUIT=1, " +
+                 (failed ? "exit 1: the combat self-test did not pass)" : "exit 0)"));
+        GetTree().Quit(failed ? 1 : 0);
     }
 
     /// <summary>Retire any carrier belonging to <paramref name="ownerId"/>, with its renderer.</summary>
@@ -2800,8 +3008,9 @@ public partial class CombatWorld : Node3D
             }
         }
 
-        // Advance every live carrier one tick and apply what it touched.
-        StepSweeps(dtMs);
+        // Advance every live carrier one tick and apply what it touched. Drawing them waits for
+        // DrawPass, after the enemy loop.
+        StepSweepKernel(dtMs);
 
         if (!_skillDumpDone && _now > 1.0)
         {
@@ -2818,12 +3027,22 @@ public partial class CombatWorld : Node3D
             if (global::System.Environment.GetEnvironmentVariable("ATTACKFX_DUMP") == "1")
                 DumpAttackRigs();
         }
+        // BODY_DUMP (9.3): the same one-second grace, one definition per tick after that.
+        if (AskedBodyDump && _now > 1.0) PumpBodyDump();
         if (_skillCastQueue is not null && _now >= _skillCastAt) PumpSkillCastProbe();
+        // BODY_CYCLE=1 presses F12 three times before the self-test starts, so the self-test runs "again
+        // after a full F12 cycle" (spec 10, W3a) on a run nobody is at the keyboard for. The first pass
+        // waits for the cycle: a pass that overlapped it would be judging a half-switched roster.
+        PumpBodyCycle();
+        // COMBAT_SHOT (Bodies.cs): the windowed look at bodies in the sandbox; inert unless asked.
+        PumpCombatShot();
         if (!_selfTestDone
             && global::System.Environment.GetEnvironmentVariable("COMBAT_SELFTEST") == "1"
-            && (_selfTestPhase == 0 ? _now > 3.0 : _selfTestNextAt > 0 && _now >= _selfTestNextAt))
+            && (_selfTestPhase == 0 ? _now > 3.0 && BodyCycleSettled
+                                    : _selfTestNextAt > 0 && _now >= _selfTestNextAt))
             RunCombatSelfTest();
         if (_selfTestReportAt > 0 && _now >= _selfTestReportAt) ReportCombatSelfTest();
+        if (QuitOnSettle) QuitWhenDiagnosticsSettle();
 
         // Hitbox collisions → certified enemy damage path
         foreach (var hit in _hitboxes.Update(dtMs))
@@ -2847,6 +3066,11 @@ public partial class CombatWorld : Node3D
         foreach (var e in _enemies)
         {
             var rt = e.Runtime;
+            // Nothing drawn yet this tick, and two read-only samples of what UpdateAi is about to
+            // change (see the fields).
+            e.TelegraphW = -1;
+            e.HpBeforeAi = rt.CurrentHealth;
+            e.KnockbackBeforeAi = rt.KnockbackDurationRemaining > 0;
             rt.UpdateAi(delta, playerSim);
 
             // Statuses were previously invisible on enemies: VisualEffects is a boolean set nothing
@@ -2860,14 +3084,26 @@ public partial class CombatWorld : Node3D
                 if (effects.Count > 0)
                 {
                     e.Aura ??= StatusAura.Attach(e.Node, (float)Math.Max(0.3, rt.HurtboxRadius));
-                    e.Aura.Sync(StatusVisualSnapshot.From(effects));
+                    // Kept as well as drawn (fact 26): the body's status lean reads this same snapshot in
+                    // BodyPass, so the ring and the lean can never describe different statuses.
+                    var snap = StatusVisualSnapshot.From(effects);
+                    e.Aura.Sync(snap);
+                    e.StatusSnap = snap;
                 }
-                else e.Aura?.Sync(null);
+                else
+                {
+                    e.Aura?.Sync(null);
+                    e.StatusSnap = null;
+                }
             }
-            else if (e.Aura is not null)
+            else
             {
-                e.Aura.QueueFree();
-                e.Aura = null;
+                e.StatusSnap = null;
+                if (e.Aura is not null)
+                {
+                    e.Aura.QueueFree();
+                    e.Aura = null;
+                }
             }
 
             if (!rt.IsAlive)
@@ -2878,11 +3114,45 @@ public partial class CombatWorld : Node3D
                     // Single kill-count site for ALL kill paths (weapon,
                     // skill, AoE, DoT) — feeds combat-quest baselines
                     _pc?.Activities.RecordActivity("combat", 1);
+
+                    // A CORPSE HOLDS NO ATTACK, however it died. Only a weapon kill used to retire
+                    // one, in ApplyPlayerHit's kill branch; a skill, an area or a DoT kills without
+                    // passing through there, and this block continues before the telegraph-retire
+                    // branch below ever runs. So an enemy killed that way mid-windup kept its tell
+                    // drawn and its Critical budget slot held - reaping the corpse frees the enemy's
+                    // node, not the tell, which is parented here - and one killed mid-strike kept its
+                    // carrier stepping to the end of its arc: harmless, since ApplyEnemyHit refuses
+                    // a dead attacker, but still drawn as a live blow. The same single site as the
+                    // kill count, for the same reason. The hurtbox is left registered on purpose,
+                    // although the weapon path unregisters it: whether a corpse stops being hittable
+                    // is an owner decision (build spec 12.3), not a side effect of this cleanup.
+                    e.Telegraph?.Finish();
+                    e.Telegraph = null;
+                    e.PendingSweep = null;
+                    CancelSweepsOwnedBy(e.EntityId);
+
                     e.Label.Visible = false;
-                    var grey = new Color(0.3f, 0.3f, 0.3f);
-                    if (e.BodyMat is not null) e.BodyMat.AlbedoColor = grey;
-                    foreach (var sm in e.SideMats) sm.AlbedoColor = grey;
-                    e.Node.RotateZ(Mathf.DegToRad(80));
+                    if (e.BodyActive)
+                    {
+                        // The body falls and greys itself (5.10), away from the killer; the sprite it
+                        // replaced is hidden and stays untouched, so no RotateZ and no albedo writes.
+                        BodyBeginDeath(e);
+                    }
+                    else
+                    {
+                        var grey = new Color(0.3f, 0.3f, 0.3f);
+                        if (e.BodyMat is not null) e.BodyMat.AlbedoColor = grey;
+                        // Grey, and the flash put out. A blow inside the last flash window leaves the
+                        // emission lit, and the tint block that would dim it never runs for a corpse
+                        // again, so without this a creature killed by a quick second hit would glow for
+                        // as long as its corpse lies there.
+                        foreach (var sm in e.SideMats)
+                        {
+                            sm.AlbedoColor = grey;
+                            sm.Emission = Colors.Black;
+                        }
+                        e.Node.RotateZ(Mathf.DegToRad(80));
+                    }
                 }
                 continue;
             }
@@ -2924,13 +3194,18 @@ public partial class CombatWorld : Node3D
                     armed.OriginY = rt.Position[1];
                     armed.OriginZ = TerrainHeightField.H(rt.Position[0], rt.Position[1]);
                 }
-                e.Telegraph.Telegraph(rt.WindupProgress);
+                // Recorded here, drawn in DrawPass: the windup is read at the point the draw used to
+                // happen, before UpdateAttackPhase moves it, so the tell shows the same value it
+                // always did - only later in the tick, once everything that moves the enemy has run.
+                e.TelegraphW = rt.WindupProgress;
             }
 
             var transition = rt.UpdateAttackPhase(dtMs);
             if (transition == "active_start")
             {
-                LungeEnemy(e, playerSim);   // attack lunge animation
+                // The Sprite arm's attack lunge; an active body strikes through its own attack layer,
+                // which a tween on its parent would fight (7.1 LungeEnemy row, D15).
+                if (!e.BodyActive) LungeEnemy(e, playerSim);
                 if (SweptAttacksEnabled && e.PendingSweep is { } pending)
                 {
                     // The tell is spent; the strike replaces it, launching from where the enemy is
@@ -2947,8 +3222,9 @@ public partial class CombatWorld : Node3D
                     // poison ooze's dissolve, a golem's arcane eruption and a drake's fire breath
                     // were colour-identical at the only moment that could have told them apart -
                     // while the row hue was resolved on this very line and thrown away.
-                    SpawnSweep(pending, EnemyAttackTags(rt), VfxBudget.Priority.Critical,
-                               (float)pending.OriginZ + 0.5f);
+                    (e.StrikeInst, e.StrikeVis) = SpawnSweep(
+                        pending, EnemyAttackTags(rt), VfxBudget.Priority.Critical,
+                        (float)pending.OriginZ + 0.5f, sockets: e.BodyActive ? e.Body : null);
                     e.PendingSweep = null;
                 }
                 else if (rt.DistanceTo(playerSim) <= rt.AttackRadius + 0.6)
@@ -2968,8 +3244,9 @@ public partial class CombatWorld : Node3D
             }
             else if (e.Telegraph is not null && rt.AttackPhase is not ("windup" or "active"))
             {
-                // Interrupted, staggered or killed mid-windup: retire the promise rather than leaving
-                // a tell hanging over an enemy that is no longer going to swing.
+                // Interrupted or staggered mid-windup: retire the promise rather than leaving a tell
+                // hanging over an enemy that is no longer going to swing. A kill never reaches this
+                // branch - a corpse continues above - so the death block retires a corpse's attack.
                 e.Telegraph.Finish();
                 e.Telegraph = null;
                 e.PendingSweep = null;
@@ -2981,6 +3258,11 @@ public partial class CombatWorld : Node3D
                 (float)rt.Position[0],
                 TerrainHeightField.H(rt.Position[0], rt.Position[1]),
                 (float)rt.Position[1]);
+            e.RootWorld = e.Node.Position;
+
+            // An active body tints through its own ledger (5.12); these materials belong to the hidden
+            // sprite, and writing 600 of them a frame is exactly the cost a body arm saves (8).
+            if (e.BodyActive) continue;
 
             // Telegraph: flash red during windup; hit flash overrides in white.
             // Tint the textured SIDE faces (white base) when present, else the
@@ -2991,11 +3273,37 @@ public partial class CombatWorld : Node3D
                     ? baseColor.Lerp(new Color(1, 0.1f, 0.1f), (float)rt.WindupProgress)
                     : baseColor;
             if (e.SideMats.Count > 0)
-                foreach (var sm in e.SideMats) sm.AlbedoColor = Tint(Colors.White);
+            {
+                // On a textured face the flash rides EMISSION (see BillboardCube.Build). Tint still
+                // answers white for the flash window, and white is the art's own resting colour, so
+                // through albedo alone the flash drew nothing on any creature that has a sprite.
+                var flash = _now < e.FlashUntil ? new Color(1, 1, 1) * 0.8f : Colors.Black;
+                foreach (var sm in e.SideMats)
+                {
+                    sm.AlbedoColor = Tint(Colors.White);
+                    sm.Emission = flash;
+                }
+            }
             else if (e.BodyMat is not null)
                 e.BodyMat.AlbedoColor = Tint(CategoryColors.GetValueOrDefault(
                     rt.Definition.Category, new Color(0.8f, 0.3f, 0.3f)));
         }
+
+        // Every combat mutation of the tick is done (the kernel, the static hitboxes, the enemy loop),
+        // so this is the one point where the state the parity trace hashes is final for the tick.
+        TraceTick();
+
+        // Pose every body on this tick's final sim state (5.3 step 8), BEFORE anything draws, so a limb
+        // that reads a socket reads this tick's pose (D7, 6.7). Presentation only: it reads the runtime
+        // and writes nodes, never a value the sim or the hash reads.
+        BodyPass(delta);
+
+        // Then draw what the tick produced (build spec 5.3). DrawPass writes nothing a hit or an AI
+        // decision is computed from, which is why it can sit after the hash without the hash missing
+        // anything - and what the parity trace exists to keep true. The socket lock notes which renderers
+        // draw this tick first, and checks them once the tick is over (9.4).
+        CollectSocketLockDraws();
+        DrawPass();
 
         // Resource respawn ticking + depleted visuals/collision (certified runtime)
         foreach (var (node, visual) in _resources)
@@ -3041,6 +3349,10 @@ public partial class CombatWorld : Node3D
             _hud.Text = _lastEvent;
         }
         UpdateHotbar();
+
+        // The CombatWorld tick lock (9.4): at the end of the physics tick, every renderer that drew with
+        // a socket must have read it on this frame and must agree with the body's own answer now.
+        CheckSocketLocks();
     }
 
     private readonly List<Label> _hotbarSlots = new();

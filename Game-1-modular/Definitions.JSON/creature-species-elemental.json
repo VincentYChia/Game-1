@@ -1,0 +1,853 @@
+{
+ "metadata": {
+  "version": "1.0",
+  "purpose": "SYSTEM CONFIGURATION, not game content. What a creature LOOKS like in 3D. Adds no content, no tags, and never changes what an attack hits.",
+  "degrade": "Missing or unparseable -> ONE warning. Every enemy with art stays on its sprite; every art-less enemy draws the magenta MISS body. There is deliberately no built-in C# copy of this data.",
+  "strict": "Every key is consumed or it is a NOTICE. Keys starting with '_' are documentation and are skipped. A missing REQUIRED key invalidates its entry; a species that depends on an invalid entry draws the MISS body.",
+  "units": "Plan units per BL/H/D/L (see CREATURE_BODIES_BUILD_SPEC.md 2.1). Body space +X forward, +Y up, +Z right. Colours are sRGB hex as authored; the shader converts to linear exactly once."
+ },
+ "_source": "Wave 5 (W5g): storm_titan, CREATURE_BODIES_BUILD_SPEC.md 2.9 (compact notation 2.5; keys of Appendix A). Built by the W5g checkpoint's build_rows.py.",
+ "species": {
+  "storm_titan": {
+   "_notes": "Spec 2.9 storm_titan, translated 1:1 (2.5 compact -> Appendix A keys). Readings where 2.5 is implicit: gemFrame, bracerGem.R, buckle and eye.R-style ';' followers ride the joint of the part before them (2.5 shorthand 1): gemFrame spine.2, bracerGem.R arm.R.2, buckle spine.0. 'HAND.R/L fists' binds each hand to the fist blob's centre on arm.R.3 / arm.L.3 (golem_stone's form, App. A); 'LIMB.R leg.R tip' is {bone leg.R, tip} because a Hover leg has no foot (2.4, resolver: a leg without foot is legal only under Hover). The studs scatter T{O R=(1,1,1)} is a unit sphere sized .02 (size [.02,.02]) sunk 30%. The cloud rings omit 'axis' (default (0,1,0), W1.0 decision 10) and share one join group cloud:.05 (decision 3). review.camera.fov is not given by 2.9; 38 is golem_stone's (App. A).",
+   "plan": "biped",
+   "stance": "giant",
+   "units": "H",
+   "fit": 0.85,
+   "idle": "HoverBob",
+   "death": "Disperse",
+   "rim": 0.12,
+   "bodySwatch": "skin",
+   "gait": {
+    "kind": "hover"
+   },
+   "review": {
+    "features": [
+     "massive top-heavy torso with white beard and hair",
+     "soft cloud base",
+     "glowing cyan chest gem",
+     "giant fists and bracers"
+    ],
+    "camera": {
+     "az": 25,
+     "pitch": -5,
+     "fov": 38
+    }
+   },
+   "palette": {
+    "skin": {
+     "hex": "#5C7096",
+     "mat": "vinyl",
+     "_art": "#6C82AA"
+    },
+    "beard": {
+     "hex": "#EEF2F8",
+     "mat": "matte"
+    },
+    "pauldron": {
+     "hex": "#5A4E6E",
+     "mat": "vinyl"
+    },
+    "gold": {
+     "hex": "#D8B060",
+     "mat": "metal"
+    },
+    "belt": {
+     "hex": "#8A5040",
+     "mat": "vinyl"
+    },
+    "loin": {
+     "hex": "#7A3A48",
+     "mat": "vinyl"
+    },
+    "cloud": {
+     "hex": "#8486A8",
+     "mat": "matte",
+     "back": 0.3,
+     "_art": "#C8C8E0"
+    },
+    "silver": {
+     "hex": "#B8C0C8",
+     "mat": "metal"
+    },
+    "gem": {
+     "hex": "#22CCEA",
+     "mat": "gloss",
+     "emit": 0.9,
+     "_art": "#6FF5FF"
+    },
+    "eye": {
+     "hex": "#8FD8FF",
+     "mat": "gloss",
+     "emit": 0.8
+    }
+   },
+   "bones": [
+    {
+     "id": "spine",
+     "role": "Spine",
+     "ctrl": [
+      [
+       0,
+       0.48,
+       0
+      ],
+      [
+       0.01,
+       0.62,
+       0
+      ],
+      [
+       0.02,
+       0.78,
+       0
+      ],
+      [
+       0.02,
+       0.9,
+       0
+      ]
+     ],
+     "joints": [
+      0,
+      1,
+      2
+     ]
+    },
+    {
+     "id": "neck",
+     "role": "Neck",
+     "parent": "spine",
+     "parentJoint": 2,
+     "ctrl": [
+      [
+       0.02,
+       0.9,
+       0
+      ],
+      [
+       0.04,
+       0.96,
+       0
+      ]
+     ],
+     "joints": [
+      0
+     ]
+    },
+    {
+     "id": "head",
+     "role": "Head",
+     "parent": "neck",
+     "parentJoint": 0,
+     "ctrl": [
+      [
+       0.04,
+       0.96,
+       0
+      ],
+      [
+       0.1,
+       1.04,
+       0
+      ]
+     ],
+     "joints": [
+      0
+     ]
+    },
+    {
+     "id": "jaw",
+     "role": "Jaw",
+     "parent": "head",
+     "parentJoint": 0,
+     "ctrl": [
+      [
+       0.08,
+       0.98,
+       0
+      ],
+      [
+       0.13,
+       0.96,
+       0
+      ]
+     ],
+     "joints": [
+      0
+     ]
+    },
+    {
+     "id": "arm.R",
+     "role": "Arm",
+     "parent": "spine",
+     "parentJoint": 2,
+     "mirror": true,
+     "ctrl": [
+      [
+       0,
+       0.86,
+       0.34
+      ],
+      [
+       0.01,
+       0.72,
+       0.4
+      ],
+      [
+       0.02,
+       0.6,
+       0.44
+      ],
+      [
+       0.05,
+       0.44,
+       0.46
+      ],
+      [
+       0.08,
+       0.3,
+       0.46
+      ]
+     ],
+     "joints": [
+      0,
+      2,
+      3
+     ]
+    },
+    {
+     "id": "leg.R",
+     "role": "Leg",
+     "parent": "spine",
+     "parentJoint": 0,
+     "mirror": true,
+     "ctrl": [
+      [
+       0,
+       0.46,
+       0.12
+      ],
+      [
+       0.03,
+       0.28,
+       0.15
+      ],
+      [
+       0,
+       0.12,
+       0.15
+      ],
+      [
+       0.06,
+       0.08,
+       0.15
+      ]
+     ],
+     "joints": [
+      0,
+      1,
+      2
+     ]
+    }
+   ],
+   "parts": [
+    {
+     "id": "torso",
+     "kind": "loft",
+     "bone": "spine",
+     "prof": [
+      [
+       0,
+       0.14,
+       0.18
+      ],
+      [
+       0.35,
+       0.18,
+       0.26
+      ],
+      [
+       0.7,
+       0.22,
+       0.3
+      ],
+      [
+       0.88,
+       0.17,
+       0.28
+      ],
+      [
+       1,
+       0.09,
+       0.12
+      ]
+     ],
+     "swatch": "skin"
+    },
+    {
+     "id": "pec.R",
+     "kind": "blob",
+     "mirror": true,
+     "center": [
+      0.14,
+      0.8,
+      0.12
+     ],
+     "radii": [
+      0.1,
+      0.08,
+      0.12
+     ],
+     "rides": "spine.2",
+     "join": {
+      "part": "torso",
+      "k": 0.04
+     },
+     "swatch": "skin"
+    },
+    {
+     "id": "gem",
+     "kind": "facet",
+     "center": [
+      0.22,
+      0.8,
+      0
+     ],
+     "rot": [
+      0,
+      0,
+      -90
+     ],
+     "sides": 4,
+     "radius": 0.07,
+     "halfDepth": 0.02,
+     "tip": [
+      0.02,
+      0.02
+     ],
+     "rides": "spine.2",
+     "swatch": "gem",
+     "module": "core.gem"
+    },
+    {
+     "id": "gemFrame",
+     "kind": "facet",
+     "center": [
+      0.215,
+      0.8,
+      0
+     ],
+     "rot": [
+      0,
+      0,
+      -90
+     ],
+     "sides": 4,
+     "radius": 0.085,
+     "halfDepth": 0.01,
+     "rides": "spine.2",
+     "swatch": "silver",
+     "module": "core.gem"
+    },
+    {
+     "id": "pauldron.R",
+     "kind": "blob",
+     "mirror": true,
+     "center": [
+      0,
+      0.9,
+      0.36
+     ],
+     "radii": [
+      0.13,
+      0.09,
+      0.13
+     ],
+     "e": 2.6,
+     "rides": "arm.R.0",
+     "join": {
+      "part": "torso",
+      "k": 0.04
+     },
+     "swatch": "pauldron",
+     "regions": [
+      {
+       "kind": "set",
+       "swatch": "gold",
+       "when": {
+        "ly": [
+         -0.4,
+         -0.2
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "gen": "scatter",
+     "id": "studs.R",
+     "mirror": true,
+     "count": 3,
+     "host": "pauldron.R",
+     "template": {
+      "kind": "blob",
+      "radii": [
+       1,
+       1,
+       1
+      ]
+     },
+     "size": [
+      0.02,
+      0.02
+     ],
+     "sink": [
+      0.3,
+      0.3
+     ],
+     "swatch": "gem"
+    },
+    {
+     "id": "head",
+     "kind": "blob",
+     "center": [
+      0.06,
+      1.02,
+      0
+     ],
+     "radii": [
+      0.075,
+      0.075,
+      0.075
+     ],
+     "rides": "head.0",
+     "join": {
+      "part": "torso",
+      "k": 0.03
+     },
+     "swatch": "skin"
+    },
+    {
+     "id": "eye.R",
+     "kind": "blob",
+     "fuse": "detail",
+     "mirror": true,
+     "center": [
+      0.12,
+      1.03,
+      0.025
+     ],
+     "radii": [
+      0.012,
+      0.01,
+      0.012
+     ],
+     "rides": "head.0",
+     "swatch": "eye"
+    },
+    {
+     "gen": "clump",
+     "id": "hair",
+     "count": 7,
+     "anchor": [
+      [
+       0.02,
+       1.08,
+       0
+      ],
+      [
+       -0.06,
+       1.02,
+       0
+      ]
+     ],
+     "dir": [
+      -0.3,
+      1,
+      0
+     ],
+     "fanZ": 1.0,
+     "len": 0.13,
+     "radius": 0.055,
+     "flat": 0.45,
+     "ref": [
+      0,
+      0,
+      1
+     ],
+     "rides": "head.0",
+     "swatch": "beard",
+     "lod2": true,
+     "module": "beard",
+     "lateral": 0.05
+    },
+    {
+     "gen": "clump",
+     "id": "beard",
+     "count": 9,
+     "anchor": [
+      [
+       0.13,
+       0.97,
+       0
+      ],
+      [
+       0.13,
+       0.92,
+       0
+      ]
+     ],
+     "lateral": 0.09,
+     "dir": [
+      0.4,
+      -1,
+      0
+     ],
+     "len": [
+      0.12,
+      0.1
+     ],
+     "radius": 0.06,
+     "flat": 0.45,
+     "sag": 0.05,
+     "ref": [
+      0,
+      0,
+      1
+     ],
+     "rides": "head.0",
+     "swatch": "beard",
+     "sway": 0.3,
+     "lod2": true,
+     "module": "beard"
+    },
+    {
+     "id": "arm.R",
+     "kind": "loft",
+     "bone": "arm.R",
+     "mirror": true,
+     "prof": [
+      [
+       0,
+       0.095,
+       0.095
+      ],
+      [
+       0.5,
+       0.09,
+       0.09
+      ],
+      [
+       1,
+       0.1,
+       0.1
+      ]
+     ],
+     "join": {
+      "part": "pauldron.R",
+      "k": 0.03
+     },
+     "swatch": "skin"
+    },
+    {
+     "id": "bracer.R",
+     "kind": "slab",
+     "mirror": true,
+     "center": [
+      0.04,
+      0.5,
+      0.46
+     ],
+     "half": [
+      0.11,
+      0.125,
+      0.11
+     ],
+     "bevel": 0.03,
+     "rides": "arm.R.2",
+     "swatch": "pauldron",
+     "module": "bracers.slab"
+    },
+    {
+     "id": "bracerGem.R",
+     "kind": "facet",
+     "mirror": true,
+     "center": [
+      0.15,
+      0.5,
+      0.46
+     ],
+     "sides": 4,
+     "radius": 0.03,
+     "rides": "arm.R.2",
+     "swatch": "gem"
+    },
+    {
+     "id": "fist.R",
+     "kind": "blob",
+     "mirror": true,
+     "center": [
+      0.09,
+      0.3,
+      0.46
+     ],
+     "radii": [
+      0.085,
+      0.08,
+      0.075
+     ],
+     "rides": "arm.R.3",
+     "join": {
+      "part": "arm.R",
+      "k": 0.02
+     },
+     "swatch": "skin"
+    },
+    {
+     "id": "belt",
+     "kind": "slab",
+     "center": [
+      0,
+      0.55,
+      0
+     ],
+     "half": [
+      0.19,
+      0.03,
+      0.24
+     ],
+     "bevel": 0.015,
+     "rides": "spine.0",
+     "swatch": "belt"
+    },
+    {
+     "id": "buckle",
+     "kind": "facet",
+     "center": [
+      0.19,
+      0.55,
+      0
+     ],
+     "rot": [
+      0,
+      0,
+      -90
+     ],
+     "sides": 8,
+     "radius": 0.044,
+     "halfDepth": 0.012,
+     "rides": "spine.0",
+     "swatch": "gold"
+    },
+    {
+     "id": "loin",
+     "kind": "slab",
+     "center": [
+      0.16,
+      0.42,
+      0
+     ],
+     "half": [
+      0.015,
+      0.12,
+      0.06
+     ],
+     "taper": 0.2,
+     "rides": "spine.0",
+     "swatch": "loin"
+    },
+    {
+     "id": "leg.R",
+     "kind": "loft",
+     "bone": "leg.R",
+     "mirror": true,
+     "prof": [
+      [
+       0,
+       0.1,
+       0.1
+      ],
+      [
+       1,
+       0.085,
+       0.085
+      ]
+     ],
+     "join": {
+      "part": "torso",
+      "k": 0.04
+     },
+     "swatch": "skin"
+    },
+    {
+     "id": "kneeSpike.R",
+     "kind": "facet",
+     "mirror": true,
+     "center": [
+      0.1,
+      0.28,
+      0.15
+     ],
+     "rot": [
+      0,
+      0,
+      -60
+     ],
+     "sides": 4,
+     "radius": 0.04,
+     "tip": [
+      0.08,
+      0
+     ],
+     "rides": "leg.R.1",
+     "swatch": "pauldron"
+    },
+    {
+     "gen": "radial",
+     "id": "cloudA",
+     "count": 7,
+     "center": [
+      0,
+      0.12,
+      0
+     ],
+     "radius": 0.1,
+     "jitter": 0.35,
+     "template": {
+      "kind": "blob",
+      "radii": [
+       0.1,
+       0.08,
+       0.1
+      ]
+     },
+     "rides": "root",
+     "group": {
+      "name": "cloud",
+      "k": 0.05
+     },
+     "swatch": "cloud",
+     "sway": 0.3,
+     "skirt": true,
+     "module": "cloud.base"
+    },
+    {
+     "gen": "radial",
+     "id": "cloudB",
+     "count": 8,
+     "center": [
+      0,
+      0.06,
+      0
+     ],
+     "radius": 0.2,
+     "jitter": 0.35,
+     "template": {
+      "kind": "blob",
+      "radii": [
+       0.12,
+       0.07,
+       0.12
+      ]
+     },
+     "rides": "root",
+     "group": {
+      "name": "cloud",
+      "k": 0.05
+     },
+     "swatch": "cloud",
+     "sway": 0.3,
+     "skirt": true,
+     "module": "cloud.base"
+    },
+    {
+     "gen": "radial",
+     "id": "cloudC",
+     "count": 10,
+     "center": [
+      0,
+      0.06,
+      0
+     ],
+     "radius": 0.36,
+     "jitter": 0.35,
+     "template": {
+      "kind": "blob",
+      "radii": [
+       0.11,
+       0.065,
+       0.11
+      ]
+     },
+     "rides": "root",
+     "group": {
+      "name": "cloud",
+      "k": 0.05
+     },
+     "swatch": "cloud",
+     "sway": 0.3,
+     "skirt": true,
+     "module": "cloud.base"
+    }
+   ],
+   "sockets": {
+    "CORE": {
+     "joint": "spine.2",
+     "at": [
+      0.24,
+      0.8,
+      0
+     ]
+    },
+    "MAW": {
+     "joint": "head.0",
+     "at": [
+      0.12,
+      0.97,
+      0
+     ]
+    },
+    "HAND.R": {
+     "joint": "arm.R.3",
+     "at": [
+      0.09,
+      0.3,
+      0.46
+     ]
+    },
+    "HAND.L": {
+     "joint": "arm.L.3",
+     "at": [
+      0.09,
+      0.3,
+      -0.46
+     ]
+    },
+    "LIMB.R": {
+     "bone": "leg.R",
+     "tip": true
+    },
+    "BASE": {
+     "joint": "root",
+     "at": [
+      0,
+      0,
+      0
+     ]
+    }
+   },
+   "_rounds": [
+    "r1 torso prof +key s.88 (.17/.28) and end (.09/.12) instead of (.18/.30): the round end cap is min(a,b) long (3.5), so the literal end put the dome top at y 1.08 and swallowed the head (top 1.095), hair and beard whole (BodyLab w5g-r0 match/game8: no head, no white). The shoulders now slope into a neck stub topping out at y .99, the head stands clear above it as in the art, and the massive chest (s .7, .22/.30) is unchanged.",
+    "r1 beard anchors (.13,.97)->(.13,.92), lat .07, dir (.4,-1,0), len [.10,.08] (was (.12,.98)->(.10,.92), lat .06, dir (.15,-1,0), len [.14,.18]): the literal tufts ran down INSIDE the chest (front x .22-.24 at y .75-.90); these hang from the chin in front of the neck stub and end at the collar line, above the chest gem (y .73-.87), as the art's beard does.",
+    "r1 cloud #C8C8E0 -> #B2B3CE and rim .30 -> .12: edge contrast (9.2, gating) was 1.36/1.45/1.20 at game8/game14/high14; from above the pale cloud ring IS the silhouette edge and the rim term brightens every edge band (wave 4's wolf fix, same cause).",
+    "r1 gem #6FF5FF emit 1.0 -> #22CCEA emit .9: the literal gem saturated to white in every view (review feature 3 is a CYAN gem).",
+    "r1 buckle radius .045 -> .044: with the head, hair and beard no longer swallowed by the torso (above), LOD2 rose to 1238 vertices against spec 8's 1200 (a 9.1 invariant); the 8-sided buckle's MaxRadius .045 equalled lod2DropRadiusRef, so it was kept at LOD2 (96 verts). At .044 it drops at LOD2 only (1142).",
+    "r2 skin #6C82AA -> #5C7096, cloud #B2B3CE -> #9A9CBA (a grey storm cloud): r1 edge contrast 1.51/1.57/1.26 still failed high14; its bright edge pixels (w5g/r1_titan_edge_high14.png) are the cloud ring and the sunlit shoulder tops.",
+    "r2 hair dir (-.5,.8,0) -> (-.3,1,0), len .10 -> .13, radius .04 -> .055, fanZ .6 -> 1.0; beard radius .05 -> .06, lat .07 -> .09, len [.10,.08] -> [.12,.10]: in r1 the white read as a small chin patch and one spike (review feature 1 'white beard and hair'); the art's white mane frames the whole face. Counts unchanged (the LOD2 budget has ~60 vertices of room).",
+    "r3 cloud #9A9CBA -> #8486A8 (slate storm cloud): r2 edge contrast 1.58/1.66/1.32 still failed high14 by .03; the only bright edge left from above is the cloud ring's sunlit front (w5g/r2_titan_edge_high14.png).",
+    "r3 hair lateral 0 -> .05: with every anchor on the midline the 7 tufts formed a sagittal crest that reads from the front as ONE spike (w5g/r2_titan_heads.png); spread across the head it reads as a white mane, as in the art."
+   ]
+  }
+ }
+}

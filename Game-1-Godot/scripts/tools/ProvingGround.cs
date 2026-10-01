@@ -45,6 +45,13 @@ namespace Game1.Godot;
 ///   a fight. The layer switches beside it turn the rig, the ornament and the persistence trail off
 ///   independently, because "which layer costs the read" is a question that has to be answered by
 ///   looking rather than by argument.
+///
+/// The attackers are CREATURE BODIES (creature-bodies spec 7.2): each marker is the CreatureBody of
+/// the synthetic proving_&lt;category&gt; definition the catalogue browses (the derived route), or of a
+/// shipped species from the SPECIES list, and every marker attack roots its drawn limb on that body's
+/// sockets. The "capsule markers" switch restores the bare capsules, which draw every attack from the
+/// body radius exactly as before bodies existed. Bodies are presentation only: nothing here reaches
+/// the kernel, the hurtboxes or a timer through a body.
 /// </summary>
 public partial class ProvingGround : Node3D
 {
@@ -77,11 +84,23 @@ public partial class ProvingGround : Node3D
     // ---- content
     private readonly SkillDatabase _skillDb = new();
     private List<SkillDefinition> _skills = new();
+    /// <summary>The game's enemy definitions, loaded the way the game loads them (base files, then the
+    /// Update-N packs), for the SPECIES list and PG_PLANTS. A private instance: the browse mutates a
+    /// definition's Attacks for the length of one runtime construction, as BodyLab does.</summary>
+    private readonly EnemyDatabase _enemyDb = new();
+    /// <summary>The shipped species the SPECIES list plays, WES-generated definitions excluded (they
+    /// have no art and no row; the derived route already shows what an unseen species gets).</summary>
+    private readonly List<EnemyDefinition> _species = new();
+    private readonly Dictionary<string, List<AttackEntry>> _speciesEntries = new(StringComparer.Ordinal);
+    /// <summary>One proving_&lt;category&gt; definition per category: the body a catalogue row's marker
+    /// wears. The per-verb definitions the catalogue compiles from share its EnemyId, and the body cache
+    /// is keyed by EnemyId, so one definition per category is the whole truth about its body.</summary>
+    private readonly Dictionary<string, EnemyDefinition> _synth = new(StringComparer.Ordinal);
 
     // ---- hostile attack sim (the real kernel, not a mock)
     private readonly SweepSystem _sweeps = new();
     private readonly HitboxSystem _boxes = new();
-    private readonly List<(SweepInstance Inst, SweptAttack? Vis)> _live = new();
+    private readonly List<Carrier> _live = new();
     /// <summary>
     /// Every attack currently between commitment and contact.
     ///
@@ -95,9 +114,9 @@ public partial class ProvingGround : Node3D
     // ---- attack anatomy: the 27 shipped enemy verbs and the 10 weapon classes
     private readonly List<AttackEntry> _attacks = new();
     private int _enemyKeyCount, _weaponKeyCount, _alarmCount;
-    /// <summary>Bodies for the browsed attackers. Six, because the crowd needs six; the single-attack
-    /// browser uses the first.</summary>
-    private readonly List<(Node3D Body, Label3D Tag)> _markers = new();
+    /// <summary>The attackers. Six, because the crowd needs six; the single-attack browser uses the
+    /// first, and the socket locks use the first four, one per facing.</summary>
+    private readonly List<Marker> _markers = new();
     /// <summary>Which way a player swing travels, alternating exactly as CombatWorld's combo parity
     /// does, because SweepDir is what a mirrored weapon rig reads its sign from.</summary>
     private int _swingParity = 1;
@@ -111,10 +130,10 @@ public partial class ProvingGround : Node3D
 
     // ---- ui
     private OptionButton _skillOpt = null!, _elemOpt = null!, _statusOpt = null!, _shapeOpt = null!,
-                         _deliveryOpt = null!, _attackOpt = null!;
+                         _deliveryOpt = null!, _attackOpt = null!, _speciesOpt = null!;
     private HSlider _reach = null!, _arcDeg = null!, _windup = null!;
     private Label _sentence = null!, _hud = null!, _log = null!, _rigLine = null!;
-    private CheckBox _autoLoop = null!, _rigOn = null!, _ornOn = null!, _persistOn = null!;
+    private CheckBox _autoLoop = null!, _rigOn = null!, _ornOn = null!, _persistOn = null!, _capsuleOn = null!;
     private int _castAllIndex = -1;
     private double _castAllAt;
     private int _playAllIndex = -1;
@@ -125,6 +144,18 @@ public partial class ProvingGround : Node3D
     private int _stStep = -1;
     private double _stAt;
     private int _stContacts;
+    private int _stWalk;
+    private LockPhase? _lockPhase;
+    private bool _lockPassed = true;
+    // The contact total when the lock phase began: the closing total counts the lock attacks too, so
+    // without it the old exercise's own figure could not be compared with a run from before bodies.
+    private int _stContactsBeforeLocks = -1;
+
+    // PG_PLANTS=<speciesId> - the scripted plant scenario (spec 9.4). See StepPlants.
+    private PlantsRun? _plants;
+
+    // Physics seconds since the scene started: the clock a queued attack's body wait is measured on.
+    private double _physTime;
 
     /// <summary>CombatWorld's own melee reach - the literal every swing in the game still compiles
     /// from. Named here rather than written as 1.8 so the copy is visible as a copy.</summary>
@@ -155,6 +186,17 @@ public partial class ProvingGround : Node3D
     private const long BrowseTier = 3;
 
     /// <summary>
+    /// How long a queued marker attack waits for its body before it plays on the capsule instead.
+    /// Bodies build on the worker pool in well under a second each (spec 8), so reaching this means a
+    /// build or an attach failed; the capsule is what D43 keeps on screen while a body is not Ready,
+    /// and an attack that waited for ever would be a button that silently does nothing.
+    /// </summary>
+    private const double BodyWaitSec = 30.0;
+
+    /// <summary>The stage is the y = 0 plane, so HMesh and H agree everywhere (5.2: GroundOffset 0).</summary>
+    private static readonly Func<double, double, float> FlatGround = static (_, _) => 0f;
+
+    /// <summary>
     /// One attack between commitment and contact: the carrier is compiled and armed, the telegraph is
     /// up, and the strike has not spawned yet.
     ///
@@ -177,6 +219,92 @@ public partial class ProvingGround : Node3D
         /// strikes in one frame would bury the measurement the crowd exists to print.</summary>
         public string Note = "";
         public bool Crowd;
+        /// <summary>The marker attack this tell belongs to; null for the slider hostile, which has no
+        /// attacker on the field.</summary>
+        public MarkerAttack? Owner;
+        /// <summary>This tick's windup progress, counted down before the kernel step and drawn after the
+        /// bodies are posed (7.2's order), so the tell and the body read one number.</summary>
+        public double W;
+    }
+
+    /// <summary>A carrier in flight and its renderer; <see cref="Owner"/> is the marker attack it
+    /// strikes for, null for a swing, a delivery or the slider hostile.</summary>
+    private sealed class Carrier
+    {
+        public SweepInstance Inst = null!;
+        public SweptAttack? Vis;
+        public MarkerAttack? Owner;
+    }
+
+    /// <summary>
+    /// One attacker on the field.
+    ///
+    /// The root sits where the attacker stands and is never rotated or scaled: a CreatureBody writes
+    /// its own transform RELATIVE to the node it hangs under (5.11), so a scaled or turned root would
+    /// put the drawn body somewhere its sockets are not. The capsule keeps its own scaled child, so
+    /// "capsule markers" is today's capsule, tag and scale exactly.
+    /// </summary>
+    private sealed class Marker
+    {
+        public int Slot;
+        public Node3D Root = null!;
+        public Node3D Capsule = null!;
+        public Label3D CapsuleTag = null!;
+        public Label3D BodyTag = null!;
+        /// <summary>This slot's bodies, one per definition it has worn, created lazily and never freed:
+        /// a body is ~60 us to create (7.3) and its asset is shared, so swapping species re-shows a body
+        /// rather than rebuilding one.</summary>
+        public readonly Dictionary<string, CreatureBody> Bodies = new(StringComparer.Ordinal);
+        public readonly Queue<Request> Queue = new();
+        /// <summary>The attack this marker is performing, windup through recovery; null when idle.</summary>
+        public MarkerAttack? Attack;
+        public int Tick;
+        /// <summary>The body <see cref="Present"/> put on screen and the definition it wears, null while the
+        /// capsule stands in. A body on screen is posed every physics tick, attacking or not (the wave-2
+        /// CreatureBody contract), so one left standing between two queued attacks idles instead of
+        /// freezing in its last strike frame.</summary>
+        public CreatureBody? Shown;
+        public EnemyDefinition? ShownDef;
+        /// <summary>The facing of the last attack, held while the marker stands idle.</summary>
+        public float Facing;
+        /// <summary>A marker performs one attack at a time, as an enemy does: a body can pose only one
+        /// blow, and the solver resolves its socket and style once per attack (5.7.1).</summary>
+        public bool Idle => Attack is null && Queue.Count == 0;
+    }
+
+    /// <summary>A marker attack waiting for its marker to be idle and for every marker's body to be
+    /// Ready (7.2).</summary>
+    private sealed class Request
+    {
+        public AttackEntry Entry = null!;
+        public double Bearing;
+        public bool Crowd;
+        public LockCase? Lock;
+        /// <summary>When this request, at the head of its queue, first found its body not Ready: the
+        /// wait is measured from there, not from the enqueue, so a request that queued behind its
+        /// marker's other attacks is not charged for their time.</summary>
+        public double WaitFrom = double.NaN;
+        /// <summary>It waited <see cref="BodyWaitSec"/> for its body and plays on the capsule (D43).</summary>
+        public bool GaveUp;
+    }
+
+    /// <summary>
+    /// What a marker is doing, derived from the attack's own objects rather than kept as a second
+    /// timer: windup while its tell is up, active while its carrier is unfinished, then recovery for
+    /// the attack's own recovery window. The body is posed from exactly these.
+    /// </summary>
+    private sealed class MarkerAttack
+    {
+        public AttackEntry Entry = null!;
+        /// <summary>The body the attack was shown with, latched at its start: null on the capsule. An
+        /// attack in flight keeps the socket source it was given (7.1), whatever the switch says now.</summary>
+        public CreatureBody? Body;
+        public Tell? Tell;
+        public Carrier? Strike;
+        public float Angle;
+        public double WindupMs, ActiveMs, RecoveryMs, RecoveryLeft;
+        public bool Recovering;
+        public LockRun? Lock;
     }
 
     /// <summary>
@@ -202,6 +330,9 @@ public partial class ProvingGround : Node3D
         public double ArcDegrees;
         public double Reach;
         public double ActiveMs;
+        /// <summary>The definition whose body the marker wears for this row: proving_&lt;category&gt;
+        /// for the catalogue, the species itself for the SPECIES list. Null for weapon rows.</summary>
+        public EnemyDefinition? Def;
     }
 
     /// <summary>A target that can be hit and can wear statuses — the same managers the game uses.</summary>
@@ -247,10 +378,23 @@ public partial class ProvingGround : Node3D
     {
         BuildStage();
         LoadSkills();
+        LoadBodies();
         BuildAttackCatalogue();
         BuildUi();
         Say($"{_skills.Count} skills, {_enemyKeyCount} enemy verbs, {_weaponKeyCount} weapon classes " +
             $"and {_alarmCount} alarm probes loaded");
+
+        var plants = global::System.Environment.GetEnvironmentVariable("PG_PLANTS");
+        if (!string.IsNullOrEmpty(plants))
+        {
+            // The plant scenario owns the stage and the body counters (CreatureBody.TakeCounters is one
+            // process-wide window), so nothing else may tick a body while it runs: no self-test.
+            StartPlants(plants.Trim());
+            return;
+        }
+        // Built only now that the scenario is known not to be PG_PLANTS: a prewarm of the nine
+        // proving_<category> bodies would otherwise put eight MISS builds in its log for nothing.
+        BodyLibrary.Prewarm(_synth.Values);
         if (global::System.Environment.GetEnvironmentVariable("PG_SELFTEST") == "1") _stStep = 0;
     }
 
@@ -315,23 +459,25 @@ public partial class ProvingGround : Node3D
             _boxes.UpdateHurtboxPosition(d.Id, x, z, 0);
         }
 
-        // Six attacker bodies, hidden until something is browsed. A rig is a limb belonging to a
+        // Six attacker markers, hidden until something is browsed. A rig is a limb belonging to a
         // creature and its innermost sample sits at that creature's body radius, so judging one
         // without a body on screen judges a ribbon floating in a field - which is the exact
         // "looks fine in isolation" trap this scene exists to close.
-        for (var i = 0; i < 6; i++) _markers.Add(MakeMarker());
+        for (var i = 0; i < 6; i++) _markers.Add(MakeMarker(i));
 
         _sweeps.Poses = (string id, out double x, out double y, out double f) =>
         { x = 0; y = 0; f = 0; return false; };   // arena sweeps are fixed-frame
     }
 
-    private (Node3D Body, Label3D Tag) MakeMarker()
+    private Marker MakeMarker(int slot)
     {
-        var n = new Node3D { Visible = false };
-        AddChild(n);
+        var root = new Node3D { Name = "marker" + slot, Visible = false };
+        AddChild(root);
+        var capsule = new Node3D { Name = "capsule" };
+        root.AddChild(capsule);
         // Radius 0.4 at scale 1, so setting Scale to bodyRadius/0.4 puts the capsule's surface
         // exactly where the rig's innermost sample will sit. The body is the measurement.
-        n.AddChild(new MeshInstance3D
+        capsule.AddChild(new MeshInstance3D
         {
             Mesh = new CapsuleMesh { Radius = 0.4f, Height = 1.5f },
             MaterialOverride = new StandardMaterial3D { AlbedoColor = new Color(0.44f, 0.27f, 0.28f) },
@@ -343,23 +489,42 @@ public partial class ProvingGround : Node3D
             Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
             Modulate = new Color(1f, 0.62f, 0.56f),
         };
-        n.AddChild(tag);
-        return (n, tag);
+        capsule.AddChild(tag);
+        // The body's tag hangs off the unscaled root at APEX + 0.35, where 7.3 puts an enemy's label in
+        // the body arms: the capsule's tag rides its scale, and a body's height is its own.
+        var bodyTag = new Label3D
+        {
+            Text = "", FontSize = 30, Visible = false,
+            Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
+            Modulate = new Color(1f, 0.62f, 0.56f),
+        };
+        root.AddChild(bodyTag);
+        return new Marker { Slot = slot, Root = root, Capsule = capsule, CapsuleTag = tag, BodyTag = bodyTag };
     }
 
-    private void ShowMarker(int slot, double x, double z, double bodyRadius, string text)
+    /// <summary>
+    /// Put the attacker on the field for one attack. The body is shown only when it is Ready; until
+    /// then (and on the capsule switch) the capsule stands in, so an attacker is never invisible
+    /// while its attack plays (D43).
+    /// </summary>
+    private static void Present(Marker m, CreatureBody? body, EnemyDefinition? def, double x, double z,
+                                double bodyRadius, string text)
     {
-        if (slot < 0 || slot >= _markers.Count) return;
-        var (body, tag) = _markers[slot];
-        body.Position = new Vector3((float)x, 0, (float)z);
-        body.Scale = Vector3.One * (float)Math.Max(0.25, bodyRadius / 0.4);
-        tag.Text = text;
-        body.Visible = true;
-    }
-
-    private void HideMarkers()
-    {
-        foreach (var (body, _) in _markers) body.Visible = false;
+        m.Root.Position = new Vector3((float)x, 0, (float)z);
+        var shown = body is { Ready: true } ? body : null;
+        m.Shown = shown;
+        m.ShownDef = shown is null ? null : def;
+        m.Capsule.Scale = Vector3.One * (float)Math.Max(0.25, bodyRadius / 0.4);
+        m.Capsule.Visible = shown is null;
+        m.CapsuleTag.Text = text;
+        foreach (var b in m.Bodies.Values) b.Visible = ReferenceEquals(b, shown);
+        m.BodyTag.Visible = shown is not null;
+        if (shown is not null)
+        {
+            m.BodyTag.Text = text;
+            m.BodyTag.Position = new Vector3(0, shown.Apex + 0.35f, 0);
+        }
+        m.Root.Visible = true;
     }
 
     private Dummy MakeDummy(float x, float z, string name)
@@ -430,6 +595,32 @@ public partial class ProvingGround : Node3D
         _skills = _skillDb.Skills.Values.OrderBy(s => s.EffectType).ThenBy(s => s.SkillId).ToList();
     }
 
+    /// <summary>
+    /// The creature-body library and the enemy definitions it dresses. The config is the game's own
+    /// (7.1's <c>BodyConfig.Load(root)</c>, no probe fixtures), because the markers are judged as the
+    /// game will draw them; BodyLibrary.Init prints the load warning and notices itself.
+    /// </summary>
+    private void LoadBodies()
+    {
+        foreach (var category in AttackProfileGenerator.Categories.OrderBy(c => c, StringComparer.Ordinal))
+            _synth[category] = SynthDefinition(category, null);
+
+        var root = ContentPaths.TryGetContentRoot();
+        if (root is null)
+        {
+            // No content: every marker is the MISS body, which is built in C# and needs no config (D19).
+            BodyLibrary.Init((null, "[pg] content root not found; every marker is the MISS body",
+                              Array.Empty<string>()), VisualTheme.Rows);
+            return;
+        }
+        BodyLibrary.Init(BodyConfig.Load(root), VisualTheme.Rows);
+        _enemyDb.LoadFromFiles(root);
+        UpdateLoader.LoadEnemyUpdates(root, _enemyDb);
+        _species.AddRange(_enemyDb.Enemies.Values
+            .Where(d => !d.SourceFile.StartsWith("hostiles-generated", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(d => d.EnemyId, StringComparer.Ordinal));
+    }
+
     // =============================================================================================
     // the attack catalogue - 27 enemy verbs, 10 weapon classes, and the alarms
     // =============================================================================================
@@ -472,35 +663,8 @@ public partial class ProvingGround : Node3D
                                  "StartPhasedAttack, so this verb cannot be browsed");
                     continue;
                 }
-
-                _attacks.Add(new AttackEntry
-                {
-                    // Field for field what BeginEnemySweep hangs on the carrier.
-                    Id = new StrikeIdentity(
-                        Key: rt.AttackVerbId,
-                        Family: def.Category,
-                        IdentitySalt: def.EnemyId,
-                        BodyRadius: rt.HurtboxRadius,
-                        VisualSize: def.VisualSize,
-                        Tier: def.Tier,
-                        Weight: rt.AttackWeight,
-                        DamageMult: rt.AttackDamageMult,
-                        ShippedWindupMs: rt.AttackShippedWindupMs,
-                        ActiveMs: rt.AttackActiveMs,
-                        RecoveryMs: rt.AttackRecoveryMs,
-                        Claimed: rt.AttackVerbId.Length > 0),
-                    Label = rt.AttackVerbId,
-                    Remark = $"tier {def.Tier} {category} - shipped windup {rt.AttackShippedWindupMs:0} ms - " +
-                             $"active {rt.AttackActiveMs:0} - recovery {rt.AttackRecoveryMs:0} - " +
-                             $"weight {rt.AttackWeight} - dmg x{rt.AttackDamageMult:0.00}",
-                    Tags = new List<string>(atk.Tags),
-                    Shape = rt.AttackShape,
-                    ArcDegrees = rt.AttackArcDegrees,
-                    // BeginEnemySweep's own reach: the instant check it replaced tested
-                    // distance <= AttackRadius + 0.6, so that is the radius compiled.
-                    Reach = rt.AttackRadius + 0.6,
-                    ActiveMs = rt.AttackActiveMs,
-                });
+                _attacks.Add(EnemyEntry(rt, def, atk, _synth[category],
+                                        $"tier {def.Tier} {category}"));
             }
         }
         _enemyKeyCount = _attacks.Count;
@@ -517,6 +681,79 @@ public partial class ProvingGround : Node3D
 
         BuildWeaponCatalogue();
         BuildAlarmProbes();
+    }
+
+    /// <summary>
+    /// One enemy row, field for field what BeginEnemySweep hangs on the carrier, read off a runtime
+    /// that actually started the attack. <paramref name="bodyDef"/> is the definition whose body the
+    /// marker wears; <paramref name="what"/> opens the remark.
+    /// </summary>
+    private static AttackEntry EnemyEntry(EnemyRuntime rt, EnemyDefinition def, EnemyAttackDef atk,
+                                          EnemyDefinition bodyDef, string what) => new()
+    {
+        Id = new StrikeIdentity(
+            Key: rt.AttackVerbId,
+            Family: def.Category,
+            IdentitySalt: def.EnemyId,
+            BodyRadius: rt.HurtboxRadius,
+            VisualSize: def.VisualSize,
+            Tier: def.Tier,
+            Weight: rt.AttackWeight,
+            DamageMult: rt.AttackDamageMult,
+            ShippedWindupMs: rt.AttackShippedWindupMs,
+            ActiveMs: rt.AttackActiveMs,
+            RecoveryMs: rt.AttackRecoveryMs,
+            Claimed: rt.AttackVerbId.Length > 0),
+        Label = rt.AttackVerbId,
+        Remark = $"{what} - shipped windup {rt.AttackShippedWindupMs:0} ms - " +
+                 $"active {rt.AttackActiveMs:0} - recovery {rt.AttackRecoveryMs:0} - " +
+                 $"weight {rt.AttackWeight} - dmg x{rt.AttackDamageMult:0.00}",
+        Tags = new List<string>(atk.Tags),
+        Shape = rt.AttackShape,
+        ArcDegrees = rt.AttackArcDegrees,
+        // BeginEnemySweep's own reach: the instant check it replaced tested
+        // distance <= AttackRadius + 0.6, so that is the radius compiled.
+        Reach = rt.AttackRadius + 0.6,
+        ActiveMs = rt.AttackActiveMs,
+        Def = bodyDef,
+    };
+
+    /// <summary>
+    /// A shipped species' attacks, generated as the game generates them (7.2:
+    /// <c>AttackProfileGenerator.Generate(def)</c>) and each started on its own runtime.
+    ///
+    /// The runtime is built from the species' OWN definition carrying only that verb - its tier,
+    /// attack speed and behaviour are what scale the timings the game plays - so the definition's
+    /// Attacks list is swapped for the one construction and restored at once (BodyLab's pattern; the
+    /// definition belongs to this scene's private database). Cached per species.
+    /// </summary>
+    private List<AttackEntry> SpeciesEntries(EnemyDefinition def)
+    {
+        if (_speciesEntries.TryGetValue(def.EnemyId, out var cached)) return cached;
+        var list = new List<AttackEntry>();
+        var saved = def.Attacks;
+        foreach (var atk in AttackProfileGenerator.Generate(def))
+        {
+            EnemyRuntime rt;
+            try
+            {
+                def.Attacks = new List<EnemyAttackDef> { atk };
+                rt = new EnemyRuntime(def, (0.0, 0.0), (0L, 0L), new PythonRandom(1));
+                if (!rt.StartPhasedAttack((1.0, 0.0)))
+                {
+                    GD.PushError($"[pg] {def.EnemyId}/{atk.AttackId}: a fresh EnemyRuntime refused " +
+                                 "StartPhasedAttack, so this attack cannot be played");
+                    continue;
+                }
+            }
+            finally
+            {
+                def.Attacks = saved;
+            }
+            list.Add(EnemyEntry(rt, def, atk, def, $"{def.EnemyId} tier {def.Tier} {def.Category}"));
+        }
+        _speciesEntries[def.EnemyId] = list;
+        return list;
     }
 
     private void BuildWeaponCatalogue()
@@ -688,7 +925,7 @@ public partial class ProvingGround : Node3D
         v.AddChild(new Label
         {
             Text = "Everything runs through the SAME code as the game.\nDrag to orbit - wheel to " +
-                   "zoom - [A] play attack - [,] [.] step it - [6] six at once.",
+                   "zoom - [A] play attack - [,] [.] step it - [6] six at once - [P] play species.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             Modulate = new Color(0.62f, 0.67f, 0.76f),
         });
@@ -746,6 +983,23 @@ public partial class ProvingGround : Node3D
         arow.AddChild(Button("Play  [A]", PlaySelectedAttack));
         arow.AddChild(Button("Play All", () => { _playAllIndex = 0; _playAllAt = 0; }));
         v.AddChild(arow);
+
+        // Latched per attack when it starts, never mid-blow: an attack in flight keeps the socket
+        // source it was shown with (7.1), so flipping this can never re-root a limb already drawn.
+        _capsuleOn = new CheckBox { Text = "capsule markers", ButtonPressed = false };
+        _capsuleOn.Toggled += on => Say(on
+            ? "capsule markers: every marker attack from now on draws from the body radius, as before bodies"
+            : "creature bodies: every marker attack from now on roots its limb on the body's sockets");
+        v.AddChild(_capsuleOn);
+
+        // ---- species
+        Header(v, $"SPECIES  ({_species.Count} shipped, the game's generated attacks)");
+        _speciesOpt = new OptionButton();
+        var rows = BodyLibrary.Config?.Species;
+        foreach (var d in _species)
+            _speciesOpt.AddItem(rows is not null && rows.ContainsKey(d.EnemyId) ? $"{d.EnemyId}  [row]" : d.EnemyId);
+        v.AddChild(_speciesOpt);
+        v.AddChild(Button("Play species  [P]", PlaySpecies));
 
         // ---- the six-attacker acceptance gate
         Header(v, "SIX AT ONCE  (the crowd gate)");
@@ -976,6 +1230,21 @@ public partial class ProvingGround : Node3D
     }
 
     /// <summary>
+    /// Play every attack the game generates for the selected shipped species, one after another on the
+    /// first marker, which wears that species' body (7.2).
+    /// </summary>
+    private void PlaySpecies()
+    {
+        if (_species.Count == 0) { Say("no shipped species loaded (content root not found?)"); return; }
+        var def = _species[Mathf.Clamp(_speciesOpt.Selected, 0, _species.Count - 1)];
+        var entries = SpeciesEntries(def);
+        foreach (var e in entries) PlayAttack(e, 0, 0.0, crowd: false);
+        var recipe = BodyLibrary.Resolve(def);
+        Say($"{def.EnemyId}: {entries.Count} attacks queued - body route {recipe.Route}" +
+            (recipe.IsMiss ? $" (MISS: {recipe.MissReason})" : ""));
+    }
+
+    /// <summary>
     /// Play one catalogue row through the shipping renderer.
     ///
     /// Enemy rows raise the telegraph and then strike, because the anticipation pose is half of this
@@ -983,28 +1252,128 @@ public partial class ProvingGround : Node3D
     /// strike, because that is the whole of the player path: StartMeleeSwing arms a carrier and
     /// SpawnSweep draws it at the active frame, and there has never been a player telegraph. Adding
     /// one here to make the browser symmetrical would certify a feature the game does not have.
+    ///
+    /// An enemy row is QUEUED on its marker rather than started here: the marker performs one attack
+    /// at a time, as an enemy does, and no marker attack starts until every marker's body is Ready
+    /// (7.2). The start happens at the top of the next physics tick (StartQueuedAttacks).
     /// </summary>
-    private void PlayAttack(AttackEntry e, int markerSlot, double bearingDeg, bool crowd)
+    private void PlayAttack(AttackEntry e, int markerSlot, double bearingDeg, bool crowd, LockCase? lockCase = null)
     {
-        var owner = crowd ? "crowd" + markerSlot : e.IsWeapon ? "caster" : "browse";
-        var (spec, windupMs, _) = CompileEntry(e, bearingDeg, owner);
-        var (plan, force) = DeriveRig(e, spec);
-
         if (e.IsWeapon)
         {
+            var (spec, _, _) = CompileEntry(e, bearingDeg, "caster");
+            var (plan, _) = DeriveRig(e, spec);
             // Parity flips per swing exactly as the combo does, so two presses of Play show the
             // mirrored pair rather than the same silhouette twice.
             _swingParity = -_swingParity;
             var inst = _sweeps.Spawn(spec);
-            _live.Add((inst, SweptAttack.Show(this, spec, e.Tags, VfxBudget.Priority.PlayerTell, 0.45f)));
+            _live.Add(new Carrier
+            {
+                Inst = inst,
+                Vis = SweptAttack.Show(this, spec, e.Tags, VfxBudget.Priority.PlayerTell, 0.45f),
+            });
             // The full report lives in the panel above; the log stays one line so it is still
             // readable when Play All is walking the catalogue.
             if (!crowd) Say($"{e.Label} strike - {PlanLine(plan)}");
             return;
         }
 
-        ShowMarker(markerSlot, spec.OriginX, spec.OriginY, e.Id.BodyRadius, e.Label);
-        _tells.Add(new Tell
+        if (markerSlot < 0 || markerSlot >= _markers.Count || e.Def is null) return;
+        _markers[markerSlot].Queue.Enqueue(new Request
+        {
+            Entry = e, Bearing = bearingDeg, Crowd = crowd, Lock = lockCase,
+        });
+    }
+
+    /// <summary>
+    /// This slot's body for a definition, created on first use (after BodyLibrary.Init, hidden until it
+    /// is presented) and attached as soon as its asset is built. SpawnReason.Streamed: a marker that
+    /// appears for an attack must not spend its windup materialising (5.10's silent spawn).
+    /// </summary>
+    private static CreatureBody BodyFor(Marker m, EnemyDefinition def)
+    {
+        if (m.Bodies.TryGetValue(def.EnemyId, out var body)) return body;
+        // 4.2's per-instance phase is keyed on the spawn position; a marker has no spawn position, and
+        // its slot is the one thing that tells two markers of one species apart.
+        body = BodyLibrary.Create(def, SpawnReason.Streamed, StableSeed.Hash01($"{def.EnemyId}:{m.Slot}:0"));
+        body.Name = "body_" + def.EnemyId;
+        body.GroundAt = FlatGround;
+        body.Visible = false;
+        m.Root.AddChild(body);
+        body.TryFinishAttach();
+        m.Bodies[def.EnemyId] = body;
+        return body;
+    }
+
+    /// <summary>Whether this request plays on a body: the capsule switch as it stands when the attack
+    /// starts, and never once the request gave up waiting for its body.</summary>
+    private bool WantsBody(Request r) => !_capsuleOn.ButtonPressed && !r.GaveUp;
+
+    /// <summary>
+    /// Start every queued marker attack whose marker is idle - but only once EVERY queued attack's body
+    /// is Ready (7.2), so six markers committing together start together instead of in build order,
+    /// and no attack is ever drawn from a body that is still building.
+    /// </summary>
+    private void StartQueuedAttacks()
+    {
+        // Every head is visited before deciding, so every body a waiting crowd needs is requested (and its
+        // wait clock started) on the same tick; stopping at the first unready head would build a crowd of
+        // six different bodies one after another and start the later markers' 30 s clocks late.
+        var any = false;
+        var waiting = false;
+        foreach (var m in _markers)
+        {
+            if (m.Queue.Count == 0) continue;
+            any = true;
+            var head = m.Queue.Peek();
+            if (!WantsBody(head)) continue;
+            var body = BodyFor(m, head.Entry.Def!);
+            if (body.Ready) continue;
+            if (double.IsNaN(head.WaitFrom)) head.WaitFrom = _physTime;
+            if (_physTime - head.WaitFrom < BodyWaitSec)
+            {
+                waiting = true;
+                continue;
+            }
+            head.GaveUp = true;
+            GD.PushError($"[pg] body for '{head.Entry.Def!.EnemyId}' on marker {m.Slot} not Ready after " +
+                         $"{BodyWaitSec:0} s; the attack plays on the capsule (D43)");
+        }
+        if (!any || waiting) return;
+        foreach (var m in _markers)
+            if (m.Attack is null && m.Queue.Count > 0) StartAttack(m, m.Queue.Dequeue());
+    }
+
+    private void StartAttack(Marker m, Request r)
+    {
+        var e = r.Entry;
+        var body = WantsBody(r) ? BodyFor(m, e.Def!) : null;
+        if (body is { Ready: false }) body = null;
+        var owner = r.Crowd ? "crowd" + m.Slot : m.Slot == 0 ? "browse" : "browse" + m.Slot;
+        var (spec, windupMs, _) = CompileEntry(e, r.Bearing, owner);
+        var (plan, force) = DeriveRig(e, spec);
+
+        Present(m, body, e.Def, spec.OriginX, spec.OriginY, e.Id.BodyRadius, e.Label);
+        m.Facing = (float)spec.FacingDeg;
+        if (r.Lock is { } counted)
+        {
+            counted.Tally.Runs++;
+            // A lock run on the capsule would check nothing and expect nothing; it is a failure, not a pass.
+            if (body is null)
+                counted.Tally.Fail($"[pg] socket-lock FAIL {counted.Pair} played on the capsule, not on its body");
+        }
+        var attack = new MarkerAttack
+        {
+            Entry = e,
+            Body = body,
+            Angle = (float)spec.FacingDeg,
+            WindupMs = windupMs,
+            ActiveMs = e.ActiveMs,
+            RecoveryMs = e.Id.RecoveryMs,
+            Lock = r.Lock is { } lc ? new LockRun { Case = lc } : null,
+        };
+        var quiet = r.Crowd || r.Lock is not null;
+        var tell = new Tell
         {
             Spec = spec,
             Left = windupMs / 1000.0,
@@ -1012,14 +1381,19 @@ public partial class ProvingGround : Node3D
             Tags = e.Tags,
             StrikeHeight = 0.5f,
             Priority = VfxBudget.Priority.Critical,
-            Crowd = crowd,
-            Note = crowd ? "" : $"{e.Label} STRIKE - {PlanLine(plan)}",
+            Crowd = r.Crowd,
+            Note = quiet ? "" : $"{e.Label} STRIKE - {PlanLine(plan)}",
+            Owner = attack,
             // Critical and salmon: a tell reads as danger first and as an element second, and the
-            // class may never be thinned away by a busy frame.
+            // class may never be thinned away by a busy frame. The body is passed as the socket
+            // source (7.2); null on the capsule, which keeps today's mapping to the bit.
             Vis = SweptAttack.Show(this, spec, e.Tags, VfxBudget.Priority.Critical, 0.07f,
-                                   new Color(1f, 0.38f, 0.30f)),
-        });
-        if (!crowd)
+                                   new Color(1f, 0.38f, 0.30f), body),
+        };
+        attack.Tell = tell;
+        m.Attack = attack;
+        _tells.Add(tell);
+        if (!quiet)
             Say($"{e.Label} winding up ({windupMs:0} ms) - band {force.Band}, " +
                 $"{force.GatherCount} anticipation strokes - {PlanLine(plan)}");
     }
@@ -1235,8 +1609,12 @@ public partial class ProvingGround : Node3D
             payload.OriginX = landed.X;
             payload.OriginY = landed.Z;
             var inst = _sweeps.Spawn(payload);
-            _live.Add((inst, SweptAttack.Show(this, payload, new List<string> { tag },
-                                              VfxBudget.Priority.PlayerTell, 0.25f)));
+            _live.Add(new Carrier
+            {
+                Inst = inst,
+                Vis = SweptAttack.Show(this, payload, new List<string> { tag },
+                                       VfxBudget.Priority.PlayerTell, 0.25f),
+            });
             SkillCast.Play(this, v, landed);
             Say($"{kind} landed at ({landed.X:F1}, {landed.Z:F1}) — carrier armed THERE, r={radius:F1}");
         });
@@ -1255,8 +1633,11 @@ public partial class ProvingGround : Node3D
             SweepCompiler.EaseForArchetype(VisualTheme.ArchetypeFor(new[] { tag })));
         spec.DurationMs = 260;   // slowed a little so the travel is actually watchable here
         var inst = _sweeps.Spawn(spec);
-        _live.Add((inst, SweptAttack.Show(this, spec, new List<string> { tag },
-                                          VfxBudget.Priority.PlayerTell, 0.5f)));
+        _live.Add(new Carrier
+        {
+            Inst = inst,
+            Vis = SweptAttack.Show(this, spec, new List<string> { tag }, VfxBudget.Priority.PlayerTell, 0.5f),
+        });
         Say($"swing: {tag} — ribs and serration come from that element's shape row");
     }
 
@@ -1310,7 +1691,7 @@ public partial class ProvingGround : Node3D
     /// three hostile shapes, every element's swing and impact, all seventeen statuses, every strike
     /// identity in the attack catalogue, all three layer switches and the six-attacker gate - and
     /// reports what happened, which is also a regression check on the underlying effects any time the
-    /// grammar changes.
+    /// grammar changes. Then the socket locks of spec 9.4 (LockPhase).
     ///
     /// The attack walk is the only headless exercise of the rig geometry that exists. It matters more
     /// than a print: every row is PLAYED, so the flatten, the mount switch and the per-frame sample
@@ -1373,11 +1754,25 @@ public partial class ProvingGround : Node3D
         // the only headless exercise of the rig geometry there is: the alarms are in the catalogue
         // too, so the miss rig and the draw-nothing absence branch are both walked rather than
         // assumed. A gap between them is the pair of bugs that would otherwise reach a player.
+        //
+        // Enemy rows go round the six markers, each at its own crowd bearing: a marker performs one
+        // attack at a time (the body poses one blow), so the walk waits for the row's marker to be
+        // idle instead of piling every row onto one body.
         if (i < _attacks.Count)
         {
+            var row = _attacks[i];
+            var slot = _stWalk % _markers.Count;
+            if (!row.IsWeapon && !_markers[slot].Idle)
+            {
+                _stStep--;
+                _stAt = 0.05;
+                return;
+            }
             _attackOpt.Selected = i;
             ShowRigSentence();
-            PlayAttack(_attacks[i], 0, 0.0, crowd: false);
+            if (row.IsWeapon) PlayAttack(row, 0, 0.0, crowd: false);
+            else PlayAttack(row, slot, -75.0 + slot * 30.0, crowd: false);
+            if (!row.IsWeapon) _stWalk++;
             _stAt = 0.2;
             return;
         }
@@ -1396,8 +1791,42 @@ public partial class ProvingGround : Node3D
 
         if (i == 0)
         {
+            // Six markers committing TOGETHER is the gate; one still finishing a walk row would join
+            // late and the peak would measure five.
+            if (!AllMarkersIdle())
+            {
+                _stStep--;
+                _stAt = 0.05;
+                return;
+            }
             FireCrowd();
             _stAt = 3.0;   // six windups, six strikes and the settle before the report prints
+            return;
+        }
+        i -= 1;
+
+        if (i == 0)
+        {
+            // The crowd gate reports once the field has been quiet for half a second; a lock attack started
+            // before that would be measured as part of the crowd's peak and would keep resetting its settle.
+            if (_crowdRunning)
+            {
+                _stStep--;
+                _stAt = 0.05;
+                return;
+            }
+            if (_lockPhase is null)
+            {
+                _stContactsBeforeLocks = _stContacts;
+                _lockPhase = new LockPhase(BuildLockSubjects());
+            }
+            if (!StepLockPhase(_lockPhase))
+            {
+                _stStep--;
+                _stAt = 0.05;
+                return;
+            }
+            _lockPassed = ReportLocks(_lockPhase);
             return;
         }
         i -= 1;
@@ -1413,7 +1842,9 @@ public partial class ProvingGround : Node3D
             // land here, because both are carriers stepped by the same kernel. Saying "against the
             // caster" was wrong the moment deliveries were added.
             GD.Print($"[proving] carriers reported {_stContacts} contacts in total " +
-                     "(hostile strikes + delivered payloads)");
+                     "(hostile strikes + delivered payloads)" +
+                     (_stContactsBeforeLocks >= 0
+                         ? $", {_stContactsBeforeLocks} of them before the socket-lock phase" : ""));
             // Auras are HELD for as long as the status lasts, so measuring the budget here would
             // count three dummies' worth of live rings as a leak. Clear them and let everything
             // transient finish before deciding.
@@ -1426,10 +1857,25 @@ public partial class ProvingGround : Node3D
         GD.Print($"[proving] budget after everything settled: live={live} queued={queued} " +
                  (live == 0 && queued == 0 ? "— clean" : "— *** LEAK ***"));
         _stStep = int.MinValue;   // done
+
+        // SELFTEST_QUIT=1: this line is the last verdict, and nothing is still running that could
+        // print an error afterwards (the budget has just been measured), so leave now rather than
+        // idle until an outer timeout reports a passing run as killed. The exit code carries the
+        // BUDGET and SOCKET-LOCK verdicts (a leak or a failed lock exits 1); an error pushed earlier
+        // in the run is in the log, so a script still reads the log for those.
+        if (global::System.Environment.GetEnvironmentVariable("SELFTEST_QUIT") == "1")
+            GetTree().Quit(live == 0 && queued == 0 && _lockPassed ? 0 : 1);
+    }
+
+    private bool AllMarkersIdle()
+    {
+        foreach (var m in _markers) if (!m.Idle) return false;
+        return true;
     }
 
     public override void _Process(double delta)
     {
+        if (_plants is not null) return;
         if (_stStep >= 0) RunSelfTest(delta);
 
         // Statuses tick on their real manager, so auras fade and expire exactly as in game.
@@ -1439,32 +1885,15 @@ public partial class ProvingGround : Node3D
             d.Aura.Sync(StatusVisualSnapshot.From(d.Status.ActiveEffects));
         }
 
-        // Windup -> strike, for every attack in flight.
-        for (var i = _tells.Count - 1; i >= 0; i--)
-        {
-            var t = _tells[i];
-            t.Left -= delta;
-            t.Vis?.Telegraph(t.Total <= 0 ? 1 : 1.0 - t.Left / t.Total);
-            if (t.Left > 0) continue;
-
-            t.Vis?.Finish();
-            t.Vis = null;
-            _tells.RemoveAt(i);
-
-            var inst = _sweeps.Spawn(t.Spec);
-            // NO COLOUR OVERRIDE ON THE STRIKE, matching CombatWorld: the tell is red because a tell
-            // reads as danger first, and the strike is where the player learns WHAT hit them. This
-            // scene used to force salmon on both, which hid the single largest readability asymmetry
-            // in the whole design behind the one control built to judge it.
-            _live.Add((inst, SweptAttack.Show(this, t.Spec, t.Tags, t.Priority, t.StrikeHeight)));
-            if (t.Note.Length > 0) Say(t.Note);
-        }
-
         // The crowd gate's measurements, taken while it is running and printed once it settles.
         if (_crowdRunning)
         {
+            // A crowd member still queued behind its marker's body is part of the crowd too: counting
+            // only raised tells would let the gate "settle" before a late member ever committed.
             var crowdTells = 0;
             foreach (var t in _tells) if (t.Crowd) crowdTells++;
+            foreach (var m in _markers)
+                foreach (var r in m.Queue) if (r.Crowd) crowdTells++;
             var (live, _, queued) = VfxBudget.Snapshot();
             _crowdPeakTells = Math.Max(_crowdPeakTells, crowdTells);
             _crowdPeakLive = Math.Max(_crowdPeakLive, live);
@@ -1483,13 +1912,11 @@ public partial class ProvingGround : Node3D
             else _crowdSettle = 0.5;
         }
 
-        // Nothing is in flight, so no attacker is standing there. Hiding on the settle rather than
-        // per attack keeps one rule for the single browse and for six at once.
-        if (_tells.Count == 0 && _live.Count == 0) HideMarkers();
-
         // Play-all walks the whole attack catalogue, which is the only way "do 27 verbs actually
         // look like 27 things" can be judged - it is a claim about the set, not about one attack.
-        if (_playAllIndex >= 0 && _playAllIndex < _attacks.Count)
+        // The countdown runs only while the first marker is idle: it performs one attack at a time,
+        // and a walk that outran it would queue the whole catalogue behind one body.
+        if (_playAllIndex >= 0 && _playAllIndex < _attacks.Count && _markers[0].Idle)
         {
             _playAllAt -= delta;
             if (_playAllAt <= 0)
@@ -1519,14 +1946,68 @@ public partial class ProvingGround : Node3D
         if (_hud is not null)
         {
             var (live, _, queued) = VfxBudget.Snapshot();
+            var bodies = 0;
+            var ready = 0;
+            foreach (var m in _markers)
+                foreach (var b in m.Bodies.Values) { bodies++; if (b.Ready) ready++; }
             _hud.Text = $"carriers {_sweeps.Active.Count} - winding up {_tells.Count} - " +
                         $"vfx live {live} - queued {queued} - skills {_skills.Count} - " +
-                        $"attacks {_attacks.Count}";
+                        $"attacks {_attacks.Count} - bodies {ready}/{bodies} ready";
         }
     }
 
+    /// <summary>
+    /// The attack tick, in spec 7.2's order: queued starts, the tells count down (a spent tell arms its
+    /// strike), the kernel steps every carrier, the markers' bodies are posed from what that left, and
+    /// only then do the renderers draw - so every Telegraph and Advance reads a socket posed THIS tick
+    /// (6.7), which the tick lock checks at the end.
+    /// </summary>
     public override void _PhysicsProcess(double delta)
     {
+        if (_plants is not null)
+        {
+            StepPlants(delta);
+            return;
+        }
+        _physTime += delta;
+        foreach (var m in _markers)
+            foreach (var b in m.Bodies.Values)
+                if (!b.Ready) b.TryFinishAttach();
+        StartQueuedAttacks();
+
+        // Windup -> strike, for every attack in flight.
+        for (var i = _tells.Count - 1; i >= 0; i--)
+        {
+            var t = _tells[i];
+            t.Left -= delta;
+            t.W = t.Total <= 0 ? 1 : 1.0 - t.Left / t.Total;
+            if (t.Left > 0) continue;
+
+            t.Vis?.Finish();
+            t.Vis = null;
+            _tells.RemoveAt(i);
+
+            var inst = _sweeps.Spawn(t.Spec);
+            // NO COLOUR OVERRIDE ON THE STRIKE, matching CombatWorld: the tell is red because a tell
+            // reads as danger first, and the strike is where the player learns WHAT hit them. This
+            // scene used to force salmon on both, which hid the single largest readability asymmetry
+            // in the whole design behind the one control built to judge it. The strike roots on the
+            // same body its tell did (7.2: every marker attack's Show passes the marker).
+            var strike = new Carrier
+            {
+                Inst = inst,
+                Vis = SweptAttack.Show(this, t.Spec, t.Tags, t.Priority, t.StrikeHeight, null, t.Owner?.Body),
+                Owner = t.Owner,
+            };
+            _live.Add(strike);
+            if (t.Owner is { } owner)
+            {
+                owner.Tell = null;
+                owner.Strike = strike;
+            }
+            if (t.Note.Length > 0) Say(t.Note);
+        }
+
         if (_sweeps.Active.Count > 0)
             foreach (var c in _sweeps.Step(delta * 1000.0, _boxes.Hurtboxes))
             {
@@ -1535,12 +2016,759 @@ public partial class ProvingGround : Node3D
                     $"point ({c.HitPoint.X:F2}, {c.HitPoint.Y:F2})");
             }
 
+        PoseMarkers((float)delta);
+
+        foreach (var t in _tells) t.Vis?.Telegraph(t.W);
         for (var i = _live.Count - 1; i >= 0; i--)
         {
-            var (inst, vis) = _live[i];
-            if (inst.Finished) { vis?.Finish(); _live.RemoveAt(i); }
-            else vis?.Advance(inst.UNow);
+            var c = _live[i];
+            if (c.Inst.Finished) { c.Vis?.Finish(); _live.RemoveAt(i); }
+            else c.Vis?.Advance(c.Inst.UNow);
         }
+
+        CheckLocks();
+    }
+
+    /// <summary>
+    /// Pose every marker that is attacking, from the attack's own objects: windup from its tell, active
+    /// from its carrier's own UNow (already eased, fact 20), recovery over the attack's recovery window.
+    /// The tick that ends the recovery is posed Idle, so the solver closes the attack (5.7.1 resolves
+    /// the next attack's socket afresh) before the marker is hidden.
+    /// </summary>
+    private void PoseMarkers(float dt)
+    {
+        foreach (var m in _markers)
+        {
+            var a = m.Attack;
+            if (a is null)
+            {
+                // Idle on screen (queued behind another marker's body, or the tick after its recovery): the
+                // body is still posed this tick, Idle, facing where it last struck.
+                if (m.Root.Visible && m.Shown is { Ready: true } idle && m.ShownDef is { } idleDef)
+                {
+                    var still = BaseInput(m, idle, idleDef, dt, m.Facing, BodyAttackPhase.Idle);
+                    idle.Tick(in still);
+                }
+                continue;
+            }
+
+            var phase = BodyAttackPhase.Idle;
+            if (a.Tell is not null) phase = BodyAttackPhase.Windup;
+            else if (a.Strike is { Inst.Finished: false }) phase = BodyAttackPhase.Active;
+            else
+            {
+                if (!a.Recovering)
+                {
+                    a.Recovering = true;
+                    a.RecoveryLeft = a.RecoveryMs / 1000.0;
+                }
+                else a.RecoveryLeft -= dt;
+                if (a.RecoveryLeft > 0) phase = BodyAttackPhase.Recovery;
+            }
+
+            if (a.Body is { Ready: true } body)
+            {
+                var input = BaseInput(m, body, a.Entry.Def!, dt, a.Angle, phase);
+                input.WindupMs = (float)a.WindupMs;
+                input.ActiveMs = (float)a.ActiveMs;
+                input.RecoveryMs = (float)a.RecoveryMs;
+                switch (phase)
+                {
+                    case BodyAttackPhase.Windup:
+                        var tell = a.Tell!;
+                        input.Windup01 = (float)Math.Clamp(tell.W, 0.0, 1.0);
+                        input.PhaseTimerMs = (float)Math.Max(0.0, tell.Left * 1000.0);
+                        input.Plan = tell.Vis?.Plan;
+                        input.Force = tell.Vis?.Force;
+                        input.Spec = tell.Spec;
+                        break;
+                    case BodyAttackPhase.Active:
+                    case BodyAttackPhase.Recovery:
+                        var s = a.Strike!;
+                        input.Windup01 = 1f;
+                        input.StrikeU = (float)s.Inst.UNow;
+                        input.PhaseTimerMs = phase == BodyAttackPhase.Active
+                            ? (float)(a.ActiveMs * (1.0 - s.Inst.LinearProgress))
+                            : (float)Math.Max(0.0, a.RecoveryLeft * 1000.0);
+                        input.Plan = s.Vis?.Plan;
+                        input.Force = s.Vis?.Force;
+                        input.Spec = s.Inst.Spec;
+                        break;
+                }
+                body.Tick(in input);
+                if (phase == BodyAttackPhase.Active && a.Lock is { Registered: false } run) RegisterLock(run, body, a);
+            }
+
+            if (phase != BodyAttackPhase.Idle) continue;
+            m.Attack = null;
+            if (m.Queue.Count > 0) continue;
+            m.Root.Visible = false;
+            m.Shown = null;
+            m.ShownDef = null;
+            foreach (var b in m.Bodies.Values) b.Visible = false;
+        }
+    }
+
+    /// <summary>
+    /// The PoseInput every marker tick shares (5.2): a living attacker standing on the flat stage (GroundOffset
+    /// 0), no status, no knockback, full health, <c>SpeedNominal = Definition.Speed * 2</c>; the Attack state
+    /// through windup, active and recovery and Idle otherwise. The caller fills the phase timers and the rig.
+    /// </summary>
+    private PoseInput BaseInput(Marker m, CreatureBody body, EnemyDefinition def, float dt, float facing,
+                                BodyAttackPhase phase)
+    {
+        var root = m.Root.Position;
+        return new PoseInput
+        {
+            Dt = dt,
+            Tick = ++m.Tick,
+            RootWorld = root,
+            GroundOffset = body.GroundOffsetAt(root),
+            CameraDistance = (_cam.GlobalPosition - root).Length(),
+            FacingDeg = facing,
+            AttackAngleDeg = facing,
+            Ai = phase == BodyAttackPhase.Idle ? BodyAiState.Idle : BodyAiState.Attack,
+            Phase = phase,
+            StrikeU = float.NaN,
+            Alive = true,
+            SpeedNominal = (float)(def.Speed * 2.0),
+            HpFrac = 1f,
+        };
+    }
+
+    // =============================================================================================
+    // PG_SELFTEST socket locks (spec 9.4, D41)
+    // =============================================================================================
+
+    /// <summary>The four facings the locks play at. A marker at bearing b faces the caster, so it faces
+    /// b + 180: these bearings put the bodies at facings 0, 90, 180 and 270.</summary>
+    private static readonly double[] LockBearings = { 180.0, 270.0, 0.0, 90.0 };
+
+    /// <summary>The strike progress the locks are read at (9.4).</summary>
+    private static readonly double[] LockUs = { 0.25, 0.5, 0.75 };
+
+    private const double TickTol = 1e-6, AnchorTol = 1e-4, AimTolDeg = 3.0, DriveTol = 1e-6;
+
+    /// <summary>One subject of the locks: a definition that has a loaded row, and its attacks.</summary>
+    private sealed record LockSubject(string Name, EnemyDefinition Def, List<AttackEntry> Entries);
+
+    /// <summary>The label a lock run reports under and the tally it feeds.</summary>
+    private sealed record LockCase(string Pair, LockTally Tally);
+
+    /// <summary>
+    /// What one attack on one body is expected to prove, decided when its strike starts (the body has
+    /// resolved its socket and style by then, 5.7.1), and how far through the three u values it got.
+    /// </summary>
+    private sealed class LockRun
+    {
+        public LockCase Case = null!;
+        public bool Registered;
+        public int Next;
+        public BodySocket? Choice;
+        public bool Tick, Anchor, Aim, Drive;
+        public BodySocket Socket;
+        public StrikeStyle Style;
+    }
+
+    private sealed class LockTally
+    {
+        public double Tick, Anchor, Aim, Drive;   // the largest error each lock measured
+        public int Checked, Expected, Clamped, Skipped, Failed;
+        /// <summary>Lock attacks started, and those that reached an active tick on their body and were
+        /// registered. A run that never registered expected nothing, so it is counted here instead of
+        /// vanishing from checked/expected.</summary>
+        public int Runs, Registered;
+        public readonly List<string> Failures = new();
+
+        public void Fail(string line)
+        {
+            Failed++;
+            if (Failures.Count < 40) Failures.Add(line);
+        }
+    }
+
+    private sealed class LockPhase(List<LockSubject> subjects)
+    {
+        public readonly List<LockSubject> Subjects = subjects;
+        public readonly LockTally Tally = new();
+        public int Subject, Attack;
+        public bool Checked;
+        public double Waited;
+    }
+
+    /// <summary>
+    /// The wave-3 scope of 9.4: every shipped species with a loaded row, playing the attacks the game
+    /// generates for it, and every proving_&lt;category&gt; marker whose category has a row, playing its
+    /// catalogue rows. As the library grows (wave 5) this list grows with it, with no edit here.
+    /// </summary>
+    private List<LockSubject> BuildLockSubjects()
+    {
+        var list = new List<LockSubject>();
+        var cfg = BodyLibrary.Config;
+        if (cfg is null) return list;
+        foreach (var d in _species)
+            if (cfg.Species.ContainsKey(d.EnemyId)) list.Add(new LockSubject(d.EnemyId, d, SpeciesEntries(d)));
+        foreach (var (category, def) in _synth)
+            if (cfg.Categories.ContainsKey(category))
+                list.Add(new LockSubject(def.EnemyId, def,
+                    _attacks.Where(a => !a.IsWeapon && ReferenceEquals(a.Def, def)).ToList()));
+        return list;
+    }
+
+    /// <summary>
+    /// Walk the subjects: for each (subject, attack) pair play the attack on four markers at the four
+    /// facings together, then wait until all four are idle. True once every pair has played.
+    /// </summary>
+    private bool StepLockPhase(LockPhase p)
+    {
+        if (!AllMarkersIdle()) return false;
+        while (p.Subject < p.Subjects.Count)
+        {
+            var subject = p.Subjects[p.Subject];
+            if (!p.Checked)
+            {
+                var bodies = LockBearings.Select((_, k) => BodyFor(_markers[k], subject.Def)).ToList();
+                if (bodies.Any(b => !b.Ready))
+                {
+                    p.Waited += 0.05;
+                    if (p.Waited < BodyWaitSec) return false;
+                    p.Tally.Fail($"[pg] socket-lock FAIL {subject.Name} body not Ready after {BodyWaitSec:0} s");
+                    NextSubject(p);
+                    continue;
+                }
+                p.Waited = 0;
+                p.Checked = true;
+                // 9.4: MISS bodies are skipped and counted. A MISS is loud on its own (D19); the locks
+                // judge the bodies that were meant to exist.
+                if (bodies[0].Recipe.IsMiss)
+                {
+                    p.Tally.Skipped++;
+                    GD.Print($"[pg] socket-lock skipped {subject.Name}: MISS ({bodies[0].Recipe.MissReason})");
+                    NextSubject(p);
+                    continue;
+                }
+            }
+            if (p.Attack >= subject.Entries.Count)
+            {
+                NextSubject(p);
+                continue;
+            }
+            var entry = subject.Entries[p.Attack++];
+            for (var k = 0; k < LockBearings.Length; k++)
+            {
+                var facing = Mathf.PosMod(LockBearings[k] + 180.0, 360.0);
+                PlayAttack(entry, k, LockBearings[k], crowd: false,
+                           new LockCase($"{subject.Name}/{entry.Label}@{facing:0}", p.Tally));
+            }
+            return false;
+        }
+        return true;
+    }
+
+    private static void NextSubject(LockPhase p)
+    {
+        p.Subject++;
+        p.Attack = 0;
+        p.Checked = false;
+        p.Waited = 0;
+    }
+
+    /// <summary>
+    /// Decide, at the attack's first active tick, which locks apply to it (9.4), and add their cases to
+    /// the expected count up front: a case that never gets checked then shows up as checked + clamped
+    /// below expected instead of vanishing.
+    /// <list type="bullet">
+    /// <item>tick: the rig row has a socket choice - the renderer's own pick, BodySockets.Pick over the
+    /// plan's preferences and the body's publication, made here independently of the renderer;</item>
+    /// <item>anchor: the row is ROOTED (6.4);</item>
+    /// <item>aim: the body's RESOLVED style is Aim, AimBoth or WhipOver;</item>
+    /// <item>drive: the primary stroke has a drive.</item>
+    /// </list>
+    /// </summary>
+    private static void RegisterLock(LockRun run, CreatureBody body, MarkerAttack a)
+    {
+        run.Registered = true;
+        var tally = run.Case.Tally;
+        tally.Registered++;
+        var plan = a.Strike?.Vis?.Plan;
+        if (plan is null)
+        {
+            tally.Fail($"[pg] socket-lock FAIL {run.Case.Pair} the strike has no renderer to check against");
+            return;
+        }
+        run.Choice = plan is { IsNone: false, IsMiss: false, SocketPrefs.Length: > 0 }
+            ? BodySockets.Pick(plan.SocketPrefs, body.Publishes)
+            : null;
+        run.Tick = run.Choice is not null;
+        // The classifier ATTACKFX_DUMP and BODY_DUMP print (6.4), so the rows this lock anchors are exactly
+        // the rows the dumps call ROOTED.
+        run.Anchor = CombatWorld.RootClass(plan) == "ROOTED";
+        var primary = PrimaryIndex(plan);
+        run.Drive = primary >= 0 && plan.Strokes[primary].Drive.Active;
+        if (body.Solver?.Attack is { } resolved)
+        {
+            run.Socket = resolved.Socket;
+            run.Style = resolved.Style;
+            run.Aim = resolved.Style is StrikeStyle.Aim or StrikeStyle.AimBoth or StrikeStyle.WhipOver;
+        }
+        else tally.Fail($"[pg] socket-lock FAIL {run.Case.Pair} the body resolved no attack on an active tick");
+        var locks = (run.Tick ? 1 : 0) + (run.Anchor ? 1 : 0) + (run.Aim ? 1 : 0) + (run.Drive ? 1 : 0);
+        tally.Expected += locks * LockUs.Length;
+    }
+
+    /// <summary>
+    /// The end of the physics frame: every marker attack under a lock that has reached its next u is
+    /// checked now, after BodyPass-equivalent posing and after its renderer drew, comparing what the
+    /// renderer recorded while drawing with what the body independently answers (D41).
+    /// </summary>
+    private void CheckLocks()
+    {
+        foreach (var m in _markers)
+        {
+            var a = m.Attack;
+            if (a?.Lock is not { Registered: true } run || a.Body is not { Ready: true } body) continue;
+            if (a.Strike is not { Inst.Finished: false } strike || strike.Vis is not { } vis) continue;
+            var u = strike.Inst.UNow;
+            while (run.Next < LockUs.Length && u >= LockUs[run.Next])
+            {
+                CheckOnce(m, body, run, vis, LockUs[run.Next]);
+                run.Next++;
+            }
+        }
+    }
+
+    private void CheckOnce(Marker m, CreatureBody body, LockRun run, SweptAttack vis, double atU)
+    {
+        var t = run.Case.Tally;
+        var where = $"{run.Case.Pair} u={atU:0.00}";
+        var frame = Engine.GetPhysicsFrames();
+
+        if (run.Tick)
+        {
+            // Same physics frame, same point: a draw that ran before the body was posed misses by a
+            // tick of movement and by one frame number, and fails here.
+            double err;
+            if (vis.LastSocketChoice != run.Choice) err = double.PositiveInfinity;
+            else if (vis.LastSocketTick != frame) err = double.PositiveInfinity;
+            else err = vis.LastSocket is { } drawn && body.SocketWorld(run.Choice!.Value) is { } own
+                ? (drawn - own).Length() : double.PositiveInfinity;
+            t.Checked++;
+            t.Tick = Math.Max(t.Tick, err);
+            if (!(err <= TickTol))
+                t.Fail($"[pg] socket-lock FAIL {where} tick: renderer {SocketName(vis.LastSocketChoice)} " +
+                       $"at frame {vis.LastSocketTick} vs body {SocketName(run.Choice)} at frame {frame}, error {err:G3}");
+        }
+
+        if (run.Anchor)
+        {
+            // A ROOTED row's primary starts exactly on the socket (6.4).
+            var own = run.Choice is { } c ? body.SocketWorld(c) : null;
+            var err = vis.LastPrimaryAnchor is { } anchor && own is { } s ? (anchor - s).Length() : double.PositiveInfinity;
+            t.Checked++;
+            t.Anchor = Math.Max(t.Anchor, err);
+            if (!(err <= AnchorTol))
+                t.Fail($"[pg] socket-lock FAIL {where} anchor: drawn root {err:G3} tiles off {SocketName(run.Choice)}");
+        }
+
+        if (run.Aim)
+        {
+            var (err, clamped, why) = AimError(m, body, run, vis.LastPrimaryFront);
+            if (clamped) t.Clamped++;
+            else
+            {
+                t.Checked++;
+                t.Aim = Math.Max(t.Aim, err);
+                if (!(err <= AimTolDeg))
+                    t.Fail($"[pg] socket-lock FAIL {where} aim: {run.Style} on {BodySockets.Name(run.Socket)} " +
+                           $"is {err:0.00} deg off the drawn front{why}");
+            }
+        }
+
+        if (run.Drive)
+        {
+            // The body's own drive: the plan's drive at the u the body was POSED with, against the value
+            // the renderer applied while drawing. A body posed on a stale u disagrees here.
+            var plan = vis.Plan;
+            var primary = PrimaryIndex(plan);
+            var own = primary >= 0 && body.Solver is { } solver
+                ? plan.DriveAt(plan.Strokes[primary], solver.CurrentU) : double.NaN;
+            var drawn = vis.LastPrimaryDrive;
+            var err = double.IsFinite(own) && double.IsFinite(drawn) ? Math.Abs(own - drawn) : double.PositiveInfinity;
+            t.Checked++;
+            t.Drive = Math.Max(t.Drive, err);
+            if (!(err <= DriveTol))
+                t.Fail($"[pg] socket-lock FAIL {where} drive: body {own:G6} vs drawn {drawn:G6}");
+        }
+    }
+
+    /// <summary>
+    /// The aim lock (9.4): the horizontal angle between the body effector's direction from its chain
+    /// root and the direction from that root to the front point the renderer DREW. Clamped - and not
+    /// checked - wherever a joint limit clamps or the drawn front lies within 0.25 x L of the chain root
+    /// (5.7.2: a front at the chain's own root has no direction).
+    /// <list type="bullet">
+    /// <item>Aim, MAW: the MAW socket from the MAW chain's first joint.</item>
+    /// <item>Aim, HAND or LIMB: the chain's IK end (its third joint; its last joint or tip on a shorter
+    /// chain) from the chain's first joint.</item>
+    /// <item>AimBoth: the two hands SUMMED from their roots against the bisector of the two root-to-front
+    /// directions. Each hand carries a declared lateral gap along body Z (5.7.3), equal and opposite on
+    /// the two mirrored arms, so the sum cancels it and leaves only the two aims; a single hand would
+    /// read the gap as aim error.</item>
+    /// <item>WhipOver: the tail lies in the vertical plane through its root that contains the aim, so its
+    /// farthest point is compared as a LINE (modulo 180), not a direction: a curled tail points back
+    /// along that same plane.</item>
+    /// </list>
+    /// </summary>
+    private static (double Err, bool Clamped, string Why) AimError(Marker m, CreatureBody body, LockRun run, Vector3? drawnFront)
+    {
+        if (drawnFront is not { } front) return (double.PositiveInfinity, false, " (the primary did not draw a front)");
+        var solver = body.Solver!;
+        var rig = body.Asset!.Rig;
+        var root = m.Root.Position;
+        Vector3 JointWorld(int j) => root + solver.BodyLocal * solver.JointGlobals[j].Origin;
+        Vector3 PointWorld(int j, Vector3 pivotSpace) => root + solver.BodyLocal * (solver.JointGlobals[j] * pivotSpace);
+        var clamped = solver.AimClamped || solver.LimitHit;
+
+        BodyChain? ChainOf(BodySocket s)
+        {
+            foreach (var b in body.Recipe.Sockets)
+            {
+                if (b.Socket != s) continue;
+                var j = rig.IndexOf(b.Joint);
+                return j > 0 ? rig.Chains[rig.ChainOfJoint(j)] : null;
+            }
+            return null;
+        }
+
+        bool Near(Vector3 chainRoot, float length) => Horizontal(front - chainRoot).Length() < 0.25f * length;
+
+        switch (run.Style)
+        {
+            case StrikeStyle.Aim when run.Socket == BodySocket.Maw:
+            {
+                var chain = solver.MawChain;
+                var binding = body.Recipe.Sockets.FirstOrDefault(b => b.Socket == BodySocket.Maw);
+                if (chain.Count == 0 || binding is null || body.SocketWorld(BodySocket.Maw) is not { } maw)
+                    return (double.PositiveInfinity, false, " (no MAW chain)");
+                // 5.7.3's MAW chain length: its rest segments plus the reach from the last joint to the
+                // MAW rest point (plan units x Unit = tiles).
+                var length = 0f;
+                for (var i = 0; i + 1 < chain.Count; i++) length += (rig.Pivots[chain[i + 1]] - rig.Pivots[chain[i]]).Length();
+                length += (binding.RestPoint * body.Recipe.Unit - rig.Pivots[chain[^1]]).Length();
+                var r0 = JointWorld(chain[0]);
+                if (clamped || Near(r0, length)) return (0, true, "");
+                return (DeltaDeg(Bearing(maw - r0), Bearing(front - r0), 360.0), false, "");
+            }
+            case StrikeStyle.Aim:
+            {
+                if (ChainOf(run.Socket) is not { Joints.Length: > 0 } ch) return (double.PositiveInfinity, false, " (no chain)");
+                var r0 = JointWorld(ch.Joints[0]);
+                if (clamped || Near(r0, ch.L)) return (0, true, "");
+                return (DeltaDeg(Bearing(Effector(ch) - r0), Bearing(front - r0), 360.0), false, "");
+            }
+            case StrikeStyle.AimBoth:
+            {
+                if (ChainOf(BodySocket.HandR) is not { Joints.Length: > 0 } right ||
+                    ChainOf(BodySocket.HandL) is not { Joints.Length: > 0 } left)
+                    return (double.PositiveInfinity, false, " (no hand chains)");
+                var rr = JointWorld(right.Joints[0]);
+                var rl = JointWorld(left.Joints[0]);
+                if (clamped || Near(rr, right.L) || Near(rl, left.L)) return (0, true, "");
+                var body2 = Horizontal(Effector(right) - rr) + Horizontal(Effector(left) - rl);
+                var drawn = Horizontal(front - rr).Normalized() + Horizontal(front - rl).Normalized();
+                return (DeltaDeg(Bearing(body2), Bearing(drawn), 360.0), false, "");
+            }
+            case StrikeStyle.WhipOver:
+            {
+                if (ChainOf(BodySocket.Tail) is not { Joints.Length: > 0 } tail) return (double.PositiveInfinity, false, " (no TAIL chain)");
+                var r0 = JointWorld(tail.Joints[0]);
+                if (clamped || Near(r0, tail.L)) return (0, true, "");
+                var far = Vector3.Zero;
+                foreach (var j in tail.Joints)
+                {
+                    var h = Horizontal(JointWorld(j) - r0);
+                    if (h.LengthSquared() > far.LengthSquared()) far = h;
+                }
+                var last = tail.Joints[^1];
+                var tip = Horizontal(PointWorld(last, tail.Tip - rig.Pivots[last]) - r0);
+                if (tip.LengthSquared() > far.LengthSquared()) far = tip;
+                if (far.LengthSquared() < 1e-12f) return (0, true, "");
+                return (DeltaDeg(Bearing(far), Bearing(front - r0), 180.0), false, "");
+            }
+            default:
+                return (double.PositiveInfinity, false, $" (style {run.Style} has no aim)");
+        }
+
+        Vector3 Effector(BodyChain ch)
+        {
+            var js = ch.Joints;
+            if (js.Length >= 3) return JointWorld(js[2]);
+            if (js.Length == 2) return JointWorld(js[1]);
+            return PointWorld(js[0], ch.Tip - rig.Pivots[js[0]]);
+        }
+    }
+
+    private static Vector3 Horizontal(Vector3 v) => new(v.X, 0f, v.Z);
+
+    /// <summary>Gate lines are parsed by scripts, so their numbers never take the machine's locale.</summary>
+    private static string Inv(FormattableString f) => FormattableString.Invariant(f);
+
+    private static double Bearing(Vector3 v) => Mathf.RadToDeg(Math.Atan2(v.Z, v.X));
+
+    /// <summary>|a - b| on a circle of <paramref name="period"/> degrees: 360 for a direction, 180 for a
+    /// line.</summary>
+    private static double DeltaDeg(double a, double b, double period)
+    {
+        var d = Mathf.PosMod(a - b, period);
+        return Math.Min(d, period - d);
+    }
+
+    private static string SocketName(BodySocket? s) => s is { } v ? BodySockets.Name(v) : "none";
+
+    /// <summary>The primary stroke: the one flagged Primary, else stroke 0 (the rule RigPlan.PrimaryRoot
+    /// and the body's pose, 5.7.2, both use); -1 when the plan draws nothing.</summary>
+    private static int PrimaryIndex(RigPlan plan)
+    {
+        if (plan.IsNone || plan.Strokes.Length == 0) return -1;
+        for (var i = 0; i < plan.Strokes.Length; i++) if (plan.Strokes[i].Primary) return i;
+        return 0;
+    }
+
+    /// <summary>
+    /// 9.4's line and verdict: non-zero (false) on any failed lock, on a case that was expected and
+    /// never checked (checked + clamped &lt; expected), on clamped &gt; 0.25 x expected, and on an
+    /// expected count of zero - a lock phase with nothing to check proves nothing, and saying PASS for
+    /// it would be the silent-default failure D41 names.
+    /// </summary>
+    private static bool ReportLocks(LockPhase p)
+    {
+        var t = p.Tally;
+        foreach (var line in t.Failures) GD.PrintErr(line);
+        GD.Print(Inv($"[pg] socket-lock tick={t.Tick:G3} anchor={t.Anchor:G3} aim={t.Aim:0.00} drive={t.Drive:G3} ") +
+                 Inv($"checked={t.Checked}/{t.Expected} clamped={t.Clamped} skipped={t.Skipped}"));
+        var reasons = new List<string>();
+        if (t.Failed > 0) reasons.Add($"{t.Failed} failed");
+        if (t.Checked + t.Clamped < t.Expected) reasons.Add($"{t.Expected - t.Checked - t.Clamped} never checked");
+        if (t.Clamped > 0.25 * t.Expected) reasons.Add($"clamped {t.Clamped} > 0.25 x {t.Expected}");
+        if (t.Registered < t.Runs) reasons.Add($"{t.Runs - t.Registered} of {t.Runs} lock attacks never reached an active tick on their body");
+        if (t.Expected == 0) reasons.Add(p.Subjects.Count == 0
+            ? "no subject: no loaded species or category row (body config unavailable?)"
+            : "nothing expected: every subject was skipped");
+        var pass = reasons.Count == 0;
+        GD.Print(pass
+            ? $"[pg] socket-lock PASS over {p.Subjects.Count} subjects"
+            : $"[pg] socket-lock FAIL: {string.Join("; ", reasons)}");
+        return pass;
+    }
+
+    // =============================================================================================
+    // PG_PLANTS=<speciesId> (spec 9.4, 11 criterion 5)
+    // =============================================================================================
+
+    /// <summary>The scripted scenario's clock: one scripted tick is one 60 Hz physics tick of the game,
+    /// whatever this process runs at, so the plants measure the gait the game plays.</summary>
+    private const float PlantsDt = 1f / 60f;
+    private const float PlantsWalkSec = 60f, PlantsStandSec = 30f;
+    /// <summary>Half the side of the square the walk loops: four 90 degree turns per lap, on the stage.</summary>
+    private const float PlantsHalfSide = 4f;
+    private const float PlantsTargetRadius = 2f;
+    /// <summary>Scripted ticks per physics frame, so the 90 s scenario plays in about 22 s of wall time
+    /// and is still watchable; the ticks themselves are unchanged.</summary>
+    private const int PlantsTicksPerFrame = 4;
+
+    /// <summary>11 criterion 5's bounds.</summary>
+    private const double PlantsMeanMax = 0.02, PlantsMaxMax = 0.05, PlantsUnderMax = 0.03;
+
+    private sealed class PlantsRun
+    {
+        public EnemyDefinition Def = null!;
+        public Marker Marker = null!;
+        public CreatureBody Body = null!;
+        public bool Started, Done;
+        public double Waited;
+        public int Tick;
+        public float T, S, Heading, StandHeading, Omega, Speed;
+        public Vector3 Root;
+        public BodyCounters? Walk;
+        /// <summary>Ticks with no foot in stance. Report only: printed, never one of criterion 5's bounds.</summary>
+        public int AllAirTicks;
+    }
+
+    private void StartPlants(string id)
+    {
+        if (!_enemyDb.Enemies.TryGetValue(id, out var def))
+        {
+            GD.PrintErr($"[pg] PG_PLANTS='{id}' names no shipped enemy definition");
+            GetTree().Quit(2);
+            return;
+        }
+        var m = _markers[0];
+        var body = BodyFor(m, def);
+        _plants = new PlantsRun
+        {
+            Def = def, Marker = m, Body = body,
+            Speed = (float)(def.Speed * 2.0),
+            Root = LoopPoint(0f).Point,
+        };
+        Say($"PG_PLANTS {id}: waiting for the body");
+    }
+
+    /// <summary>
+    /// The scenario (9.4): 60 s walking at SpeedNominal round a fixed square (90 degree turns), then 30 s
+    /// standing in the Attack state while the facing target circles at 2 tiles at the body's full turn
+    /// rate (5.5: max(minDegPerSec, degPerSec / sqrt(VS))), all at A0. The plant numbers are the body's
+    /// own BODY_VERBOSE aggregates (CreatureBody.TakeCounters), the posed-foot slide of 5.6, so this
+    /// measures exactly what the game's printer would.
+    /// </summary>
+    private void StepPlants(double delta)
+    {
+        var p = _plants!;
+        // Finished: the quit lands at the end of this frame. The run stays in plants mode until then, so no
+        // marker pass ticks the body after its counters were read.
+        if (p.Done) return;
+        if (!p.Started)
+        {
+            if (!p.Body.TryFinishAttach())
+            {
+                p.Waited += delta;
+                if (p.Waited < BodyWaitSec) return;
+                GD.PrintErr($"[pg] plants FAIL: body '{p.Def.EnemyId}' not Ready after {BodyWaitSec:0} s");
+                p.Done = true;
+                GetTree().Quit(1);
+                return;
+            }
+            p.Started = true;
+            // 5.5's full turn rate, from the numbers the solver turns by: the asset's config and the recipe's VS.
+            var turn = p.Body.Asset!.Config.Animation.Turn;
+            p.Omega = MathF.Max(turn.MinDegPerSec, turn.DegPerSec / MathF.Sqrt(MathF.Max(p.Body.Recipe.VisualSize, 1e-3f)));
+            Present(p.Marker, p.Body, p.Def, p.Root.X, p.Root.Z, p.Def.HurtboxRadius, p.Def.EnemyId);
+            // Open the counter window on this body alone: nothing else ticks a body in this mode.
+            CreatureBody.TakeCounters();
+            GD.Print(Inv($"[pg] plants {p.Def.EnemyId}: walk {PlantsWalkSec:0} s at {p.Speed:0.###} tiles/s, then stand ") +
+                     Inv($"{PlantsStandSec:0} s turning at {p.Omega:0.#} deg/s"));
+        }
+
+        for (var k = 0; k < PlantsTicksPerFrame; k++)
+        {
+            if (p.T >= PlantsWalkSec + PlantsStandSec)
+            {
+                FinishPlants(p);
+                return;
+            }
+            PlantsTick(p);
+        }
+    }
+
+    private void PlantsTick(PlantsRun p)
+    {
+        p.T += PlantsDt;
+        p.Tick++;
+        var walking = p.T <= PlantsWalkSec;
+        float facing;
+        if (walking)
+        {
+            p.S += p.Speed * PlantsDt;
+            (p.Root, p.Heading) = LoopPoint(p.S);
+            facing = p.Heading;
+            p.StandHeading = p.Heading;
+        }
+        else
+        {
+            if (p.Walk is null) p.Walk = CreatureBody.TakeCounters();
+            // The target circles the standing body at 2 tiles; the body faces it (Attack state, 5.5).
+            facing = p.StandHeading + p.Omega * (p.T - PlantsWalkSec);
+        }
+        p.Marker.Root.Position = p.Root;
+        var input = new PoseInput
+        {
+            Dt = PlantsDt,
+            Tick = p.Tick,
+            RootWorld = p.Root,
+            GroundOffset = p.Body.GroundOffsetAt(p.Root),
+            // Scripted at A0 (9.4): the camera is not part of the scenario.
+            CameraDistance = 0f,
+            FacingDeg = facing,
+            AttackAngleDeg = facing,
+            Ai = walking ? BodyAiState.Wander : BodyAiState.Attack,
+            Phase = BodyAttackPhase.Idle,
+            StrikeU = float.NaN,
+            Alive = true,
+            SpeedNominal = p.Speed,
+            HpFrac = 1f,
+        };
+        p.Body.Tick(in input);
+        // Report only, read after the tick like the plant counters: a tick on which every foot is off the ground.
+        // 5.6 caps airborne feet at ⌈legs/2⌉, gait swings included, so a legged body gets here only through the one
+        // sanctioned exception (a stance foot that can no longer hold its plant - strain 1, or its IK stopped short
+        // by a joint limit - stepping past the cap). Printed so the owner sees what
+        // that exception costs; criterion 5's bounds do not read it.
+        if (p.Body.Solver is { LegCount: > 0 } solver)
+        {
+            var down = false;
+            for (var i = 0; i < solver.LegCount && !down; i++) down = solver.LegMode(i) == "Stance";
+            if (!down) p.AllAirTicks++;
+        }
+        if (!walking)
+        {
+            var r = Mathf.DegToRad(facing);
+            _dummies[0].Node.Position = p.Root + new Vector3(MathF.Cos(r), 0f, MathF.Sin(r)) * PlantsTargetRadius;
+        }
+    }
+
+    /// <summary>The point <paramref name="s"/> tiles along the square loop, and its heading in sim
+    /// degrees (atan2 of world Z over X, the convention FacingDeg uses).</summary>
+    private static (Vector3 Point, float Heading) LoopPoint(float s)
+    {
+        var side = 2f * PlantsHalfSide;
+        var d = s % (4f * side);
+        var leg = Math.Min(3, (int)(d / side));
+        var f = d - leg * side;
+        var h = PlantsHalfSide;
+        return leg switch
+        {
+            0 => (new Vector3(-h + f, 0f, -h), 0f),
+            1 => (new Vector3(h, 0f, -h + f), 90f),
+            2 => (new Vector3(h - f, 0f, h), 180f),
+            _ => (new Vector3(-h, 0f, h - f), 270f),
+        };
+    }
+
+    private void FinishPlants(PlantsRun p)
+    {
+        var walk = p.Walk ?? new BodyCounters();
+        var stand = CreatureBody.TakeCounters();
+        var samples = walk.SlideSamples + stand.SlideSamples;
+        var mean = samples > 0 ? (walk.SlideSum + stand.SlideSum) / samples : double.NaN;
+        var max = Math.Max(walk.SlideMax, stand.SlideMax);
+        var under = Math.Max(walk.UnderMax, stand.UnderMax);
+        var forced = walk.ForcedSlides + stand.ForcedSlides;
+        var rig = p.Body.Asset!.Rig;
+        var strainLimit = p.Body.Asset.Config.Animation.Feet.StanceStrain;
+
+        // allAirTicks is report only (see PlantsTick): the verdict below never reads it.
+        GD.Print(Inv($"[pg] plants mean={mean:0.0000} max={max:0.0000} under={under:0.0000} forcedSlides={forced} allAirTicks={p.AllAirTicks}"));
+        GD.Print(Inv($"[pg] plants {p.Def.EnemyId} walk samples={walk.SlideSamples} max={walk.SlideMax:0.0000} ") +
+                 Inv($"catchUps={walk.CatchUpSteps} | stand samples={stand.SlideSamples} max={stand.SlideMax:0.0000} ") +
+                 Inv($"catchUps={stand.CatchUpSteps} | crouch {rig.Crouch:0.0000} tiles found={rig.CrouchFound} ") +
+                 Inv($"stanceStrain {rig.StanceStrain:0.000} limit {strainLimit:0.000}"));
+
+        // 11 criterion 5, both halves: the plant bounds, and the rest crouch found without a notice with
+        // its stance strain within stanceStrain. Samples in BOTH halves, or the scenario measured
+        // nothing and a legless or broken body would pass on zeros.
+        var reasons = new List<string>();
+        if (!(mean <= PlantsMeanMax)) reasons.Add(Inv($"mean {mean:0.0000} > {PlantsMeanMax}"));
+        if (!(max <= PlantsMaxMax)) reasons.Add(Inv($"max {max:0.0000} > {PlantsMaxMax}"));
+        if (!(under <= PlantsUnderMax)) reasons.Add(Inv($"under {under:0.0000} > {PlantsUnderMax}"));
+        if (forced != 0) reasons.Add($"forcedSlides {forced} != 0");
+        if (walk.SlideSamples == 0 || stand.SlideSamples == 0)
+            reasons.Add($"no stance foot measured (walk {walk.SlideSamples}, stand {stand.SlideSamples} samples)");
+        if (!rig.CrouchFound) reasons.Add("rest crouch not found");
+        if (!(rig.StanceStrain <= strainLimit))
+            reasons.Add(Inv($"stance strain {rig.StanceStrain:0.000} > {strainLimit:0.000}"));
+        var pass = reasons.Count == 0;
+        GD.Print(pass ? "[pg] plants PASS" : $"[pg] plants FAIL: {string.Join("; ", reasons)}");
+        p.Done = true;
+        GetTree().Quit(pass ? 0 : 1);
     }
 
     // =============================================================================================
@@ -1549,6 +2777,13 @@ public partial class ProvingGround : Node3D
 
     public override void _UnhandledInput(InputEvent e)
     {
+        // The plant scenario is scripted end to end; a key that started an attack would tick a second
+        // body into its counter window.
+        if (_plants is not null)
+        {
+            if (e is InputEventKey { Pressed: true, Echo: false, PhysicalKeycode: Key.Escape }) GetTree().Quit();
+            return;
+        }
         if (e is InputEventMouseMotion m && Input.IsMouseButtonPressed(MouseButton.Left))
         {
             _yaw -= m.Relative.X * 0.007f;
@@ -1572,6 +2807,7 @@ public partial class ProvingGround : Node3D
                 case Key.D: SendDelivery(); break;
                 case Key.C: ClearStatuses(); break;
                 case Key.A: PlaySelectedAttack(); break;
+                case Key.P: PlaySpecies(); break;
                 case Key.Key6: FireCrowd(); break;
                 case Key.Period: Step(_attackOpt, 1); ShowRigSentence(); break;
                 case Key.Comma: Step(_attackOpt, -1); ShowRigSentence(); break;

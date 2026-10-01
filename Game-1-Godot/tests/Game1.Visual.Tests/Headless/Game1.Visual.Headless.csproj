@@ -57,6 +57,20 @@
          reaches TubeMesh.Build, which constructs a SurfaceTool. -->
     <Compile Include="..\..\..\scripts\LiveCarrierField.cs"  Link="linked\LiveCarrierField.cs" />
     <Compile Include="..\..\..\scripts\AttackRig.cs"         Link="linked\AttackRig.cs" />
+    <!-- The one seed stream (which SkillGrammar and AttackRig draw from once their private copies
+         are retired) and the creature-body socket vocabulary: the same engine-free set as
+         Game1.Visual.Tests, for the same reason as the comment above. -->
+    <Compile Include="..\..\..\scripts\StableSeed.cs"        Link="linked\StableSeed.cs" />
+    <Compile Include="..\..\..\scripts\body\BodySocket.cs"   Link="linked\body\BodySocket.cs" />
+    <!-- The engine-free creature-body core: the same list as Game1.Visual.Tests (spec 10). -->
+    <Compile Include="..\..\..\scripts\body\BodyRecipe.cs"   Link="linked\body\BodyRecipe.cs" />
+    <Compile Include="..\..\..\scripts\body\BodyConfig.cs"   Link="linked\body\BodyConfig.cs" />
+    <Compile Include="..\..\..\scripts\body\BodyGeometry.cs" Link="linked\body\BodyGeometry.cs" />
+    <Compile Include="..\..\..\scripts\body\BodyMesher.cs"   Link="linked\body\BodyMesher.cs" />
+    <Compile Include="..\..\..\scripts\body\BodyRig.cs"      Link="linked\body\BodyRig.cs" />
+    <Compile Include="..\..\..\scripts\body\BodyPose.cs"     Link="linked\body\BodyPose.cs" />
+    <Compile Include="..\..\..\scripts\body\BodyResolver.cs" Link="linked\body\BodyResolver.cs" />
+    <Compile Include="..\..\..\scripts\body\BodyFixtures.cs" Link="linked\body\BodyFixtures.cs" />
   </ItemGroup>
 
 </Project>

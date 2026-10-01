@@ -61,35 +61,13 @@ public sealed class SkillVisual
 public static class SkillGrammar
 {
     // ---- the seed: deterministic micro-variation -------------------------------------------------
-
-    /// <summary>
-    /// FNV-1a over the skill id. A hash rather than a random source because the same skill must look
-    /// identical every cast and across sessions — a skill whose shape changed on each use would read
-    /// as a glitch, not as variety.
-    /// </summary>
-    private struct Seed
-    {
-        private uint _h;
-
-        public Seed(string key)
-        {
-            _h = 2166136261u;
-            foreach (var ch in key) { _h ^= ch; _h *= 16777619u; }
-            if (_h == 0) _h = 0x9E3779B9u;
-        }
-
-        /// <summary>xorshift step — next value in [0,1).</summary>
-        public float Next()
-        {
-            _h ^= _h << 13; _h ^= _h >> 17; _h ^= _h << 5;
-            return (_h & 0xFFFFFF) / (float)0x1000000;
-        }
-
-        public float Range(float lo, float hi) => lo + (hi - lo) * Next();
-        public int Int(int lo, int hiInclusive) => lo + (int)(Next() * (hiInclusive - lo + 1)) % (hiInclusive - lo + 1);
-        public bool Chance(float p) => Next() < p;
-        public int Sign() => Next() < 0.5f ? -1 : 1;
-    }
+    //
+    // Every draw comes from StableSeed (FNV-1a over the skill id, then xorshift32). A hash rather than
+    // a random source because the same skill must look identical every cast and across sessions - a
+    // skill whose shape changed on each use would read as a glitch, not as variety. This class used to
+    // carry a private, byte-identical copy of that stream; AttackRig carried another and creature
+    // bodies needed a third, so it was extracted (spec D33). The shared struct is bit-identical to the
+    // old copy, which is why every skill's derived shape is unchanged by the move.
 
     // ---- the tables ------------------------------------------------------------------------------
 
@@ -252,7 +230,7 @@ public static class SkillGrammar
     /// Sizes here are relative to 1.0 and get scaled by the field radius afterwards, so a gesture
     /// works identically as a ring round the player or a footprint across an area.
     /// </summary>
-    private static VisualSpec Gesture(string verb, ref Seed rng, int echoBonus)
+    private static VisualSpec Gesture(string verb, ref StableSeed rng, int echoBonus)
     {
         var spin = rng.Range(-18f, 18f);     // every assembly sits at its own angle
         switch (verb)
@@ -544,7 +522,7 @@ public static class SkillGrammar
     /// only show beats that fall inside it.
     /// </param>
     private static void ApplyTagModifiers(VisualSpec spec, IReadOnlyList<string> tags,
-                                          ref Seed rng, string palette, float lifetime)
+                                          ref StableSeed rng, string palette, float lifetime)
     {
         // Five families are DECIDED here and applied once, after the loop. A family is a single claim
         // about a skill, so it earns a single adjustment -- and two of these used to fire per matching
@@ -771,7 +749,7 @@ public static class SkillGrammar
     /// </param>
     public static SkillVisual Derive(SkillDefinition def, float authoritativeRadius = 0f)
     {
-        var rng = new Seed(def.SkillId);
+        var rng = new StableSeed(def.SkillId);
         var (sizeK, echoBonus, intensity) = Amplitude(def.EffectMagnitude);
         var (lifetime, pulses) = Timing(def.EffectDuration);
         var (where, baseRadius) = Field(def.EffectTarget);
@@ -889,7 +867,7 @@ public static class SkillGrammar
         // the same skill is identical on every cast and across reloads, and no two skills scatter
         // alike. Walking the finished tree rather than seeding at construction is what makes it
         // impossible to add a gesture and forget — a new BindSpec is seeded because it is THERE.
-        var bindRng = new Seed(def.SkillId + ":binds");
+        var bindRng = new StableSeed(def.SkillId + ":binds");
         SeedBinds(spec, ref bindRng);
 
         return new SkillVisual
@@ -913,7 +891,7 @@ public static class SkillGrammar
     /// in the tree, never on the order the stages happened to add it, or a skill's look would shift
     /// the next time a tag modifier is inserted.
     /// </summary>
-    private static void SeedBinds(VisualSpec spec, ref Seed rng)
+    private static void SeedBinds(VisualSpec spec, ref StableSeed rng)
     {
         foreach (var b in spec.Binds)
         {
