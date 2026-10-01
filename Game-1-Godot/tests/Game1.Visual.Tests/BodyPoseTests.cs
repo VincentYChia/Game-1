@@ -1277,8 +1277,8 @@ public class BodyPoseTests
     }
 
     /// <summary>[SYN] TurnInPlace180KeepsFeetWithinReach: a standing quadruped and hexapod turning 180° at the full turn
-    /// rate keep every stance foot's strain ≤ strainMax, slide no posed foot more than 0.005 tiles, and record no
-    /// forced slide.</summary>
+    /// rate, at each of eight instance phases, keep every stance foot's strain below 1, slide no posed foot more than
+    /// 0.005 tiles, and record no forced slide (9.1 as amended, review flg-turn-strain).</summary>
     [Fact]
     public void TurnInPlace180KeepsFeetWithinReach()
     {
@@ -1288,26 +1288,46 @@ public class BodyPoseTests
         foreach (var body in new[] { Wolf(), Beetle(vs: 9f) }) TurnInPlace(body, Config());
     }
 
+    /// <summary>The instance phases TurnInPlace runs: eight, the count the airborne and slide tests use (k / 8).</summary>
+    private const int TurnPhases = 8;
+
+    /// <summary>
+    /// 9.1 as amended by the owner (review flg-turn-strain, 2026-10-01): at EVERY instance phase, stance strain stays
+    /// below 1 and no foot is force-slid; the posed-foot slide bound is unchanged. WHY the amendment: the test used
+    /// to run instance phase 0 only, where every shipped row stays <= 0.905; across eight phases five rows reach
+    /// 0.96-0.997 (golem_crystal, void_archon, void_wraith, wolf_elder, beetle_titan) with no visible slide. 5.6 lets
+    /// a foot that waits for an airborne slot strain up to 1 before it steps (the carried bypass, AD-35), so strainMax
+    /// (0.95) is the QUEUE threshold, not a ceiling; strain 1 is the bound a stance foot must never reach, because at
+    /// 1 its IK can no longer hold the plant. All phases are checked before the verdict, so a failure names each
+    /// row and phase it happens at instead of the first one.
+    /// </summary>
     private void TurnInPlace(Body body, BodyConfig cfg)
     {
-        var d = new Driver(body, cfg);
-        d.In.Ai = BodyAiState.Chase;
-        d.Step(10);
-        d.In.FacingDeg = 180f;
-        var maxSlide = 0f; var forced = 0; var maxStrain = 0f;
-        for (var i = 0; i < 120; i++)
+        var bad = new List<string>();
+        for (var k = 0; k < TurnPhases; k++)
         {
-            d.Step();
-            maxSlide = MathF.Max(maxSlide, d.S.Stats.SlideMax);
-            forced += d.S.Stats.ForcedSlides;
-            for (var l = 0; l < d.S.LegCount; l++)
-                if (d.S.LegMode(l) == "Stance") maxStrain = MathF.Max(maxStrain, d.S.LegStrain(l));
+            var phase = k / (float)TurnPhases;
+            var d = new Driver(body, cfg, phase);
+            d.In.Ai = BodyAiState.Chase;
+            d.Step(10);
+            d.In.FacingDeg = 180f;
+            var maxSlide = 0f; var forced = 0; var maxStrain = 0f;
+            for (var i = 0; i < 120; i++)
+            {
+                d.Step();
+                maxSlide = MathF.Max(maxSlide, d.S.Stats.SlideMax);
+                forced += d.S.Stats.ForcedSlides;
+                for (var l = 0; l < d.S.LegCount; l++)
+                    if (d.S.LegMode(l) == "Stance") maxStrain = MathF.Max(maxStrain, d.S.LegStrain(l));
+            }
+            var at = $"{body.Recipe.EnemyId} phase {phase:0.000}";
+            _out.WriteLine($"{at}: max strain {maxStrain:0.000}, max slide {maxSlide:0.00000}, forced {forced}");
+            if (DeltaDeg(d.S.Psi, 180f) >= 0.01f) bad.Add($"{at} did not finish the turn: {d.S.Psi}");
+            if (!(maxStrain < 1f)) bad.Add($"{at}: stance strain {maxStrain}");
+            if (!(maxSlide <= 0.005f)) bad.Add($"{at}: posed foot slid {maxSlide}");
+            if (forced != 0) bad.Add($"{at}: {forced} forced slides");
         }
-        Assert.True(DeltaDeg(d.S.Psi, 180f) < 0.01f, $"{body.Recipe.EnemyId} did not finish the turn: {d.S.Psi}");
-        _out.WriteLine($"{body.Recipe.EnemyId}: max strain {maxStrain:0.000}, max slide {maxSlide:0.00000}, forced {forced}");
-        Assert.True(maxStrain <= 0.95f, $"{body.Recipe.EnemyId}: stance strain {maxStrain}");
-        Assert.True(maxSlide <= 0.005f, $"{body.Recipe.EnemyId}: posed foot slid {maxSlide}");
-        Assert.Equal(0, forced);
+        Assert.True(bad.Count == 0, string.Join("; ", bad));
     }
 
     /// <summary>[LIB] TurnInPlace180KeepsFeetWithinReach on every shipped legged row.</summary>
@@ -1490,8 +1510,9 @@ public class BodyPoseTests
     /// stepping past the cap (probefix5). A foot strains that far only after a disturbance the gait did not plan for:
     /// the standing start (plants at home, not at the mid-stance prediction), a 90° corner (plants predicted for the old
     /// heading) or the switch to the standing turn. So every foot may be off the ground together only within a second
-    /// of one of those, never on a straight or in the steady turn, and for at most 30 ticks a run (the exception cost
-    /// 24 at the PG seed). The old solver kept both golem feet up in every step at phases 0.75 (859 ticks) and 0.875
+    /// of one of those, never on a straight or in the steady turn, for at most 30 ticks a run (the exception cost 24 at
+    /// the PG seed) and at most 12 ticks in a row: the all-feet-up criterion the owner asked for (review
+    /// dec-airborne-bypass), whose bounds and measurements are on <see cref="AllAirTotalMax"/>. The old solver kept both golem feet up in every step at phases 0.75 (859 ticks) and 0.875
     /// (280): a gait swing lifted whatever a catch-up step had left in the air, and the pelvis roll ran on bare φ, a
     /// quarter cycle out of step with the legs, so every plant landed strained and was re-stepped at once.</summary>
     [Fact]
@@ -1504,17 +1525,64 @@ public class BodyPoseTests
             for (var k = 0; k < 8; k++)
             {
                 var body = make();
-                var (total, steady, firstSteady) = PlantsScenario(body, speed, k / 8f);
-                if (total > 30) bad.Add($"{body.Recipe.EnemyId} phase {k / 8f:0.000}: every foot up for {total} ticks");
-                if (steady > 0) bad.Add($"{body.Recipe.EnemyId} phase {k / 8f:0.000}: every foot up for {steady} ticks away from any disturbance (first at tick {firstSteady})");
+                var (total, steady, firstSteady, longest) = PlantsScenario(body, speed, k / 8f);
+                bad.AddRange(AllAirProblems(body.Recipe.EnemyId, k / 8f, total, steady, firstSteady, longest));
             }
         Assert.True(bad.Count == 0, string.Join("; ", bad));
+    }
+
+    /// <summary>
+    /// The all-feet-up criterion (review dec-airborne-bypass: "consider gating both-feet-up ticks as a new criterion",
+    /// the owner's choice; spec 11 criterion 5 gains it, PG_PLANTS gates it with the same numbers). In the PG_PLANTS
+    /// scenario a run may have every foot off the ground together for at most <see cref="AllAirTotalMax"/> ticks in
+    /// all, for at most <see cref="AllAirRunMax"/> ticks in a row, and never more than a second after a disturbance
+    /// (the start, a corner, the switch to the standing turn). WHY these numbers: measured on every shipped legged row
+    /// (12) at 16 instance phases each at PG_PLANTS' own speed (definition speed x 2), review 2026-10-01: worst total
+    /// 22 (void_archon, phase 0.875), worst stretch 8 ticks (golem_stone and golem_crystal), 0 ticks away from a
+    /// disturbance on all 192 runs; the synthetic golem (VS 2.4) peaks at 21 / 8. The bounds keep a third over the
+    /// worst total (22 -> 30, which is also the bound the airborne task set from the golem alone) and half over the
+    /// worst stretch (8 -> 12 ticks = 0.2 s, the length of a step's own lift at the fastest shipped gait, so a longer
+    /// all-feet-up stretch would read as a jump, not a stumble). Each hop costs a step's lift height only (0.02-0.10
+    /// tiles, the review picture), which is why the cap exception's hops are allowed at all.
+    /// </summary>
+    private const int AllAirTotalMax = 30, AllAirRunMax = 12;
+
+    /// <summary>[LIB] EveryFootUpOnlyAtADisturbance on every shipped legged row, at PG_PLANTS' speed for that row
+    /// (definition speed x 2) and eight instance phases: total all-feet-up ticks within <see cref="AllAirTotalMax"/>,
+    /// the longest stretch within <see cref="AllAirRunMax"/>, none away from a disturbance. One verdict naming every
+    /// row and phase that fails.</summary>
+    [Fact(Skip = BodyTestGates.LibrarySkip)]
+    public void EveryFootUpOnlyAtADisturbanceOnTheLibrary()
+    {
+        var bad = new List<string>();
+        var rows = 0;
+        foreach (var (recipe, rig, cfg, speed) in ShippedLeggedAtPlantsSpeed())
+        {
+            rows++;
+            for (var k = 0; k < 8; k++)
+            {
+                var (total, steady, firstSteady, longest) = PlantsScenario(new Body(recipe, rig.Rest), speed, k / 8f, cfg);
+                bad.AddRange(AllAirProblems(recipe.EnemyId, k / 8f, total, steady, firstSteady, longest));
+            }
+        }
+        // Every shipped legged row was measured (the golems, wolves, beetles, the drake and the void trio's legged
+        // bodies); a loader change that dropped rows would otherwise pass on an empty loop.
+        Assert.True(rows >= 12, $"only {rows} shipped legged rows");
+        Assert.True(bad.Count == 0, string.Join("; ", bad));
+    }
+
+    /// <summary>The all-feet-up criterion's verdict for one run (see <see cref="AllAirTotalMax"/>).</summary>
+    private static IEnumerable<string> AllAirProblems(string id, float phase, int total, int steady, int firstSteady, int longest)
+    {
+        if (total > AllAirTotalMax) yield return $"{id} phase {phase:0.000}: every foot up for {total} ticks (> {AllAirTotalMax})";
+        if (longest > AllAirRunMax) yield return $"{id} phase {phase:0.000}: every foot up for {longest} ticks in a row (> {AllAirRunMax})";
+        if (steady > 0) yield return $"{id} phase {phase:0.000}: every foot up for {steady} ticks away from any disturbance (first at tick {firstSteady})";
     }
 
     /// <summary>PG_PLANTS' scripted scenario (ProvingGround.PlantsTick): the same square, speed, turn rate and clocks,
     /// driven through the solver alone. Returns the ticks with no foot in stance, those more than a second after the
     /// last disturbance (the start, a corner, the switch to the standing turn), and the first of those.</summary>
-    private (int Total, int Steady, int FirstSteady) PlantsScenario(Body body, float speed, float phase)
+    private (int Total, int Steady, int FirstSteady, int Longest) PlantsScenario(Body body, float speed, float phase, BodyConfig? config = null)
     {
         const float half = 4f, side = 2f * half, walkSec = 60f, standSec = 30f;
         const int settleTicks = 60;
@@ -1527,7 +1595,7 @@ public class BodyPoseTests
                 2 => (new Vector3(half - f, 0f, half), 180f), _ => (new Vector3(-half, 0f, half - f), 270f),
             };
         }
-        var cfg = Config();
+        var cfg = config ?? Config();
         var drv = new Driver(body, cfg, phase);
         // 5.5's full turn rate, as PG_PLANTS computes it from the config and the recipe's VS.
         var omega = MathF.Max(cfg.Animation.Turn.MinDegPerSec, cfg.Animation.Turn.DegPerSec / MathF.Sqrt(MathF.Max(body.Recipe.VisualSize, 1e-3f)));
@@ -1536,7 +1604,7 @@ public class BodyPoseTests
         // PG_PLANTS' own clocks, float sums included: T and the loop distance accumulate one tick at a time, the walk
         // lasts while T <= 60 s and the run while T < 90 s.
         float t = 0f, s = 0f, standH = 0f;
-        int tick = 0, total = 0, steady = 0, firstSteady = -1, lastDisturbance = 0, sideNow = 0, catchUps = 0;
+        int tick = 0, total = 0, steady = 0, firstSteady = -1, lastDisturbance = 0, sideNow = 0, catchUps = 0, run = 0, longest = 0;
         var wasWalking = true;
         while (!(t >= walkSec + standSec))
         {
@@ -1564,12 +1632,13 @@ public class BodyPoseTests
             catchUps += drv.S.Stats.CatchUpSteps;
             var down = false;
             for (var l = 0; l < drv.S.LegCount && !down; l++) down = drv.S.LegMode(l) == "Stance";
-            if (down) continue;
+            if (down) { run = 0; continue; }
             total++;
+            longest = Math.Max(longest, ++run);
             if (tick - lastDisturbance > settleTicks) { steady++; if (firstSteady < 0) firstSteady = tick; }
         }
-        _out.WriteLine($"{body.Recipe.EnemyId} phase {phase:0.000}: every foot up {total} ticks ({steady} away from a disturbance), catch-ups {catchUps}");
-        return (total, steady, firstSteady);
+        _out.WriteLine($"{body.Recipe.EnemyId} phase {phase:0.000}: every foot up {total} ticks, longest {longest} ({steady} away from a disturbance), catch-ups {catchUps}");
+        return (total, steady, firstSteady, longest);
     }
 
     /// <summary>[SYN] AirborneCapHoldsWhenTheRatesJump (5.6's airborne cap on every path, the airborne task): the queue
@@ -2953,6 +3022,16 @@ public class BodyPoseTests
     // =========================================================================================================
     // [LIB] helpers: the shipped legged rows through the real pipeline
     // =========================================================================================================
+
+    /// <summary>ShippedLegged with the speed PG_PLANTS walks each row at: SpeedNominal = the definition's speed x 2
+    /// (ProvingGround.StartPlants, the same conversion every BODY input uses).</summary>
+    private static IEnumerable<(BodyRecipe Recipe, BodyRig Rig, BodyConfig Cfg, float Speed)> ShippedLeggedAtPlantsSpeed()
+    {
+        var db = new EnemyDatabase();
+        db.LoadFromFiles(Env.Root);
+        foreach (var (recipe, rig, cfg) in ShippedLegged())
+            yield return (recipe, rig, cfg, (float)(db.Enemies[recipe.EnemyId].Speed * 2.0));
+    }
 
     private static IEnumerable<(BodyRecipe Recipe, BodyRig Rig, BodyConfig Cfg)> ShippedLegged()
     {

@@ -34,10 +34,17 @@ public static class BodyMesher
 
     /// <summary>
     /// The cull margin (plan units) of every distance the AO taps read. Spec 3.7 culls DETAIL for AO at +0.2,
-    /// beyond the farthest tap (h0 + hSpan = 0.122 shipped); the MASS field's own margin, 3·cell + 1.5·kmax, is
-    /// about 0.04 at LOD0, so reading AO through it would silently stop every part occluding past ~3 cells and
-    /// leave most of hSpan dead. The AO field is the same field with the same +0.2 margin (or the blend
-    /// margin, when that is wider); the surface, the fillet and the cull still read the spec 3.3 margin.
+    /// which lay beyond the farthest tap of the spec 2.4 revision-2 set (h0 + hSpan = 0.122); the MASS field's own
+    /// margin, 3·cell + 1.5·kmax, is about 0.04 at LOD0, so reading AO through it would silently stop every part
+    /// occluding past ~3 cells and leave most of hSpan dead. The AO field is the same field with the same +0.2
+    /// margin (or the blend margin, when that is wider); the surface, the fillet and the cull still read the spec
+    /// 3.3 margin.
+    /// NO LONGER BEYOND THE FARTHEST TAP: the shipped mesher.ao (calibrated 2026-09-27: h0 .06, hSpan .26) reaches
+    /// 0.32. A tap past every part's grown bounds reads the sentinel, its (h - U) term swamps the sum, and that vertex
+    /// bakes no AO at all; that switch is what draws slime_green's box-edged noon patch (spec AD-97, measured at the
+    /// fold-in gate). It is left as is on purpose: either fix (a margin past the farthest tap, or a culled tap read
+    /// as open air) moves every shipped mesh and breaks the seam-AO pin the calibration was tuned against, so it is
+    /// the owner's call (spec 12.3 #5).
     /// </summary>
     internal const float AoCullMargin = 0.2f;
 

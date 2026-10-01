@@ -24,7 +24,7 @@
    "review": {
     "features": [
      "massive top-heavy torso with white beard and hair",
-     "soft cloud base",
+     "hovering on short legs held clear of the ground",
      "glowing cyan chest gem",
      "giant fists and bracers"
     ],
@@ -59,12 +59,6 @@
     "loin": {
      "hex": "#7A3A48",
      "mat": "vinyl"
-    },
-    "cloud": {
-     "hex": "#8486A8",
-     "mat": "matte",
-     "back": 0.3,
-     "_art": "#C8C8E0"
     },
     "silver": {
      "hex": "#B8C0C8",
@@ -702,93 +696,6 @@
      ],
      "rides": "leg.R.1",
      "swatch": "pauldron"
-    },
-    {
-     "gen": "radial",
-     "id": "cloudA",
-     "count": 7,
-     "center": [
-      0,
-      0.12,
-      0
-     ],
-     "radius": 0.1,
-     "jitter": 0.35,
-     "template": {
-      "kind": "blob",
-      "radii": [
-       0.1,
-       0.08,
-       0.1
-      ]
-     },
-     "rides": "root",
-     "group": {
-      "name": "cloud",
-      "k": 0.05
-     },
-     "swatch": "cloud",
-     "sway": 0.3,
-     "skirt": true,
-     "module": "cloud.base"
-    },
-    {
-     "gen": "radial",
-     "id": "cloudB",
-     "count": 8,
-     "center": [
-      0,
-      0.06,
-      0
-     ],
-     "radius": 0.2,
-     "jitter": 0.35,
-     "template": {
-      "kind": "blob",
-      "radii": [
-       0.12,
-       0.07,
-       0.12
-      ]
-     },
-     "rides": "root",
-     "group": {
-      "name": "cloud",
-      "k": 0.05
-     },
-     "swatch": "cloud",
-     "sway": 0.3,
-     "skirt": true,
-     "module": "cloud.base"
-    },
-    {
-     "gen": "radial",
-     "id": "cloudC",
-     "count": 10,
-     "center": [
-      0,
-      0.06,
-      0
-     ],
-     "radius": 0.36,
-     "jitter": 0.35,
-     "template": {
-      "kind": "blob",
-      "radii": [
-       0.11,
-       0.065,
-       0.11
-      ]
-     },
-     "rides": "root",
-     "group": {
-      "name": "cloud",
-      "k": 0.05
-     },
-     "swatch": "cloud",
-     "sway": 0.3,
-     "skirt": true,
-     "module": "cloud.base"
     }
    ],
    "sockets": {
@@ -846,7 +753,8 @@
     "r2 skin #6C82AA -> #5C7096, cloud #B2B3CE -> #9A9CBA (a grey storm cloud): r1 edge contrast 1.51/1.57/1.26 still failed high14; its bright edge pixels (w5g/r1_titan_edge_high14.png) are the cloud ring and the sunlit shoulder tops.",
     "r2 hair dir (-.5,.8,0) -> (-.3,1,0), len .10 -> .13, radius .04 -> .055, fanZ .6 -> 1.0; beard radius .05 -> .06, lat .07 -> .09, len [.10,.08] -> [.12,.10]: in r1 the white read as a small chin patch and one spike (review feature 1 'white beard and hair'); the art's white mane frames the whole face. Counts unchanged (the LOD2 budget has ~60 vertices of room).",
     "r3 cloud #9A9CBA -> #8486A8 (slate storm cloud): r2 edge contrast 1.58/1.66/1.32 still failed high14 by .03; the only bright edge left from above is the cloud ring's sunlit front (w5g/r2_titan_edge_high14.png).",
-    "r3 hair lateral 0 -> .05: with every anchor on the midline the 7 tufts formed a sagittal crest that reads from the front as ONE spike (w5g/r2_titan_heads.png); spread across the head it reads as a white mane, as in the art."
+    "r3 hair lateral 0 -> .05: with every anchor on the midline the 7 tufts formed a sagittal crest that reads from the front as ONE spike (w5g/r2_titan_heads.png); spread across the head it reads as a white mane, as in the art.",
+    "r4 (owner review 2026-10-01, dfy-base-socket comment: no drawn ground) the cloud base is removed: the three radial rings cloudA/B/C (module cloud.base, 25 flattened blobs on the ground in join group cloud:.05, skirt) and the cloud swatch. The body still hovers: gait hover and idle HoverBob are unchanged, its legs end at y .08 H with no foot, and BASE is the ground point under the root (5.11/AD-38). Review feature 2 (soft cloud base) now names what is drawn instead: the hovering stance. r1-r3 tuned the cloud swatch and rim for edge contrast because the pale ring was the high14 outline; with it gone the edge band is the body itself (it1-full: 1.81/1.90/1.54, was 1.62/1.70/1.36), so rim .12 and skin #5C7096 stay as they are."
    ]
   }
  }

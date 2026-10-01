@@ -1436,12 +1436,129 @@ public class BodyResolverTests
             AssertPin("F" + (i + 1), Pins[i], BodyResolver.Resolve(BodyFixtures.Fixtures[i], cfg, Env.Rows));
     }
 
+    /// <summary>[LIB] Spec 4.3's element lean as amended by the owner (review flg-frost-lean): a non-emissive swatch whose
+    /// saturation is below shading.leanMinSaturation TAKES the element hue (no 35% rotation) and then the saturation floor
+    /// max(S, 0.5 S_element); a saturated one still rotates 35% of the shortest arc. On F1 frost_wolf (wolf_dire's palette,
+    /// element frost h201) the three warm greys - body h22, mane h20, legs h264, all S ~0.1 - must land on ONE hue, the
+    /// element's: under the rotation rule the body went +179 deg (olive, h85) and the mane -181 deg (pink, h317), the
+    /// split the review showed. Each expectation is computed here from the row's own hexes and the visual row, with the
+    /// Godot Color accessors (not the resolver's HSV), plus the body's one hue jitter.</summary>
+    [Fact(Skip = BodyTestGates.LibrarySkip)]
+    public void GreySwatchesTakeTheElementHueOnTheLibrary()
+    {
+        var cfg = Shipped();
+        var r = BodyResolver.Resolve(BodyFixtures.Fixtures[0], cfg, Env.Rows);
+        Assert.Equal("frost_wolf", r.EnemyId);
+        Assert.Equal(("frost", "name"), r.Derivation.Element);
+        Assert.Null(r.Derivation.Colour);                                     // no colour word moves the body swatch
+        var frost = Env.Rows.Resolve(new[] { "frost" });
+        var (he, se, _) = Hsv(new Color(frost.Hue.R / 255f, frost.Hue.G / 255f, frost.Hue.B / 255f));
+        var jitter = new StableSeed("frost_wolf:hue").Range(-8f, 8f) / 360f;
+        static float Arc(float a, float b) { var d = a - b; d -= MathF.Round(d); return MathF.Abs(d) * 360f; }
+        var greys = new List<string>();
+        var rotated = 0;
+        foreach (var (key, e) in cfg.Species["wolf_dire"].Palette.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        {
+            if (e.Hex is not { } hex || (e.Emit ?? 0f) > 0f || e.Mat == MatClass.Flame) continue;
+            var (h0, s0, _) = Hsv(hex);
+            var (h1, s1, _) = Hsv(r.Palette[key].Srgb);
+            float want;
+            if (s0 < cfg.Shading.LeanMinSaturation) { want = he + jitter; greys.Add(key); }
+            else
+            {
+                var diff = he - h0;
+                diff -= MathF.Round(diff);
+                want = h0 + 0.35f * diff + jitter;
+                rotated++;
+            }
+            Assert.True(Arc(h1, want) < 0.5f, $"{key}: hue {h1 * 360f:0.0} deg, want {want * 360f % 360f:0.0} (S {s0:0.000})");
+            Assert.True(MathF.Abs(s1 - MathF.Max(s0, 0.5f * se)) < 2e-3f, $"{key}: S {s1:0.000}, want {MathF.Max(s0, 0.5f * se):0.000}");
+        }
+        // The three greys the review named, and at least one saturated swatch (earIn, nose) still on the rotation rule.
+        Assert.Equal(new[] { "body", "legs", "mane" }, greys);
+        Assert.True(rotated > 0, "no saturated swatch on the template: the 35% rule was not exercised");
+    }
+
     [Fact(Skip = BodyTestGates.LibrarySkip)]
     public void AlreadyPresentOnThePlanDefault()
     {
         var r = BodyResolver.Resolve(BodyFixtures.HoardKeeper, Shipped(), Env.Rows);
         AssertPin("hoard_keeper", P("category", "dragon", "dragon", "", "route=category(dragon)->dragon \u00b7 horns.swept already present (ladder T2)",
                                     present: new[] { "horns.swept|ladder T2" }), r);
+    }
+
+    /// <summary>
+    /// The owner's rule (review 2026-10-01, dfy-base-socket comment): "I would like there to be no drawn ground ... I
+    /// think it is tacky." A body is the creature; the ground under it is the terrain's. Two shapes of drawn ground had
+    /// shipped, and both are what this test refuses: (1) any part flagged <c>skirt</c>, the D23 "ground skirt" (slime_acid's
+    /// puddle, storm_titan's and cloud.base's cloud rings were the only users); (2) a resolved pancake lying on the
+    /// ground, i.e. a blob, slab or facet whose centre is within 0.05 plan units of the ground and whose vertical
+    /// half-extent is under 0.03 (the puddle was y .01, half-height .015; the lowest real part, a paw or a toe, is a
+    /// fatter shape). Checked twice: in the DATA (every species row, plan default, module and generator template, so a
+    /// module no shipped body uses yet is covered) and on RESOLVED bodies (the 16 species, the 18 fixtures plus
+    /// hoard_keeper, and every category at tiers 1 to 4, which walks every ladder rung). Limbs that rest on the ground
+    /// (slime_green's foot lobes, the tentacles.skirt module, feet) are body and stay.
+    /// </summary>
+    [Fact(Skip = BodyTestGates.LibrarySkip)]
+    public void NoShippedBodyDrawsGround()
+    {
+        var cfg = Shipped();
+        var found = new List<string>();
+        void Scan(string where, IEnumerable<PartSpec>? parts)
+        {
+            foreach (var p in parts ?? Enumerable.Empty<PartSpec>())
+            {
+                if (p.Skirt) found.Add($"{where} part '{p.Id}' is a ground skirt");
+                var template = p switch { RadialSpec r => r.Template, ScatterSpec s => s.Template, _ => null };
+                if (template is not null) Scan($"{where} part '{p.Id}' template", template.Parts);
+            }
+        }
+        foreach (var (id, row) in cfg.Species) { Scan($"species {id}", row.Parts); Scan($"species {id} add", row.Add); }
+        foreach (var (id, plan) in cfg.Plans)
+        {
+            Scan($"plans {id} default", plan.Default.Parts);
+            Scan($"plans {id} default addParts", plan.Default.AddParts);
+        }
+        foreach (var (id, m) in cfg.Modules) Scan($"modules {id}", m.Parts);
+
+        // Half-extents of the ROTATED shape along world Y (height) and along world X and Z (spread): each local
+        // axis contributes its half-size times the matching component of its rotated unit vector (an ellipsoid
+        // adds them in quadrature, a box and a prism linearly).
+        static float C(Quaternion q, Vector3 axis, int w) => MathF.Abs((q * axis)[w]);
+        static float Ext(PartDef part, int w) => part switch
+        {
+            BlobDef b => MathF.Sqrt(MathF.Pow(b.Radii.X * C(b.Rot, Vector3.Right, w), 2) + MathF.Pow(b.Radii.Y * C(b.Rot, Vector3.Up, w), 2)
+                                    + MathF.Pow(b.Radii.Z * C(b.Rot, Vector3.Back, w), 2)),
+            SlabDef sl => sl.Half.X * C(sl.Rot, Vector3.Right, w) + sl.Half.Y * C(sl.Rot, Vector3.Up, w) + sl.Half.Z * C(sl.Rot, Vector3.Back, w),
+            // A facet's prism axis (its tips) is local +Y; its polygon of radius R lies in local XZ.
+            FacetDef f => f.HalfDepth * C(f.Rot, Vector3.Up, w)
+                          + f.Radius * MathF.Sqrt(MathF.Pow(C(f.Rot, Vector3.Right, w), 2) + MathF.Pow(C(f.Rot, Vector3.Back, w), 2)),
+            _ => float.NaN,
+        };
+
+        var defs = ShippedDefinitions().Where(d => ShippedIds.Contains(d.EnemyId)).GroupBy(d => d.EnemyId).Select(g => g.First())
+            .Concat(BodyFixtures.Fixtures).Append(BodyFixtures.HoardKeeper)
+            .Concat(cfg.Categories.Keys.SelectMany(c => Enumerable.Range(1, 4).Select(t => BodyFixtures.Synthetic(c, t))));
+        var resolved = 0;
+        foreach (var d in defs)
+        {
+            var r = BodyResolver.Resolve(d, cfg, Env.Rows);
+            if (r.IsMiss) continue;                                         // F12/F13/F17/F18 are MISS by design
+            resolved++;
+            var who = d.EnemyId == "synthetic" ? $"{d.Category} T{d.Tier}" : d.EnemyId;
+            foreach (var p in r.Parts)
+            {
+                if (p.Skirt) found.Add($"{who}: resolved part '{p.Id}' is a ground skirt");
+                float cy = p switch { BlobDef b => b.Center.Y, SlabDef sl => sl.Center.Y, FacetDef f => f.Center.Y, _ => float.NaN };
+                // A pancake is low, thin AND wide: wider (0.2 plan units each way) than any foot, paw, toe or talon that
+                // rests on the ground (the widest shipped foot is wolf_dire's paw, half-width .16; the puddle was .52).
+                var (hy, hx, hz) = (Ext(p, 1), Ext(p, 0), Ext(p, 2));
+                if (cy < 0.05f && hy < 0.03f && MathF.Max(hx, hz) >= 0.2f)
+                    found.Add($"{who}: resolved part '{p.Id}' is a pancake on the ground (centre y {cy:0.###}, half-height {hy:0.###}, half-width {MathF.Max(hx, hz):0.###})");
+            }
+        }
+        Assert.True(resolved >= 16 + 14 + 1 + 4 * 9, $"only {resolved} bodies resolved");
+        Assert.True(found.Count == 0, "drawn ground:\n  " + string.Join("\n  ", found));
     }
 
     [Fact(Skip = BodyTestGates.LibrarySkip)]
@@ -1508,5 +1625,257 @@ public class BodyResolverTests
         Assert.Equal(3, trio.Distinct().Count());
         Assert.Equal(14, fixtures.Count);
         Assert.True(fixtures.Distinct().Count() >= 12, report);
+    }
+
+    // ================================================================================================
+    // module size levers (owner, review flg-module-scale, 2026-10-01)
+    // ================================================================================================
+
+    /// <summary>
+    /// The module the lever cases resolve, standing in for horns.swept: one of every geometry form a module can
+    /// carry, each authored relative to its anchor (head ctrl 1, lifted 0.1): a bone on "@anchor", a loft with its
+    /// own points, a literal-centre blob, a blob centred on the module bone ({bone, s}), a clump on anchor-relative
+    /// points, a scatter on the body's torso and an "at" socket. Every expectation below is computed here from these
+    /// authored numbers and the anchor point read off the unlevered body, never from the resolver's own scaling.
+    /// </summary>
+    private static ModuleDef LeverModule()
+    {
+        var m = new ModuleDef { Anchor = new ModuleAnchor { Bone = "head", Ctrl = 1, Off = V3(0, 0.1f, 0) } };
+        m.Plans.AddRange(AllPlans);
+        m.Requires.Add(BoneRole.Head);
+        m.Bones.Add(Bone("lever.bone", BoneRole.Wing, new Vector3[] { V3(0, 0, 0), V3(0, 0.15f, 0.1f) }, new[] { 0 }, "@anchor"));
+        m.Parts.Add(new LoftSpec { Id = "lever.horn", Swatch = "horn", Ctrl = new Vector3[] { V3(0, 0, 0), V3(0.02f, 0.2f, 0.05f) },
+                                   Prof = new[] { new ProfileKey(0, 0.04f, 0.04f), new ProfileKey(1, 0.004f, 0.004f) } });
+        m.Parts.Add(Blob("lever.knob", V3(0.05f, 0.1f, 0), V3(0.03f, 0.02f, 0.03f), null, "horn"));
+        m.Parts.Add(new BlobSpec { Id = "lever.tip", CenterOn = new BonePoint("lever.bone", 1f, Vector3.Zero), Radii = V3(0.02f, 0.02f, 0.02f),
+                                   Rides = "lever.bone.0", Swatch = "horn" });
+        m.Parts.Add(new ClumpSpec { Id = "lever.tuft", Count = (3, 3), Anchor = new Vector3[] { V3(0, 0, 0), V3(0, 0.05f, 0) },
+                                    Dir = V3(0, 1, 0), Len = (0.1f, 0.1f), Radius = 0.02f, Swatch = "horn" });
+        m.Parts.Add(new ScatterSpec { Id = "lever.studs", Host = "torso", Count = (3, 3), Swatch = "horn",
+                                      Template = new GenTemplate { Parts = { Blob("lever.stud", Vector3.Zero, V3(0.02f, 0.02f, 0.02f), null, "horn") } } });
+        m.Sockets[BodySocket.Tail] = new SocketSpec { Joint = "@anchor", At = V3(0, 0.2f, 0) };
+        return m;
+    }
+
+    /// <summary>The in-memory world with <see cref="LeverModule"/> as horns.swept (the dragon plan lists it), and
+    /// the lever hooks the cases set. <see cref="LeverLizard"/> is a T1 dragon (dT 0: no tier proportion moves the
+    /// head) whose name matches no family noun, so it takes the category route and the plan default carries the
+    /// module ("drake" would make it a template of inferno_drake, whose authored body replaces the plan's).</summary>
+    private static BodyConfig LeverCfg(Action<BodyConfig>? levers = null)
+    {
+        var c = Cfg();
+        c.Modules["horns.swept"] = LeverModule();
+        levers?.Invoke(c);
+        return c;
+    }
+
+    private static BodyConfig Edit(Action<BodyConfig> f)
+    {
+        var c = Cfg();
+        f(c);
+        return c;
+    }
+
+    private static readonly EnemyDefinition LeverLizard = Def("lever_lizard", "Lever Lizard", "dragon", 1);
+
+    /// <summary>The recipe's hash over everything the module did NOT emit: its bones, parts (generators included,
+    /// by their module tag) and its TAIL socket dropped, so two bodies that differ only inside the module hash equal.</summary>
+    private static ulong HashOutsideTheModule(BodyRecipe r)
+    {
+        var (bones, parts, sockets) = (r.Bones, r.Parts, r.Sockets);
+        try
+        {
+            r.Bones = bones.Where(b => b.Module != "horns.swept").ToArray();
+            r.Parts = parts.Where(p => p.Module != "horns.swept").ToArray();
+            r.Sockets = sockets.Where(s => s.Socket != BodySocket.Tail).ToArray();
+            return r.ComputeHash();
+        }
+        finally { (r.Bones, r.Parts, r.Sockets) = (bones, parts, sockets); }
+    }
+
+    private static void Near(Vector3 want, Vector3 got, string what)
+        => Assert.True((want - got).Length() < 1e-5f, $"{what}: want {want}, got {got}");
+
+    /// <summary>
+    /// [SYN] ModuleScaleLeverScalesTheModuleAboutItsAnchor (review flg-module-scale): planScale {dragon: 0.5} on the
+    /// module scales every form it carries about the point it hangs from, B (the head's ctrl 1; the unlevered anchor
+    /// point is A = B + off, off = (0, 0.1, 0)), off included, and leaves the rest of the body untouched. By hand
+    /// from <see cref="LeverModule"/>: the loft's points B + 0.5 x (off + authored) and its profile halved; the knob's
+    /// centre B + 0.5 x (off + (0.05, 0.1, 0)) and radii halved; the bone B + 0.5 x (off + its points), so the
+    /// {bone, s} tip sits on the scaled bone's end with half its radii; every clump tuft's points
+    /// B + 0.5 x (off + unlevered - A); every torso stud in its unlevered place with half its radii (it must stay on
+    /// the torso); TAIL at B + 0.5 x (off + (0, 0.2, 0)). The unlevered body's provenance names no lever; the levered
+    /// one says which numbers made the 0.5.
+    /// </summary>
+    [Fact]
+    public void ModuleScaleLeverScalesTheModuleAboutItsAnchor()
+    {
+        var a = Ok(LeverLizard, LeverCfg());
+        var b = Ok(LeverLizard, LeverCfg(c => c.Modules["horns.swept"].PlanScale["dragon"] = 0.5f));
+        const float k = 0.5f;
+
+        LoftDef Loft(BodyRecipe r, string id) => (LoftDef)r.Parts.Single(p => p.Id == id);
+        BlobDef Blb(BodyRecipe r, string id) => (BlobDef)r.Parts.Single(p => p.Id == id);
+        var anchor = Loft(a, "lever.horn").Ctrl[0];             // authored (0, 0, 0): the anchor point A itself
+        var off = V3(0, 0.1f, 0);
+        var hang = anchor - off;                                 // B, the head point the module hangs from
+        Near(a.Bones.Single(x => x.Id == "head").Ctrl[1], hang, "B is the head's ctrl 1");
+        var authoredHorn = new[] { V3(0, 0, 0), V3(0.02f, 0.2f, 0.05f) };
+        for (var i = 0; i < 2; i++) Near(anchor + authoredHorn[i], Loft(a, "lever.horn").Ctrl[i], $"unlevered horn ctrl {i}");
+        for (var i = 0; i < 2; i++) Near(hang + (off + authoredHorn[i]) * k, Loft(b, "lever.horn").Ctrl[i], $"levered horn ctrl {i}");
+        Assert.Equal(0.02f, Loft(b, "lever.horn").Prof[0].A, 6);
+        Assert.Equal(0.002f, Loft(b, "lever.horn").Prof[1].B, 6);
+
+        Near(hang + (off + V3(0.05f, 0.1f, 0)) * k, Blb(b, "lever.knob").Center, "knob centre");
+        Near(V3(0.015f, 0.01f, 0.015f), Blb(b, "lever.knob").Radii, "knob radii");
+
+        var bone = b.Bones.Single(x => x.Id == "lever.bone");
+        Near(hang + off * k, bone.Ctrl[0], "bone root");
+        Near(hang + (off + V3(0, 0.15f, 0.1f)) * k, bone.Ctrl[1], "bone end");
+        Near(bone.Ctrl[1], Blb(b, "lever.tip").Center, "tip on the scaled bone's end");
+        Near(V3(0.01f, 0.01f, 0.01f), Blb(b, "lever.tip").Radii, "tip radii");
+
+        var tuftsA = a.Parts.Where(p => p.Group == "lever.tuft").Cast<LoftDef>().ToList();
+        var tuftsB = b.Parts.Where(p => p.Group == "lever.tuft").Cast<LoftDef>().ToList();
+        Assert.Equal(3, tuftsA.Count);
+        Assert.Equal(tuftsA.Select(t => t.Id), tuftsB.Select(t => t.Id));
+        for (var t = 0; t < tuftsA.Count; t++)
+        {
+            for (var i = 0; i < tuftsA[t].Ctrl.Length; i++)
+                Near(hang + (off + tuftsA[t].Ctrl[i] - anchor) * k, tuftsB[t].Ctrl[i], $"tuft {tuftsA[t].Id} ctrl {i}");
+            Assert.Equal(tuftsA[t].Prof[0].A * k, tuftsB[t].Prof[0].A, 6);
+        }
+
+        var studsA = a.Parts.Where(p => p.Group == "lever.studs").Cast<BlobDef>().ToList();
+        var studsB = b.Parts.Where(p => p.Group == "lever.studs").Cast<BlobDef>().ToList();
+        Assert.Equal(3, studsA.Count);
+        for (var s = 0; s < studsA.Count; s++)
+        {
+            Near(studsA[s].Center, studsB[s].Center, $"stud {studsA[s].Id} keeps its place on the torso");
+            Near(studsA[s].Radii * k, studsB[s].Radii, $"stud {studsA[s].Id} radii");
+        }
+
+        Near(hang + (off + V3(0, 0.2f, 0)) * k, b.Sockets.Single(s => s.Socket == BodySocket.Tail).RestPoint, "TAIL");
+
+        // Nothing outside the module moved, and the levered body is a different body.
+        Assert.Equal(HashOutsideTheModule(a), HashOutsideTheModule(b));
+        Assert.NotEqual(a.Hash, b.Hash);
+        Assert.DoesNotContain(a.Provenance, p => p.Contains(" scale x", StringComparison.Ordinal));
+        Assert.Contains(b.Provenance, p => p == "module 'horns.swept' scale x0.5 (planScale dragon 0.5 x reference 1)");
+    }
+
+    /// <summary>
+    /// [SYN] ModuleScaleLeversMultiplyAndFollowTheirReference: the module's planScale times the reference's scale
+    /// (0.5 x 0.8 = 0.4 through the dragon plan's {id, scale} entry); a lever written as 1 is the unlevered body,
+    /// hash for hash; a planScale for ANOTHER plan does not reach this one; and the reference levers of the additive
+    /// layers - a category ladder entry and an ability - reach the module they bring, the first source's lever
+    /// standing when two sources bring one module (2.10 step 5's collection order: the ladder before abilities); and
+    /// a species row's own {id, scale} entry reaches its module.
+    /// </summary>
+    [Fact]
+    public void ModuleScaleLeversMultiplyAndFollowTheirReference()
+    {
+        var a = Ok(LeverLizard, LeverCfg());
+        var anchor = ((LoftDef)a.Parts.Single(p => p.Id == "lever.horn")).Ctrl[0];
+        Vector3 HornTip(BodyRecipe r) => ((LoftDef)r.Parts.Single(p => p.Id == "lever.horn")).Ctrl[1];
+
+        var product = Ok(LeverLizard, LeverCfg(c =>
+        {
+            c.Modules["horns.swept"].PlanScale["dragon"] = 0.5f;
+            c.Plans["dragon"].Modules[0] = new ModuleRef("horns.swept", null, 0.8f);
+        }));
+        Near(anchor - V3(0, 0.1f, 0) + (V3(0, 0.1f, 0) + V3(0.02f, 0.2f, 0.05f)) * 0.4f, HornTip(product), "0.5 x 0.8 about the head point");
+
+        var one = Ok(LeverLizard, LeverCfg(c =>
+        {
+            c.Modules["horns.swept"].PlanScale["dragon"] = 1f;
+            c.Plans["dragon"].Modules[0] = new ModuleRef("horns.swept", null, 1f);
+        }));
+        Assert.Equal(a.Hash, one.Hash);
+
+        var elsewhere = Ok(LeverLizard, LeverCfg(c => c.Modules["horns.swept"].PlanScale["biped"] = 0.5f));
+        Assert.Equal(a.Hash, elsewhere.Hash);
+
+        // The additive layers: a beast T2 brings ruff.chest by its ladder (radius 0.05 authored at the anchor).
+        float Ruff(BodyRecipe r) => ((BlobDef)r.Parts.Single(p => p.Id == "ruff.chest.p")).Radii.X;
+        var brute = Def("lever_brute", "Lever Brute", "beast", 2, abilities: new[] { "howl_buff" });
+        Assert.Equal(0.05f, Ruff(Ok(brute)), 6);
+        Assert.Equal(0.025f, Ruff(Ok(brute, Edit(c => c.Categories["beast"].LadderScale["ruff.chest"] = 0.5f))), 6);
+        // An ability's lever: howl_buff brings mane.radial.
+        float Mane(BodyRecipe r) => ((BlobDef)r.Parts.Single(p => p.Id == "mane.radial.p")).Radii.X;
+        Assert.Equal(0.05f, Mane(Ok(brute)), 6);
+        Assert.Equal(0.035f, Mane(Ok(brute, Edit(c => c.AbilityScale["howl_buff"] = 0.7f))), 6);
+        // One module from two sources: the ladder's lever (collected first) stands, and the ignored one is said.
+        var both = Ok(brute, Edit(c =>
+        {
+            c.Abilities["howl_buff"] = "ruff.chest";
+            c.AbilityScale["howl_buff"] = 0.9f;
+            c.Categories["beast"].LadderScale["ruff.chest"] = 0.5f;
+        }));
+        Assert.Equal(0.025f, Ruff(both), 6);
+        Assert.Contains(both.Provenance, p => p.StartsWith("module ruff.chest: scale 0.9 from ability howl_buff ignored", StringComparison.Ordinal));
+
+        // A species row's own modules entry {id, scale} (route 1, D47's "a modules entry of a plan or species row").
+        // WHY its own case: the row path calls ApplyModule from its own loop, apart from the plan's, and the fold-in
+        // gate found that dropping the lever there left every test green (748/748). The unlevered row is the control
+        // that the row really brings the module; the 0.5 row must halve the authored radius.
+        var greyRow = Def("wolf_grey", "Grey", "beast", 1);
+        Assert.Equal(0.05f, Ruff(Ok(greyRow, Edit(c => c.Species["wolf_grey"].Modules.Add(new ModuleRef("ruff.chest"))))), 6);
+        Assert.Equal(0.025f, Ruff(Ok(greyRow, Edit(c => c.Species["wolf_grey"].Modules.Add(new ModuleRef("ruff.chest", null, 0.5f))))), 6);
+    }
+
+    /// <summary>
+    /// [SYN] ModuleScaleLeverWithoutAnAnchorPoint: a module whose anchor is "none" has its parts in body coordinates
+    /// and no point to scale toward, so its lever scales each part about the part's own root - the knob keeps its
+    /// centre (0.1, 0.5, 0.15) and halves its 0.04 radii - and a lever on such a module that carries a socket is a
+    /// MISS that says why, never a socket scaled toward the body's origin.
+    /// </summary>
+    [Fact]
+    public void ModuleScaleLeverWithoutAnAnchorPoint()
+    {
+        ModuleDef Loose(bool socket)
+        {
+            var m = new ModuleDef { Anchor = new ModuleAnchor { None = true } };
+            m.Plans.AddRange(AllPlans);
+            m.Parts.Add(Blob("loose.knob", V3(0.1f, 0.5f, 0.15f), V3(0.04f, 0.04f, 0.04f), "spine.0", "horn"));
+            if (socket) m.Sockets[BodySocket.Tail] = new SocketSpec { Joint = "spine.0", At = V3(-0.3f, 0.5f, 0) };
+            return m;
+        }
+        BlobDef Knob(BodyRecipe r) => (BlobDef)r.Parts.Single(p => p.Id == "loose.knob");
+        var a = Ok(LeverLizard, LeverCfg(c => c.Modules["horns.swept"] = Loose(false)));
+        var b = Ok(LeverLizard, LeverCfg(c => { c.Modules["horns.swept"] = Loose(false); c.Modules["horns.swept"].PlanScale["dragon"] = 0.5f; }));
+        Near(V3(0.1f, 0.5f, 0.15f), Knob(a).Center, "unlevered knob");
+        Near(Knob(a).Center, Knob(b).Center, "an anchorless module's part keeps its place");
+        Near(V3(0.02f, 0.02f, 0.02f), Knob(b).Radii, "and scales about it");
+        var miss = Resolve(LeverLizard, LeverCfg(c => { c.Modules["horns.swept"] = Loose(true); c.Modules["horns.swept"].PlanScale["dragon"] = 0.5f; }));
+        Assert.True(miss.IsMiss, "a lever on an anchorless module with a socket must not resolve");
+        Assert.Contains("has no anchor point (anchor none) and carries bones or sockets", miss.MissReason ?? "");
+        Assert.False(Resolve(LeverLizard, LeverCfg(c => c.Modules["horns.swept"] = Loose(true))).IsMiss);
+    }
+
+    /// <summary>[LIB] UnitLeversLeaveEveryHashUnchanged: every lever the format has, written as 1 everywhere it can
+    /// be written (each module's planScale for each of its plans, each ladder entry, each ability, each plan's and
+    /// row's module references), resolves every shipped species and every fixture to the hash it has with no lever
+    /// written at all. With the shipped data writing no lever, this is the proof that the lever changed no shipped
+    /// body (their pinned hashes are the other half).</summary>
+    [Fact(Skip = BodyTestGates.LibrarySkip)]
+    public void UnitLeversLeaveEveryHashUnchanged()
+    {
+        var plain = Shipped();
+        var ones = Shipped();
+        var written = 0;
+        foreach (var m in ones.Modules.Values) foreach (var p in m.Plans) { m.PlanScale[p] = 1f; written++; }
+        foreach (var c in ones.Categories.Values) foreach (var id in c.Ladder.Values.SelectMany(x => x)) { c.LadderScale[id] = 1f; written++; }
+        foreach (var (aid, m) in ones.Abilities) if (m is not null) { ones.AbilityScale[aid] = 1f; written++; }
+        foreach (var plan in ones.Plans.Values)
+            for (var i = 0; i < plan.Modules.Count; i++) { plan.Modules[i] = plan.Modules[i] with { Scale = 1f }; written++; }
+        foreach (var row in ones.Species.Values)
+            for (var i = 0; i < row.Modules.Count; i++) { row.Modules[i] = row.Modules[i] with { Scale = 1f }; written++; }
+        Assert.True(written > 100, $"only {written} levers written");
+        var defs = ShippedDefinitions().GroupBy(d => d.EnemyId).ToDictionary(g => g.Key, g => g.First());
+        var all = ShippedIds.Select(id => defs[id]).Concat(BodyFixtures.Fixtures).ToList();
+        var moved = all.Where(d => BodyResolver.Resolve(d, plain, Env.Rows).Hash != BodyResolver.Resolve(d, ones, Env.Rows).Hash).Select(d => d.EnemyId).ToList();
+        Assert.True(moved.Count == 0, "hash moved under unit levers: " + string.Join(", ", moved));
+        Assert.True(all.Count >= 30, $"only {all.Count} bodies resolved");
     }
 }

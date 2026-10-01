@@ -2579,6 +2579,19 @@ public partial class ProvingGround : Node3D
     /// <summary>11 criterion 5's bounds.</summary>
     private const double PlantsMeanMax = 0.02, PlantsMaxMax = 0.05, PlantsUnderMax = 0.03;
 
+    /// <summary>
+    /// The all-feet-up criterion (review dec-airborne-bypass, 2026-10-01: the owner kept 5.6's cap exception - a
+    /// stance foot that can no longer hold its plant steps past the cap - and asked for its cost, ticks with no foot
+    /// on the ground, to be gated as a new criterion). A run may have every foot up for at most PlantsAllAirMax ticks
+    /// in all and PlantsAllAirRunMax in a row, and never more than PlantsSettleTicks after a disturbance (the start,
+    /// a corner, the switch to the standing turn): the exception answers a disturbance the gait did not plan for, so
+    /// a hop on a straight or in the steady turn is a defect, not its cost. The numbers are the [LIB] test's
+    /// (BodyPoseTests.AllAirTotalMax / AllAirRunMax, which carry the measurements: worst 22 ticks and 8 in a row over
+    /// 12 shipped legged rows x 16 instance phases, none away from a disturbance), restated here because this scene
+    /// is not compiled into the test project.
+    /// </summary>
+    private const int PlantsAllAirMax = 30, PlantsAllAirRunMax = 12, PlantsSettleTicks = 60;
+
     private sealed class PlantsRun
     {
         public EnemyDefinition Def = null!;
@@ -2590,8 +2603,11 @@ public partial class ProvingGround : Node3D
         public float T, S, Heading, StandHeading, Omega, Speed;
         public Vector3 Root;
         public BodyCounters? Walk;
-        /// <summary>Ticks with no foot in stance. Report only: printed, never one of criterion 5's bounds.</summary>
-        public int AllAirTicks;
+        /// <summary>Ticks with no foot in stance (the all-feet-up criterion, gated in FinishPlants), the longest
+        /// stretch of them, and those more than PlantsSettleTicks after the last disturbance.</summary>
+        public int AllAirTicks, AllAirRun, AllAirLongest, AllAirSteady, FirstSteady = -1;
+        /// <summary>The tick of the last disturbance (0 = the start) and the side of the square being walked.</summary>
+        public int LastDisturbance, Side;
     }
 
     private void StartPlants(string id)
@@ -2671,10 +2687,14 @@ public partial class ProvingGround : Node3D
             (p.Root, p.Heading) = LoopPoint(p.S);
             facing = p.Heading;
             p.StandHeading = p.Heading;
+            // A 90 degree corner is a disturbance: the plants were predicted for the old heading.
+            var side = (int)(p.S / (2f * PlantsHalfSide));
+            if (side != p.Side) { p.Side = side; p.LastDisturbance = p.Tick; }
         }
         else
         {
-            if (p.Walk is null) p.Walk = CreatureBody.TakeCounters();
+            // The switch to the standing turn is the last disturbance of the run.
+            if (p.Walk is null) { p.Walk = CreatureBody.TakeCounters(); p.LastDisturbance = p.Tick; }
             // The target circles the standing body at 2 tiles; the body faces it (Attack state, 5.5).
             facing = p.StandHeading + p.Omega * (p.T - PlantsWalkSec);
         }
@@ -2697,16 +2717,21 @@ public partial class ProvingGround : Node3D
             HpFrac = 1f,
         };
         p.Body.Tick(in input);
-        // Report only, read after the tick like the plant counters: a tick on which every foot is off the ground.
-        // 5.6 caps airborne feet at ⌈legs/2⌉, gait swings included, so a legged body gets here only through the one
-        // sanctioned exception (a stance foot that can no longer hold its plant - strain 1, or its IK stopped short
-        // by a joint limit - stepping past the cap). Printed so the owner sees what
-        // that exception costs; criterion 5's bounds do not read it.
+        // Read after the tick like the plant counters: a tick on which every foot is off the ground. 5.6 caps airborne
+        // feet at ⌈legs/2⌉, gait swings included, so a legged body gets here only through the one sanctioned exception
+        // (a stance foot that can no longer hold its plant - strain 1, or its IK stopped short by a joint limit -
+        // stepping past the cap). The all-feet-up criterion bounds what that exception costs (FinishPlants).
         if (p.Body.Solver is { LegCount: > 0 } solver)
         {
             var down = false;
             for (var i = 0; i < solver.LegCount && !down; i++) down = solver.LegMode(i) == "Stance";
-            if (!down) p.AllAirTicks++;
+            if (down) p.AllAirRun = 0;
+            else
+            {
+                p.AllAirTicks++;
+                p.AllAirLongest = Math.Max(p.AllAirLongest, ++p.AllAirRun);
+                if (p.Tick - p.LastDisturbance > PlantsSettleTicks) { p.AllAirSteady++; if (p.FirstSteady < 0) p.FirstSteady = p.Tick; }
+            }
         }
         if (!walking)
         {
@@ -2745,8 +2770,8 @@ public partial class ProvingGround : Node3D
         var rig = p.Body.Asset!.Rig;
         var strainLimit = p.Body.Asset.Config.Animation.Feet.StanceStrain;
 
-        // allAirTicks is report only (see PlantsTick): the verdict below never reads it.
-        GD.Print(Inv($"[pg] plants mean={mean:0.0000} max={max:0.0000} under={under:0.0000} forcedSlides={forced} allAirTicks={p.AllAirTicks}"));
+        GD.Print(Inv($"[pg] plants mean={mean:0.0000} max={max:0.0000} under={under:0.0000} forcedSlides={forced} allAirTicks={p.AllAirTicks}") +
+                 Inv($" allAirLongest={p.AllAirLongest} allAirSteady={p.AllAirSteady}"));
         GD.Print(Inv($"[pg] plants {p.Def.EnemyId} walk samples={walk.SlideSamples} max={walk.SlideMax:0.0000} ") +
                  Inv($"catchUps={walk.CatchUpSteps} | stand samples={stand.SlideSamples} max={stand.SlideMax:0.0000} ") +
                  Inv($"catchUps={stand.CatchUpSteps} | crouch {rig.Crouch:0.0000} tiles found={rig.CrouchFound} ") +
@@ -2765,6 +2790,11 @@ public partial class ProvingGround : Node3D
         if (!rig.CrouchFound) reasons.Add("rest crouch not found");
         if (!(rig.StanceStrain <= strainLimit))
             reasons.Add(Inv($"stance strain {rig.StanceStrain:0.000} > {strainLimit:0.000}"));
+        // The all-feet-up criterion (see PlantsAllAirMax).
+        if (p.AllAirTicks > PlantsAllAirMax) reasons.Add($"every foot up for {p.AllAirTicks} ticks > {PlantsAllAirMax}");
+        if (p.AllAirLongest > PlantsAllAirRunMax) reasons.Add($"every foot up for {p.AllAirLongest} ticks in a row > {PlantsAllAirRunMax}");
+        if (p.AllAirSteady > 0)
+            reasons.Add($"every foot up for {p.AllAirSteady} ticks away from any disturbance (first at tick {p.FirstSteady})");
         var pass = reasons.Count == 0;
         GD.Print(pass ? "[pg] plants PASS" : $"[pg] plants FAIL: {string.Join("; ", reasons)}");
         p.Done = true;

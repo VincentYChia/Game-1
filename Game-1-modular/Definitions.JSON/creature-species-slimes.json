@@ -59,14 +59,13 @@
       },
       "palette": {
         "gel": {"hex": "#9A70B8", "mat": "gel", "back": 0.4, "rough": 0.4},
-        "base": {"hex": "#3A7CB2", "mat": "gel", "_art": "#3878B0", "rough": 0.4},
+        "base": {"hex": "#255883", "mat": "gel", "_art": "#3878B0", "rough": 0.4},
         "mid": {"hex": "#9A70B8", "mat": "gel", "rough": 0.4},
         "top": {"hex": "#B85CA2", "mat": "gel", "rough": 0.4, "_art": "#E07CC8"},
-        "bubble": {"hex": "#4BA3BA", "mat": "gel", "_art": "#7FD4E4"},
+        "bubble": {"hex": "#2F7088", "mat": "gel", "_art": "#7FD4E4"},
         "eyeDark": {"hex": "#3A0848", "mat": "gloss"},
         "iris": {"hex": "#C0306A", "mat": "gloss"},
-        "white": {"hex": "#F4F0F8", "mat": "gloss", "emit": 0.3},
-        "puddle": {"hex": "#7D417C", "mat": "gel"}
+        "white": {"hex": "#F4F0F8", "mat": "gloss", "emit": 0.3}
       },
       "bones": [
         {"id": "core", "role": "Core", "ctrl": [[0, 0.02, 0], [0, 0.39, 0], [0, 0.7, 0]], "joints": [0, 1]},
@@ -75,8 +74,7 @@
       "parts": [
         {"id": "body", "kind": "blob", "center": [0, 0.32, 0], "radii": [0.5, 0.46, 0.5], "rides": "core.0", "swatch": "gel", "regions": [{"kind": "gradient", "axis": "y", "stops": [[0.4, "base"], [0.85, "mid"], [1.25, "top"]]}]},
         {"id": "neck", "kind": "loft", "bone": "tip", "prof": [[0, 0.25, 0.25], [0.3, 0.175, 0.175], [0.7, 0.1, 0.1], [1, 0.06, 0.06]], "caps": ["round", "round"], "join": {"part": "body", "k": 0.1}, "swatch": "gel", "module": "hooked.tip", "regions": [{"kind": "gradient", "axis": "y", "stops": [[0.4, "base"], [0.85, "mid"], [1.25, "top"]]}]},
-        {"id": "puddle", "kind": "blob", "fuse": "detail", "skirt": true, "center": [0, 0.01, 0], "radii": [0.8, 0.015, 0.8], "rides": "root", "swatch": "puddle"},
-        {"gen": "scatter", "id": "bubbles", "count": [18, 22], "host": "body", "where": {"y": [0.1, 1.2]}, "template": {"kind": "blob", "radii": [1, 1, 1]}, "size": [0.04, 0.1], "sink": [0.22, 0.32], "swatch": "bubble", "module": "bubbles"},
+        {"gen": "scatter", "id": "bubbles", "count": [18, 22], "host": "body", "where": {"y": [0.1, 0.75], "ny": [-0.3, 0.5]}, "template": {"kind": "blob", "radii": [1, 1, 1], "fuse": "detail"}, "size": [0.04, 0.1], "sink": [0.22, 0.32], "swatch": "bubble", "module": "bubbles"},
         {"id": "eyeW.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.476, 0.42, 0.155], "radii": [0.03, 0.09, 0.09], "rot": [0, -18, 0], "rides": "core.0", "swatch": "eyeDark"},
         {"id": "iris.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.505, 0.41, 0.165], "radii": [0.012, 0.05, 0.05], "rot": [0, -18, 0], "rides": "core.0", "swatch": "iris"},
         {"id": "hl.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.515, 0.45, 0.18], "radii": [0.01, 0.02, 0.02], "rot": [0, -18, 0], "rides": "core.0", "swatch": "white"},
@@ -88,7 +86,7 @@
         "TAIL": {"bone": "tip", "tip": true},
         "BASE": {"joint": "root", "at": [0, 0, 0]}
       },
-      "_notes": "2.9 literal. Readings: the bone 'tip' carries module hooked.tip (mod= on a B line); iris.R and hl.R are on a ' ; ' line with eyeW.R, so they ride its joint core.0; the mouth loft has no cap so it is round/round; the puddle is a skirt part (the resolver's skirt clamp scales its horizontal radii and lists the clamp). r1: body ramp rough .40 (terracing streaks in the gel highlight); bubbles size .04-.10 sink .22-.32 (they must stud the outline, as in the art). r2: body prof end .25 -> .20: the body's round end cap coincided with the neck's round start cap (same centre (0,.70), same radius), and the two surfaces meshed a zig-zag band across the shoulder; bubble #5CB8CC, top #C866B0 (edge high14 1.32). r3: the body is an ellipsoid blob (centre y .32, radii .50/.46/.50, rides core.0) instead of the 2.9 loft: the loft's steep taper (.50 -> .20 over the top 45%) drew contour-line banding across the whole shoulder under the gel highlight, which r1 (roughness) and r2 (end cap) did not remove; the blob keeps the footprint and the teardrop into the neck. bubble #4BA3BA, top #B85CA2."
+      "_notes": "2.9 literal. Readings: the bone 'tip' carries module hooked.tip (mod= on a B line); iris.R and hl.R are on a ' ; ' line with eyeW.R, so they ride its joint core.0; the mouth loft has no cap so it is round/round; the puddle is a skirt part (the resolver's skirt clamp scales its horizontal radii and lists the clamp). r1: body ramp rough .40 (terracing streaks in the gel highlight); bubbles size .04-.10 sink .22-.32 (they must stud the outline, as in the art). r2: body prof end .25 -> .20: the body's round end cap coincided with the neck's round start cap (same centre (0,.70), same radius), and the two surfaces meshed a zig-zag band across the shoulder; bubble #5CB8CC, top #C866B0 (edge high14 1.32). r3: the body is an ellipsoid blob (centre y .32, radii .50/.46/.50, rides core.0) instead of the 2.9 loft: the loft's steep taper (.50 -> .20 over the top 45%) drew contour-line banding across the whole shoulder under the gel highlight, which r1 (roughness) and r2 (end cap) did not remove; the blob keeps the footprint and the teardrop into the neck. bubble #4BA3BA, top #B85CA2. r4 (owner review 2026-10-01, two decisions): (a) flg-acid-bubbles: the bubbles' template is fuse detail and their region is where {y [.1,.75], ny [-.3,.5]} (was y [.1,1.2]). WHY: the scatter keeps the FIRST count candidates of a golden spiral that starts at the host's top (BodyGeometry.ExpandScatter, AD-22), so any 'where' fills from its top: with y up to 1.2 the bubbles packed a band at the base of the hook, and as auto-fused MASS the larger ones merged into the dome as a lumpy ring. The ny band round the equator puts them on the outline (review feature 2) and DETAIL keeps each one a separate bead (the module 'bubbles' made the same fuse choice). (b) dfy-base-socket comment ('no drawn ground'): the ground puddle (blob .80 x .015 at y .01, skirt-clamped to .52, swatch puddle #7D417C) is removed with its swatch; the body now sits on its own contact shadow. The dark puddle had been the outline of the far views, so without it the pale gel edge measured 1.33/1.40/1.20 against 9.2's 1.35 (game8/game14/high14; the ground ring now lies on the body's shadow, luma .83-.80 instead of .92-.90). Uniform value cuts of the whole palette (-10/-15/-20%) and gel back 0 / roughness / spec moved high14 only to 1.30-1.34, because the high14 outline is the equator, which is the base band plus the bubbles now studding it; so only those two darken: base #3A7CB2 -> #255883 and bubble #4BA3BA -> #2F7088 (same hues, value .70 -> .51 and .73 -> .53): 1.44/1.51/1.36. The lower half stays the art's blue-teal and the purple-to-pink top is untouched."
     },
     "slime_crystal": {
       "plan": "blob",

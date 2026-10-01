@@ -50,7 +50,7 @@ public class BodyStructureTests
     // Active from the wave-2 integration (API2 decision 1): BodyShaders.cs exists, and 9.4 guards its flame
     // render_mode from wave 2 on.
     [Fact]
-    public void BodyFlameIsAdditiveUnshadowedAndWritesNoDepth()
+    public void BodyFlameIsMixedUnshadowedAndWritesNoDepth()
     {
         var path = Path.Combine(BodyDir, "BodyShaders.cs");
         Assert.True(File.Exists(path), $"{path} does not exist");
@@ -114,15 +114,20 @@ public class BodyStructureTests
         const string good = "public static class BodyShaders {\n" +
                             "  public const string BodyFlame = \"\"\"\n" +
                             "shader_type spatial;\n" +
-                            "render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;\n" +
+                            "render_mode unshaded, blend_mix, depth_draw_never, cull_disabled, shadows_disabled;\n" +
                             "\"\"\";\n}\n";
         Assert.Empty(FlameRenderModeProblems(good));
-        foreach (var flag in new[] { "blend_add", "depth_draw_never", "shadows_disabled" })
+        foreach (var flag in new[] { "blend_mix", "depth_draw_never", "shadows_disabled" })
         {
             var bad = good.Replace(flag + ", ", "").Replace(", " + flag, "");
             Assert.DoesNotContain(flag, bad);
             Assert.Contains(FlameRenderModeProblems(bad), p => p.Contains(flag, StringComparison.Ordinal));
         }
+        // The pre-amendment additive flame (3.8's printed blend_add) is what review dec-flame-look replaced: a source
+        // that goes back to it fails twice over, for the missing blend_mix and for the additive blend itself.
+        var additive = good.Replace("blend_mix", "blend_add");
+        Assert.Contains(FlameRenderModeProblems(additive), p => p.Contains("lacks blend_mix", StringComparison.Ordinal));
+        Assert.Contains(FlameRenderModeProblems(additive), p => p.Contains("declares blend_add", StringComparison.Ordinal));
         // A file with no BodyFlame shader at all fails rather than passing vacuously.
         Assert.NotEmpty(FlameRenderModeProblems("public static class BodyShaders { }"));
     }
@@ -211,8 +216,12 @@ public class BodyStructureTests
 
     /// <summary>
     /// The BodyFlame half of the guard (spec 3.8, D37, 9.4): the first render_mode statement after the
-    /// identifier BodyFlame must declare blend_add, depth_draw_never and shadows_disabled. W2a owns the shader
-    /// file's layout; if it names the shader differently, this locator is what it adjusts when it removes the skip.
+    /// identifier BodyFlame must declare blend_mix, depth_draw_never and shadows_disabled, and must not declare
+    /// blend_add. D37 as amended by the owner (review dec-flame-look, 2026-10-01): the flame is a MIXED-blend
+    /// surface with a capped emission colour, because an additive one can only brighten and washed every flame hue
+    /// to cream over the pale noon ground; the rest of D37 (no shadow, no depth write) is unchanged and still
+    /// guarded here. W2a owns the shader file's layout; if it names the shader differently, this locator is what
+    /// it adjusts.
     /// </summary>
     internal static List<string> FlameRenderModeProblems(string source)
     {
@@ -229,9 +238,11 @@ public class BodyStructureTests
         var semi = text.IndexOf(';', rm);
         var mode = semi < 0 ? text[rm..] : text[rm..semi];
         var flags = mode["render_mode".Length..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        foreach (var required in new[] { "blend_add", "depth_draw_never", "shadows_disabled" })
+        foreach (var required in new[] { "blend_mix", "depth_draw_never", "shadows_disabled" })
             if (!flags.Contains(required, StringComparer.Ordinal))
                 problems.Add($"render_mode lacks {required} (got '{mode.Trim()}')");
+        if (flags.Contains("blend_add", StringComparer.Ordinal))
+            problems.Add($"render_mode declares blend_add, the pre-amendment additive flame (got '{mode.Trim()}')");
         return problems;
     }
 }

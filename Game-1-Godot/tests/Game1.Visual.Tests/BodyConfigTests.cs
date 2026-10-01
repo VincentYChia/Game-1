@@ -1173,6 +1173,66 @@ public sealed class BodyConfigTests : IDisposable
         Assert.Equal(StrikeStyle.Aim, c.DefaultStrike.Style);
     }
 
+    /// <summary>
+    /// The module size levers (owner, review flg-module-scale: "scaling levers as part of the modular design"), held
+    /// to the loader's usual strictness. Every reference form parses: modules.&lt;id&gt;.planScale {plan: k}, a ladder
+    /// entry {id, scale}, an ability {module, scale}, a row's (or plan's) modules entry {id, scale}; a plain id still
+    /// means no lever. Each bad form fails its own entry with a reason that names it: a lever for a plan the module
+    /// does not list (it would never act), a factor of 0 or below (it would collapse or mirror the module), a ladder
+    /// object without its scale, and one module given two different levers on one ladder. A bad ability lever fails
+    /// the config, like every other error in the abilities block (it has no entry of its own to invalidate).
+    /// </summary>
+    [Fact]
+    public void ModuleScaleLeversParseAndBadOnesFail()
+    {
+        _bodies["modules"]!["pauldrons.slab"]!["planScale"] = new JsonObject { ["biped"] = 0.6 };
+        _bodies["categories"]!["construct"]!["ladder"]!["3"]!.AsArray()[0] = new JsonObject { ["id"] = "pauldrons.slab", ["scale"] = 0.7 };
+        _bodies["abilities"] = new JsonObject { ["ground_slam"] = new JsonObject { ["module"] = "bracers.slab", ["scale"] = 0.5 } };
+        Row(_golems, "golem_stone")["modules"] = new JsonArray(new JsonObject { ["id"] = "bracers.slab", ["scale"] = 0.9 });
+        var r = LoadAll();
+        var cfg = Loaded(r);
+        Assert.True(r.Notices.Count == 0, "notices:" + Dump(r.Notices));
+        Assert.Empty(Invalid(cfg));
+        Assert.Equal(0.6f, cfg.Modules["pauldrons.slab"].PlanScale["biped"]);
+        Assert.Empty(cfg.Modules["bracers.slab"].PlanScale);
+        Assert.Equal(new[] { "pauldrons.slab", "bracers.slab" }, cfg.Categories["construct"].Ladder[3]);
+        Assert.Equal(0.7f, cfg.Categories["construct"].LadderScale["pauldrons.slab"]);
+        Assert.False(cfg.Categories["construct"].LadderScale.ContainsKey("bracers.slab"));
+        Assert.Equal("bracers.slab", cfg.Abilities["ground_slam"]);
+        Assert.Equal(0.5f, cfg.AbilityScale["ground_slam"]);
+        Assert.Equal(new ModuleRef("bracers.slab", null, 0.9f), cfg.Species["golem_stone"].Modules.Single());
+
+        string? ModuleBad(JsonNode lever)
+        {
+            _bodies = Parse(BodiesJson);
+            _bodies["modules"]!["pauldrons.slab"]!["planScale"] = lever;
+            return Loaded(LoadAll()).Modules["pauldrons.slab"].InvalidReason;
+        }
+        Assert.Contains("do not include 'quadruped', so this lever would never act", ModuleBad(new JsonObject { ["quadruped"] = 0.5 }) ?? "valid");
+        Assert.Contains("must be a number above 0", ModuleBad(new JsonObject { ["biped"] = 0 }) ?? "valid");
+        Assert.Contains("must be a number above 0", ModuleBad(new JsonObject { ["biped"] = -0.5 }) ?? "valid");
+
+        string? LadderBad(Action<JsonObject> edit)
+        {
+            _bodies = Parse(BodiesJson);
+            edit(_bodies["categories"]!["construct"]!["ladder"]!.AsObject());
+            return Loaded(LoadAll()).Categories["construct"].InvalidReason;
+        }
+        Assert.Contains("missing required key 'scale'",
+            LadderBad(l => l["3"]!.AsArray()[0] = new JsonObject { ["id"] = "pauldrons.slab" }) ?? "valid");
+        Assert.Contains("but an earlier entry gave it 0.7", LadderBad(l =>
+        {
+            l["3"]!.AsArray()[0] = new JsonObject { ["id"] = "pauldrons.slab", ["scale"] = 0.7 };
+            l["4"]!.AsArray().Add(new JsonObject { ["id"] = "pauldrons.slab", ["scale"] = 0.5 });
+        }) ?? "valid");
+
+        _bodies = Parse(BodiesJson);
+        _bodies["abilities"] = new JsonObject { ["ground_slam"] = new JsonObject { ["module"] = "bracers.slab", ["scale"] = 0 } };
+        var bad = LoadAll();
+        Assert.Null(bad.Cfg);
+        Assert.Contains("abilities.ground_slam.scale must be a number above 0", bad.Warning ?? "");
+    }
+
     /// <summary>PlanDefaultRoleMapsAreTotal (spec 9.1), at the loader: without tailtip mapped, wolf_grey's tail
     /// region has nowhere to go; a map onto "snow" names no role. Then the independent checker, which walks the
     /// kept parts itself (not through BodyRules.SwatchKeys) and must find exactly the hole.</summary>
@@ -1772,6 +1832,9 @@ public sealed class BodyConfigTests : IDisposable
         }
         foreach (var mounted in new[] { "rider", "cavalier" })
             Assert.Equal("mounted plan deferred", lex.PlanNouns["biped"].Single(x => x.Noun == mounted).Note);
+        // Spec 2.10's table less 'cloud' and 'storm': both named cloud.base, the ground-anchored cloud rings, which the
+        // owner removed with every other piece of drawn ground (review 2026-10-01, dfy-base-socket comment). The count
+        // assertion below is derived from this dictionary, so a stale shipped noun still fails it.
         var moduleNouns = new Dictionary<string, string>
         {
             ["wing"] = "wings", ["winged"] = "wings", ["horn"] = "horns.swept", ["horned"] = "horns.swept", ["antler"] = "antlers.tined",
@@ -1779,7 +1842,7 @@ public sealed class BodyConfigTests : IDisposable
             ["shell"] = "plates.carapace", ["carapace"] = "plates.carapace", ["armored"] = "plates.carapace", ["armoured"] = "plates.carapace",
             ["crystal"] = "crystal.studs", ["stone"] = "plates.rock", ["rock"] = "plates.rock", ["spike"] = "spines.back", ["spiked"] = "spines.back",
             ["thorn"] = "spines.back", ["tentacle"] = "tentacles.skirt", ["eye"] = "eyes.extra", ["eyed"] = "eyes.extra", ["hood"] = "hood.cowl",
-            ["cloak"] = "hood.cowl", ["robe"] = "hood.cowl", ["cloud"] = "cloud.base", ["storm"] = "cloud.base", ["flame"] = "embers", ["ember"] = "embers",
+            ["cloak"] = "hood.cowl", ["robe"] = "hood.cowl", ["flame"] = "embers", ["ember"] = "embers",
             ["inferno"] = "embers", ["cinder"] = "embers", ["fire"] = "embers", ["sting"] = "stinger", ["stinger"] = "stinger", ["bone"] = "spines.back",
             ["beard"] = "beard", ["bearded"] = "beard", ["fin"] = "tail.fin", ["tail"] = "tail.long",
         };

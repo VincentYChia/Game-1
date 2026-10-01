@@ -49,17 +49,47 @@ public static class BodyShaders
     public static readonly StringName PState = "state";
     public static readonly StringName PFx = "fx";
 
-    // Spec 3.8 flame surface (D37): additive, unshaded, depth-TESTED (no depth_test_disabled) but never writing
-    // depth, two-sided, no shadow. It fades by itself on dissolve and ghost (the 1 - max(state.z, state.w)
-    // factor), which is why D29 leaves surface 1 on this material while surface 0 swaps to the dither. 3.8
-    // prints only its fragment line; its vertex() is the shared one, so an authored flame "sway" (flame_probe's
+    // Spec 3.8 flame surface (D37 as amended by the owner, review dec-flame-look): MIXED-blend, unshaded, depth-TESTED
+    // (no depth_test_disabled) but never writing depth, two-sided, no shadow. The amendment changes the blend and
+    // nothing else of D37: a flame still casts no shadow, writes no depth and lives on surface 1 only.
+    //
+    // WHY the blend changed. 3.8 printed blend_add: the flame ADDED srgb2lin(COLOR) * emit/emitMax to whatever was
+    // behind it. A sum can only brighten, so over BodyLab's pale noon ground (display luma ~0.88) every flame part
+    // washed to cream: void_wraith's pink aura read as a cream halo with pink tips, inferno_drake's fin as a pale
+    // spark, F6 ember_wisp's ember-orange crown as cream even at sun .30 (edge contrast 1.02-1.07 against 9.2's
+    // 1.35), and only darker ground let the hue through. A mix replaces the ground by the flame in proportion to
+    // its alpha instead, so the flame's hue is what the pixel shows on any ground.
+    //
+    // The two terms (a flame is an emitter, so "emission" here is what the pixel receives from it):
+    // - Colour: the swatch's hue at a CAPPED brightness, c * FLAME_CAP / max(c): channel RATIOS (hue and
+    //   saturation) are exactly the swatch's, and the brightest channel is FLAME_CAP. The cap sits at the
+    //   environment's glow threshold (WorldLook GlowHdrThreshold 1.0), so a flame does not bloom into a white
+    //   halo, and below the filmic tonemapper's shoulder, which would otherwise pull an over-bright channel
+    //   ratio toward white - the second way the additive flame lost its hue (stacked double-sided tongues summed
+    //   past 1.0; void_wraith r1's "pure white on the stage").
+    // - Alpha: the swatch's emission strength, emit * the per-body gain fx.x (CUSTOM0.r is emit / emitMax, so
+    //   v_m0.r * emit_max is the authored emit), clamped to 1: an emit 1.0 flame (the fixed flame role) covers
+    //   what is behind it, void_wraith's emit .3 aura lets 70% of it through per sheet. It carries 3.8's flicker
+    //   (0.85 + 0.15 sin, de-phased by pieceHash) and a mild view term, mix(FLAME_EDGE, 1, |N.V|), so a sheet seen
+    //   edge-on thins like a glow instead of reading as a cardboard cut-out; |N.V| because the surface is
+    //   two-sided. Dissolve and ghost fade it to nothing (the 1 - max(state.z, state.w) factor), which is why D29
+    //   leaves surface 1 on this material while surface 0 swaps to the dither.
+    // Both constants are shader presentation numbers of the same kind as 3.8's printed flicker, not a config table.
+    // 3.8 prints only its fragment; the vertex() is the shared one, so an authored flame "sway" (flame_probe's
     // aura: 0.5) moves the flame as it would a solid part instead of being a channel nobody reads.
     private const string BodyFlameCode = @"
 shader_type spatial;
-render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled, shadows_disabled;
 " + Common + VertexPlain + @"
+const float FLAME_CAP = 1.0;
+const float FLAME_EDGE = 0.55;
 void fragment() {
-    ALBEDO = srgb2lin(COLOR.rgb) * v_m0.r * (0.85 + 0.15 * sin(fx.y * 7.0 + v_m1.b * 6.28)) * fx.x * (1.0 - max(state.z, state.w));
+    vec3 c = srgb2lin(COLOR.rgb);
+    float peak = max(max(c.r, c.g), max(c.b, 1e-4));
+    ALBEDO = c * (FLAME_CAP / peak);
+    float flick = 0.85 + 0.15 * sin(fx.y * 7.0 + v_m1.b * 6.28);
+    float facing = abs(dot(NORMAL, VIEW));
+    ALPHA = clamp(v_m0.r * emit_max * fx.x, 0.0, 1.0) * flick * mix(FLAME_EDGE, 1.0, facing) * (1.0 - max(state.z, state.w));
 }
 ";
 
@@ -207,8 +237,9 @@ void fragment() {
     //
     // Why each choice:
     // - unshaded + blend_mix: the shell is a coating seen over the lit body. Additive light washes out to cream
-    //   over the pale noon ground (the measured flame-surface failure, gate-W5-visual gw5v-additive-flame-washout),
-    //   while a mix keeps the frost hue and the hex lines readable on any ground.
+    //   over the pale noon ground (the measured flame-surface failure, gate-W5-visual gw5v-additive-flame-washout,
+    //   which is why the flame surface itself moved to a mix too, review dec-flame-look), while a mix keeps the
+    //   frost hue and the hex lines readable on any ground.
     // - depth_draw_never + depth-tested: the shell must not hide the body from later transparent passes, and the
     //   body's own depth rejects the shell of a far limb behind the torso, so overlapping limbs never double up.
     // - cull_back: the push makes the back half of a closed shell sit behind the front half; drawing it would
@@ -344,8 +375,8 @@ void fragment() {
     /// <summary>BodyDither (3.8): swapped onto surface 0 only while dissolving or ghosted (D29).</summary>
     public static ShaderMaterial Dither => Get(ref _dither, BodyDitherCode, "BodyDither");
 
-    /// <summary>The flame shader of 3.8 (surface 1, MatClass Flame parts only): additive, unshaded, depth-tested,
-    /// no depth write, no shadow (D37).</summary>
+    /// <summary>The flame shader of 3.8 (surface 1, MatClass Flame parts only): mixed-blend with a capped emission
+    /// colour, unshaded, depth-tested, no depth write, no shadow (D37 as amended, review dec-flame-look).</summary>
     public static ShaderMaterial Flame => Get(ref _flame, BodyFlameCode, "BodyFlame");
 
     /// <summary>BodyMask (3.8): unshaded white, BodyLab's silhouette override (9.2).</summary>

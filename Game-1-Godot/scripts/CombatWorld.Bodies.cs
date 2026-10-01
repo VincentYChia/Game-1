@@ -24,8 +24,14 @@ public partial class CombatWorld
     /// assembly; F12 cycles Sprite, Portrait, Mesh.</summary>
     public enum BodyMode { Sprite, Portrait, Mesh }
 
+    /// <summary>The arm an unset BODY_MODE starts in. Mesh since the owner's review (2026-10-01): spec 12.3 flips the
+    /// default to Mesh when the owner's blind naming scores Mesh at least as well as Sprite, and the owner judged the mesh
+    /// set "visually distinct enough and representative" and called the naming aced. Sprite stays one F12 press away, and
+    /// a config that fails to load still forces the Sprite arm.</summary>
+    public const BodyMode DefaultArm = BodyMode.Mesh;
+
     /// <summary>The arm every enemy is drawn in (7.3). Set once in Build from BODY_MODE, then by F12.</summary>
-    public static BodyMode Mode = BodyMode.Sprite;
+    public static BodyMode Mode = DefaultArm;
 
     private static readonly string BodyModeAsked =
         (global::System.Environment.GetEnvironmentVariable("BODY_MODE") ?? "").Trim().ToLowerInvariant();
@@ -93,20 +99,31 @@ public partial class CombatWorld
     /// <summary>
     /// 7.1's Build row: load the body config, start the worker-pool builds, pick the starting arm.
     /// <see cref="BodyLibrary.Init"/> pushes the load warning and its notices itself (W2 decision 19), so this
-    /// prints neither. A config that failed to load forces the Sprite arm (7.3): art-less enemies still get
-    /// the MISS body, which is built from C# alone and needs no config (D19, D20).
+    /// prints neither. A config that failed to load forces the Sprite arm (7.3), silently unless BODY_MODE asked for
+    /// another arm (12.1 B: one warning): art-less enemies still get the MISS body, which is built from C# alone and
+    /// needs no config (D19, D20).
     /// </summary>
     private void InitBodies(string contentRoot, EnemyDatabase enemyDb)
     {
         BodyLibrary.Init(BodyConfig.Load(contentRoot), VisualTheme.Rows);
         BodyLibrary.Prewarm(enemyDb.Enemies.Values);
 
+        // The arm an unset or unreadable BODY_MODE starts in: the default arm, or Sprite when the body config failed
+        // to load. WHY the fallback is silent here: 12.1 B allows exactly one warning when creature-bodies.json is
+        // missing, and BodyLibrary.Init has already pushed it, naming the cause. While the default was Sprite nothing
+        // else could print; once DefaultArm became Mesh (owner, 2026-10-01) the arm fallback below fired for an unset
+        // BODY_MODE too, a second warning saying the same thing (spec AD-98, measured at the fold-in gate: 2 lines).
+        // The boot line below still says "arm SPRITE (bodies unavailable)", as information. The unreadable-value
+        // warning names this start arm, so it no longer promises a Mesh arm that the missing config then refuses.
+        var start = BodyLibrary.Available ? DefaultArm : BodyMode.Sprite;
         var asked = ParseBodyMode(BodyModeAsked);
         if (asked is null && BodyModeAsked.Length > 0)
-            GD.PushWarning($"[body] BODY_MODE='{BodyModeAsked}' is not sprite, portrait or mesh - starting in the Sprite arm");
-        Mode = asked ?? BodyMode.Sprite;
+            GD.PushWarning($"[body] BODY_MODE='{BodyModeAsked}' is not sprite, portrait or mesh - starting in the {ModeName(start)} arm");
+        Mode = asked ?? start;
         if (!BodyLibrary.Available && Mode != BodyMode.Sprite)
         {
+            // Only an explicit BODY_MODE=portrait|mesh reaches this: the request itself is refused, which is worth its
+            // own line (AD-59, kept by the owner in review dfy-nocfg-warning).
             GD.PushWarning($"[body] bodies unavailable, the {ModeName(Mode)} arm falls back to SPRITE: {BodyLibrary.Warning}");
             Mode = BodyMode.Sprite;
         }
@@ -698,19 +715,31 @@ public partial class CombatWorld
     }
 
     /// <summary>
-    /// The trace's socket-lock line (9.4), called once at FINAL: the mesh-mode trace prints
-    /// <c>[trace] socket-lock checked=&lt;n&gt;</c> over the hashed window and fails when n = 0, so the lock
+    /// The trace's socket-lock line (9.4), called once at FINAL: a trace that ran in the Mesh arm, or asked for it,
+    /// prints <c>[trace] socket-lock checked=&lt;n&gt;</c> over the hashed window and fails when n = 0, so the lock
     /// cannot pass by checking nothing. Any failure fails the trace in every arm. Returns the failure, or
     /// null. The FINAL tick's own draws are checked after this call, and CheckSocketLocks fails the run for
     /// them itself.
     /// </summary>
     private string? TraceSocketLockVerdict()
     {
-        var mesh = ParseBodyMode(BodyModeAsked) == BodyMode.Mesh;
-        if (mesh || _socketLockFailures > 0)
+        // WHY the arm that ran, not only the request: this keyed on BODY_MODE as asked, which named the same arm while
+        // the default was Sprite. With DefaultArm = Mesh an unset BODY_MODE runs the whole trace in Mesh, and the
+        // guard skipped it: no line, and a lock that checked nothing passed (measured at the fold-in gate: the
+        // default-arm trace printed no socket-lock line; with the traced count forced to 0 it still exited 0).
+        // The arm that ran is Mode at FINAL: a headless trace takes no input, and BODY_CYCLE's three F12 presses end
+        // in the arm they started from.
+        // WHY the request still counts: BODY_MODE=mesh with no body config runs in the Sprite arm (7.3), where nothing
+        // can be checked. A gate that asked for the mesh trace must not read that run as a mesh pass, so it fails as
+        // it always did, and the message now names the arm that ran.
+        var ranMesh = Mode == BodyMode.Mesh;
+        var askedMesh = ParseBodyMode(BodyModeAsked) == BodyMode.Mesh;
+        if (ranMesh || askedMesh || _socketLockFailures > 0)
             GD.Print($"[trace] socket-lock checked={_socketLockTraced}");
         if (_socketLockFailures > 0) return $"socket-lock failed {_socketLockFailures} of {_socketLockChecked} checks";
-        if (mesh && _socketLockTraced == 0) return "socket-lock checked nothing in the mesh-mode trace";
+        if (askedMesh && !ranMesh)
+            return $"BODY_MODE=mesh was asked but the trace ran in the {ModeName(Mode)} arm, so socket-lock checked nothing";
+        if (ranMesh && _socketLockTraced == 0) return "socket-lock checked nothing in the mesh-mode trace";
         return null;
     }
 

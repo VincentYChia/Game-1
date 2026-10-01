@@ -54,6 +54,9 @@ public sealed class BodyConfig
     public LexiconBlock Lexicon = new();
     /// <summary>abilities: ability id to a module id, the virtual module "wings", or null ("none": adds and prints nothing).</summary>
     public Dictionary<string, string?> Abilities = new(StringComparer.Ordinal);
+    /// <summary>The scale lever an ability's reference carries (abilities.&lt;id&gt; = {module, scale}), by ability id;
+    /// an ability written as a plain module id has none (1). See <see cref="ModuleDef.PlanScale"/>.</summary>
+    public Dictionary<string, float> AbilityScale = new(StringComparer.Ordinal);
     /// <summary>Every species row of every creature-species-*.json (and of any extra file), keyed by EnemyId.</summary>
     public Dictionary<string, SpeciesRow> Species = new(StringComparer.Ordinal);
 
@@ -627,8 +630,10 @@ public sealed class BodyConfig
         public bool Tip;
     }
 
-    /// <summary>A module reference: an id, or {id, count} where count replaces the module's generator count range.</summary>
-    public sealed record ModuleRef(string Id, (int Lo, int Hi)? Count = null);
+    /// <summary>A module reference: an id, or {id, count?, scale?} where count replaces the module's generator count
+    /// range and scale is this reference's lever on the module's size (1 when absent; see
+    /// <see cref="ModuleDef.PlanScale"/> for how it combines).</summary>
+    public sealed record ModuleRef(string Id, (int Lo, int Hi)? Count = null, float Scale = 1f);
 
     /// <summary>A palette entry (spec 2.4): literal {hex, mat, ...} | alias {alias, value?} | element
     /// {element: true, fallback?, desat?, mat?, emit?}. In a module "palette" it is a partial edit of a
@@ -719,6 +724,25 @@ public sealed class BodyConfig
         public Dictionary<string, float> ScaleBones = new(StringComparer.Ordinal);
         public List<string> Remove = new();
         public SetBlock Set = new();
+        /// <summary>
+        /// planScale: plan id to a positive factor, the module's size lever on that plan (owner, review
+        /// flg-module-scale, 2026-10-01: "we should have scaling levers as part of the modular design, so we should
+        /// always be able to scale them down if necessary"). WHY a per-plan lever: a module is authored once, in plan
+        /// units, for every plan that lists it (2.8), and the plans' heads and bodies differ about 4x (a quadruped
+        /// skull 0.23 BL, a biped head 0.10 H), so horns.swept sized to clear a dragon skull is two to three heads
+        /// tall on a biped; the lever shrinks it there without touching the plans it fits. A reference to the module
+        /// (a row's or plan's modules entry {id, scale}, a category ladder entry {id, scale}, an ability
+        /// {module, scale}) may carry its own lever; the module is applied at planScale[plan] x the reference's
+        /// scale, 1 when either is absent, so a module no lever names is applied exactly as before. The factor
+        /// scales the module's own geometry about the point it hangs from - its anchor's bone, socket or ground point
+        /// - including the anchor's off (a lifted horn comes down with it), its bones, its parts' points and sizes and
+        /// its sockets; an element a generator places on a host surface or along an anchor polyline keeps its place
+        /// and scales about its own root, so a smaller stud stays on the torso. A module with no anchor point
+        /// (anchor "none", or a polyline) scales its parts about their own roots, and a lever on one that carries
+        /// bones or sockets is a MISS (nothing to scale them about). Edits that act on the body (scaleBones, set,
+        /// remove, palette) are not geometry of the module and do not scale.
+        /// </summary>
+        public Dictionary<string, float> PlanScale = new(StringComparer.Ordinal);
         public string? InvalidReason;
     }
 
@@ -752,6 +776,9 @@ public sealed class BodyConfig
         /// <summary>All 12 roles (<see cref="PaletteRoles"/>), each in exactly one of the three entry forms.</summary>
         public Dictionary<string, PaletteEntry> Palette = new(StringComparer.Ordinal);
         public Dictionary<int, List<string>> Ladder = new();
+        /// <summary>The scale lever a ladder entry carries ({id, scale} in a rung), by module id (one value per module
+        /// across the four rungs); a plain id has none (1). See <see cref="ModuleDef.PlanScale"/>.</summary>
+        public Dictionary<string, float> LadderScale = new(StringComparer.Ordinal);
         public StrikeDefault DefaultStrike = new();
         public string? InvalidReason;
     }
@@ -2090,9 +2117,60 @@ public sealed class BodyConfig
         {
             // null is the table's "none" (adds nothing, prints nothing, spec 2.4), so it is stored, not skipped:
             // an id the object lists as null is mapped; an id it does not list is the resolver's counted notice.
+            // {module, scale} is the reference form that carries a size lever (see ModuleDef.PlanScale).
             foreach (var (id, n) in Entries(o))
+            {
                 if (n is null) _cfg.Abilities[id] = null;
+                else if (n is JsonObject jo)
+                {
+                    var ao = new Obj(this, jo, o.At(id), o.E);
+                    var lever = S(ao, "module", Need.Req);
+                    var scale = Lever(ao, "scale", Need.Req);
+                    ao.Done();
+                    if (lever is null) continue;
+                    _cfg.Abilities[id] = lever;
+                    if (scale is { } k) _cfg.AbilityScale[id] = k;
+                }
                 else if (ToS(n, o.At(id), o.E, out var module)) _cfg.Abilities[id] = module;
+            }
+        }
+
+        /// <summary>A module size lever (see ModuleDef.PlanScale): a finite number above 0. 0 or a negative factor
+        /// would collapse or mirror the module, so it fails the entry instead of drawing it.</summary>
+        private float? Lever(Obj o, string key, Need need)
+        {
+            var k = F(o, key, need);
+            if (k is null) return null;
+            if (float.IsFinite(k.Value) && k.Value > 0f) return k;
+            o.E.Fail($"{o.At(key)} must be a number above 0 (a module scale lever), got {k.Value.ToString(CultureInfo.InvariantCulture)}");
+            return null;
+        }
+
+        /// <summary>A list of module references in the plain-or-lever form: each entry an id, or {id, scale}. The ids
+        /// come back in order; each lever lands in <paramref name="scales"/> by id, and one id given two different
+        /// levers in the same block fails (which one a body got would depend on the rung it came from).</summary>
+        private List<string>? ModuleIdList(Obj o, string key, Need need, Dictionary<string, float> scales)
+        {
+            if (Arr(o, key, need) is not { } arr) return null;
+            var list = new List<string>();
+            for (var i = 0; i < arr.Count; i++)
+            {
+                var where = $"{o.At(key)}[{i}]";
+                var n = arr[i];
+                if (n is not null && IsKind(n, JsonValueKind.String)) { list.Add(n.GetValue<string>()); continue; }
+                if (n is not JsonObject jo) { o.E.Fail($"{where} must be a module id or {{id, scale}}"); continue; }
+                var mo = new Obj(this, jo, where, o.E);
+                var id = S(mo, "id", Need.Req);
+                var k = Lever(mo, "scale", Need.Req);
+                mo.Done();
+                if (id is null) continue;
+                list.Add(id);
+                if (k is not { } kv) continue;
+                if (scales.TryGetValue(id, out var had) && had != kv)
+                    o.E.Fail($"{where} gives module '{id}' scale {kv.ToString(CultureInfo.InvariantCulture)}, but an earlier entry gave it {had.ToString(CultureInfo.InvariantCulture)}");
+                else scales[id] = kv;
+            }
+            return list;
         }
 
         // ---- entries ------------------------------------------------------------------------------------
@@ -2252,6 +2330,19 @@ public sealed class BodyConfig
             m.ScaleBones = FloatMap(o, "scaleBones") ?? new Dictionary<string, float>(StringComparer.Ordinal);
             m.Remove = SList(o, "remove") ?? new List<string>();
             if (Child(o, "set", Need.Opt) is { } set) m.Set = ParseSet(set);
+            if (Child(o, "planScale", Need.Opt) is { } ps)
+            {
+                // A lever for a plan the module does not list would never act: a designer's edit that silently
+                // changes nothing, so it fails the module instead.
+                foreach (var (plan, _) in Entries(ps))
+                {
+                    if (Lever(ps, plan, Need.Req) is not { } k) continue;
+                    if (!m.Plans.Contains(plan, StringComparer.Ordinal))
+                        ps.E.Fail($"{ps.At(plan)}: the module's plans [{string.Join(", ", m.Plans)}] do not include '{plan}', so this lever would never act");
+                    else m.PlanScale[plan] = k;
+                }
+                ps.Done();
+            }
             o.Done();
         }
 
@@ -2355,8 +2446,9 @@ public sealed class BodyConfig
             {
                 // Cumulative by tier (spec 2.4): all four rungs are required, because a missing "3" would give
                 // every T3 enemy of the category a T2 body with no sign anything was skipped.
+                // An entry is a module id or {id, scale} (the size lever, see ModuleDef.PlanScale).
                 for (var t = 1; t <= 4; t++)
-                    c.Ladder[t] = SList(la, t.ToString(CultureInfo.InvariantCulture), Need.Req) ?? new List<string>();
+                    c.Ladder[t] = ModuleIdList(la, t.ToString(CultureInfo.InvariantCulture), Need.Req, c.LadderScale) ?? new List<string>();
                 la.Done();
             }
             if (Child(o, "defaultStrike", Need.Req) is { } ds)
@@ -2637,10 +2729,11 @@ public sealed class BodyConfig
                     var mo = new Obj(this, jo, where, o.E);
                     var id = S(mo, "id", Need.Req);
                     var count = CountRange(mo, "count", Need.Opt);
+                    var scale = Lever(mo, "scale", Need.Opt);
                     mo.Done();
-                    if (id is not null) list.Add(new ModuleRef(id, count));
+                    if (id is not null) list.Add(new ModuleRef(id, count, scale ?? 1f));
                 }
-                else o.E.Fail($"{where} must be a module id or {{id, count}}");
+                else o.E.Fail($"{where} must be a module id or {{id, count, scale}}");
             }
             return list;
         }

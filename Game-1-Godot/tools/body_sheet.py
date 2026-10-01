@@ -655,7 +655,7 @@ def run(shot):
         for v in ('game8', 'high14'):
             path = os.path.join(shot, sid, 'mask_%s.png' % v)
             if os.path.exists(path): lb[(sid, v)] = letterbox128(load_mask(path))
-    over, miss_pairs = [], 0
+    over, miss_pairs, same_source = [], 0, []
     live = [s for s in ids if (s, 'game8') in lb]
     no_mask = [s for s in ids if s not in live]
     for i, a in enumerate(live):
@@ -666,13 +666,25 @@ def run(shot):
                 miss_pairs += 1
                 continue
             trio = a in VOID_TRIO and b in VOID_TRIO
+            # The owner's 9.2 erratum (review flg-template-iou, 2026-10-01): the rule covers bodies of DIFFERENT
+            # sources. A template copy (2.10 layer 2 copies the whole row) or a plan-default copy shares its source's
+            # silhouette by design, so a pair of the same source is REPORTED with its IoU, never failed. Same source:
+            # one body is the other's source, or both copy one row. BodyLab writes bodySource; a record without it
+            # counts as its own source, so a capture that does not say where a body came from gets no exemption.
+            sa, sb = species[a].get('bodySource') or a, species[b].get('bodySource') or b
+            kin = sa == b or sb == a or sa == sb
             for v in (('game8', 'high14') if trio else ('game8',)):
                 if (a, v) in lb and (b, v) in lb:
                     x = iou(lb[(a, v)], lb[(b, v)])
                     lim = IOU_VOID if trio else IOU_OTHER
-                    if x >= lim: over.append('%s / %s at %s: %.3f (>= %.2f)' % (a, b, v, x, lim))
-    md += ['Pairs over threshold: %d of %d species compared (MISS/MISS pairs skipped: %d)' % (len(over), len(live), miss_pairs)]
+                    if x >= lim:
+                        line = '%s / %s at %s: %.3f (>= %.2f)' % (a, b, v, x, lim)
+                        if kin: same_source.append(line + ' [same source: %s]' % (sa if sa == sb or sa == b else sb))
+                        else: over.append(line)
+    md += ['Pairs over threshold: %d of %d species compared (MISS/MISS pairs skipped: %d; same-source pairs over the '
+           'line, reported only: %d)' % (len(over), len(live), miss_pairs, len(same_source))]
     md += ['- ' + o for o in over]
+    md += ['- reported (same source: a template / plan-default copy and its source, or two copies of one row): ' + o for o in same_source]
     if no_mask:
         md.append('- no game8 mask, not compared: ' + ', '.join(no_mask))
     md.append('')
@@ -764,14 +776,21 @@ def run(shot):
                     anchors.append(('%s_%s' % (key, f), 'not measured'))
         rb = r.get('readbackMax')
         okr = rb is not None and rb <= READBACK_TOL
+        # The same two checks on the drawn rest pose WITH the idle layer (review flg-entity-apex: the gated numbers
+        # above are measured without it). Reported, never gated, so an idle that lifts a crown or a foot stays visible;
+        # '-' on a capture made before BodyLab recorded them.
+        ati = r.get('apexTopIdle') or {}
+        gi = [abs(g) for g in (r.get('groundSocketsIdle') or {}).values() if g is not None]
+        idle_note = 'APEX err %s, ground worst %s' % (fmt(ati.get('err'), 6), fmt(max(gi), 6) if gi else '-')
         md.append('- %s: sockets-in-mask %s (worst inside %.1f px); ground %s; APEX on the drawn top %s (APEX y %s, '
-                  'posed top %s over %s verts); ROOTED anchors %s; readback %s %s; APEX off the mask (reported) %s' % (
+                  'posed top %s over %s verts); ROOTED anchors %s; readback %s %s; APEX off the mask (reported) %s; '
+                  'with the idle layer (reported) %s' % (
             sid, 'pass' if not bad else 'FAIL ' + ', '.join(bad[:8]), worst_px,
             'pass' if not ground else 'FAIL ' + str(ground),
             ('pass' if apex_ok else 'FAIL') + ' ' + fmt(apex_err, 6), fmt(at.get('apexY'), 5), fmt(at.get('posedTopY'), 5),
             at.get('verts', '-'),
             'pass' if not anchors else 'FAIL ' + str(anchors),
-            fmt(rb, 7), 'pass' if okr else 'FAIL', ', '.join(apex) if apex else 'none'))
+            fmt(rb, 7), 'pass' if okr else 'FAIL', ', '.join(apex) if apex else 'none', idle_note))
         if bad: failures.append('%s sockets outside mask' % sid)
         if not apex_ok: failures.append('%s APEX off the drawn top %s' % (sid, fmt(apex_err, 6)))
         if ground: failures.append('%s ground sockets off the ground' % sid)

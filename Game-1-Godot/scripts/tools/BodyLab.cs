@@ -449,6 +449,48 @@ public partial class BodyLab : Node3D
     }
 
     /// <summary>
+    /// The gated rest-pose socket checks, APEX on the drawn top and the ground sockets (BASE, the feet) on the ground,
+    /// measured on the pose WITHOUT the idle layer (owner, review flg-entity-apex, 2026-10-01). WHY: both are claims
+    /// about the REST pose, and an idle is motion on top of it by design (5.4a). entity_primordial's Writhe lifts its
+    /// crown tendrils 0.103 tiles above APEX in the one-tick rest capture, and no data could pass that while 2.9 asks
+    /// for a writhing crown; it is the same class as the two earlier rest-pose items, the titan's BASE that followed
+    /// the HoverBob (fixed in the pose: BASE never rides the bob) and RestStrainIsZero, which already defines "the
+    /// rest pose is the pose without the idle layer" and measures it the same way: the row's idle swapped for
+    /// CorePulse, the one verb that moves no joint and no vertex (its only channel is emission, 5.4a).
+    /// How: the shared recipe's idle is CorePulse for exactly one fresh body, posed by the same one idle tick at A0
+    /// the rest views use, measured, freed, and the idle restored in a finally (the rest subject is hidden and not
+    /// ticked meanwhile; its solver reads the recipe only when it ticks). The with-idle numbers stay in the record
+    /// (apexTopIdle, groundSocketsIdle) and body_sheet prints them, so the idle's reach is reported, never hidden.
+    /// </summary>
+    private async Task RestWithoutIdle(Entry e, BodyRecipe r, Subject s, HashSet<BodySocket> groundSet, JsonObject rec, JsonArray errors)
+    {
+        var ground = new JsonObject();
+        rec["groundSockets"] = ground;
+        rec["restIdleVerb"] = r.Idle.ToString();
+        var idle = r.Idle;
+        Subject? m = null;
+        s.Root.Visible = false;
+        try
+        {
+            r.Idle = IdleVerb.CorePulse;
+            m = Spawn(e.Def, Vector3.Zero, 0f, errors);
+            if (m is null) { rec["apexTop"] = new JsonObject { ["err"] = null }; return; }
+            Step(m, Input(m, Dt, 0f));
+            foreach (var gs in Published(m.Body).Where(groundSet.Contains))
+                ground[BodySockets.Name(gs)] = m.Body.SocketWorld(gs) is { } w ? Num(w.Y - 0f) : null;
+            // Two drawn frames, as at turn_000, so the bone poses ApexTop reads have landed on the skeleton.
+            await Shot(null);
+            rec["apexTop"] = ApexTop(m.Body);
+        }
+        finally
+        {
+            r.Idle = idle;
+            if (m is not null) Despawn(m);
+            s.Root.Visible = true;
+        }
+    }
+
+    /// <summary>
     /// APEX against the top of the body the engine drew: the highest vertex of the MeshInstance's current mesh
     /// (every surface, Flame included, as 3.8's ApexY counts them), skinned on the CPU with the Skeleton3D's own
     /// bone poses and the Skin's binds and carried to world by the skeleton's global transform. 6.1 defines APEX
@@ -456,7 +498,8 @@ public partial class BodyLab : Node3D
     /// (golem pauldrons, a wolf's ears) holds it in the air and 9.2's in-mask rule cannot hold for it. This is
     /// the check APEX's own definition can pass or fail, and not by recomputing its formula (D41): it reads the
     /// drawn vertices, so a lost or doubled crouch, a stale ApexY or a mesh the socket was not built from all
-    /// move it. Read at turn_000, after the readback's two frames, so the bone poses have landed.
+    /// move it. Read by RestWithoutIdle on the pose without the idle layer, after two drawn frames, so the bone poses
+    /// have landed (the turn_000 read of the idle-layer pose is kept as the reported apexTopIdle).
     /// </summary>
     private static JsonObject ApexTop(CreatureBody body)
     {
@@ -684,11 +727,13 @@ public partial class BodyLab : Node3D
         var sockets = new JsonObject();
         rec["sockets"] = sockets;
         sockets["rest"] = SocketWorlds(s.Body);
-        var ground = new JsonObject();
-        rec["groundSockets"] = ground;
+        // The ground sockets of the drawn rest pose, idle layer included: REPORTED only (groundSocketsIdle). The gated
+        // groundSockets are measured by RestWithoutIdle below, on the pose without the idle layer.
+        var groundIdle = new JsonObject();
+        rec["groundSocketsIdle"] = groundIdle;
         var groundSet = GroundSockets(r);
         foreach (var gs in Published(s.Body).Where(groundSet.Contains))
-            ground[BodySockets.Name(gs)] = s.Body.SocketWorld(gs) is { } w ? Num(w.Y - 0f) : null;
+            groundIdle[BodySockets.Name(gs)] = s.Body.SocketWorld(gs) is { } w ? Num(w.Y - 0f) : null;
 
         // Colour views at noon (9.2).
         SetSun(0.50f);
@@ -699,9 +744,10 @@ public partial class BodyLab : Node3D
             if (v.Name == "turn_000")
             {
                 Rb("rest", s.Body);
-                rec["apexTop"] = ApexTop(s.Body);
+                rec["apexTopIdle"] = ApexTop(s.Body);
             }
         }
+        await RestWithoutIdle(e, r, s, groundSet, rec, errors);
         var review = BodyLibrary.Config?.Species.GetValueOrDefault(e.Id)?.Review;
         View? match = null;
         // The rest bounds are the mesh's own; the posed body stands lowered by the rig's rest crouch (5.11).
@@ -789,6 +835,15 @@ public partial class BodyLab : Node3D
     {
         var r = asset.Recipe;
         rec["route"] = r.Route;
+        // The row this body's geometry was copied from (review flg-template-iou, the owner's 9.2 erratum: the pairwise
+        // IoU rule covers bodies of DIFFERENT sources; a template or plan-default copy is exempt against its source).
+        // template:X copies row X (2.10 layer 2); a species row is its own source; every other route builds the plan's
+        // default body, whose source is the row its copy form names (plans.<plan>.default.from) or, for an explicit
+        // {bones, parts} default, the plan itself. body_sheet reads this; it decides nothing here.
+        var route = r.Route ?? "";
+        rec["bodySource"] = route.StartsWith("template:", StringComparison.Ordinal) ? route["template:".Length..]
+            : route == "species" ? e.Id
+            : BodyLibrary.Config?.Plans.GetValueOrDefault(r.Plan)?.Default.From ?? "plan:" + r.Plan;
         rec["plan"] = r.Plan;
         rec["stance"] = r.Stance;
         rec["category"] = r.Category;

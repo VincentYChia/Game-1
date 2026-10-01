@@ -365,6 +365,8 @@ public static class BodyResolver
         public Vector3 Offset;
         public string? Module;
         public string? AnchorJoint;
+        /// <summary>The module's size lever (ModuleDef.PlanScale x the reference's scale), about Offset; 1 = none.</summary>
+        public float Scale = 1f;
     }
 
     private sealed class PartItem
@@ -376,6 +378,11 @@ public static class BodyResolver
         public (int Lo, int Hi)? Count;
         public string? Module;
         public bool SuppressTwin;
+        /// <summary>The module's size lever, as on BoneItem; 1 = none.</summary>
+        public float Scale = 1f;
+        /// <summary>The module has no anchor point (anchor "none" or a polyline of body points), so its lever scales
+        /// each part about the part's own root instead of toward an anchor (ScaleModulePart, ScaleExpanded).</summary>
+        public bool ScaleInPlace;
     }
 
     private sealed class SocketItem
@@ -383,6 +390,8 @@ public static class BodyResolver
         public required SocketSpec Spec;
         public Vector3 Offset;
         public string? AnchorJoint;
+        /// <summary>The module's size lever, as on BoneItem; 1 = none.</summary>
+        public float Scale = 1f;
     }
 
     /// <summary>A resolved part slot in emission order: a converted part (with its mirror twin already placed
@@ -398,6 +407,8 @@ public static class BodyResolver
         public required string Module;
         public bool VirtualDropped;             // the virtual module on a plan with no form of it (spec 2.8)
         public List<string> Sources = new();
+        /// <summary>The reference's size lever: the first source's (collection order, 2.10 step 5), 1 = none.</summary>
+        public float Scale = 1f;
         public string Source => Sources.Count > 1 ? string.Join("; ", Sources) + "; deduplicated" : Sources[0];
     }
 
@@ -712,7 +723,7 @@ public static class BodyResolver
                 SetPart(id, patch, $"{_rowPath}.set.parts[{id}]", strict: true);
             foreach (var p in row.Add) _parts.Add(new PartItem { Spec = Clone(p) });
             foreach (var id in row.Remove) RemovePart(id, strict: true, $"{_rowPath}.remove");
-            foreach (var m in row.Modules) ApplyModule(m.Id, m.Count, strict: true);
+            foreach (var m in row.Modules) ApplyModule(m.Id, m.Count, strict: true, m.Scale);
             foreach (var (s, spec) in row.Sockets) _sockets[s] = new SocketItem { Spec = spec };
         }
 
@@ -797,7 +808,7 @@ public static class BodyResolver
             foreach (var (s, spec) in _planDef.Sockets) _sockets[s] = new SocketItem { Spec = spec };
             foreach (var (bone, k) in _planDef.ScaleBones.OrderBy(kv => kv.Key, StringComparer.Ordinal))
                 _scale.Add((bone, k, $"plan {_plan}"));
-            foreach (var m in _planDef.Modules) ApplyModule(m.Id, m.Count, strict: true);
+            foreach (var m in _planDef.Modules) ApplyModule(m.Id, m.Count, strict: true, m.Scale);
             foreach (var id in _planDef.Remove) RemovePart(id, strict: false, $"plan {_plan}.remove");
         }
 
@@ -901,12 +912,15 @@ public static class BodyResolver
                 else { parent = null; pj = 0; }
             }
             var o = b.Offset;
+            // A module bone's points are relative to its anchor (2.4), so the size lever scales them before the
+            // anchor offset is added: the bone grows or shrinks about the anchor point.
+            var k = b.Scale;
             return d with
             {
                 Parent = parent,
                 ParentJoint = pj,
-                Ctrl = o == Vector3.Zero ? d.Ctrl : d.Ctrl.Select(c => c + o).ToArray(),
-                Foot = d.Foot is { } f ? f + o : null,
+                Ctrl = o == Vector3.Zero && k == 1f ? d.Ctrl : d.Ctrl.Select(c => c * k + o).ToArray(),
+                Foot = d.Foot is { } f ? f * k + o : null,
                 Module = d.Module ?? b.Module,
             };
         }
@@ -1000,12 +1014,26 @@ public static class BodyResolver
             return md;
         }
 
-        private void ApplyModule(string id, (int Lo, int Hi)? count, bool strict)
+        private void ApplyModule(string id, (int Lo, int Hi)? count, bool strict, float refScale = 1f)
         {
             var md = ModuleOf(id);
             var where = $"module '{id}'";
             var bones = RealizeBones();
             if (strict && !CanHost(md, bones, out var why)) throw new MissException($"{where}: {why}");
+            // The size lever (ModuleDef.PlanScale): the module's own factor on this plan times the reference's. A
+            // module no lever names gets exactly 1 and every path below is the unscaled one, so its recipe is the
+            // one it always had; a lever is recorded in the provenance, which is how a reader finds why it changed.
+            var planK = md.PlanScale.GetValueOrDefault(_plan, 1f);
+            var lever = planK * refScale;
+            // A module with no anchor point - anchor "none" (an edit-only module, its parts in body coordinates) or a
+            // polyline of body points - has nothing to scale toward: its parts scale about their own roots, and a bone or
+            // socket, whose points only an anchor could carry, makes a lever a MISS rather than a guess about a pivot.
+            var noPoint = md.Anchor.None || md.Anchor.Polyline is not null;
+            if (lever != 1f && noPoint && (md.Bones.Count > 0 || md.Sockets.Count > 0))
+                throw new MissException($"{where} has no anchor point (anchor {(md.Anchor.None ? "none" : "polyline")}) and carries bones or sockets; its scale lever has nothing to scale them about");
+            if (lever != 1f)
+                _r.Provenance.Add($"{where} scale x{lever.ToString("R", CultureInfo.InvariantCulture)} (planScale {_plan} " +
+                                  $"{planK.ToString("R", CultureInfo.InvariantCulture)} x reference {refScale.ToString("R", CultureInfo.InvariantCulture)})");
 
             var offset = Vector3.Zero;
             string? joint = null;
@@ -1025,19 +1053,25 @@ public static class BodyResolver
                 else
                 {
                     (offset, joint) = AnchorPoint(a, bones, where);
+                    // Under a lever the module scales about the point it hangs from - the anchor's bone, socket or
+                    // ground point, before its off - so the off is module geometry too: a horn lifted 0.22 to clear a
+                    // dragon skull, scaled to 0.5 on a small head, comes down to 0.11 with its buried root post, where an
+                    // unscaled lift left it floating above the head (the fold-in review's wisp, horns at 0.5). At 1 the
+                    // offset is the one it always was (o - off x 0).
+                    if (lever != 1f) offset -= a.Off * (1f - lever);
                 }
             }
 
             foreach (var b in md.Bones)
-                _bones.Add(new BoneItem { Spec = b, Offset = offset, Module = id, AnchorJoint = joint });
+                _bones.Add(new BoneItem { Spec = b, Offset = offset, Module = id, AnchorJoint = joint, Scale = lever });
             foreach (var p in md.Parts)
             {
                 var c = Clone(p);
                 // Swatch keys in modules are roles (spec 2.4, D38): they bind to the definition's own category.
                 RewriteSwatches(c, k => RoleKey(k, $"{where} part '{p.Id}'"));
-                _parts.Add(new PartItem { Spec = c, Offset = offset, AnchorJoint = joint, Polyline = polyline, Count = count, Module = id });
+                _parts.Add(new PartItem { Spec = c, Offset = offset, AnchorJoint = joint, Polyline = polyline, Count = count, Module = id, Scale = lever, ScaleInPlace = noPoint });
             }
-            foreach (var (s, spec) in md.Sockets) _sockets[s] = new SocketItem { Spec = spec, Offset = offset, AnchorJoint = joint };
+            foreach (var (s, spec) in md.Sockets) _sockets[s] = new SocketItem { Spec = spec, Offset = offset, AnchorJoint = joint, Scale = lever };
             foreach (var (bone, k) in md.ScaleBones.OrderBy(kv => kv.Key, StringComparer.Ordinal)) _scale.Add((bone, k, where));
             foreach (var r in md.Remove) RemovePart(r, strict: false, where + ".remove");
             foreach (var (bid, patch) in md.Set.Bones.OrderBy(kv => kv.Key, StringComparer.Ordinal))
@@ -1121,7 +1155,7 @@ public static class BodyResolver
             FindColour();
 
             var collected = new List<Collected>();
-            void Collect(string? module, string src)
+            void Collect(string? module, string src, float scale = 1f)
             {
                 if (module is null) return;
                 // The virtual module resolves per plan before anything else (spec 2.10 step 5, 2.8). A plan
@@ -1134,7 +1168,12 @@ public static class BodyResolver
                     else module = real;
                 }
                 var e = collected.Find(c => c.Module == module);
-                if (e is null) collected.Add(e = new Collected { Module = module, VirtualDropped = unhostable });
+                if (e is null) collected.Add(e = new Collected { Module = module, VirtualDropped = unhostable, Scale = scale });
+                // One module, one size: the first source's lever stands (collection order is 2.10 step 5's), and a
+                // later source that asks for another is said, never applied on top.
+                else if (e.Scale != scale)
+                    _r.Provenance.Add($"module {module}: scale {scale.ToString("R", CultureInfo.InvariantCulture)} from {src} ignored " +
+                                      $"(the first source, {e.Sources[0]}, set {e.Scale.ToString("R", CultureInfo.InvariantCulture)})");
                 if (!e.Sources.Contains(src)) e.Sources.Add(src);
             }
 
@@ -1142,7 +1181,7 @@ public static class BodyResolver
             if (_route is 3 or 4)
                 for (var t = 1; t <= _def.Tier; t++)
                     if (_cat.Ladder.TryGetValue(t, out var mods))
-                        foreach (var m in mods) Collect(m, $"ladder T{t}");
+                        foreach (var m in mods) Collect(m, $"ladder T{t}", _cat.LadderScale.GetValueOrDefault(m, 1f));
 
             // 5b plan-noun modules.
             foreach (var (tok, noun) in planNounModules)
@@ -1159,7 +1198,7 @@ public static class BodyResolver
             foreach (var aid in abilityIds)
             {
                 if (!_cfg.Abilities.TryGetValue(aid, out var m)) { Notice($"[body] unmapped ability '{aid}'"); continue; }
-                Collect(m, $"ability {aid}");
+                Collect(m, $"ability {aid}", _cfg.AbilityScale.GetValueOrDefault(aid, 1f));
             }
 
             // 5e the element's shape.
@@ -1231,7 +1270,7 @@ public static class BodyResolver
                 D.Collected.Add(c.Module);
             }
             D.Dropped.AddRange(dropped);
-            foreach (var c in added) ApplyModule(c.Module, null, strict: false);
+            foreach (var c in added) ApplyModule(c.Module, null, strict: false, c.Scale);
 
             // Narrative plan nouns never choose a plan; say so when one names a plan other than this body's.
             var noted = new HashSet<string>(StringComparer.Ordinal);
@@ -1462,9 +1501,38 @@ public static class BodyResolver
                     _ => def,
                 };
             }
+            if (item.Scale != 1f) def = ScaleModulePart(def, spec, item);
             if (def.Module is null && item.Module is not null) def = def with { Module = item.Module };
             return def;
         }
+
+        /// <summary>
+        /// A module part under its size lever (ModuleDef.PlanScale). Its points are anchor-relative (2.4), so it is
+        /// scaled about Offset, the anchor point (whose off ApplyModule already scaled, so the part ends at
+        /// base + (off + point) x k about the point the module hangs from): every point toward it and every size by
+        /// k, the same ScaleAbout the head proportion uses. Two forms keep their place and scale their size only: a blob centred on a bone
+        /// ({bone, s}), whose centre the (already scaled) bone carries, and a loft along a bone, which has no points
+        /// of its own. A module with no anchor point (PartItem.ScaleInPlace: anchor "none" or a polyline) has its parts
+        /// in body coordinates with nothing to scale toward, so they scale about their own root (<see cref="RootOf"/>).
+        /// </summary>
+        private static PartDef ScaleModulePart(PartDef def, PartSpec spec, PartItem item)
+        {
+            var k = item.Scale;
+            if (def is BlobDef b && spec is BlobSpec { CenterOn: not null }) return b with { Radii = b.Radii * k };
+            return ScaleAbout(def, item.ScaleInPlace ? RootOf(def) : item.Offset, k);
+        }
+
+        /// <summary>A part's own root, the point a host-placed element grows from: a loft's first control point,
+        /// a membrane's first spar root, else the centre.</summary>
+        private static Vector3 RootOf(PartDef p) => p switch
+        {
+            LoftDef { Ctrl.Length: > 0 } l => l.Ctrl[0],
+            BlobDef b => b.Center,
+            SlabDef s => s.Center,
+            FacetDef f => f.Center,
+            MembraneDef { Spars.Length: > 0 } m when m.Spars[0].Length > 0 => m.Spars[0][0],
+            _ => Vector3.Zero,
+        };
 
         private static PartDef Translate(PartDef p, Vector3 t) => p switch
         {
@@ -1495,6 +1563,34 @@ public static class BodyResolver
                 MembraneDef m => m with { Spars = m.Spars.Select(sp => sp.Select(P).ToArray()).ToArray(), Thickness = m.Thickness * k },
                 _ => p,
             };
+        }
+
+        /// <summary>
+        /// A module generator's output under its size lever (ModuleDef.PlanScale). A radial ring and a clump on
+        /// anchor-relative points are the module's own geometry: every bone and part they emit is scaled about the
+        /// anchor point (<paramref name="pivot"/>, the context offset the expansion placed them from), so the ring's
+        /// radius, its elements and their template bones shrink together. A scatter and tines sit on a host surface
+        /// and a clump on the module's polyline sits on the body's own points: those elements keep their place and
+        /// scale about their own root (RootOf), so a smaller stud is still on the torso. Such an element that also
+        /// emitted bones has no one root its bones and parts share, so that combination is a MISS, never a guess
+        /// (no shipped module has it).
+        /// </summary>
+        private static BodyGeometry.GenResult ScaleExpanded(GenSpec g, PartItem item, Vector3 pivot, BodyGeometry.GenResult res)
+        {
+            var k = item.Scale;
+            var inPlace = g is ScatterSpec or TinesSpec || g is ClumpSpec { AnchorFromModule: true } || item.ScaleInPlace;
+            var outRes = new BodyGeometry.GenResult { Notices = res.Notices };
+            if (inPlace)
+            {
+                if (res.Bones.Count > 0)
+                    throw new MissException($"module '{item.Module}' generator '{g.Id}' places elements on a host or polyline and emits bones; its scale lever has no common root to scale them about");
+                foreach (var p in res.Parts) outRes.Parts.Add(ScaleAbout(p, RootOf(p), k));
+                return outRes;
+            }
+            foreach (var b in res.Bones)
+                outRes.Bones.Add(b with { Ctrl = b.Ctrl.Select(c => pivot + (c - pivot) * k).ToArray(), Foot = b.Foot is { } f ? pivot + (f - pivot) * k : null });
+            foreach (var p in res.Parts) outRes.Parts.Add(ScaleAbout(p, pivot, k));
+            return outRes;
         }
 
         private static string? RiddenBone(PartDef p)
@@ -1689,6 +1785,7 @@ public static class BodyResolver
                     };
                     var res = BodyGeometry.Expand(g, counts[s], ctx);
                     foreach (var n in res.Notices) Notice(n);
+                    if (item.Scale != 1f) res = ScaleExpanded(g, item, ctx.Offset, res);
                     var tag = g.Module ?? item.Module;
                     var mirror = g.Mirror && !item.SuppressTwin;
                     kinds[g.Id] = g.Gen;
@@ -1845,12 +1942,13 @@ public static class BodyResolver
             {
                 var b = BoneOf(sb);
                 var spline = new BodyGeometry.BoneSpline(b.Ctrl, b.Frame, b.RmfRef);
-                return new SocketBinding(socket, joint, spline.PointAt(sv) + (s.Off ?? Vector3.Zero));
+                return new SocketBinding(socket, joint, spline.PointAt(sv) + (s.Off ?? Vector3.Zero) * item.Scale);
             }
             if (s.At is { } at)
-                // at is absolute (module-relative inside a module) and moves with its joint (spec 4.1 proportion).
-                return new SocketBinding(socket, joint, at + item.Offset + _shift.GetValueOrDefault(joint));
-            if (s.Off is { } off) return new SocketBinding(socket, joint, pivot + off);
+                // at is absolute (module-relative inside a module) and moves with its joint (spec 4.1 proportion). A
+                // module socket's at and off are module geometry, so the module's size lever scales them (1 elsewhere).
+                return new SocketBinding(socket, joint, at * item.Scale + item.Offset + _shift.GetValueOrDefault(joint));
+            if (s.Off is { } off) return new SocketBinding(socket, joint, pivot + off * item.Scale);
             throw new MissException($"socket {name} has no position form (at, off, bone+s, foot or tip)");
         }
 
@@ -2040,6 +2138,19 @@ public static class BodyResolver
                     Color c;
                     if (s.Emit > 0f || s.Mat == MatClass.Flame)
                         c = FromHsv(he, se, v, s.Srgb.A);             // emissive and Flame: the element hue at their own value
+                    else if (sat < _cfg.Shading.LeanMinSaturation)
+                    {
+                        // Spec 4.3 as amended by the owner (review flg-frost-lean): a near-grey swatch has no hue worth
+                        // keeping, so it TAKES the element hue instead of rotating 35% toward it, and only then gets the
+                        // saturation floor. WHY: the hue of a swatch with S ~0.1 is noise, and two such swatches that sit
+                        // ~180 deg from the element (wolf_dire's warm greys: body h22, mane h20, legs h264 against frost
+                        // h201) took the shortest arc in OPPOSITE directions (+179 vs -181), so one turned olive and the
+                        // other pink once the floor raised S to 0.30 - F1 frost_wolf read green-and-pink, not icy. The
+                        // threshold is the one lean predicate's (shading.leanMinSaturation, BodyResolver.Leans): the same
+                        // number already says "below this a hue does not count", there for an element row, here for a
+                        // swatch. A saturated swatch keeps 4.3's 35% rotation, so a two-tone coat stays two-tone.
+                        c = FromHsv(he, Math.Max(sat, 0.5f * se), v, s.Srgb.A);
+                    }
                     else
                     {
                         var diff = he - h;
