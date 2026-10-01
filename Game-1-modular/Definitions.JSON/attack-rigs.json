@@ -1,0 +1,84 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "created": "2026-09-20",
+    "purpose": "SYSTEM CONFIGURATION, not game content. What an attack's limb is MADE OF, per creature family, plus every threshold the force axes are decided against. Adds no content and modifies no existing file; same posture as visual-rows.json and vfx-limits.json.",
+    "why": "Every attack in the game drew the same ribbon. The identity was already in shipped data - AttackProfileGenerator names 27 verbs across 9 archetype categories, each with its own windup, active window, recovery and damage multiplier - and the renderer read none of it: one hardcoded 0.18s fade and one front width for all of them. The verb decides what the limb DOES and is code (it calls Gen/Deform/EchoOp; serialising a call graph would be a second, worse language). This file decides what the limb is made OF and how hard it moves, which is tuning, and tuning belongs where a designer can turn it without a rebuild. SkillGrammar draws the same line and it has held.",
+    "channels": "Material is deliberately silhouette, not colour. 20 of the 27 archetype templates carry only [physical], whose visual row is white with shape blunt, so hue is a monoculture across the enemy roster - and on a telegraph it is overridden to warning-salmon anyway. A family read made of hue would be flattened before it started. Stroke width, segmentation, fray, taper and twist survive both a crowded additive frame and a colourblind player.",
+    "materialsContract": "The materials key set must correspond EXACTLY to AttackProfileGenerator.Categories plus the single extra key player. Both directions, asserted by a test: a row here with no archetype is dead data, and an archetype with no row here is a creature family with no appearance. This project's named defect is three drifted copies of one shape table, eight of whose vocabulary words appeared in none of them; a one-way check is how the fourth copy would be born.",
+    "degrade": "TWO DIFFERENT FAILURES, and conflating them is the whole point of writing this down. (1) This file is MISSING or will not PARSE: the loader keeps built-in defaults identical to the values below - ForceTuning.Shipped for the thresholds - and pushes exactly ONE warning. Nothing throws; a headless test that never loads content is unaffected. (2) This file DID load and a category has no row: that is a content gap, not a missing file, and it must be LOUD - the affected attack draws the miss material and warns naming the category. Falling back to a plausible row in case (2) would let a typo'd or newly added category render as beast forever with nothing on screen or in the log to say so.",
+    "missMaterial": "There is deliberately NO miss row in this file. The marked-failure figure's numbers live in code beside the magenta it is drawn in, because a content gap that can be tuned is a content gap that will eventually be tuned into looking normal - and an alarm nobody can distinguish from a design choice is not an alarm.",
+    "forceTuning": "The bands, edgeSpeed, amplitude and fade blocks are exactly the fields of ForceTuning, which carries the identical numbers as its built-in Shipped defaults. Holding them as a record in C# AND a table here is two copies of one truth; the pairing is only safe because the degrade path above makes the C# copy the file's own fallback and a test pins them equal. Nothing else may hold a third copy.",
+    "units": "Milliseconds for windup bands. Tiles per millisecond for edge speed, measured at the carrier's outer edge and normalised across carrier kinds so an arc and an expanding ring are comparable. Amplitude ceilings are in u for lag and in units of the carrier's outer radius for splay and rise. Fade is seconds. LOD distances are world tiles from the camera.",
+    "tuning": "Raise a family's fray when its attacks read too clean next to its neighbours; raise lag when a limb should trail its own front. Band thresholds are a judgement call fitted to the shipped numbers - behaviour and tier multipliers already push individual enemies across them, which is the system working. Moving one retrains the player about what an anticipation count means, so the band-pinning test fails on purpose when a timing edit crosses one."
+  },
+  "materials": {
+    "beast":      { "stroke": 1.00, "taper":  0.85, "segments": 1, "gap": 0.00, "fray": 0.10, "frayFreq": 3, "teeth": 5, "lag": 0.10, "twist":  0, "bow": 0.18, "ornamentRate": 0.5 },
+    "ooze":       { "stroke": 1.30, "taper": -0.25, "segments": 1, "gap": 0.00, "fray": 0.22, "frayFreq": 2, "teeth": 0, "lag": 0.18, "twist":  0, "bow": 0.10, "ornamentRate": 0.9 },
+    "insect":     { "stroke": 0.70, "taper":  0.00, "segments": 4, "gap": 0.22, "fray": 0.04, "frayFreq": 6, "teeth": 3, "lag": 0.06, "twist":  0, "bow": 0.00, "ornamentRate": 0.3 },
+    "construct":  { "stroke": 1.60, "taper":  0.00, "segments": 1, "gap": 0.00, "fray": 0.00, "frayFreq": 0, "teeth": 0, "lag": 0.22, "twist":  0, "bow": 0.00, "ornamentRate": 1.0 },
+    "undead":     { "stroke": 0.55, "taper":  0.10, "segments": 1, "gap": 0.00, "fray": 0.26, "frayFreq": 9, "teeth": 0, "lag": 0.14, "twist":  0, "bow": 0.12, "ornamentRate": 0.6 },
+    "elemental":  { "stroke": 1.00, "taper":  0.00, "segments": 1, "gap": 0.00, "fray": 0.14, "frayFreq": 4, "teeth": 0, "lag": 0.04, "twist":  0, "bow": 0.00, "ornamentRate": 0.8 },
+    "aberration": { "stroke": 0.85, "taper":  0.40, "segments": 1, "gap": 0.00, "fray": 0.18, "frayFreq": 5, "teeth": 0, "lag": 0.24, "twist": 22, "bow": 0.22, "ornamentRate": 0.7 },
+    "dragon":     { "stroke": 1.45, "taper":  0.60, "segments": 1, "gap": 0.00, "fray": 0.12, "frayFreq": 4, "teeth": 7, "lag": 0.16, "twist":  0, "bow": 0.20, "ornamentRate": 0.8 },
+    "humanoid":   { "stroke": 0.95, "taper":  0.30, "segments": 1, "gap": 0.00, "fray": 0.00, "frayFreq": 0, "teeth": 0, "lag": 0.08, "twist":  0, "bow": 0.05, "ornamentRate": 0.4 },
+    "player":     { "stroke": 0.95, "taper":  0.35, "segments": 1, "gap": 0.00, "fray": 0.00, "frayFreq": 0, "teeth": 0, "lag": 0.08, "twist":  0, "bow": 0.05, "ornamentRate": 0.4 }
+  },
+  "materialFields": {
+    "stroke": "Multiplier on drawn stroke width. Construct is the widest thing in the table and undead the thinnest, which is most of why a stone fist and a skeletal arm read apart before either has moved.",
+    "taper": "How much a stroke narrows from root to free end. NEGATIVE means it widens: an ooze has no skeleton, so its arms bulge at the tip rather than thinning to a point, and that single sign flip is the difference between a limb and a thrown mass.",
+    "segments": "Pieces the stroke is rebuilt as. Above 1 the limb is chitin: discrete plates with gaps, not a continuous curve.",
+    "gap": "Fraction of each segment's length left empty between segments. Only read when segments is above 1.",
+    "fray": "Edge-noise amplitude, multiplied by the element row's own ripple so the two agree rather than compete.",
+    "frayFreq": "Edge-noise frequency. Undead runs highest: many small tears, which is what reads as rot rather than as damage.",
+    "teeth": "Count of tooth notches along a closing jaw. Zero means a family whose verbs have no jaw, and every jawless family carries zero here rather than a number nothing reads.",
+    "lag": "Baseline fraction of u by which a trailing sample rides behind the live front, BEFORE the per-attack force amplitude is applied. This is the family's own inertia; the attack's own heft is added once, at one clamped site.",
+    "twist": "Degrees of out-of-plane twist applied to every stroke of every verb in the family. Only aberration is non-zero, and that is the aberration family read: nothing it does is quite flat.",
+    "bow": "How much a straight stroke curves backwards against its own travel. Construct and insect are exactly zero - a stone bar and a chitin plate do not flex - which is a statement, not an unfilled field.",
+    "ornamentRate": "Relative rate at which this family's edge sheds ornament. Construct and ooze are loudest for opposite reasons: one throws debris, the other throws itself."
+  },
+  "bands": {
+    "flickMs": 250,
+    "swingMs": 550,
+    "heaveMs": 850
+  },
+  "edgeSpeed": {
+    "slow": 0.008,
+    "fast": 0.015,
+    "frontWidthSlow": 1.6,
+    "frontWidthFast": 0.6,
+    "maxPersistSteps": 4
+  },
+  "amplitude": {
+    "maxLag": 0.28,
+    "maxSplay": 0.65,
+    "maxRise": 0.80,
+    "weightK": 0.18,
+    "damageK": 0.22,
+    "heaviestSelectionWeight": 3
+  },
+  "fade": {
+    "minSeconds": 0.10,
+    "maxSeconds": 0.75,
+    "neutralSeconds": 0.18
+  },
+  "samples": {
+    "primary": 10,
+    "secondary": 6,
+    "ring": 16,
+    "ornament": 4,
+    "maxStrokes": 10
+  },
+  "lod": {
+    "primaryOnlyBeyond": 22.0,
+    "noRigBeyond": 34.0
+  },
+  "blockNotes": {
+    "bands": "Shipped windup in milliseconds, BEFORE the per-distance re-split, decides an anticipation stroke COUNT: below flickMs none, below swingMs one, below heaveMs two, at or above heaveMs three. Counting is the most reliable read a player has at gameplay distance and through a crowd; brightness is the least, because overlapping additive telegraphs sum to clipped white exactly when there are most of them to read. The count never thins under budget pressure - dropping three strokes to two would silently downgrade a Commit attack to a Heave one, which is a budget decision changing what the player reads as danger.",
+    "edgeSpeed": "How fast the outer edge actually travels, which is genuinely independent of the windup band: a humanoid swing loads in 450ms and presents a faster front than a construct slam's 750ms. Below slow the front is drawn BROAD, dim and trail-less; above fast it is NARROW, hot and leaves maxPersistSteps trailing copies. Opposite silhouettes, not two brightnesses of one silhouette. Measured over the shipped archetype table this axis runs about 0.005 to 0.022 tiles/ms, so both thresholds sit inside the real spread rather than outside it.",
+    "amplitude": "One heft number is decided per attack and applied once against these three ceilings. AttackProfileGenerator already multiplies its timings up to four times over, and SkillGrammar shipped a defect where two tag families compounded with no cap; a consumer must apply these and never re-scale by weight or damage a second time. heaviestSelectionWeight is the roster weight the heaviest slot ships with, and heft rises as the selection weight FALLS: across all nine archetypes the heavy slot is weight 1 while the bread-and-butter primary is weight 3, so reading weight directly as amplitude would draw every creature's common attack as its heaviest.",
+    "fade": "Recovery in milliseconds becomes the seconds the spent carrier lingers, clamped. A 160ms flick is gone before your eye returns; a 700ms smash is still on the ground when you decide where to step. neutralSeconds is the 0.18 literal every attack in the game shares today and is what a carrier claiming NO identity must keep looking like, exactly - this file must be invisible until an identity actually arrives.",
+    "samples": "Every curve a rig builds is resampled once, at spawn, into one flat array of this many samples per stroke kind, and the intermediates are dropped. Nothing is rebuilt while the attack runs. maxStrokes caps the figure so the whole rig stays inside the surface the blade has already opened - zero new nodes, zero new materials, zero new draw calls. IT IS A PRICE, NOT A PREFERENCE: raising it is paid in the two marshalled interop calls every vertex costs. At 10 strokes a heavy rig runs roughly 580 vertices, against about 190 for the bare carrier ribbon. It was raised from 6 to 10 because three authored rows (construct_smash, dragon_breath and elemental_eruption, whose radial column count is seeded and reaches 9) genuinely need it, and a row that exceeds the cap is drawn WHOLE and reported rather than trimmed - an asymmetrically thinned figure reads as broken rather than as thinned. If you raise it again, say here what it bought.",
+    "lod": "Pure functions of camera distance, never of frame time. Beyond primaryOnlyBeyond only the stroke the rig declares primary is emitted; beyond noRigBeyond none is. Keyed on distance so the same fight costs the same every time it is viewed from the same place - a frame-time trigger would make the picture depend on what else is on screen, which is how a visual becomes untestable."
+  }
+}

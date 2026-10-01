@@ -511,8 +511,12 @@ public partial class WorldBootstrap : Node3D
         if (_streamPlayer is null) return;
         var pcx = (int)Math.Floor(_streamPlayer.Position.X / 16.0);
         var pcy = (int)Math.Floor(_streamPlayer.Position.Z / 16.0);
-        if (Math.Abs(pcx - _centerCX) >= StreamThreshold
-            || Math.Abs(pcy - _centerCY) >= StreamThreshold)
+        // The combat sandbox curates its own roster, and a recenter clears every enemy in the world
+        // to rebuild them from the chunk table. Eighty tiles of walking inside the arena would have
+        // silently swapped the thing you were testing for whatever lives where you wandered.
+        if ((_combat is null || !_combat.SuppressStreaming)
+            && (Math.Abs(pcx - _centerCX) >= StreamThreshold
+                || Math.Abs(pcy - _centerCY) >= StreamThreshold))
             RecenterWorld(pcx, pcy);
 
         if (Math.Abs(pcx - _farCX) >= FarThreshold || Math.Abs(pcy - _farCY) >= FarThreshold)
@@ -890,7 +894,7 @@ public partial class WorldBootstrap : Node3D
                 var h = TerrainHeightField.HMesh(x + 0.5, y + 0.5) + 0.02f;
                 var node = new Node3D { Position = new Vector3(x + 0.5f, h, y + 0.5f) };
                 var size = 1.1f + 0.12f * tier;
-                var stex = IconCache.Get($"stations/{iconName[type]}_t{tier}.png");
+                var stex = IconCache.Figure($"stations/{iconName[type]}_t{tier}.png");
                 BillboardCube.Build(node, size, colors[type], stex);
                 var body = new StaticBody3D { Position = new Vector3(0, size * 0.5f, 0) };
                 body.AddChild(new CollisionShape3D

@@ -4,7 +4,13 @@
      three refinements: (1) modularity is a BACKEND principle, invisible to the player; (2) anchors are FIELDS
      (points/paths/surfaces), not just endpoints; (3) a second construction mode — spline-skeleton accretion — for 3D
      bodies. It carries an HONEST coverage audit (§10): the theory is largely real on the 2D crafting surface, aspira-
-     tional on 3D bodies. The dedicated recognizability/budget critic round was cut by a session limit; §14 flags it. -->
+     tional on 3D bodies. The dedicated recognizability/budget critic round was cut by a session limit; §14 flags it.
+     v0.4 — 2026-09-18. Reconciled against the source by a thirteen-sector audit-and-repair pass; §18 records the method,
+     the shape of what it found, and what it did NOT repair. The version moves when the DOCUMENT's claims change, not
+     when the code does. Several §12 backlog marks, §16.7's shipped/spec split, two rows of the §10 audit and §17.7's
+     open list were wrong in BOTH directions — things called unbuilt that exist, things called shipped that are half
+     shipped — and are corrected in place. Wrong claims are struck through, never deleted: this document's value is
+     that it keeps the record of what it used to believe and what falsified it. -->
 
 # Modular Visual Theory v0.2 — Scaffold → Accretion → Modulation, done invisibly
 
@@ -112,13 +118,35 @@ Three thin **binders** (`BindAt` / `BindAlong` / `BindOver`) are the *only* new 
 from the field and call the **existing dumb primitives** (CraftFx.Ring/Streak/Wisp/Burst, SkillVfx.Burst). ALONG
 spacing = `clamp(baseSpacing / countMod, minGap, len/2)` with a hard particle cap → MultiMesh fallback. Anchor **names**
 are a ratified enum `{LINE-END/TIP, CENTER/CORE, CONTACT, SPINE/PATH, TENDRIL-TIP, NODE, SURFACE, EDGE, RIM, APEX,
-ORIGIN}`; a bind to an unpublished name is a **build-time lint error** — no dangling decorator, no invisible seam.
+ORIGIN}`; ~~a bind to an unpublished name is a **build-time lint error** — no dangling decorator, no invisible seam.~~
+
+**Built, and not as specified (2026-09-18).** All three bind modes exist — but not as three binder functions over the
+dumb primitives. They are one `Targets(field, scaffold, bind)` switch inside the Assembler
+(`scripts/tools/VisualSpec.cs`), over a field **derived** from the scaffold (`Scaffold.Field()`) rather than published
+by a generator while it draws. That is §16.1's "derive last" model quietly winning over this section's "publish while
+drawing" model, and it is the better answer: anchors follow a deform for free because nobody keeps them in sync.
+Anchor **names are strings, not a ratified enum** — the published set is whatever the generators name their curves
+(`RIM`, `SPINE`, `ARC-EDGE`) plus the derived `ORIGIN` / `TIP` / `CENTER` / `SURFACE`, and `*` matches any. A bind that
+matches nothing is **not** a build-time lint error: it increments `Stats.Unbound` and pushes a runtime warning naming
+the bind index, the mode, the anchor and the generator that failed to publish it. Strictly better than the silence it
+replaced — the decorator simply was not there, and the caller discarded the stats — but it is a log line, and it only
+helps someone who is reading the log.
 
 **Grounding verdict (verified against source):** POINT and PATH are **low-risk re-exposes** — the parametric math
 already runs and is thrown away today (`SkillVfx.Beam` computes `from.Lerp(to,t)` + endpoints; `StateVisual.Molten`
 fans 4 veins `c→c+dir*R*0.82`; Wisp/Streak/Wake iterate `t=i/segs`). Publishing it is exposing existing geometry, not
 writing new. **OVER-surface is genuinely NEW code** — no current primitive takes a `Contains` predicate; every
 `StateVisual` draw is center-anchored. This is the single most load-bearing new primitive (see §12 [2]).
+
+**Update (2026-09-18): it was written, and it is not what was specified.** What exists is a **disc**
+(`AnchorSurface {Center, Normal, Radius}`, derived from any closed curve) scattered with a golden-angle spiral — not a
+`Contains` predicate over an arbitrary region, and not Poisson. It covers a ring's interior and nothing else. And
+**nothing in the game binds OVER**: `BindMode.Over` is written in exactly two places, the `switch` that implements it
+and the `Describe()` that would print it. The Lab does draw an OVER scatter, but through its own older prototype
+(`scripts/tools/AnchorField.cs`), not through this enum — so even the one demo of the mode does not exercise the code
+that ships. So the keystone is half-paid, and the half that is missing is the load-bearing one — the *sampler* was
+always the easy part; the *surface* was the point, and there is still no body, hull or item silhouette in the game
+publishing one.
 
 ---
 
@@ -190,9 +218,23 @@ pointable failure **does not ship.** Four machines + a reviewer checklist:
 
 **Honest strength:** M2 (DeMuddy is real) and M3 (golden-ratio + Hash01 are in-tree) are buildable today with zero new
 primitives — the crafting **sigil ink-fill already implements the hardest guarantee** (backend endpoint tracking via
-`_paceArc`, no visible cursor). **Honest weakness:** M1 needs the unbuilt scaffold; M4 needs the unbuilt Sequencer; the
-Σα≤1 alpha ledger doesn't exist yet (co-anchored decorators *will* saturate until it lands); and "shared hue across
-2D/3D" is **false today** (`SkillVfx.cs` fire = (1,0.5,0.15) ≠ `visual_colors.py` fire = (255,140,40)).
+`_paceArc`, no visible cursor). **Honest weakness:** M1 needs the unbuilt scaffold; ~~M4 needs the unbuilt Sequencer~~
+(the Sequencer is built — §12 [8] — and M4's "telegraph is a subset of the impact's own footprint" is now a *property*
+of the swept attack rather than a discipline, §17); the Σα≤1 alpha ledger **still does not exist** (co-anchored
+decorators *will* saturate until it lands — nothing in the tree accounts alpha at all, only instances); and ~~"shared
+hue across 2D/3D" is **false today** (`SkillVfx.cs` fire = (1,0.5,0.15) ≠ `visual_colors.py` fire = (255,140,40))~~ —
+that literal is deleted and the 3D path is unified, while the 2D Workshop diverges by decision (§7).
+
+**M3 acquired its first measured failure this pass, one layer below where the rule is written.** The organic sampler
+was fine; the ring it drew onto silently was not. A closed ring samples its rim wave at `t = i/n`, so the displacement
+is *exactly* zero at every sample whenever `2f` is a multiple of `n` — and four shipped elements sat precisely on that
+resonance (spike 12/12, radiant 24/12, forked 10/5, shattered 5/5). They did not ripple faintly. They drew as plain
+regular polygons, losing the whole silhouette channel, and nothing anywhere reported it. The guard now lives at the
+sink (`Deform.Wave`) rather than in the table, so no future row or JSON edit can re-arm it. Related, same layer:
+`Deform.Twist` applied a ring's own plane normal as its twist axis, which is geometrically a no-op that carries the
+last sample past the first — a doubled, folded lobe at the seam, which is an "assembled" tell of exactly the kind §6
+says does not ship. A ring is now twisted about an axis in its plane by a periodic angle, so it warps into a saddle and
+stays closed.
 
 ---
 
@@ -200,10 +242,20 @@ primitives — the crafting **sigil ink-fill already implements the hardest guar
 
 Add a `Visual` cell to each Theme-Dictionary row (`FIRE → {generator: lick-flame, archetype: pressure, decorators:
 [scorch, sparkler], color: heat}`), same row as the gameplay knobs, so the visual verb can't contradict the gameplay
-verb. **All hue lookups dereference one palette** (`rendering/visual_colors.py` / `visual-config.JSON`). *This is not
-unified yet* — the C# `SkillVfx` dict is a hardcoded literal that disagrees with the Python palette; unifying + seeding
-it from JSON is a prerequisite (§12 [6]), and the palette is **missing void/chaos/water/earth/air/light/dark** (item
-icons render off-theme without them).
+verb. **All hue lookups dereference one palette** ~~(`rendering/visual_colors.py` / `visual-config.JSON`)~~. The source
+turned out to be neither of those: it is `Definitions.JSON/visual-rows.json`, one row per semantic carrying hue **and**
+shape, motion, archetype and sibling, parsed by `Game1.Core.Data.VisualRows` and reached from Godot through a single
+accessor, `VisualTheme`. ~~*This is not unified yet*~~ — on the 3D path it now is: `SkillVfx`, `SkillGrammar`,
+`ImpactBurst`, `StatusAura`, `SweptAttack`, `SkillDelivery`, `VfxDirector` and CombatWorld's damage numbers all resolve
+through that one accessor; lookups are case-insensitive and alias-resolved (`ice`→`frost`, `regen`→`regeneration`);
+the missing hues are rows. The `SkillVfx` literal is gone. A tag with no row resolves to a **magenta MISS row** on
+purpose — a miss must be visible in a screenshot, never a plausible default.
+
+**One boundary is real, deliberate, and recorded nowhere in code.** The 2D Workshop does not use these rows. It runs
+`CraftStyle.All`, a palette keyed on **discipline** (forge orange, alchemy green, enchanter violet), because a
+minigame's identity is its craft rather than the element of the thing being made. That is defensible, and it is the
+single place "fire means the same thing everywhere" is suspended — but neither `CraftStyle.cs` nor `visual-rows.json`
+says so, so the next person to notice the divergence will read it as drift and "fix" it.
 
 **A second channel beyond hue:** theme collisions (green regen vs green poison) resolve by **motion direction**
 (rise/bloom vs cling/downward) — already realized by existing primitive direction. A real accessibility channel, not
@@ -240,10 +292,14 @@ anchor + argmax resolver + void in the palette (all in the backlog).
 ## 9. Conflict-resolution rules (must be explicit or the grammar is undefined)
 
 1. **Element-argmax** for two competing bodies (`[fire, frost]`, `[metal, void]`): pick by precedence weighting (1st
-   tag=4pts, 2nd=3, 3rd=2); loser demotes to rider/decorator. *Does not exist yet — only geometry has a resolver.*
+   tag=4pts, 2nd=3, 3rd=2); loser demotes to rider/decorator. ~~*Does not exist yet — only geometry has a resolver.*~~
+   **Built** as `VisualRows.Resolve` — with rank **lexicographically dominant** over position, which the first version
+   got wrong: multiplying rank by position weight let a rank-0.5 rider at index 0 outscore a rank-1.0 body at index 3,
+   reintroducing the very `[physical, fire]`-renders-white bug the table was written to kill.
 2. **Geometry is exclusive** (`resolve_geometry_conflict` returns ONE). Grammar must state the loser is dropped.
 3. **Color precedence:** explicit output/quality override > body theme hue > rider sat/value. One `winning_hue(tags)`
-   both Python & C# route through. *Today both do first-tag-wins-by-loop-order — a bug (§12 [7]).*
+   both Python & C# route through. ~~*Today both do first-tag-wins-by-loop-order — a bug (§12 [7]).*~~ Fixed in C#;
+   the Python 2D build still does first-tag-wins and is out of scope (§7).
 4. **Co-anchored decorators** are additive; enforce Σα≤1 + z-order, or one decorator per anchor.
 5. **Dual-archetype tags** (`chaos` = pressure *and* volatile) need a rule keyed on the *other* tags present.
 
@@ -258,14 +314,23 @@ modes with a strict verdict. Headline: **~28 reachable (24 MET + 4 with one new 
 |---|:--:|:--:|:--:|---|
 | **Crafting minigame** | 8 | 1 | 1 | **The 2D grammar is real and largely shipped** (just not formalized). This is the proof the theory works. |
 | **Ambient & world** | 8 | 0 | 1 | **Split:** 7/10 already ship via purpose-built *non-modular* Godot code (particles, shaders, water). The modes are a **lens here, not a dependency** — forcing them would *regress* these. |
-| **Status & auras** | 6 | 6 | 2 | **Reframed:** *no enemy-aura render path exists at all* — even "MET" auras need a shared overlay built first. Silhouette-conforming auras (freeze/shield) need OVER-surface. |
-| **Combat skill VFX** | 0 | 8 | 2 | Base tinted geometry ships; everything richer (AT-point, ALONG-path) is **PARTIAL until `void→AnchorField` + binders land.** Radial fireworks + surface-auras are GAP. |
+| **Status & auras** | 6 | 6 | 2 | **Moved (2026-09-18).** ~~*no enemy-aura render path exists at all*~~ — `StatusAura` renders statuses as pooled, shape-built, cross-faded ground rings on the **3D** path (a child of the entity, so occlusion and perspective come free), decorated from the row's `sibling` word and driven by live stacks/remaining rather than a boolean. Still GAP: silhouette-CONFORMING encasement (freeze, shield), which needs OVER bound to a body, and OVER has no body to bind to. |
+| **Combat skill VFX** | 0 | 8 | 2 | **Moved (2026-09-18).** ~~PARTIAL until `void→AnchorField` + binders land~~ — they landed and they are on the shipped path: every skill assembles through `SkillGrammar` → `Assembler` → `SkillCast`, with AT-point and ALONG-path binds, deform, echo, recursion to depth 3 and a derived field. Radial patterning (the firework) is reachable now via echo+offset. Still GAP: surface-auras (no OVER caller). The 0/8/2 split itself is **stale, not corrected** — the 63 needs were not re-traced one by one this pass, so read the prose, not the numbers. |
 | **Item sprites & icons** | 1 | 3 | 2 | Tier frame MET; element wash/core need SurfaceAnchor; family-silhouette + per-material identity are GAP (shape channel + theme-collapse). |
 | **3D entity bodies** | 0 | 2 | 8 | **GAP on the core 3D promise.** Spline scaffold + accretion + merge are ~0% built; every enemy is a **sprite-textured** `BillboardCube` (the current recognizability source — F2). The 2D decorators also need a full 3D **port**, not reuse. |
 
 **What this says plainly:** the theory is *earned* on the 2D crafting surface, *nearly earned* on combat VFX (blocked on
 one keystone primitive), and *entirely aspirational* on 3D bodies (the biggest, highest-value build). The ambient layer
 is best left alone.
+
+**Re-read (2026-09-18):** the middle clause has moved and the outer two have not. Combat VFX is now *earned* — the
+keystone landed and all 41 skills run through it. 3D bodies are exactly as aspirational as they were: no scaffold, no
+accretion, no idle, walk or hurt motion; an enemy is still a sprite on billboard quads, improved this pass only in
+that the quads are alpha-masked into a figure and the body box shrank to a core, so the silhouette is no longer a
+square poster. And one row that the original audit did not have a column for has appeared underneath all of it: a
+**screen-space** family — shake, damage direction, low-health wash — which is not PARTIAL or GAP but *absent*, with
+no entry in this table at all. A table that cannot express "we never listed this" is its own small version of the
+failure §18 is about.
 
 ---
 
@@ -279,6 +344,14 @@ the 2D/3D color boundary until unified)*; archetype→axis-defaults; ~40 primiti
 scaffolds share one AnchorField grammar (prerequisites paid once); per-piece modulation = the same axes re-bound (Tier
 climb = pure modulation); invisibility is an enforced gate (M1–M4); prove one bind end-to-end before authoring the
 alphabet; motion-direction is a second channel beyond hue.
+
+**Re-opened by the 2026-09-18 audit:** ~~"field auras are reachable in 2D today"~~ was struck for the right reason and
+with the wrong prediction. Auras arrived — but on the **3D** path, as F5/R3 said they had to, not in 2D and not through
+a global overlay service. The falsification stands; the remedy it implied (backlog [4]) does not. Two more principles
+moved from "new" to "verified true": *anchors are fields* and *per-piece modulation = the same axes re-bound* are both
+now running on the shipped skill path. One moved the other way: *invisibility is an enforced gate* is still a
+**reviewer checklist and nothing else** — four of this pass's findings were invisibility failures that shipped, so the
+gate is aspirational wherever it is not a test.
 
 **Dropped / falsified by the audit:** ~~"field auras are reachable in 2D today"~~ (no aura render path exists);
 ~~"decorators reuse 2D StateVisual/CraftFx verbatim on 3D bodies"~~ (needs a 3D port; only SkillVfx is 3D);
@@ -303,27 +376,103 @@ Nothing downstream works until these exist. **Order matters (dependency + levera
    needed no change. Build: 0 errors, warning-clean. **Deferred (not blocking):** `MultiMesh` pooling of the hot
    families (prototype the pattern in the Lab first), and wiring the 2D `CraftFx`/minigame spawners under the Crafting
    scope. *(R1 parked the accretion body mode, so the GolemProbe is deferred too — not a near-term blocker.)*
+   **Re-verified 2026-09-18: the mark holds, the paragraph under it had gone stale, and the arbiter's own
+   measurements had two defects of exactly the kind it exists to expose.** The Crafting scope is no longer deferred:
+   `CraftFx` reserves against it, and it is the first caller the never-used `RequestSpawn` spill queue ever had. The
+   ceilings are no longer literals — they load from `Definitions.JSON/vfx-limits.json` and fall back to the shipped
+   numbers with one warning, which is the project's own standard and which this arbiter had been violating since it
+   shipped. The two measurement defects: the never-refused `Critical` class (added for §17's telegraphs) was excluded
+   from `LiveInstances` as well as from the ceilings, which are different questions — a class invisible to the leak
+   check is a class whose leaks are never found — and the `[vfx]` refusal counter could not tell
+   a new saturation from the same caller retrying next frame, so one refused effect and sixty of them printed the same
+   shape of number. First-refusals and in-run retries are counted separately now. The wiring is also wider than the
+   list above: `SkillCast` and `SkillDelivery` (PlayerTell), `ImpactBurst`, `StatusAura` and `StatusDecor` (BodyDetail),
+   `SweptAttack` (Critical for an enemy tell, Ambient for its motes). Still deferred: `MultiMesh` pooling as a general
+   pattern, though `StatusDecor` batches its glyphs that way and is the working example to copy.
+*Completion marks re-verified against source on 2026-09-18. Several items were further along than this list said, and
+one was marked done with half of it uncalled — so the marks below distinguish ✅ built-and-called, ◐ half, and ✖ not
+started, and say which half is missing.*
+
 1. **`AnchorField` + the three binders** (`BindAt/BindAlong/BindOver`). THE keystone — unblocks every AT-point/ALONG-path
-   effect across combat + items and formalizes crafting. Low-risk re-expose. **Prove on ONE bind (sparkler AT firework
-   TIP) end-to-end before authoring the alphabet.**
+   effect across combat + items and formalizes crafting. Low-risk re-expose. ~~**Prove on ONE bind (sparkler AT firework
+   TIP) end-to-end before authoring the alphabet.**~~
+   **✅ AT and ALONG are shipped and on the game path; ◐ OVER is shipped and uncalled.** Not built as three binder
+   functions over the dumb primitives: as one `Targets()` switch in the Assembler over a field **derived** from the
+   scaffold, which is §16.1's model rather than §3's. The proof was not one bind — it was all 41 skills at once. And
+   ALONG only got the sampler §6 M3 always demanded **in this pass**: binds sat at exactly `360/n` around every rim —
+   the canonical "this was generated" tell, explicitly forbidden two sections earlier and shipped anyway — until a
+   per-bind hash seeded from the skill id was added.
 2. **OVER-surface primitive** (`SurfaceAnchor`: Contains-predicate + Poisson sampler). Genuinely new; the single
    dependency shared by 4 top combat tells (freeze/fortify/shield/vulnerable) + golem moss/undead rot + item wash/core.
+   **◐ Half-shipped, and the easy half.** A **disc** anchor derived from any closed curve, sampled by golden-angle
+   spiral — no `Contains` predicate, no Poisson, no arbitrary region. **No in-game caller.** The four combat tells it
+   was ordered for are still GAP, and will stay GAP until something publishes a surface worth covering.
 3. **spline-SKELETON scaffold** + SplineLibrary + accretion driver + invisible merge/seam-AO. Unblocks the *entire* 3D
-   surface. **Prove on ONE golem; verify the merge kills the cube-pile tell before authoring a library.**
+   surface. **Prove on ONE golem; verify the merge kills the cube-pile tell before authoring a library.** **✖ 0% built**
+   — parked by R1, and correctly parked until the sprite floor is beaten.
 4. **Global effect-overlay service** *(D2)* — one reusable 2D billboard/CanvasItem layer that any decorator/effect binds
    through, driving **enemy auras + minigame effects + screen-space effects** alike (reads `visual_effects`/frame).
    Gates all 14 status tells *and* unifies the minigame + on-screen effect surfaces; cheaper than [3]. Architected as a
    global service now; a 3D decorator layer for true silhouette-conforming encasement comes later (needs [3]+[9]).
-5. **Per-anchor Σα≤1 alpha budget + z-order** (kills popcorn/white-blowout).
-6. **Color-source unification** — seed `SkillVfx` from JSON, delete the literal; add missing palette hues.
-7. **`winning_hue(tags)` / element-argmax** (both languages; both do first-tag-wins today).
+   **✖ Superseded by R3/F5; read it as three items now.** Enemy auras shipped on the **3D** path (`StatusAura`, a child
+   of the entity) exactly as the coordinate-regime finding said they must. The minigame surface got its own budget
+   scope (`VfxBudget.Scope.Crafting`, wired through `CraftFx`) and keeps its own palette (§7). The **screen-space family
+   does not exist at all** — no camera shake, no damage-direction indicator, no low-health wash; `Scope.Screen` has
+   ceilings, a diagnostic line and zero callers. That third piece is all that is left of [4].
+5. **Per-anchor Σα≤1 alpha budget + z-order** (kills popcorn/white-blowout). **✖ Not started.** Nothing in the tree
+   accounts alpha; `VfxBudget` counts instances, which F1 correctly said is a different question — and the converse is
+   equally true, so neither covers the other. Co-anchored additive decorators saturate today. Nobody has been bitten
+   yet only because ALONG binds are spaced and AT binds are rarely doubled, which is luck, not a guarantee.
+6. **Color-source unification** — seed `SkillVfx` from JSON, delete the literal; add missing palette hues. **✅ Done,
+   and the target file changed.** The single source is `Definitions.JSON/visual-rows.json`, not `visual-config.JSON`;
+   the literal is deleted; lookups are case-insensitive and alias-resolved; the missing hues are rows. NF4's ordering
+   warning was honoured — the rows were authored complete *before* anything was pointed at them, so nothing regressed
+   to white. Deliberately out of scope: the 2D Workshop palette (§7) and the Python 2D build.
+7. **`winning_hue(tags)` / element-argmax** (~~both languages~~; both do first-tag-wins today). **✅ Done in C#**, and it
+   took two attempts: the first scored rank × position, which let a rank-0.5 rider at index 0 beat a rank-1.0 body at
+   index 3 and reintroduced the exact bug it was written to kill. Rank is lexicographically dominant now. Python 2D is
+   untouched and still first-tag-wins.
 8. **Sequencer / phase scheduler — FULL, now** *(D3)*: telegraph/contact/impact/decay + REPEAT + cross-fade + live-state
    binding. Unblocks recurrent tip-bursts, persistent hold-and-expire auras, and honest telegraphs from the start.
-9. **3D port of the 2D decorator vocabulary** (Flame/Rot/Crystals/… are CanvasItem draws).
-10. Anchor-name enum + bind lint · 11. Dynamic/moving PathAnchor · 13. WorldEmberBeacon · 14. Shape/silhouette channel.
+   **✅ Built, in `Game1.Core`** — engine-free, hand-stepped, testable. Phases, `Repeat`, `WhileHeld` + `Release`,
+   cross-fade bounded by both neighbours, a hard TTL (the F1/D3 leak guard), and `CrossedThisStep` so a
+   gameplay-bearing callback reads a boundary crossing instead of a weight threshold that a long frame steps over.
+   Live-state binding arrived as F4 demanded but **not** by the refactor R4 authorised: `VisualEffects` stays a boolean
+   set and `StatusVisualSnapshot` *derives* stacks / remaining / expiry from effects that were already carrying them —
+   no Core contract change, no golden re-pin. NF2 is answered by that, not by the refactor it framed. Consumers:
+   `StatusAura`, `ImpactBurst`, `SkillCast`, `CombatWorld`. **What bit:** `WeightOf` is a blend factor and was being
+   read as a clock, so the impact bloom ran backwards on every hit in the game — it snapped inward at contact, held as
+   a small hoop through the brightest part of its life, and opened outward only while fading. `ProgressOf` was added in
+   this pass and is what anything with a SIZE must read.
+9. **3D port of the 2D decorator vocabulary** (Flame/Rot/Crystals/… are CanvasItem draws). **◐ Started from the other
+   end.** Nothing was ported. `StatusDecor` builds a closed set of 18 glyphs in 3D from the rows' `sibling` word, with
+   four placement families (rise / fall / cling / travel) that carry more of the meaning than the glyphs do. An unknown
+   word draws **nothing at all** — deliberately: a generic dot is precisely how the next dead channel would stay dead.
+10. **Anchor-name enum + bind lint.** **◐ Half.** Anchor names are strings and `*` matches any, so there is no enum and
+    no build-time lint. The runtime half exists: an unmatched bind increments `Stats.Unbound` and warns with the bind
+    index, mode, anchor and generator. The silence is gone; the guarantee is not.
+11. **Dynamic/moving PathAnchor** *(LIVE-PATH, F4)*. **✖ Not built.** Orbiters re-evaluate a placed curve every frame,
+    which is the same idea on a STATIC assembly; nothing re-samples a path on a moving entity. The nearest thing that
+    shipped is the enemy telegraph re-seating to the live pose each windup frame — a hand-written special case of this
+    item, not the item.
 12. **Non-cube accretion primitives — UP FRONT** *(D1)*: box + faceted prism + curved carapace plate + organic
-   ellipsoid/wedge + metaball/soft-hull (ooze). Now a *co-prerequisite* of [3], not downstream — beasts/oozes read
-   authored on the first body pass. **Keep the set bounded (≤~6)**; new creatures come from permutation, not new solids.
+    ellipsoid/wedge + metaball/soft-hull (ooze). Now a *co-prerequisite* of [3], not downstream — beasts/oozes read
+    authored on the first body pass. **Keep the set bounded (≤~6)**; new creatures come from permutation, not new solids.
+    *(Parked with [3] by R1.)*
+13. **WorldEmberBeacon.** **✖ Not built.**
+14. **Shape / silhouette channel.** **✅ Built for effects, ✖ absent for item icons.** Every row ships a `shape` word and
+    a `motion` word and both are read now: shape through one `shapes` block in `visual-rows.json` parsed into
+    `ShapeProfile` (facets / ripple / streaks / serration / ribs / front width), motion as a direction signature.
+    Consumers of `ShapeFor`, counted rather than remembered: `SkillGrammar` (skill silhouettes), `ImpactBurst` (impact
+    rims), `SweptAttack` (blade profiles), `StatusAura` (status rings), and `VfxDirector`, which re-derives facets and
+    ripple when a declared element repaints an assembly. Not `SkillDelivery` — the flight path reads hue only, so a
+    lobbed bolt and a rushing one still differ in motion and colour but never in outline. Motion is read by five
+    files, `sibling` by exactly one (`StatusAura`, through `StatusDecor`). This entered the
+    pass as **three private C# tables over the same words** — and they had drifted far enough that eight of the 26
+    shipped words (`cracked`, `drag`, `drooped`, `droplet`, `missing`, `rounded`, `starburst`, `tendril`) appeared in
+    **none** of them, so six statuses and the MISS row itself carried a loud hue and no silhouette: §7's
+    hue-is-the-only-channel failure, reintroduced one layer below where §7 forbids it. Item icons are untouched, so
+    §13's fork 1 remains open for exactly the surface it named.
 
 ---
 
@@ -336,7 +485,11 @@ accepted as default).
 **Still open — need a designer call:**
 1. **Shape / silhouette channel** — build it at all? It's the only escape from item "theme collapse" (`eternity_stone`
    == `genesis_lattice` today). High cost, uncertain payoff. *(Related: D1 gives 3D bodies a silhouette; this fork is
-   specifically about 2D item icons + family-signature silhouettes.)*
+   specifically about 2D item icons + family-signature silhouettes.)* **Half-answered by events rather than by a
+   decision (2026-09-18):** the channel was built for *effects* — shape words are data and four renderers read them
+   (§12 [14]) — because a dead channel turned up during repair and closing it was cheaper than arguing about it. Item
+   icons were never touched. So the cost side of this fork now has a real measurement (one JSON block, one parser, one
+   accessor) and the fork itself is unchanged for the surface it was actually about.
 2. **Per-item identity vs shared tags** — accept theme-collapse for cheap items, add per-item override hooks, or enrich
    the tag vocabulary so identity is tag-derivable? Bounds how far the grammar goes before hand-authoring returns.
 3. **Budget ceiling (now the binding constraint — see §14)** — with D1+D2+D3, a fight = N accreted bodies + M global
@@ -347,16 +500,20 @@ accepted as default).
 4. **Three-strategy body split (NF1)** — do we fund the **profile-swept-mesh** path for muscled quadrupeds/insects now,
    or do structured animals stay **sprite-billboarded** until later, with accretion shipping first only for blocky/
    mineral/undead? The doc no longer pretends one grammar covers them.
-5. **Live-state channel scope (NF2)** — refactoring `VisualEffects` from `ISet<string>` to a rich per-status state dict
-   touches the **Core combat contract** + its tests. Is that Core change in-scope for a *visual* overhaul, or does D3
-   ship without tick/stack/expiry telegraphs?
+5. ~~**Live-state channel scope (NF2)**~~ — **resolved, and the fork was a false dilemma.** Refactoring `VisualEffects`
+   from `ISet<string>` to a rich per-status state dict would indeed have touched the Core combat contract and its
+   golden pins — so nothing was refactored. `StatusVisualSnapshot` **derives** stacks / remaining / expiry from the
+   `StatusEffect` objects that were already carrying all three; the boolean set is untouched and every existing
+   consumer is unaffected. Neither horn of the fork was taken. Worth remembering: the signal was not missing, only
+   unexposed, and the fork assumed otherwise for months.
 6. **Coordinate-regime ownership (NF3)** — enemy auras on the 3D path (recommended: shared vocabulary + N binders), or
    one CanvasItem service + a per-frame `WorldAnchorProjector` (`UnprojectPosition` + depth-cull + distance-scale per
    enemy per frame, itself budgeted)? This decides what "one binding target" (D2) actually means.
-7. **Palette-completion ordering (NF4)** — `visual-config.JSON` `typeColors` is missing void/chaos/water/earth/air/
-   light/dark, and there are **three** divergent fire literals in-tree (Python JSON, `SkillVfx.cs:16`, `StateVisual`
-   Flame/Molten), not two. Backlog [6] "seed from JSON, delete the literal" would **regress** chaos/void to white if run
-   in that order — the JSON must be *completed first*, and DeMuddy hue-inheritance (M2) builds on sand until then.
+7. ~~**Palette-completion ordering (NF4)**~~ — **resolved for the 3D path, and the warning was correct.** The order was
+   honoured: a complete row table (`visual-rows.json`) was authored first, *then* the `SkillVfx` literal was deleted and
+   every Godot-side consumer repointed. Nothing regressed to white; an unknown tag resolves to a visible magenta MISS
+   row rather than a plausible default. Untouched, and now a recorded boundary rather than a fork: the 2D Workshop's
+   per-discipline palette (§7) and the Python 2D build.
 
 ---
 
@@ -556,15 +713,35 @@ by symmetry.** 5. **The scaffold is the tell; degradation is symmetric or not at
 tween** — every τ-dependent thing reads one assembly-local clock; envelopes belong to the Sequencer, not generators.
 
 ### 16.7 Shipped vs. spec (honest)
-**Shipped in the Lab (§15.1):** the tree (`VisualSpec`), gen→deform→echo→place→derive→bind evaluator, Bow/Wave/
-Twist/Tilt, echo with offset/stride/scale/τ, recursion to depth 3, derived field, orbiters, vertex-coloured merged
-tubes per echo copy, append-time truncation with a count. **Spec, not yet built:** the Instance/Frame/Label model
-with relative amplitudes and an explicit echo pivot; index *vectors* (echo-of-echo); `Roll/Ramp/Seam`; rotation-
-minimising frames + arc-length parametrisation; selectors (`RIM[1]`, `first/last/even`, `LINK`, `ROOT`); the
-plan-first allocator with the symmetric ladder (replaces append-time truncation); `$i/$phase/$h` expressions; the
-`~~` assembly-scoped deform; SHELL/AXIS/LINK/NODE derived anchors. Open forks: a **Dome** warp for shields/bowls, a
-**Fan/Wedge** curve kind vs macro, a **Ribbon** kind so a straight beam can visibly twist, and shader-side animated
-warps.
+*Re-verified 2026-09-18. The headline correction is the section title's own framing: this layer is no longer "in the
+Lab". It is the shipped skill path — `SkillGrammar` builds a `VisualSpec` for every skill and `SkillCast` renders the
+assembly in the world. The Lab is now a second consumer, not the only one.*
+
+**Shipped, and reaching the player:** the tree (`VisualSpec`), the gen→deform→echo→place→derive→bind evaluator,
+Bow/Wave/Twist/Tilt, echo with offset/stride/scale/τ, recursion to depth 3, the derived field, orbiters, and
+vertex-coloured merged tubes per echo copy.
+
+**Shipped in this repair pass, each because the absence was a silent defect rather than a missing feature:**
+a **root scale** threaded through the recursion (decorators did not scale with the effect — a child bound at
+`Scale = 0.15` was 0.15 world units whether its parent ring spanned one tile or eight, so every large skill degraded
+to a bare hoop wearing motes too small to see, and the ornament channel died exactly where the spectacle should peak);
+**per-curve stroke** scaled sub-linearly by depth (one constant radius drew a depth-2 child ring as a blob and a
+tile-wide root ring as a hairline); an **even-step echo mode** that derives the step from the copy count (a fixed step
+plus an independent count puts plane-symmetric copies on top of each other, and additively-blended doubles read as
+broken symmetry, not as symmetry); the **ALONG spacing jitter** from a per-bind seed derived from the skill id; the
+**unbound-bind warning**; the `Deform.Wave` **resonance guard**; and the ring **saddle twist** (§6).
+`SkillCast` also now **prices the assembly before reserving** — §16.4's "price the prototype, ask once, whole or
+nothing". It used to reserve a flat 1 *before building*, so a cast of 120 curves and 300 points cost the budget exactly
+what a single mote did: the ceiling metered nodes rather than work, and the one effect capable of exhausting a frame
+was the one it could not see.
+
+**Spec, not yet built:** the Instance/Frame/Label model with relative amplitudes and an explicit echo pivot; index
+*vectors* (echo-of-echo); `Roll/Ramp/Seam`; rotation-minimising frames + arc-length parametrisation; selectors
+(`RIM[1]`, `first/last/even`, `LINK`, `ROOT`); the **symmetric degradation ladder** — pricing landed, the ladder did
+not, so an over-budget assembly still degrades by dropping the deepest sub-assembly wholesale rather than thinning
+symmetrically; `$i/$phase/$h` expressions; the `~~` assembly-scoped deform; SHELL/AXIS/LINK/NODE derived anchors. Open
+forks unchanged: a **Dome** warp for shields/bowls, a **Fan/Wedge** curve kind vs macro, a **Ribbon** kind so a
+straight beam can visibly twist, and shader-side animated warps.
 
 ## 17. Attack == animation — the Sweep (SHIPPED, and WIRED INTO COMBAT)
 
@@ -596,7 +773,12 @@ makes fast bolts tunnel-proof) · `Rect` a charge volume. Channels are the secon
 
 ### 17.3 The split that makes it safe to make pretty
 **HIT scaffold** = `SweepSpec` in `Game1.Core` — pure doubles, no engine types, no tessellation, no colour, no budget.
-**RENDER scaffold** = derived one-way by `SweepVisual` on the Godot side (`Footprint` / `Swept` / `Front`).
+**RENDER scaffold** = derived one-way on the Godot side (`Footprint` / `Swept` / `Front`).
+~~The deriver is `scripts/tools/SweepVisual.cs`.~~ **It is not, and never was in the shipped game (verified
+2026-09-18).** The live renderer is `scripts/SweptAttack.cs`, which implements the same one-way derivation from the
+same `SweepSpec`; `SweepVisual.cs` has **zero callers** — one comment in `SweptAttack` points at it and nothing
+executes it. The structural claim below is true of the file that runs; the file this section named is a parallel
+bridge nobody crossed, and it is the kind of thing that stays plausible for months precisely because it compiles.
 `Game1.Core` has **no Godot reference**, so the dependency arrow physically cannot point back: the VFX budget may
 thin, degrade or drop every decoration and **the attack still lands identically**. That is a structural guarantee, not
 a promise. (Budget correspondingly gained a never-refused `Priority.Critical` so a telegraph can't be dropped under
@@ -689,21 +871,223 @@ over a deleted alternative):
 **swept 11.3 vs static 11.3, identical**, with zero carriers or renderers left behind. Timing measured end to end: a
 swing lands at **200 ms**, exactly where the static path landed it.
 
-**187/187 tests green.** Re-reading the diff caught three more defects in this session's own work: the renderer leaked
-its budget slot when freed mid-fade, a click during a windup discarded the armed carrier of the swing already in
-flight (so mashing attack silently reverted to the old path), and a dead enemy's swing kept landing.
+**187/187 tests green** *(as of the sweep session; the Core suite has grown since and this document deliberately does
+not restate a count it did not itself run)*. Re-reading the diff caught three more defects in this session's own work:
+the renderer leaked its budget slot when freed mid-fade, a click during a windup discarded the armed carrier of the
+swing already in flight (so mashing attack silently reverted to the old path), and a dead enemy's swing kept landing.
 
-**Still open:** projectile (`Point`) carriers have no caller — no shipped skill spawns one yet; `Rect` compiles but no
-content uses it; and the enemy conversion is a real difficulty change in the player's favour (an omnidirectional
-instant check became a directional sweep), which wants playtesting rather than reasoning.
+**Still open (re-verified 2026-09-18):** projectile (`Point`) carriers have no caller — no shipped skill spawns one
+yet; `Rect` compiles but no content uses it — every shipped attack footprint in `AttackProfileGenerator` is `arc` or
+`circle`, so the branch is reachable only from a test; and the enemy conversion is a real difficulty change in the
+player's favour (an omnidirectional instant check became a directional sweep), which wants playtesting rather than
+reasoning.
+
+**And one more, which is the largest of them: the compiler's headline is unexercised.** "Add a weapon, get a sweep"
+(§17.5) is not being tested by the game, because the player's swing footprint is `_unarmed` — a single
+`AttackDefinition` fetched once at startup and passed to `SweepCompiler.FromAttack` on every click. Equipping a sword
+changes the swing's **tags** (since the `mainHand` slot-key fix, they reach the hue, the blade profile, the damage
+number and the damage resolution) but not one number of its **geometry**: same reach, same arc, same timing, bare
+hands or greatsword. Nor is the weapon drawn at all — `ViewModelHands` is two boxes, an arm and a fist, and there is
+no code path anywhere that renders an equipped item in the world. So the one claim in this section that content
+authors would rely on is the one claim no shipped content exercises.
 
 
 ---
 
-*Status: **v0.3 + operator layer.** Rulings R1–R4 locked (§0). Shipped & building clean (0 errors, warning-clean):
-**backlog [0] the `VfxBudget` arbiter**, the **VFX Lab** (§15) with the **3D scaffold engine** (§15.1: deform · echo ·
-recurse, tube-rendered, presets incl. the atom), and the operator-layer spec (§16). §2–§9 durable proposal; §10 honest
-audit; §12 build order; §13 open forks. The **"attack == animation" integration is
-wired into combat** (§17.7): player swings, enemy strikes and skill AoEs all advance as carriers on the physics tick,
-compiled from the footprints the game already ships. Also shipped: the wide-net visual-needs catalog and the
-deterministic template/derivation model.*
+## 18. Audit-and-repair pass — 2026-09-18
+
+*This section exists because the document had drifted from the code in BOTH directions, which is the worse of the two
+failure modes: things it called unbuilt existed, and things it called shipped were half shipped. A design doc that
+misreports the code is worse than no doc, because the next person plans against it and their plan is wrong in a way
+nobody can see. Everything above has been reconciled against source; this records how, what the reconciliation found,
+and — at greater length, because it is the part that ages worst — what it did not fix.*
+
+### 18.1 Method
+
+Thirteen sector agents read the code, one sector each, every claim grounded in a file and a line rather than in this
+document. Each finding was then put through two adversarial verification lenses: the first tried to **reproduce the
+evidence** (does the cited line actually say that; does the defect actually occur), and the second attacked the
+**significance and the proposed remedy** (does a player ever see it; would the fix cause a worse problem). A finding
+had to survive both. **68 did — 5 critical, 38 major.** The ones that did not survive are as instructive as the ones
+that did: most died on the second lens, as accurate observations about code no player will ever be positioned to see.
+
+### 18.2 The shape of the findings, which is the durable part
+
+**Almost none were crashes.** Across sixty-eight surviving findings the count of "this throws" is close to zero. They
+were **silent fallbacks and dead channels**: code that ran, returned a legal value, drew something plausible, and was
+wrong.
+
+Five, in five different layers, to make the pattern concrete:
+
+- **A hue resolved and then discarded.** An enemy's strike ribbon resolved the element's row hue *on the very line
+  that dropped it* and drew the tell's salmon instead — so a poison ooze's dissolve, a golem's arcane eruption and a
+  drake's fire breath were colour-identical at the one moment that could have distinguished them
+  (`CombatWorld.cs`, the pending-sweep spawn).
+- **A ripple that evaluated to exactly zero.** A closed ring samples its rim wave at `t = i/n`, so the displacement is
+  identically zero whenever `2f` is a multiple of `n` — and four shipped elements sat precisely on that resonance.
+  They did not ripple faintly; they drew as plain regular polygons, and nothing reported it (§6).
+- **A bind that matched nothing.** A decorator bound to an anchor no generator publishes simply was not there. No
+  error, no missing-shape placeholder, no log line, and the caller discarded the stats (§3, §12 [10]).
+- **A vocabulary parsed by the loader and read by no one.** Every row shipped a `sibling` word; the loader parsed it
+  into a field; nothing in the game had ever read that field. The same had been true of `shape` and `motion`, until
+  three private C# tables grew over those words and drifted out of agreement with them (§12 [14], [9]).
+- **A metric that measured the wrong thing.** The distinct-assembly guard — the counter whose entire job is to catch
+  another silent collapse — scored fields that do not change an assembly's drawn geometry, so it would have reported
+  healthy variety straight through the collapse it exists to detect. A guard that over-reports is worse than no guard.
+
+**This codebase's characteristic failure is a plausible default.** Every one of the above is a legal value standing in
+for a missing one: an unarmed footprint where a weapon's should be, a boolean where a stack count should be, a generic
+shape where a word's own geometry should be, the tell's red where the element's hue should be. The failure is
+structural rather than incidental — it comes from a system built out of lookups with sensible fallbacks, which is the
+right architecture and which therefore cannot report its own gaps. The lesson is not "choose defaults more carefully."
+It is that **wherever a lookup can miss, the miss must be visible**: the magenta MISS row (§7), the unbound-bind
+warning (§3), `StatusDecor` drawing *nothing at all* for a word it does not know rather than a generic dot
+(§12 [9]). Those three are the pattern to copy, and at the time of writing there is no fourth.
+
+A subsidiary lesson, from four of the five: **the data layer had been right for months while the code layer was
+wrong.** The rows already carried shape, motion and sibling; the stacks and remaining-duration that the "live-state
+channel" fork (NF2) spent months debating were already on the `StatusEffect` objects. Nothing needed inventing. It
+needed reading.
+
+### 18.3 What was repaired
+
+Grouped by layer. Each is written up where it belongs, above; this is the index, not the account.
+
+- **Data.** The shape vocabulary became data: a `shapes` block in `visual-rows.json` parsed into `ShapeProfile`,
+  replacing three private C# tables which between them held no geometry at all for eight of the 26 shipped shape words
+  (§12 [14]). The VFX ceilings became data too (`vfx-limits.json`) — the project's own standard, which this arbiter
+  had been violating since it shipped (§12 [0]).
+- **Geometry kernel.** `Deform.Wave`'s resonance guard and `Deform.Twist`'s saddle, both placed at the sink so no
+  future row or JSON edit can re-arm them (§6).
+- **Assembler.** A root scale threaded through the recursion so ornament scales with the effect; stroke width scaled
+  by depth; an even-step echo mode; hash-jittered ALONG spacing from a per-skill seed; the unbound-bind counter and
+  warning (§16.7, §12 [1]).
+- **Sequencer.** `ProgressOf`, because `WeightOf` is a blend factor and was being read as a clock — the impact bloom
+  ran backwards on every hit in the game (§12 [8]).
+- **Grammar and its consumers.** `SkillCast` prices its reservation from the built assembly and shapes its envelope by
+  archetype; `SkillGrammar` normalises the `_boost` tag family, gives three verbs an Arc generator and lets a
+  descriptive tag override the domain palette; `StatusAura` keys rings by tag and draws decorators through the new
+  `StatusDecor`, the `sibling` channel's first reader ever.
+- **Combat presentation.** The strike takes its row hue while the tell stays red on purpose; the telegraph re-seats to
+  the live pose each windup frame; the terminal tick of every sweep is drawn; the hit punch moved to the body rather
+  than the nameplate and status rings; damage the player takes is coloured by the attacker's element; the self-test's
+  status probe actually runs.
+- **Budget.** `Critical` counted in `LiveInstances` so the leak check can see it; first-refusals split from
+  per-frame retries in the diagnostic (§12 [0]).
+- **Entity art.** A soft elliptical alpha mask on the figure, a body box shrunk to a core, a contact shadow, and
+  depth-prepass transparency — an enemy is no longer an opaque square poster. This is presentation on the sprite
+  floor (R1); it is not a step toward §4.2.
+
+### 18.4 What was NOT repaired, and why
+
+Deliberately longer than 18.3.
+
+- **The 47-template library and the 408-need catalog in `docs/visual-catalog/` are opened by no code.** Verified:
+  nothing in the repo — C#, Python, test or tool — reads `templates.json`, `catalog_raw.json` or `derived.json`. Only
+  `render_catalog.py` touches them, and it renders them back into Markdown. The derivation model those files describe
+  is *documentation of an intention*, and `SkillGrammar` hand-rolls a parallel derivation in C# that references none
+  of it. Two derivation models now exist, one running and one written down, and they have never been compared. Not
+  repaired because reconciling them is a design decision rather than a defect fix — and because the wrong way to close
+  the gap would be to make the running one cite the written one for appearances.
+- **There is no screen-space family at all.** No camera shake, no damage-direction indicator, no low-health wash.
+  `VfxBudget.Scope.Screen` has ceilings in `vfx-limits.json`, a slot in the diagnostic line and **zero callers**. The
+  minigames do shake their own 2D panels, which is a `Control` nudge sharing no code with any of this. That absence is
+  the last surviving third of backlog [4] (§12), and it is the row §10's table has no column for.
+- **The equipped weapon is never rendered, and the player's swing is compiled from the unarmed footprint.** Tags reach
+  the swing; geometry does not. So `SweepCompiler`'s headline — "add a weapon, get a sweep" (§17.5) — is unexercised
+  by any shipped content, which means it is also untested by play (§17.7).
+- **`scripts/tools/SweepVisual.cs` still has zero callers.** It is a complete, plausible, compiling implementation of
+  exactly the bridge §17.3 described, while `SweptAttack` is the file that actually runs. Left in place rather than
+  deleted, because deleting a file this pass does not own is not this pass's call — but it is now labelled in §17.3,
+  which is the minimum a dead file owes the next reader.
+- **OVER-surface has no in-game consumer**, and will not until something publishes a surface worth covering — a body,
+  a hull, an item silhouette. The sampler is finished, and the sampler was always the easy half (§3, §12 [2]).
+- **The per-anchor Σα≤1 alpha ledger does not exist** (§12 [5]). Nothing in the tree accounts alpha at all.
+  Co-anchored additive decorators will saturate; nobody has been bitten yet only because ALONG binds are spaced and AT
+  binds are rarely doubled, which is luck rather than a guarantee.
+- **The 2D crafting surface runs a parallel palette by deliberate decision, and that boundary is recorded nowhere in
+  code.** `CraftStyle.All` keys on discipline rather than element for a defensible reason (§7) — but neither
+  `CraftStyle.cs` nor `visual-rows.json` says so, so the next person to notice the divergence will read it as drift
+  and "fix" it. Writing that comment is a two-line change in files this pass did not own.
+- **Enemies still have no idle, walk or hurt motion.** They have a hit-flash tint and a hit punch; they do not
+  breathe, step or flinch. §10's 3D-bodies row is exactly as aspirational as it was.
+- **The invisibility gate (§6) is still a reviewer checklist and nothing else.** Four of this pass's findings were
+  invisibility failures that had shipped. A gate that is not a test is a hope. *(A headless visual-assertion suite was
+  being built alongside this pass under `tests/Game1.Visual.Tests/`; it is not part of this reconciliation and this
+  document does not count it until it is in the solution and green.)*
+
+### 18.5 The repair pass was audited too, and it had broken things
+
+The finished repair was put through the same treatment it had just applied: six adversarial lenses over the working
+diff -- did anything that worked stop working, did presentation leak into gameplay, are the new reservations balanced,
+what happens at the boundaries, do the new comments tell the truth, and can any of the new tests actually fail. Every
+non-minor finding was then independently reproduced before it counted. **Thirty findings survived, two of them
+critical, and both criticals were defects this pass had introduced while fixing something else.** That is the honest
+headline, and it is the reason this subsection exists rather than a clean summary:
+
+- **The resonance guard traded an invisible failure for a confident one.** The first version noticed that a ring's
+  ripple can evaluate to exactly zero and stepped the frequency by one to escape it. But a ring of *n* samples cannot
+  distinguish *f* from *n-f*, so stepping `spike` (12 facets, frequency 12) to 11 delivered a frequency that aliases
+  to **one lobe** -- the element authored as the spikiest in the game drawing the least spiky silhouette available.
+  Nobody files a bug about a shape that looks deliberate. The guard now *folds* the authored frequency into the band
+  the ring can resolve and clamps below Nyquist, so spike draws 5 lobes on 12 facets and radiant draws 11 on 24.
+- **Metering a fixture as if it were a spike killed it.** Crafting-scope reservations were taken where the emitter was
+  *constructed*. Every minigame overlay builds its ember layer once at bootstrap and keeps it forever, so the overlays
+  reserved in construction order, the last one was refused by a ceiling the earlier ones held permanently, and the
+  fishing minigame's embers were dead in every session with nothing logged. A budget is for things that come and go; a
+  fixture created once and never freed is a constant, and metering it by arrival order just picks a loser. The
+  reservation now spans the window the embers actually emit in.
+
+Three more were repairs that changed things they claimed not to. Folding the swept-blade serration table into the
+impact-rim table and reconciling them with one guessed multiplier changed ten of eighteen words and turned `crescent`
+-- authored at exactly zero so the classic slash reads clean -- into a ragged edge; a single factor provably cannot
+express "burst 0.08, blade 0.00", so the shapes block now carries a second authored `edgeSerration` column and the
+claim of invariance is true. Moving the effect radius from the spec into the Assembler's root scale also made the root's
+bow and ripple amplitudes radius-proportional, which nothing said; that behaviour is kept (a fraction means the same
+thing at every size, which is what §16.2 specifies and what the authored numbers read as) and is now stated where the
+change lives. And the carrier's element and the drawn assembly's element were resolved by two different functions, so
+two shipped skills would have swept an orange ring through a shadow-coloured assembly -- the exact lie the field was
+added to close, reintroduced one line below the fix.
+
+**The generalisation, which is the only part worth carrying forward:** a repair pass is an unusually good way to
+introduce this codebase's characteristic bug. Every one of the five above compiled, passed every test, and ran both
+headless scenes without a single error, because a plausible default is invisible to all three. Nothing but a reader
+looking for it found them.
+
+### 18.6 What to distrust least, and most
+
+**Least: §17 and §16.7's "shipped" list.** Both are measured rather than asserted — the sweep has a parity grid and an
+in-engine self-test, and the operator layer's shipped half is the code path every skill in the game runs through.
+§12's completion marks are next, because each one was re-checked against a *caller* rather than against a memory of
+having built it; the ✅ / ◐ / ✖ distinction exists precisely because "built" and "called" turned out to be different
+questions for three separate items.
+
+**Most: the numbers.** §10's per-surface MET/PARTIAL/GAP counts were computed once, against a 63-effect catalog that
+has not been re-traced since; two of its rows have moved and the prose says so, but the digits underneath them are
+stale and were left stale rather than re-guessed. The same caution applies to every test count quoted above — they
+record what was green on the day they were written, not today — and to §16.4's named caps, which are explicitly first
+guesses that were never calibrated.
+
+**The aspirational sections are trustworthy as aspiration, which is how they are labelled:** §4.2 (spline accretion),
+§14's GolemProbe, §12 [3] and [12]. Nothing in them is built, R1 parked them deliberately, and nothing here changed
+that.
+
+**And keep reading the struck-through text.** Every ~~strikethrough~~ above is a claim this document once made and
+something later falsified. They are not clutter and they are not deleted: the pattern in 18.2 is only visible because
+the record of being wrong was kept, and a reader who skips them will re-derive the same plausible defaults from
+scratch.
+
+---
+
+*Status: **v0.4 — reconciled against source, 2026-09-18.** Rulings R1-R4 locked (§0). What moved to v0.4 is the
+DOCUMENT's claims, not the code: §12's completion marks, §16.7's shipped/spec split, two rows of §10's audit and
+§17.7's open list were wrong in both directions and are corrected in place, the wrong versions struck through rather
+than deleted. **Shipped and reaching the player:** the `VfxBudget` arbiter with data-driven ceilings (backlog [0]);
+the operator layer (§16), which is no longer "in the Lab" but the path every skill assembles through; the
+shape/silhouette channel for effects (§12 [14]); status auras on the 3D path (§12 [4], as F5/R3 required); and the
+"attack == animation" sweep wired into player swings, enemy strikes and skill AoEs (§17.7). **Still aspirational and
+labelled so:** every 3D body claim (§4.2, §12 [3]/[12]), OVER-surface's missing consumer (§12 [2]), the per-anchor
+alpha ledger (§12 [5]), and the entire screen-space family (§12 [4]). §2-§9 remain the durable proposal; §10 the
+honest audit, now with corrected prose over stale digits; §12 the build order; §13 the open forks; §18 the audit that
+produced this version, the shape of what it found, the two critical defects the audit of the REPAIR found in the
+repair itself (§18.5), and the list of what was deliberately left alone.*

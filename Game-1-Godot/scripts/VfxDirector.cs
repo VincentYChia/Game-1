@@ -39,7 +39,7 @@ public static class VfxDirector
     /// combat tags at all. Absence simply means "the effect block is the whole story", which it now
     /// is. The loud miss colour stays reserved for a tag we were GIVEN and could not resolve.
     /// </summary>
-    private static string? ElementIn(IReadOnlyList<string> tags)
+    public static string? ElementIn(IReadOnlyList<string> tags)
     {
         foreach (var t in tags)
             foreach (var e in ElementTags)
@@ -130,19 +130,61 @@ public static class VfxDirector
     private static SkillCast Spawn(Node parent, SkillVisual v, Vector3 at)
         => SkillCast.Play(parent, v, at);
 
-    /// <summary>Repaint an assembly with a declared element, leaving deliberate accents alone.</summary>
+    /// <summary>
+    /// Repaint an assembly with a declared element, leaving deliberate accents alone.
+    ///
+    /// HUE AND SILHOUETTE MOVE TOGETHER. This used to change the colour and nothing else, on the
+    /// grounds that the element is the more specific claim — but the facet count and rim ripple
+    /// already on the spec were derived upstream from the DOMAIN's row, because
+    /// <see cref="SkillGrammar"/> reads shape, motion and hue off one row in one go. A fire-tagged
+    /// defensive skill therefore drew a shield's hexagon painted fire-orange: two channels of the
+    /// same object claiming to be different elements, which is worse than either claim alone. A tag
+    /// authoritative enough to repaint is authoritative enough to reshape.
+    /// </summary>
     private static void Repaint(SkillVisual v, string element)
     {
+        // The OLD element's geometry, resolved before the colour is overwritten: it is the only
+        // surviving record of what the element layer contributed, and the rim test below needs it to
+        // tell an element baseline apart from a ripple somebody meant.
+        var was = VisualTheme.Rows.ShapeFor(VisualTheme.RowFor(new[] { v.Spec.Colour }).Shape);
+        var now = VisualTheme.Rows.ShapeFor(VisualTheme.RowFor(new[] { element }).Shape);
+
         v.Spec.Colour = element;
         v.Archetype = VisualTheme.ArchetypeFor(new[] { element });
-        Walk(v.Spec, element);
 
-        static void Walk(VisualSpec s, string element)
+        // Segments is written by the element layer and by nothing else in the grammar, so it is
+        // re-derived outright. The one place this cannot simply copy SkillGrammar's push: that one
+        // starts from a tree which has never been faceted, where "smooth" and "leave it alone" are
+        // the same instruction, so it early-returns on a smooth word. Here the tree IS faceted
+        // already, so a smooth element has to actively reset to 0 — the Assembler's smooth default —
+        // or a heal-tagged skill (rounded, facets 0) keeps wearing its domain's hexagon.
+        var segments = now.Facets > 2 ? now.Facets : 0;
+        v.Spec.Segments = segments;
+
+        // The rim wave is shared ground. The element supplies a baseline, but the devastate gesture
+        // authors its own shockwave ripple and the berserker/damage modifiers deliberately roughen
+        // the rim, and both of those outrank an element — exactly as they do upstream, where the
+        // element's ripple only lands on a rim that is still clean. So the element layer may replace
+        // a wave only when the wave is still precisely what the OLD element put there (or there is
+        // none); anything else was authored on purpose and survives the repaint.
+        if (Mathf.IsZeroApprox(v.Spec.WaveAmp)
+            || (was.Ripple > 0f && Mathf.IsEqualApprox(v.Spec.WaveAmp, was.Ripple)))
+        {
+            v.Spec.WaveAmp = now.Ripple;
+            if (now.Ripple > 0f) v.Spec.WaveFreq = now.RippleFreq;
+        }
+
+        Walk(v.Spec, element, segments);
+
+        // Both channels go down the tree in the same walk, for the same reason the colour did: an
+        // assembly is one object made of one material, not a hexagon wearing circular jewellery.
+        static void Walk(VisualSpec s, string element, int segments)
         {
             foreach (var b in s.Binds)
             {
                 if (b.Child.Colour != "holy") b.Child.Colour = element;   // "holy" cores stay accents
-                Walk(b.Child, element);
+                if (b.Child.Gen == GenKind.Circle) b.Child.Segments = segments;
+                Walk(b.Child, element, segments);
             }
         }
     }

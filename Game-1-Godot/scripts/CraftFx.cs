@@ -10,6 +10,21 @@ namespace Game1.Godot;
 /// glow, gauges, star ratings, quality bands) so every discipline reads with
 /// the same polish. Pure presentation — it owns no game state and never touches
 /// the certified craft seam (performance 0..1 is produced by the minigames).
+///
+/// EVERY NODE-ALLOCATING ENTRY POINT HERE RESERVES THROUGH <see cref="VfxBudget"/> AT
+/// <see cref="VfxBudget.Scope.Crafting"/>. That scope shipped with ceilings, diagnostics and a lab
+/// readout and with zero callers, so the entire 2D craft surface - every minigame burst, every
+/// result banner, every ambient emitter - allocated CpuParticles2D nodes and materials with no
+/// ceiling at all, while the HUD line that was supposed to show that pressure read a permanent,
+/// unfailable zero. An instrument that cannot fail measures nothing.
+///
+/// Three rules hold for all of them. Reserve through the TOKEN (<see cref="VfxBudget.Take"/>), never
+/// TryReserve plus a bare Release(cost) - Release defaults to Scope.Combat, so one crafting caller
+/// using it would repay a pool it never borrowed from and skew both scopes for the rest of the
+/// session. Release exactly once on every exit path, which is what the TreeExiting latch below is
+/// for: normal completion, an early free, and a scene change all leave the tree. And a refusal
+/// thins or draws nothing - it never throws, and it never hands a caller a node it then believes
+/// is on screen.
 /// </summary>
 public static class CraftFx
 {
@@ -52,11 +67,20 @@ public static class CraftFx
 
     /// <summary>Rising, fading text over a play surface (score / "PERFECT!").
     /// Parented to <paramref name="parent"/> so <paramref name="pos"/> is in that
-    /// control's local space — no coordinate conversion needed.</summary>
+    /// control's local space — no coordinate conversion needed.
+    ///
+    /// PlayerTell, and never deferred: a popup is the answer to a key the player just pressed, so
+    /// late is worse than absent. It is also the cheapest thing on the surface (one Label, one
+    /// Tween, no particles), so under pressure it survives long after the sparkle around it has
+    /// thinned - which is the correct order for a readout the player is actually reading.</summary>
     public static void Popup(CanvasItem parent, Vector2 pos, string text, Color col,
                              int size = 22, float rise = 46f)
     {
         if (parent is not Node parentNode) return;
+
+        var hold = VfxBudget.Take(1, VfxBudget.Priority.PlayerTell, VfxBudget.Scope.Crafting);
+        if (!hold.Granted) return;   // nothing allocated, nothing drawn, nothing claimed
+
         var label = new Label
         {
             Text = text,
@@ -71,6 +95,7 @@ public static class CraftFx
         label.AddThemeColorOverride("font_outline_color", new Color(0, 0, 0, 0.9f));
         label.AddThemeConstantOverride("outline_size", 6);
         parentNode.AddChild(label);
+        ReleaseWhenGone(label, hold);
 
         var tween = label.CreateTween();
         tween.TweenProperty(label, "position:y", label.Position.Y - rise, 0.75f)
@@ -81,18 +106,88 @@ public static class CraftFx
     }
 
     // ------------------------------------------------------------ PARTICLES --
+    // The only two allocating spawners on the craft surface, and so the only two the Crafting scope
+    // of the budget can actually see. Both price their reservation from the PARTICLE COUNT.
+
+    /// <summary>How many particles buy one budget unit. A forty-particle shower and a four-particle
+    /// tick are the same single node, so a flat cost of 1 would meter the cheapest and the most
+    /// expensive thing on the surface identically - the same blindness that made SkillCast price a
+    /// 120-curve legendary as one mote until it learned to price its built assembly.</summary>
+    private const int ParticlesPerUnit = 8;
+
+    /// <summary>Ceiling on one spawner's bite, so a single celebratory shower cannot reserve a large
+    /// share of the crafting live budget in one breath and starve the minigame under it.</summary>
+    private const int MaxParticleCost = 10;
+
+    /// <summary>Fraction of the requested particles a refused spawner retries at. A third of the
+    /// sparks still reads as a burst; nothing at all reads as a bug.</summary>
+    private const int ThinDivisor = 3;
+
+    private static int CostOfParticles(int count)
+        => Mathf.Clamp(1 + Mathf.Max(1, count) / ParticlesPerUnit, 1, MaxParticleCost);
 
     /// <summary>One-shot particle burst at a local point on a play surface. Auto
-    /// frees when the emission finishes. glow=true → additive spark look.</summary>
+    /// frees when the emission finishes. glow=true → additive spark look.
+    ///
+    /// Routed through <see cref="VfxBudget.RequestSpawn"/>, whose spill queue had no caller anywhere
+    /// in the game and therefore a <c>queued=</c> readout that could never be non-zero. Craft bursts
+    /// are exactly the spike it was built for: a Legendary result banner fires a forty-particle
+    /// shower and a twenty-four-particle one in the SAME frame, and a cascading minigame can fire one
+    /// per resolved cell. With frame headroom RequestSpawn runs the spawn inline, so the ordinary
+    /// case is indistinguishable from the old direct call; without it the burst arrives a frame or
+    /// two later instead of never.
+    ///
+    /// <paramref name="prio"/> defaults to PlayerTell because nearly every craft burst answers an
+    /// input the player just made - that is the player's tell, not decoration. Pass Ambient for
+    /// showers that exist only to look pretty, and they will thin first.</summary>
     public static void Burst(CanvasItem parent, Vector2 pos, Color col, int count = 18,
                              float speed = 220f, float lifetime = 0.7f, float size = 4f,
-                             float gravity = 380f, bool glow = true)
+                             float gravity = 380f, bool glow = true,
+                             VfxBudget.Priority prio = VfxBudget.Priority.PlayerTell)
     {
         if (parent is not Node parentNode) return;
+        var want = Mathf.Max(1, count);
+        VfxBudget.RequestSpawn(
+            prio,
+            () => SpawnBurst(parentNode, pos, col, want, speed, lifetime, size, gravity, glow, prio),
+            VfxBudget.Scope.Crafting,
+            CostOfParticles(want));
+    }
+
+    /// <summary>
+    /// The allocating half of <see cref="Burst"/>, split out because it may run a frame or more after
+    /// the call that asked for it.
+    ///
+    /// Two things follow from running out of its original call stack. It re-checks the parent, since
+    /// the minigame that asked may already have closed and a burst parented to a freed surface is a
+    /// crash, not an effect. And it does its own reservation, because a headroom probe made when the
+    /// spawn was queued says nothing about the frame it actually lands in.
+    ///
+    /// Refusal THINS before it drops, and the thinned retry is skipped when it would not actually
+    /// cost less - otherwise one burst could book two refusals against a diagnostic whose whole
+    /// purpose is to distinguish genuine new pressure from the same request asked twice.
+    /// </summary>
+    private static void SpawnBurst(Node parentNode, Vector2 pos, Color col, int count, float speed,
+                                   float lifetime, float size, float gravity, bool glow,
+                                   VfxBudget.Priority prio)
+    {
+        if (!GodotObject.IsInstanceValid(parentNode) || !parentNode.IsInsideTree()) return;
+
+        var granted = count;
+        var hold = VfxBudget.Take(CostOfParticles(count), prio, VfxBudget.Scope.Crafting);
+        if (!hold.Granted)
+        {
+            var thin = Mathf.Max(1, count / ThinDivisor);
+            if (CostOfParticles(thin) >= CostOfParticles(count)) return;
+            hold = VfxBudget.Take(CostOfParticles(thin), prio, VfxBudget.Scope.Crafting);
+            if (!hold.Granted) return;
+            granted = thin;
+        }
+
         var p = new CpuParticles2D
         {
             Position = pos,
-            Amount = Mathf.Max(1, count),
+            Amount = granted,
             Lifetime = lifetime,
             OneShot = true,
             Explosiveness = 1f,
@@ -110,16 +205,47 @@ public static class CraftFx
         parentNode.AddChild(p);
         p.Emitting = true;
         p.Finished += p.QueueFree;
+        ReleaseWhenGone(p, hold);
     }
 
     /// <summary>A steady ambient emitter (embers, bubbles, motes) for the stage
-    /// backdrop. Caller owns the node (add it, position it, free with the stage).</summary>
+    /// backdrop. Caller owns the node (add it, position it, free with the stage).
+    ///
+    /// The one HELD allocation on the craft surface - it lives for the whole minigame rather than a
+    /// second - which is why it takes Ambient priority: it is the first thing that should give way
+    /// when the stage under it gets busy, and losing embers costs the player nothing.
+    ///
+    /// A refusal cannot return null: the callers assign straight into a non-nullable field and parent
+    /// it, so null would move a cosmetic ceiling into a crash. It returns a real, correctly-configured
+    /// node that is simply not emitting, which is the honest form of "none" for a node the caller
+    /// owns. The reservation is released when that node leaves the tree, so a caller that creates one
+    /// and never parents it holds the cost until it does - the contract this summary already stated.</summary>
     public static CpuParticles2D Ambient(Color col, int amount, float riseSpeed,
                                          Vector2 area, bool glow = true, float size = 4f)
     {
+        var want = Mathf.Max(1, amount);
+
+        // NO RESERVATION HERE, and that is the fix rather than an omission.
+        //
+        // The first version of this took a reservation at construction. Every minigame overlay builds
+        // its ember layer once, at bootstrap, and the node then lives for the whole session - so the
+        // overlays reserved in construction order, the sixth one was refused by a ceiling the first
+        // five had permanently consumed, and the fishing minigame's embers were dead in every session
+        // with nothing logged. A budget is for things that come and go; a fixture that is created
+        // once and never freed is not a spike, it is a constant, and metering it by arrival order
+        // just picks a loser.
+        //
+        // The emitter is instead metered where it is switched ON - see MinigameOverlay - so the cost
+        // is counted while it is actually drawing and returned when the overlay closes.
+        var granted = want;
+
         var p = new CpuParticles2D
         {
-            Amount = Mathf.Max(1, amount),
+            Amount = granted,
+            // Off until the overlay opens. The emitter is a fixture built once at bootstrap; what
+            // costs anything is the stretch of time it is actually emitting, and that is where the
+            // budget now meters it.
+            Emitting = false,
             Lifetime = 3.2f,
             Preprocess = 2.0f,
             Direction = new Vector2(0, -1),
@@ -136,6 +262,27 @@ public static class CraftFx
         };
         if (glow) p.Material = new CanvasItemMaterial { BlendMode = CanvasItemMaterial.BlendModeEnum.Add };
         return p;
+    }
+
+    /// <summary>
+    /// Give <paramref name="hold"/> back exactly once, when <paramref name="node"/> leaves the tree.
+    ///
+    /// TreeExiting is the one signal that covers all three ways a craft effect ends: its own
+    /// QueueFree when the emission or the tween finishes, an early free when the minigame tears down
+    /// mid-effect, and the scene change that frees the whole overlay out from under it. The latch is
+    /// not belt-and-braces - a node removed and re-added to the tree emits this twice, and a second
+    /// release would credit the crafting pool for instances that are still alive, which is the same
+    /// class of silently-wrong counter as the scope this whole pass exists to stop leaking into.
+    /// </summary>
+    private static void ReleaseWhenGone(Node node, VfxBudget.Reservation hold)
+    {
+        var released = false;
+        node.TreeExiting += () =>
+        {
+            if (released) return;
+            released = true;
+            hold.Release();
+        };
     }
 
     // -------------------------------------------------------- DRAW HELPERS ---

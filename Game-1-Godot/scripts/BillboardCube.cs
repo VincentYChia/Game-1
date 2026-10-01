@@ -12,15 +12,46 @@ namespace Game1.Godot;
 /// </summary>
 public static class BillboardCube
 {
+    /// <summary>
+    /// How much of the body box survives behind the figure. The box used to be full size, which is
+    /// what made the silhouette square no matter what the art did: fading the quads alone would only
+    /// have revealed a coloured box of exactly the same outline. Shrunk to a core it reads as the
+    /// mass inside the creature instead of as the frame around it, and it keeps doing its other job
+    /// - it is the surface the hit flash, the telegraph tint and the corpse graying are applied to.
+    /// </summary>
+    private const float CoreFraction = 0.52f;
+
+    /// <summary>A body with no shadow floats. This is the cheapest thing that puts one on the ground.</summary>
+    private const float ShadowFraction = 0.78f;
+
     public static (StandardMaterial3D Body, List<StandardMaterial3D> Sides) Build(
         Node3D parent, float size, Color color, Texture2D? tex)
     {
+        var core = size * CoreFraction;
         var body = new StandardMaterial3D { AlbedoColor = color };
         parent.AddChild(new MeshInstance3D
         {
-            Mesh = new BoxMesh { Size = new Vector3(size, size, size) },
+            Mesh = new BoxMesh { Size = new Vector3(core, core, core) },
             MaterialOverride = body,
             Position = new Vector3(0, 0.5f * size, 0),
+        });
+
+        // Ground contact. Unshaded and depth-tested so it darkens the terrain it lies on without
+        // lighting or z-fighting it, and never casts or receives anything itself.
+        parent.AddChild(new MeshInstance3D
+        {
+            Mesh = new QuadMesh { Size = new Vector2(size * ShadowFraction, size * ShadowFraction) },
+            MaterialOverride = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                AlbedoColor = new Color(0f, 0f, 0f, 0.34f),
+                CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+                NoDepthTest = false,
+            },
+            RotationDegrees = new Vector3(-90, 0, 0),
+            Position = new Vector3(0, 0.02f, 0),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         });
 
         var sides = new List<StandardMaterial3D>();
@@ -36,11 +67,17 @@ public static class BillboardCube
             };
             foreach (var (fpos, yaw) in faces)
             {
+                // AlphaDepthPrePass, not plain Alpha. Four transparent quads meet at right angles
+                // through the middle of the body, and straight alpha blending gives them no stable
+                // draw order - they flicker against each other as the camera swings. A depth
+                // prepass writes the opaque part first so the sort is settled before anything
+                // blends. Culling stays on: only the outward face of each quad is ever wanted.
                 var m = new StandardMaterial3D
                 {
                     AlbedoTexture = tex,
                     AlbedoColor = Colors.White,
                     TextureFilter = BaseMaterial3D.TextureFilterEnum.Linear,
+                    Transparency = BaseMaterial3D.TransparencyEnum.AlphaDepthPrePass,
                 };
                 parent.AddChild(new MeshInstance3D
                 {

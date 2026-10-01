@@ -35,6 +35,23 @@ public sealed class EquipmentItem
     public string? IconPath { get; init; }
     public string HandType { get; init; } = "default";
     public string ItemType { get; init; } = "weapon";
+
+    /// <summary>
+    /// The item JSON's own "subtype" word - greatsword, warhammer, battle_staff, shortbow.
+    ///
+    /// <see cref="EquipmentDatabase.CreateEquipmentFromId"/> has always read this field and scaled
+    /// the damage formula with it, then built the item without it, so the only surviving record of
+    /// which KIND of sword a sword is was a number that had already been multiplied into something
+    /// else. Carried here because it is the sharpest weapon-class key the content actually ships:
+    /// handType appears in ZERO shipped items, and tags are no better - inferno_blade ships
+    /// subtype "greatsword" with tags [melee, sword, fire, aoe, legendary] and no hand word at all,
+    /// while test_weapon_unknown_tags ships subtype "war_hammer" with no tags whatsoever.
+    ///
+    /// Empty means the item declares no subtype, which is a real answer and not a lookup failure.
+    /// Deliberately absent from <see cref="ToParityNode"/>: that node is compared byte-for-byte
+    /// against the Python golden and this field has no Python counterpart to compare with.
+    /// </summary>
+    public string Subtype { get; init; } = "";
     public JsonNode StatMultipliers { get; init; } = new JsonObject();
     public List<string> Tags { get; init; } = new();
     public JsonNode EffectTags { get; init; } = new JsonArray();

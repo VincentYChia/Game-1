@@ -256,7 +256,22 @@ public abstract partial class MinigameOverlay : CanvasLayer
         // seat the ember emitter along the bottom of the viewport
         var vp = GetViewport().GetVisibleRect().Size;
         _ambient.Position = new Vector2(vp.X * 0.5f, vp.Y + 10);
-        _ambient.Emitting = ShowAmbient;
+
+        // METER THE EMITTER OVER THE WINDOW IT EMITS IN, not over its construction.
+        //
+        // CraftFx.Ambient used to reserve when the node was built. Every overlay builds its ember
+        // layer once, at bootstrap, and keeps it for the whole session - so the overlays reserved in
+        // construction order, whichever one came last was refused by a ceiling the earlier ones held
+        // forever, and its embers were dead in every session with nothing logged. Reserving here
+        // instead counts the cost while the embers are actually on screen and hands it back when the
+        // overlay closes, which is what a budget is for.
+        if (ShowAmbient && !_ambientHeld)
+        {
+            _ambientHold = VfxBudget.Take(AmbientCost, VfxBudget.Priority.Ambient,
+                                          VfxBudget.Scope.Crafting);
+            _ambientHeld = _ambientHold.Granted;
+        }
+        _ambient.Emitting = ShowAmbient && _ambientHeld;
 
         UiHub.OpenScreens++;
         _stars.QueueRedraw();
@@ -264,12 +279,30 @@ public abstract partial class MinigameOverlay : CanvasLayer
         OnBegin();
     }
 
+    /// <summary>The ember layer's cost while it is on screen, priced at CraftFx's own rate.</summary>
+    private const int AmbientCost = 6;
+
+    private VfxBudget.Reservation _ambientHold;
+    private bool _ambientHeld;
+
+    /// <summary>Stop the embers and hand their budget back. Idempotent, because it is reached from
+    /// finishing, from failing, from abandoning, and from the overlay being torn down mid-craft.</summary>
+    private void StopAmbient()
+    {
+        if (GodotObject.IsInstanceValid(_ambient)) _ambient.Emitting = false;
+        if (!_ambientHeld) return;
+        _ambientHold.Release();
+        _ambientHeld = false;
+    }
+
+    public override void _ExitTree() => StopAmbient();
+
     /// <summary>Subclasses call this with the final performance 0..1.</summary>
     protected void Finish(double performance)
     {
         if (!_running) return;
         _running = false;
-        _ambient.Emitting = false;
+        StopAmbient();
         Root.Visible = false;
         UiHub.OpenScreens--;
         _onComplete?.Invoke(Math.Clamp(performance, 0.0, 1.0));
@@ -282,7 +315,7 @@ public abstract partial class MinigameOverlay : CanvasLayer
     {
         if (!_running) return;
         _running = false;
-        _ambient.Emitting = false;
+        StopAmbient();
         Root.Visible = false;
         UiHub.OpenScreens--;
         _onAbandon?.Invoke();
@@ -314,7 +347,7 @@ public abstract partial class MinigameOverlay : CanvasLayer
             if (now - _escAt <= 1.5)
             {
                 _running = false;
-                _ambient.Emitting = false;
+                StopAmbient();
                 Root.Visible = false;
                 UiHub.OpenScreens--;
                 _onAbandon?.Invoke();

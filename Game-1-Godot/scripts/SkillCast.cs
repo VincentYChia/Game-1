@@ -19,7 +19,9 @@ namespace Game1.Godot;
 ///   - points and orbiters go through MultiMesh, so each is a single draw call however many there
 ///     are;
 ///   - the Assembler's own caps bound the assembly before any of this runs, degrading the deepest
-///     sub-assembly first, so ornament can never outgrow the budget.
+///     sub-assembly first, so ornament can never outgrow the budget;
+///   - the budget reservation is PRICED from the finished assembly rather than asked for a flat 1,
+///     so the ceiling meters work instead of merely counting nodes.
 ///
 /// The lifetime runs on a <see cref="Sequence"/>. That is honest here for the same reason it is in
 /// ImpactBurst and was NOT in the old cast telegraph: a skill's visual carries no gameplay meaning,
@@ -29,7 +31,17 @@ public partial class SkillCast : Node3D
 {
     private const int MaxPointsDrawn = 64;
     private const int MaxOrbitersDrawn = 32;
+
+    /// <summary>Base stroke width. Each curve scales it by its own sub-assembly's size, so this is
+    /// the stroke of a unit-scale feature rather than the stroke of everything.</summary>
     private const float TubeRadius = 0.028f;
+
+    // Budget pricing. Coarse on purpose: the numbers only have to rank a mote against a cathedral,
+    // and a formula a reader can evaluate in their head is one they will keep honest.
+    private const int CurvesPerUnit = 8;
+    private const int PointsPerUnit = 24;
+    private const int OrbitersPerUnit = 6;
+    private const int MaxCastCost = 24;
 
     private Sequence _seq = null!;
     private SkillVisual _v = null!;
@@ -50,33 +62,93 @@ public partial class SkillCast : Node3D
     private bool _released;
     private double _age;
 
+    /// <summary>Assembled in <see cref="Play"/>, consumed in <c>_Ready</c>: the budget cannot be asked
+    /// an honest question until the thing being priced exists.</summary>
+    private Scaffold? _scaffold;
+    private Assembler.Stats? _stats;
+
     public static SkillCast Play(Node parent, SkillVisual v, Vector3 at)
     {
         var n = new SkillCast { _v = v, Position = at, _seq = new Sequence(SpecFor(v)) };
+
+        // PRICE THE PROTOTYPE, THEN ASK ONCE, WHOLE OR NOTHING. The reservation used to be taken
+        // before anything was built and was always for 1, so a cast of 120 curves and 300 points
+        // cost the budget exactly what a single mote did: the ceiling metered NODES, not work, and
+        // the one effect capable of exhausting a frame was the one it could not see. Assembling
+        // first costs nothing extra - _Ready assembled anyway - and makes the cost derivable.
+        //
+        // The radius is applied HERE, as the root scale, so the whole tree scales with the effect
+        // rather than only its outermost ring. The spec itself stays in unit space.
+        n._scaffold = Assembler.Build(v.Spec, out var stats, Mathf.Max(0.05f, v.Radius));
+        n._stats = stats;
+
         // PlayerTell: a cast is the player's own feedback that the button did something, so it
         // outranks ambient detail but must still yield to an enemy telegraph the player has to read.
-        n._hold = VfxBudget.Take(1, VfxBudget.Priority.PlayerTell);
+        n._hold = VfxBudget.Take(CostOf(stats), VfxBudget.Priority.PlayerTell);
         n._drawing = n._hold.Granted;
         parent.AddChild(n);
         return n;
     }
 
     /// <summary>
+    /// What this cast is about to cost the frame, in budget units.
+    ///
+    /// Counted against what will actually be DRAWN, not what was assembled: points and orbiters past
+    /// the draw caps are never instanced, and charging for them would refuse casts over work nobody
+    /// was going to do. Curves are all drawn - they merge into a handful of meshes - but the vertex
+    /// count rides on them, so they dominate. The clamp stops one legendary reserving a tenth of the
+    /// live ceiling in a single breath.
+    /// </summary>
+    private static int CostOf(Assembler.Stats s)
+    {
+        var points = Mathf.Min(s.Points, MaxPointsDrawn);
+        var orbiters = Mathf.Min(s.Orbiters, MaxOrbitersDrawn);
+        var cost = 1 + s.Curves / CurvesPerUnit + points / PointsPerUnit + orbiters / OrbitersPerUnit;
+        return Mathf.Clamp(cost, 1, MaxCastCost);
+    }
+
+    /// <summary>
     /// Lifetime as three phases. Splitting proportionally rather than by fixed millisecond counts is
     /// what lets an instant skill snap and an extended one dwell without a second table.
+    ///
+    /// ARCHETYPE OWNS THE INTERNAL SHAPE. Every skill used to run the same 20/48/32 split with the
+    /// same cross-fade, so <see cref="SkillVisual.Archetype"/> - derived for all 41 skills from the
+    /// element row, and the lever ImpactBurst already pulls for the same purpose - was a write-only
+    /// field: pressure and deliberate looked identical in time. They no longer do. Pressure snaps
+    /// open and is gone; deliberate opens slowly and holds what it opened; structure is even and
+    /// machined; volatile arrives fast and smears out over a wide cross-fade.
+    ///
+    /// The three proportions always sum to 1, so the TOTAL lifetime is untouched - the effect still
+    /// lives exactly as long as the grammar said it does. Only its inner shape changes.
     /// </summary>
     private static SequenceSpec SpecFor(SkillVisual v)
     {
         var ms = Mathf.Clamp(v.LifetimeS, 0.3f, 4f) * 1000.0;
+
+        // open / hold / release proportions, the opener's ease, the release's ease, cross-fade share.
+        var (open, hold, release, openEase, releaseEase, fade) = v.Archetype switch
+        {
+            // Out on the opener is an immediate rise; Out on the release drops most of the light in
+            // the first instants and leaves an afterglow.
+            "pressure" => (0.08, 0.30, 0.62, Ease.Out, Ease.Out, 0.06),
+            // In on the opener builds instead of appearing; In on the release holds full brightness
+            // and lets go only at the end.
+            "deliberate" => (0.34, 0.46, 0.20, Ease.In, Ease.In, 0.14),
+            // Fast in, long ragged out, and a wide fade so the phases bleed rather than step.
+            "volatile" => (0.14, 0.30, 0.56, Ease.Out, Ease.Out, 0.16),
+            // structure and anything unrecognised: near-equal thirds, smoothly eased at both ends.
+            _ => (0.30, 0.36, 0.34, Ease.InOut, Ease.In, 0.10),
+        };
+
         return new SequenceSpec
         {
             Phases =
             {
-                new PhaseSpec(PhaseKind.Telegraph, ms * 0.20, Ease.Out),   // open
-                new PhaseSpec(PhaseKind.Impact, ms * 0.48, Ease.Linear),   // hold
-                new PhaseSpec(PhaseKind.Decay, ms * 0.32, Ease.In),        // let go
+                new PhaseSpec(PhaseKind.Telegraph, ms * open, openEase),
+                new PhaseSpec(PhaseKind.Impact, ms * hold, Ease.Linear),
+                new PhaseSpec(PhaseKind.Decay, ms * release, releaseEase),
             },
-            CrossFadeMs = ms * 0.10,
+            CrossFadeMs = ms * fade,
         };
     }
 
@@ -84,11 +156,19 @@ public partial class SkillCast : Node3D
     {
         _drift = new Node3D();
         AddChild(_drift);
-        var scaffold = Assembler.Build(_v.Spec, out _);
         _intensity = Mathf.Clamp(_v.Spec.Intensity, 0.15f, 1.2f);
-        if (!_drawing) return;
 
-        BuildCurves(scaffold);
+        var scaffold = _scaffold;
+        var stats = _stats;
+        // Refused, or somehow assembled nothing: the node still exists and still lives out its
+        // lifetime, it simply draws nothing. Drop the assembly either way - once the meshes are
+        // built nothing reads it again, and holding it would keep a few hundred vectors alive for
+        // the whole effect.
+        _scaffold = null;
+        _stats = null;
+        if (!_drawing || scaffold is null || stats is null) return;
+
+        BuildCurves(scaffold, stats);
         BuildPoints(scaffold);
         BuildOrbiters(scaffold);
     }
@@ -101,7 +181,7 @@ public partial class SkillCast : Node3D
     /// cylinder appearing whole. Curves that share a phase share a mesh, so the cost is the number of
     /// distinct beats (typically one to four), not the number of curves.
     /// </summary>
-    private void BuildCurves(Scaffold s)
+    private void BuildCurves(Scaffold s, Assembler.Stats stats)
     {
         var buckets = new Dictionary<int, List<PolyCurve>>();
         foreach (var c in s.Curves)
@@ -115,7 +195,13 @@ public partial class SkillCast : Node3D
         foreach (var (key, curves) in buckets)
         {
             var mat = Glow(curves[0].Color, 0f);
-            var mi = new MeshInstance3D { Mesh = TubeMesh.Build(curves, TubeRadius), MaterialOverride = mat };
+            // Each curve is swept at the base stroke scaled by its own sub-assembly's size, so a
+            // mote's ring is drawn with a mote's line and the root ring with the root's.
+            var mi = new MeshInstance3D
+            {
+                Mesh = TubeMesh.Build(curves, TubeRadius, stroke: stats.Stroke),
+                MaterialOverride = mat,
+            };
             _drift.AddChild(mi);
             // Stagger is capped well inside the lifetime, or the last echo would still be arriving
             // as the effect began to fade and would never be seen at full strength.

@@ -1,0 +1,62 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    THE LINKED GODOT-SIDE VISUAL MATHS, PLUS AN ENTRY POINT.
+
+    This project exists for one reason: GD.PushWarning CANNOT RUN OUTSIDE THE ENGINE. It reaches
+    ProjectSettings.LocalizePath, whose static constructor marshals a StringName through native
+    function pointers the engine installs at load; in a plain process those are unset and the call
+    dies with an AccessViolationException, which .NET does not let managed code catch. It does not
+    throw - it takes the whole process down.
+
+    The Assembler calls GD.PushWarning on an unbound bind (VisualSpec.cs, Assembler.BuildInto). So the
+    single most valuable assertion available here - "a bind to an anchor nothing publishes is COUNTED,
+    not silently dropped" - cannot be made in-process without killing the test host mid-run. Putting
+    the sources in a library with a Main lets the xunit project run that one case in a process of its
+    own and read the outcome from an exit code, which is the honest way to test an uncatchable fault.
+    Changing the source to suit the test was not an option, and would have been the wrong trade
+    anyway: the warning is the thing that makes the failure loud in a play session.
+
+    The compile set is narrow on purpose. Only files free of Node-derived types and engine services
+    are listed; anything touching the scene tree, SurfaceTool or the renderer cannot load headless.
+    Sources are LINKED, never copied, so a test can never drift from the code it claims to cover.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Game1.Visual.Headless</RootNamespace>
+    <!-- The linked files are shipped game code held to the game's own warning posture. This project
+         must never be able to fail a build that Game1.Godot.csproj passes. -->
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The managed half of Godot only. NOT Godot.NET.Sdk: that runs the source generators and
+         expects an engine to host the assembly. The version tracks Game1.Godot.csproj's SDK. -->
+    <PackageReference Include="GodotSharp" Version="4.4.1" />
+    <!-- ShapeProfile / VisualRows / SkillDefinition / ContentPaths live here. -->
+    <ProjectReference Include="..\..\..\src\Game1.Core\Game1.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\..\scripts\tools\AnchorField.cs" Link="linked\AnchorField.cs" />
+    <Compile Include="..\..\..\scripts\tools\Scaffold.cs"    Link="linked\Scaffold.cs" />
+    <Compile Include="..\..\..\scripts\tools\VisualSpec.cs"  Link="linked\VisualSpec.cs" />
+    <Compile Include="..\..\..\scripts\VisualTheme.cs"       Link="linked\VisualTheme.cs" />
+    <Compile Include="..\..\..\scripts\SkillGrammar.cs"      Link="linked\SkillGrammar.cs" />
+    <!-- Kept in step with Game1.Visual.Tests' compile set on purpose: the two projects link the SAME
+         sources, and a file present in one and absent from the other is how the probe would start
+         certifying a different program from the one under test. Both of these are GD-free and
+         Node-free by design - AttackRig.For returns a plan carrying IsMiss / MissReason rather than
+         warning for itself, which is the reason it can be linked at all - so they load here exactly
+         as they do in-process. DecorGlyphs.cs is absent from both for the opposite reason: it
+         reaches TubeMesh.Build, which constructs a SurfaceTool. -->
+    <Compile Include="..\..\..\scripts\LiveCarrierField.cs"  Link="linked\LiveCarrierField.cs" />
+    <Compile Include="..\..\..\scripts\AttackRig.cs"         Link="linked\AttackRig.cs" />
+  </ItemGroup>
+
+</Project>

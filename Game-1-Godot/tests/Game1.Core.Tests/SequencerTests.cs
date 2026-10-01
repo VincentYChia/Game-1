@@ -350,6 +350,81 @@ public class SequencerTests
     }
 
     [Fact]
+    public void ProgressRunsForwardThroughItsPhaseWhereWeightDoesNot()
+    {
+        // The bug this accessor exists for: a weight sits at 1 for the body of its phase and falls to
+        // 0 only as the next one crosses in, so the impact bloom -- which sized its ring from a
+        // weight -- snapped INWARD at the moment of contact and opened outward only while fading.
+        // Progress must rise monotonically across the phase it names.
+        var s = new Sequence(Strike());
+        var last = -1.0;
+        for (var i = 0; i < 2000 && !s.Finished; i++)
+        {
+            var p = s.ProgressOf(PhaseKind.Contact);
+            Assert.InRange(p, 0.0, 1.0);
+            Assert.True(p >= last - 1e-9, $"progress went backwards: {last:F4} -> {p:F4}");
+            last = p;
+            s.Advance(Tick);
+        }
+        Assert.Equal(1.0, last, 6);
+    }
+
+    [Fact]
+    public void ProgressIsZeroBeforeAPhaseAndOneAfterIt()
+    {
+        // Sampled a frame late, a finished phase must still read "finished" -- reporting 0 there
+        // would snap a radius back to its birth size at the instant the effect ends.
+        var s = new Sequence(Strike());
+        Assert.Equal(0.0, s.ProgressOf(PhaseKind.Telegraph), 9);   // begun this instant
+        Assert.Equal(0.0, s.ProgressOf(PhaseKind.Decay), 9);       // not begun
+
+        s.Advance(130);                                            // the 120ms telegraph is over
+        Assert.Equal(1.0, s.ProgressOf(PhaseKind.Telegraph), 9);
+        Assert.Equal(0.0, s.ProgressOf(PhaseKind.Decay), 9);
+
+        // A kind the spec never lists contributes nothing and must not read as complete, exactly as
+        // WeightOf reports 0 for it.
+        Assert.Equal(0.0, s.ProgressOf(PhaseKind.Impact), 9);
+    }
+
+    [Fact]
+    public void ProgressOfAZeroDurationPhaseIsCompleteRatherThanNaN()
+    {
+        // Runtime-generated specs hitting 0ms are normal, and the obvious (t-start)/dur divides by
+        // zero there -- one NaN radius is a vanished or infinite effect.
+        var spec = new SequenceSpec
+        {
+            Phases =
+            {
+                new PhaseSpec(PhaseKind.Telegraph, 100),
+                new PhaseSpec(PhaseKind.Contact, 0),
+                new PhaseSpec(PhaseKind.Decay, 100),
+            },
+            CrossFadeMs = 0,
+        };
+        var s = new Sequence(spec);
+        Assert.Equal(0.0, s.ProgressOf(PhaseKind.Contact), 9);
+        s.Advance(150);
+        var p = s.ProgressOf(PhaseKind.Contact);
+        Assert.False(double.IsNaN(p));
+        Assert.Equal(1.0, p, 9);
+    }
+
+    [Fact]
+    public void ProgressAgreesWithTheActivePhaseTheSequenceAlreadyReports()
+    {
+        // One assembly-local clock, not two: when a single phase is active its reported Progress and
+        // the value a modulator pulls off the sequence must be the same number, easing included.
+        var s = new Sequence(Strike());
+        for (var i = 0; i < 2000 && !s.Finished; i++)
+        {
+            if (s.Active.Count == 1)
+                Assert.Equal(s.Active[0].Progress, s.ProgressOf(s.Active[0].Kind), 6);
+            s.Advance(Tick);
+        }
+    }
+
+    [Fact]
     public void AnEmptySequenceFinishesImmediatelyRatherThanHanging()
     {
         var s = new Sequence(new SequenceSpec());

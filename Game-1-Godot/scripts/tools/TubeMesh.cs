@@ -11,11 +11,28 @@ namespace Game1.Godot;
 /// </summary>
 public static class TubeMesh
 {
-    public static ArrayMesh Build(IEnumerable<PolyCurve> curves, float radius, int ringVerts = 6)
+    /// <param name="radius">The BASE stroke, in world units. Per-curve thickness multiplies it.</param>
+    /// <param name="stroke">
+    /// Optional per-curve thickness multipliers, keyed by curve instance (the Assembler's
+    /// <c>Stats.Stroke</c>). Without it every curve is swept at the same radius, which is a
+    /// compile-time constant pretending to be a style decision: a depth-2 child ring 0.07 units
+    /// across came out with a stroke nearly as thick as the ring itself - a blob - while a tile-wide
+    /// root ring came out hairline. A curve missing from the map renders at the base radius, so the
+    /// two-argument call is unchanged.
+    /// </param>
+    public static ArrayMesh Build(IEnumerable<PolyCurve> curves, float radius, int ringVerts = 6,
+                                  IReadOnlyDictionary<PolyCurve, float>? stroke = null)
     {
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
-        foreach (var c in curves) AppendTube(st, c, radius, ringVerts);
+        foreach (var c in curves)
+        {
+            var k = 1f;
+            if (stroke is not null && stroke.TryGetValue(c, out var m)) k = m;
+            // A tube thinner than this is sub-pixel at any sane camera distance and only costs
+            // triangles to draw nothing, so it is floored rather than allowed to vanish.
+            AppendTube(st, c, Mathf.Max(0.002f, radius * k), ringVerts);
+        }
         return st.Commit();
     }
 

@@ -73,6 +73,42 @@ public sealed class EnemyRuntime : ICombatEntity, IStatusTarget
     public bool AttackScreenShake;
     public double AttackDamageMult = 1.0;
 
+    /// <summary>
+    /// The full "{category}_{verb}" key of the attack that was actually selected - "beast_bite",
+    /// "construct_smash" - and NOT the bare verb.
+    ///
+    /// <see cref="AttackProfileGenerator"/> composes this key on the last line of Generate and
+    /// StartPhasedAttack then copied shape, arc, range, all three timings, the shake flag and the
+    /// damage multiplier off the selected attack while dropping the one field that says WHAT the
+    /// creature did. The renderer therefore could not tell a bite from a tail sweep: nine categories
+    /// and twenty-seven verbs of shipped content arrived as one anonymous arc in degrees. Retaining
+    /// it costs nothing and changes nothing - no kernel path reads it.
+    ///
+    /// EMPTY IS A REAL ANSWER, not a missing value: an attack driven by a SpecialAbility, or an
+    /// enemy with no attack list at all, claims no verb. Those cases must stay empty rather than
+    /// borrowing Attacks[0]'s key, because the difference between "claims nothing" and "claims a
+    /// verb nobody authored" is the difference between drawing nothing and raising an alarm.
+    /// </summary>
+    public string AttackVerbId = "";
+
+    /// <summary>EnemyAttackDef.Weight of the selected attack (1 to 3) - the roster weight the choice
+    /// was made with. 1 when no attack was selected, never the previous attack's.</summary>
+    public long AttackWeight = 1;
+
+    /// <summary>
+    /// The windup as the attack ships it, snapshotted before anything re-splits it.
+    ///
+    /// <see cref="Sweep.SweepTiming.ResplitWindupMs"/> rewrites <see cref="AttackWindupMs"/> IN
+    /// PLACE when the sweep is compiled, subtracting the blade's travel time to the target so that
+    /// time-to-contact stays invariant. That is correct for gameplay and useless as identity: the
+    /// same creature's same attack then carries a different windup at every engagement distance.
+    /// Anything that wants to say how heavily an attack loads must read this field, or an enemy
+    /// attacking from range will read as a different creature merely because it loaded faster.
+    /// The post-split <see cref="AttackWindupMs"/> still describes exactly one thing truthfully -
+    /// the rate the telegraph fills at - and that is all it should be used for.
+    /// </summary>
+    public double AttackShippedWindupMs;
+
     public readonly Dictionary<string, double> AbilityCooldowns = new();
     public readonly Dictionary<string, long> AbilityUsesThisFight = new();
     private readonly List<string> _abilityOrder = new();
@@ -451,6 +487,13 @@ public sealed class EnemyRuntime : ICombatEntity, IStatusTarget
         var selectedAttack = isAbility ? null : SelectAttack();
         List<string> attackTags;
 
+        // The identity fields live on the runtime and therefore survive between attacks. Clear them
+        // to the UNCLAIMED answer first so that every branch below which does not claim a verb gets
+        // "nothing claims one" rather than silently inheriting the previous attack's - a stale value
+        // here would be indistinguishable from a real claim at every site that reads it.
+        AttackVerbId = "";
+        AttackWeight = 1;
+
         if (selectedAttack is not null)
         {
             var speedFactor = 1.0 / Math.Max(0.3, Definition.AttackSpeed);
@@ -467,10 +510,21 @@ public sealed class EnemyRuntime : ICombatEntity, IStatusTarget
             AttackScreenShake = selectedAttack.ScreenShake;
             AttackDamageMult = selectedAttack.DamageMultiplier;
 
+            // The one field this method used to drop. It is carriage only; nothing in the kernel,
+            // the AI or the damage pipeline consults it.
+            AttackVerbId = selectedAttack.AttackId;
+            AttackWeight = selectedAttack.Weight;
+
             attackTags = selectedAttack.Tags;
         }
         else
         {
+            // Reached only for an ability (SelectAttack is skipped) or for an enemy with no attacks
+            // at all (SelectAttack returned null). Both are the UNCLAIMED case, and both leave
+            // AttackVerbId empty as cleared above. The primary below is borrowed for TIMING because
+            // an ability still has to wind up somehow; borrowing its key as well would claim the
+            // creature bit you when what it actually did was cast, and the alarm downstream would
+            // then be raised against a verb nobody chose.
             var primary = Definition.Attacks.Count > 0 ? Definition.Attacks[0] : null;
             if (primary is not null)
             {
@@ -502,6 +556,13 @@ public sealed class EnemyRuntime : ICombatEntity, IStatusTarget
 
             attackTags = tags ?? new List<string> { "physical" };
         }
+
+        // Snapshot the shipped windup here, once, for every branch: this is the last point at which
+        // AttackWindupMs is still the number the content author wrote (times the speed and tier
+        // scaling). The sweep compiler re-splits it in place later, and a snapshot taken after that
+        // would vary with engagement distance. Taking it after the branches rather than inside each
+        // of them means a fourth branch added later cannot forget it.
+        AttackShippedWindupMs = AttackWindupMs;
 
         AttackPhase = "windup";
         AttackPhaseTimer = AttackWindupMs;

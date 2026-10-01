@@ -1,0 +1,99 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    THE GODOT-SIDE VISUAL MATHS, TESTED OUTSIDE THE ENGINE.
+
+    Every other test project in this tree targets Game1.Core, which is forbidden to reference Godot.
+    That left roughly 1,350 lines of pure geometry and derivation maths - the scaffold generators and
+    deformers, the assembler, the skill grammar - with ZERO automated coverage, purely because those
+    files say `using Godot;`. They do not USE the engine: they use Vector3, Color and Mathf, which are
+    managed types living in GodotSharp.dll and working perfectly well in a plain console process. The
+    failures that hid there (a rim ripple evaluating to exactly zero for four elements, a twisted ring
+    tearing at its seam, anchors that stopped following a deformation) are exactly the class of defect
+    that stays invisible until a player notices, so it is the class that most needs a test.
+
+    Two rules keep this honest:
+      * SOURCES ARE LINKED, NOT COPIED. Compile Include pulls the real files in, so a test can never
+        drift from the code it claims to cover.
+      * THE SET IS NARROW ON PURPOSE. Only files free of Node-derived types and engine services are
+        listed. Anything that touches the scene tree, SurfaceTool or the renderer cannot load in a
+        headless process and is deliberately absent - see Shims.cs for the two seams that crosses.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <!-- The linked sources are shipped code, not test code: they are held to the game's warning
+         posture, not raised to errors here, so this project can never fail a build the game passes. -->
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <RootNamespace>Game1.Visual.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.10.0" />
+    <PackageReference Include="xunit" Version="2.8.1" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.1" PrivateAssets="all" />
+    <!-- The managed half of Godot only. NOT Godot.NET.Sdk: that would run the source generators and
+         expect an engine to host the assembly. The version tracks Game1.Godot.csproj's SDK version. -->
+    <PackageReference Include="GodotSharp" Version="4.4.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- ShapeProfile / VisualRows / SkillDefinition live here. -->
+    <ProjectReference Include="..\..\src\Game1.Core\Game1.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The out-of-process probe lives in a SUBDIRECTORY of this project, so the SDK's **/*.cs glob
+         reaches into it. That pulled the probe's own generated obj sources into this assembly and
+         the build died on duplicate assembly attributes. The probe is compiled by the
+         BuildHeadlessProbe target below, never globbed. -->
+    <Compile Remove="Headless\**" />
+    <None Remove="Headless\**" />
+    <EmbeddedResource Remove="Headless\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\scripts\tools\AnchorField.cs" Link="linked\AnchorField.cs" />
+    <Compile Include="..\..\scripts\tools\Scaffold.cs" Link="linked\Scaffold.cs" />
+    <Compile Include="..\..\scripts\tools\VisualSpec.cs" Link="linked\VisualSpec.cs" />
+    <Compile Include="..\..\scripts\VisualTheme.cs" Link="linked\VisualTheme.cs" />
+    <Compile Include="..\..\scripts\SkillGrammar.cs" Link="linked\SkillGrammar.cs" />
+    <!-- The attack rig and the carrier frame it rides. Both are deliberately free of GD.* calls and
+         of Node-derived types, and that is an architectural constraint rather than a style choice:
+         GD.PushWarning dies outside the engine with an uncatchable AccessViolationException, so a rig
+         that warned for itself could not be held to account here at all. AttackRig.For returns a plan
+         carrying IsMiss / MissReason / Notice / AbsenceReason and SweptAttack does the warning, which
+         is exactly what makes these two files linkable - and the 37 rows, the 27 shipped attack keys
+         and the material table are checked in both directions by AttackRigTests because of it.
+         DecorGlyphs.cs is deliberately NOT here: it reaches TubeMesh.Build, which constructs a
+         SurfaceTool, and this project's whole compile set is the files that touch no engine service. -->
+    <Compile Include="..\..\scripts\LiveCarrierField.cs" Link="linked\LiveCarrierField.cs" />
+    <Compile Include="..\..\scripts\AttackRig.cs" Link="linked\AttackRig.cs" />
+    <!-- The two engine-free declarations that live inside engine-bound files, shared with the probe
+         rather than copied - one shim, two projects, and ShimFidelityTests holds it to the real
+         sources. It is inside the excluded Headless\ subtree, so it is named explicitly. -->
+    <Compile Include="Headless\Shims.cs" Link="linked\Shims.cs" />
+  </ItemGroup>
+
+  <!--
+    The out-of-process probe is BUILT but never REFERENCED. A ProjectReference would put a second
+    definition of Assembler / VisualSpec / Scaffold in scope - it links the same sources - and every
+    use of those names here would become ambiguous. Building it as a plain MSBuild dependency keeps
+    the probe current without putting its types in this project's face; Probe.Locate finds the
+    executable on disk.
+  -->
+  <Target Name="BuildHeadlessProbe" BeforeTargets="Build">
+    <!-- Rooted at MSBuildProjectDirectory, never a bare relative path. A test-listing run evaluates
+         this target from a different working directory, and the relative form built the probe into a
+         stray tests\Headless\ tree that Probe.Locate would never have found. -->
+    <!-- Restore as well as Build. Nothing references the probe, so the outer restore never walks to
+         it, and on a clean checkout its assets file does not exist - which failed the whole run with
+         NETSDK1004 rather than with a test result. -->
+    <MSBuild Projects="$(MSBuildProjectDirectory)\Headless\Game1.Visual.Headless.csproj" Targets="Restore;Build"
+             Properties="Configuration=$(Configuration)" />
+  </Target>
+
+</Project>

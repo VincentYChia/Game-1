@@ -94,12 +94,19 @@ public partial class PauseScreen : CanvasLayer
     {
         if (@event is not InputEventKey { Pressed: true, Echo: false } key) return;
 
-        if (key.PhysicalKeycode is Key.F8)
+        // SAVE AND LOAD ONLY WHILE THE MENU IS OPEN.
+        //
+        // These were bound unconditionally, and CombatWorld's debug block also takes F8 and F9
+        // without claiming the event - so pressing F9 in the world to look at status auras ALSO
+        // reverted the session to the last save, and F8 quietly wrote one. Two handlers, one key,
+        // both firing, and one of them touching the disk. A cheat and a disk write must never share
+        // a binding; gating on _open is the smallest fix that keeps both usable.
+        if (_open && key.PhysicalKeycode is Key.F8)
         {
             _status.Text = SaveSystem.Save(_combat, _player);
             return;
         }
-        if (key.PhysicalKeycode is Key.F9)
+        if (_open && key.PhysicalKeycode is Key.F9)
         {
             _status.Text = SaveSystem.Load(_combat, _player);
             return;

@@ -284,4 +284,39 @@ public sealed class Sequence
         foreach (var a in _active) if (a.Kind == kind) w += a.Weight;
         return w;
     }
+
+    /// <summary>
+    /// How far the named phase is through ITSELF: 0..1, eased, and the value anything with a SIZE
+    /// must be driven by. A weight is a blend factor, not a clock — it rises from 0, sits at 1 for
+    /// the body of the phase, and falls back to 0 only as the next phase cross-fades in. A radius
+    /// taken from it therefore runs the effect backwards, which is exactly what the impact bloom did
+    /// on every hit in the game: its ring snapped inward at the moment of contact, held as a small
+    /// hoop through the brightest part of its life, and opened outward only while it was fading out.
+    /// Weight owns opacity; progress owns radius, length and travel.
+    ///
+    /// The edges are defined to agree with <see cref="WeightOf"/>, which reports 0 for a phase that
+    /// is neither active nor crossing: a phase that has not begun reads 0, and one that is over
+    /// reads 1 — so a value sampled a frame late still says "finished" rather than "restarted", and
+    /// geometry never snaps back to its birth size. A zero-duration phase is an instant boundary and
+    /// is complete the moment it is reached; a kind the spec never lists stays at 0.
+    /// </summary>
+    public double ProgressOf(PhaseKind kind)
+    {
+        var t = ElapsedMs;
+        var start = 0.0;
+        var progress = 0.0;
+        foreach (var p in Spec.Phases)
+        {
+            var dur = Math.Max(0, p.DurationMs);
+            var end = start + dur;
+
+            // Later occurrences of a kind overwrite earlier ones once they have begun, so a spec that
+            // repeats a kind reports the one actually running instead of a stale completed 1.
+            if (p.Kind == kind && t >= start)
+                progress = (dur <= 0 || t >= end) ? 1.0 : Shape((t - start) / dur, p.Ease);
+
+            start = end;
+        }
+        return progress;
+    }
 }

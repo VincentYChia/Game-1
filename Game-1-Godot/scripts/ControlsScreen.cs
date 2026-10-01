@@ -42,8 +42,7 @@ public partial class ControlsScreen : CanvasLayer
         }),
         ("Saving", new[]
         {
-            ("F8", "Quick save"),
-            ("F9", "Load save"),
+            ("F8 / F9", "Quick save / load - INSIDE this pause menu only"),
         }),
         ("Debug", new[]
         {
@@ -52,7 +51,10 @@ public partial class ControlsScreen : CanvasLayer
             ("F3", "Grant all titles"),
             ("F4", "Max level + stats"),
             ("F5 / F6", "Teleport to prev / next biome"),
-            ("F7", "Toggle infinite durability"),
+            ("F7", "Toggle fly (WASD + Space/Ctrl, Shift faster)"),
+            ("F8", "Toggle infinite durability"),
+            ("F10", "A/B: swept hitbox vs instant hitbox"),
+            ("F11", "Combat sandbox (hp/mana pinned, no cooldowns, self-restocking roster)"),
         }),
     };
 

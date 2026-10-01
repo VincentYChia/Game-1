@@ -120,6 +120,41 @@ public partial class CombatWorld : Node3D
 
     // Streamed-enemy refs — the certified origin spawn, replayed per window.
     private EnemyDatabase? _enemyDb;
+
+    // ---- F11 combat sandbox ------------------------------------------------------------------
+    /// <summary>True while the sandbox is running. Nothing here changes a rule; it changes how often
+    /// the RESOURCES a rule consumes are topped back up, which is the only honest way to make a
+    /// debug room without a debug damage pipeline.</summary>
+    private bool _sandbox;
+    private double _sandboxRestockIn;
+    private int _sandboxCycle;
+    private Label? _sandboxBanner;
+
+    /// <summary>
+    /// What the character was before the sandbox maxed it.
+    ///
+    /// A debug room that permanently rewrites your save is a trap, and this one had every ingredient:
+    /// it sets level 30 and all six stats to 30, and the pause menu writes a save on a function key.
+    /// Entering to look at an effect and leaving would have left a maxed character behind with
+    /// nothing on screen having said so.
+    /// </summary>
+    private (int Level, int Str, int Def, int Vit, int Lck, int Agi, int Int, double MaxHp)? _preSandbox;
+
+    /// <summary>Set while the arena is up: the streaming recenter clears every enemy in the world,
+    /// which would silently replace the curated roster with whatever the chunk you wandered into
+    /// happens to hold.</summary>
+    public bool SuppressStreaming { get; private set; }
+
+    /// <summary>How many hostiles the arena keeps alive. Enough to see several tells overlap;
+    /// few enough that you can still tell which one hit you.</summary>
+    private const int SandboxRoster = 6;
+
+    /// <summary>Tiles from the player that count as "in the arena" for restocking.</summary>
+    private const double SandboxArenaRadius = 11.0;
+
+    /// <summary>Ring the roster spawns on: outside melee reach, inside the distance an enemy will
+    /// close in a couple of seconds, so a fight starts on its own without you hunting for one.</summary>
+    private const double SandboxSpawnRing = 6.5;
     private BiomeGenerator? _enemyBiomes;
     private Game1.Core.World.Geography.WorldMap? _enemyWorldMap;
     private int _enemyChunkRadius;
@@ -151,6 +186,31 @@ public partial class CombatWorld : Node3D
     private Label3D? _resName;
     private Node3D? _resTarget;
     private const double MeleeReach = 1.8;   // matches the unarmed weaponRange
+
+    /// <summary>
+    /// The player's body, as the sim models it - the radius registered with the hitbox system at
+    /// boot, and now also where a drawn limb starts (StrikeIdentity.BodyRadius).
+    ///
+    /// Named rather than written twice. The design note for BodyRadius suggests 0.35 for the player,
+    /// but this file already registers a 0.4 hurtbox, and two numbers describing the same body is
+    /// precisely the drift this codebase is named for - three copies of one table. The registration
+    /// keeps the value it always had; only the literal is gone.
+    ///
+    /// Reading it as BodyRadius is presentation only: it decides where a rig's innermost sample sits,
+    /// never what the swing tests. The hit's own inner radius is SweepSpec.InnerRadius and nothing
+    /// here touches it.
+    /// </summary>
+    private const double PlayerHurtboxRadius = 0.4;
+
+    /// <summary>
+    /// The player's strike weight, for StrikeIdentity only.
+    ///
+    /// An enemy's weight is the roster weight its attack selector chose with (1 to 3). The player has
+    /// no roster and no selector, so there is no such number to read; 2 is the middle of that range
+    /// and is what the identity's own documentation names for this case. It is read once, as an
+    /// amplitude, at a single clamped site inside ForceProfile.
+    /// </summary>
+    private const long PlayerStrikeWeight = 2;
 
     /// <summary>UI screens read the certified character (inventory/equipment).</summary>
     public PlayerCharacter? Pc => _pc;
@@ -364,7 +424,7 @@ public partial class CombatWorld : Node3D
                     new List<string> { "physical" },
                     new Dictionary<string, object?> { ["baseDamage"] = 10.0 });
                 e.FlashUntil = _now + 0.13;
-                _fx?.PunchScale(e.Node);
+                _fx?.PunchScale(e.Visual ?? e.Node);
                 hits++;
             }
             return hits;
@@ -393,7 +453,7 @@ public partial class CombatWorld : Node3D
         };
 
         _unarmed = _combatData.GetWeaponAttack("unarmed", weaponRange: 1.8);
-        _hitboxes.RegisterHurtbox("player", 0.4);
+        _hitboxes.RegisterHurtbox("player", PlayerHurtboxRadius);
 
         // Owner-anchored carriers re-read the attacker's pose every tick, so a swing follows the body
         // instead of hanging in the air where the attack began.
@@ -696,7 +756,10 @@ public partial class CombatWorld : Node3D
         var color = CategoryColors.GetValueOrDefault(def.Category,
             new Color(0.8f, 0.3f, 0.3f));
         var node = new Node3D { Name = entityId };
-        var tex = IconCache.Get(def.IconPath);
+        // Figure, not Get: the entity art is masked into a body so the creature does not read
+        // as a framed painting standing in a field. Item icons keep the raw path - they are
+        // drawn flat in 2D UI where a square IS the right shape.
+        var tex = IconCache.Figure(def.IconPath);
         var s = 1.0f * size;
 
         // Meshes live under a visual root that can lunge (attack anim).
@@ -927,9 +990,16 @@ public partial class CombatWorld : Node3D
         // Debug keys work anytime (before the menu guard)
         if (@event is InputEventKey { Pressed: true, Echo: false } dbg
             && dbg.PhysicalKeycode is Key.F1 or Key.F2 or Key.F3
-                or Key.F4 or Key.F5 or Key.F6 or Key.F7 or Key.F8 or Key.F9 or Key.F10)
+                or Key.F4 or Key.F5 or Key.F6 or Key.F7 or Key.F8 or Key.F9 or Key.F10
+                or Key.F11)
         {
             HandleDebugKey(dbg.PhysicalKeycode);
+            // CLAIM THE KEY. The bare return let the event keep propagating, and PauseScreen binds
+            // save to F8 and load to F9 WITHOUT gating on whether the pause menu is open - so
+            // pressing F9 to look at status auras also silently reverted the session to the last
+            // save, and F8 wrote one. Combined with a debug room that mutates the character, that is
+            // how a cheat becomes permanent.
+            GetViewport().SetInputAsHandled();
             return;
         }
 
@@ -1089,7 +1159,257 @@ public partial class CombatWorld : Node3D
                                  + (_orch.DebugInfiniteDurability ? "ON" : "OFF");
                 }
                 break;
+            case Key.F11:
+                ToggleCombatSandbox();
+                break;
         }
+    }
+
+    // ==============================================================================================
+    // F11 — THE COMBAT SANDBOX
+    // ==============================================================================================
+
+    /// <summary>
+    /// A room to look at combat in, rather than a mode that changes what combat IS.
+    ///
+    /// The distinction is the whole design of this. Nothing here touches the damage pipeline, the
+    /// attack timings, the hitbox geometry or any balance number: enemies swing exactly as hard and
+    /// exactly as often as they do in the world, and the numbers that float off you are the real
+    /// ones the certified resolver produced. What the sandbox does is refill what the rules SPEND —
+    /// health after a blow has already landed, mana after a cast has already paid for it, cooldowns
+    /// after a skill has already gone on one. So every effect you are here to watch is produced by
+    /// the shipping path, and the only thing that is false is that you never run out.
+    ///
+    /// A debug room whose damage pipeline is special teaches you about the debug room.
+    /// </summary>
+    private void ToggleCombatSandbox()
+    {
+        if (_pc is null || _player is null) { _lastEvent = "sandbox: no player"; return; }
+        _sandbox = !_sandbox;
+
+        if (!_sandbox)
+        {
+            if (_orch is not null) _orch.DebugInfiniteDurability = false;
+            _sandboxBanner?.QueueFree();
+            _sandboxBanner = null;
+            SuppressStreaming = false;
+
+            // Hand the character back. Learned skills are left alone deliberately - unlearning is
+            // not a thing the game models, and knowing a skill is not a stat - but level, stats and
+            // max health all go back to what they were, because those are what a save would keep.
+            if (_preSandbox is { } was)
+            {
+                _pc.Leveling.Level = was.Level;
+                _pc.Stats.Strength = was.Str; _pc.Stats.Defense = was.Def;
+                _pc.Stats.Vitality = was.Vit; _pc.Stats.Luck = was.Lck;
+                _pc.Stats.Agility = was.Agi; _pc.Stats.Intelligence = was.Int;
+                _pc.MaxHealthValue = was.MaxHp;
+                _pc.Health = Math.Min(_pc.Health, _pc.MaxHealthValue);
+                _preSandbox = null;
+            }
+            // Hand the world back its own inhabitants: the arena cleared them to get a clean roster.
+            var cx = (int)Math.Floor(_player.Position.X / 16f);
+            var cy = (int)Math.Floor(_player.Position.Z / 16f);
+            StreamEnemies(cx, cy);
+            _lastEvent = "SANDBOX OFF — world enemies restored";
+            return;
+        }
+
+        // Somewhere flat. Slope is a real combat mechanic here (attacks are height-gated, so a step
+        // up a bank can make a swing whiff for reasons that look like a bug), and that is exactly
+        // what you do NOT want to be debugging while you are looking at an effect.
+        var (ax, ay) = FlattestChunkNear(_player.Position.X, _player.Position.Z, search: 3);
+        TeleportToChunk(ax, ay, "COMBAT SANDBOX");
+
+        // Snapshot BEFORE granting anything, so leaving is a real undo rather than a second cheat.
+        _preSandbox = (_pc.Leveling.Level, _pc.Stats.Strength, _pc.Stats.Defense, _pc.Stats.Vitality,
+                       _pc.Stats.Luck, _pc.Stats.Agility, _pc.Stats.Intelligence, _pc.MaxHealthValue);
+
+        // Everything a fight needs, granted rather than earned - and the hotbar filled with the five
+        // skills that actually DO something in a fight. Taking the first five in file order, which is
+        // what the F2 debug key does, hands you miners_fury, lumberjacks_rhythm, battle_stance,
+        // combat_strike and quick_repair: four gathering buffs and a repair, in a combat room.
+        if (SkillDb is not null && SkillMgr is not null)
+        {
+            foreach (var id in SkillDb.Skills.Keys) SkillMgr.Learn(id, skipChecks: true);
+            var ranked = SkillDb.Skills.Values
+                .OrderBy(d => d.EffectCategory == "damage" ? 0
+                            : d.EffectCategory == "combat" ? 1
+                            : d.EffectTarget is "enemy" or "area" ? 2 : 3)
+                .ThenBy(d => d.SkillId, StringComparer.Ordinal)
+                .Select(d => d.SkillId);
+            var eq = 0;
+            foreach (var id in ranked)
+            {
+                if (eq >= SkillManager.HotbarSlots) break;
+                SkillMgr.Equip(id, eq++);
+            }
+        }
+        _pc.Leveling.Level = 30;
+        _pc.Stats.Strength = _pc.Stats.Defense = _pc.Stats.Vitality =
+            _pc.Stats.Luck = _pc.Stats.Agility = _pc.Stats.Intelligence = 30;
+        _pc.MaxHealthValue = 100 + 30 * 15;
+        if (_orch is not null) _orch.DebugInfiniteDurability = true;
+
+        SuppressStreaming = true;
+        ClearStreamedEnemies();
+        _sandboxRestockIn = 0;
+        ShowSandboxBanner();
+        _lastEvent = "SANDBOX ON — hp/mana pinned, cooldowns cleared, roster self-restocks. F11 to leave.";
+    }
+
+    /// <summary>
+    /// Top the resources back up, every tick, AFTER the rules have spent them.
+    ///
+    /// Order matters and is the reason this sits below the mana/buff tick rather than above it: a
+    /// blow has to actually land, roll its crit, subtract its defence and print its real number
+    /// before the health goes back. Pinning first would make the sandbox lie about how hard things
+    /// hit, which is most of what you would come in here to find out.
+    /// </summary>
+    private void SandboxUpkeep(double delta)
+    {
+        if (_pc is null || _player is null) return;
+
+        _pc.Health = _pc.MaxHealthValue;
+        _pc.Mana = _pc.MaxMana;
+        if (SkillMgr is not null)
+            foreach (var ps in SkillMgr.Known.Values)
+                ps.CurrentCooldown = 0;
+
+        _sandboxRestockIn -= delta;
+        if (_sandboxRestockIn > 0) return;
+        _sandboxRestockIn = 1.5;
+        RestockSandbox();
+    }
+
+    /// <summary>
+    /// Keep hostiles on the floor. Self-restocking rather than a respawn key, because the thing you
+    /// most want to look at is a kill — and a room that empties out the moment you are good at it is
+    /// a room you have to keep leaving.
+    /// </summary>
+    private void RestockSandbox()
+    {
+        if (_enemyDb is null || _player is null) return;
+
+        var psim = (X: (double)_player.Position.X, Y: (double)_player.Position.Z);
+
+        // Reap the dead first. Nothing in the Godot build ever frees a corpse, so an arena that
+        // restocks every 1.5 seconds would grow the enemy list, the node count and the per-tick pose
+        // pass without bound for as long as you stood in it.
+        for (var i = _enemies.Count - 1; i >= 0; i--)
+        {
+            var e = _enemies[i];
+            if (e.Runtime.IsAlive || e.Runtime.TimeSinceDeath < e.Runtime.CorpseLifetime) continue;
+            _hitboxes.UnregisterHurtbox(e.EntityId);
+            e.Node.QueueFree();
+            _enemies.RemoveAt(i);
+            _runtimes.Remove(e.Runtime);
+            _byId.Remove(e.EntityId);
+        }
+
+        var alive = 0;
+        foreach (var le in _enemies)
+        {
+            if (!le.Runtime.IsAlive) continue;
+            if (le.Runtime.DistanceTo(psim) <= SandboxArenaRadius) alive++;
+        }
+        if (alive >= SandboxRoster) return;
+
+        // Cycle the pool rather than sampling it, so a session shows you every archetype the build
+        // has instead of whichever three the RNG likes. Tier 2 is included: the higher tiers are
+        // where the ability tags that drive the richer tells live.
+        var pool = new List<EnemyDefinition>();
+        for (var tier = 1; tier <= 4; tier++)
+            if (_enemyDb.EnemiesByTier.GetValueOrDefault(tier) is { Count: > 0 } t)
+                pool.AddRange(t);
+        if (pool.Count == 0) return;
+
+        for (var i = alive; i < SandboxRoster; i++)
+        {
+            var def = pool[_sandboxCycle % pool.Count];
+            // Spread them around the ring rather than stacking: overlapping telegraphs on the same
+            // bearing are unreadable, and reading the telegraph is the point.
+            // Walk the bearing until the tile is somewhere a creature can stand. The flat-chunk
+            // search below already refuses water and blocked tiles; spawning without the same test
+            // put hostiles in the sea, where they are alive, hostile and unreachable.
+            var ex = psim.X;
+            var ey = psim.Y;
+            var placed = false;
+            for (var attempt = 0; attempt < 8 && !placed; attempt++)
+            {
+                var a = Mathf.Tau * (((_sandboxCycle + attempt * 3) * 0.618f) % 1f);
+                ex = psim.X + Math.Cos(a) * SandboxSpawnRing;
+                ey = psim.Y + Math.Sin(a) * SandboxSpawnRing;
+                placed = IsTileWalkable(new Game1.Core.World.Position(ex, ey));
+            }
+            _sandboxCycle++;
+            if (!placed) continue;
+            SpawnEnemy(def, (ex, ey),
+                       ((long)Math.Floor(ex / 16.0), (long)Math.Floor(ey / 16.0)));
+        }
+    }
+
+    /// <summary>
+    /// A debug mode you can forget you are in is a trap — every number you read afterwards is wrong
+    /// and nothing on screen says so. This is the smallest thing that prevents it.
+    /// </summary>
+    private void ShowSandboxBanner()
+    {
+        _sandboxBanner?.QueueFree();
+        var layer = new CanvasLayer { Layer = 50 };
+        AddChild(layer);
+        _sandboxBanner = new Label
+        {
+            Text = "COMBAT SANDBOX   hp/mana pinned - cooldowns cleared - roster restocks - F11 to leave",
+            Modulate = new Color(1f, 0.82f, 0.35f),
+        };
+        _sandboxBanner.SetAnchorsPreset(Control.LayoutPreset.CenterTop);
+        _sandboxBanner.Position = new Vector2(-330, 8);
+        layer.AddChild(_sandboxBanner);
+        _sandboxBanner.TreeExiting += () => layer.QueueFree();
+    }
+
+    /// <summary>
+    /// The flattest chunk within <paramref name="search"/> of here, scored by how far the terrain
+    /// strays from its own mean over a coarse grid. Flat matters because attacks are height-gated:
+    /// on a bank, a swing that looks like it connects is refused by the gate, and you would spend
+    /// the session debugging the effect rather than watching it.
+    /// </summary>
+    private (int Cx, int Cy) FlattestChunkNear(double wx, double wy, int search)
+    {
+        var bcx = (int)Math.Floor(wx / 16.0);
+        var bcy = (int)Math.Floor(wy / 16.0);
+        var best = (Cx: bcx, Cy: bcy);
+        var bestScore = double.MaxValue;
+
+        for (var cy = bcy - search; cy <= bcy + search; cy++)
+            for (var cx = bcx - search; cx <= bcx + search; cx++)
+            {
+                var sum = 0.0;
+                var sumSq = 0.0;
+                var n = 0;
+                var walkable = true;
+                for (var gy = 2; gy <= 14 && walkable; gy += 4)
+                    for (var gx = 2; gx <= 14; gx += 4)
+                    {
+                        var x = cx * 16 + gx + 0.5;
+                        var y = cy * 16 + gy + 0.5;
+                        if (!IsTileWalkable(new Game1.Core.World.Position(x, y))) { walkable = false; break; }
+                        var h = TerrainHeightField.H(x, y);
+                        sum += h; sumSq += h * h; n++;
+                    }
+                if (!walkable || n == 0) continue;
+                var mean = sum / n;
+                var variance = sumSq / n - mean * mean;
+                // Prefer flat, then near — a perfectly flat chunk eight chunks away is a worse arena
+                // than a nearly flat one next door, because getting there streams half the world.
+                var dist = Math.Abs(cx - bcx) + Math.Abs(cy - bcy);
+                var score = variance + dist * 0.08;
+                if (score >= bestScore) continue;
+                bestScore = score;
+                best = (cx, cy);
+            }
+        return best;
     }
 
     /// <summary>Keys 1-5: activate hotbar slot, aiming at the mouse's world
@@ -1159,6 +1479,32 @@ public partial class CombatWorld : Node3D
         var effect = _pendingSkillEffect;
         _pendingSkillEffect = null;
 
+        // THE CARRIER CARRIES ITS OWN LOOK. The ring is compiled inside SkillManager.InstantAoe,
+        // which is handed a radius and nothing else, so it cannot know what element it is; the skill
+        // definition only comes back into scope here. Setting the presentation tags ON the carrier
+        // rather than passing them alongside it keeps the one-object property the whole design rests
+        // on: what hits and what is drawn are the same thing and travel together.
+        //
+        // The damage tags in DamageContext are deliberately NOT touched - they are composed into
+        // damage by the certified pipeline, and changing them would be a balance change wearing a
+        // rendering change's clothes.
+        // ONE resolution, used by both halves. The director repaints the assembly from an explicit
+        // combat tag when a skill carries one, and falls back to the domain palette otherwise; asking
+        // SkillGrammar alone here would have answered the domain for a skill that declares itself
+        // shadow or arcane, so the assembly and the ring that damages through it would disagree about
+        // their element — the exact failure this field was added to close, reintroduced one line down
+        // from the fix.
+        if (effect is not null)
+            effect.VisualTags = new List<string>
+            { VfxDirector.ElementIn(tags) ?? SkillGrammar.ElementFor(def) };
+
+        // The skill carrier's SweepSpec.Strike is deliberately left NULL, and that is the whole of
+        // what this paragraph does. A spell is not a limb: there is no verb, no creature family and
+        // no body for a rig to start at, so the honest answer is no rig and one info log rather than
+        // a plausible generic one. Filling it in with something defensible - the caster's "family",
+        // the skill's verb word - is exactly how a vocabulary meant for bodies ends up describing
+        // things that have none.
+        //
         // One call. When the skill has a carrier the director draws THAT and spawns it through this
         // hook when the visual arrives, so the hit region and the picture are the same object at the
         // same moment. When it has none, the skill is a stat change on the caster and is drawn there.
@@ -1167,7 +1513,9 @@ public partial class CombatWorld : Node3D
             coneRange: ParamF(def, "cone_range", 3f),
             effect: effect,
             spawnEffect: carrier => SpawnSweep(
-                carrier, new List<string> { "physical" }, VfxBudget.Priority.PlayerTell,
+                carrier,
+                carrier.VisualTags.Count > 0 ? carrier.VisualTags : new List<string> { "physical" },
+                VfxBudget.Priority.PlayerTell,
                 (float)carrier.OriginZ + 0.08f));
     }
 
@@ -1330,6 +1678,64 @@ public partial class CombatWorld : Node3D
             spec.DamageContext = new Dictionary<string, object?>
             { ["tags"] = tags, ["baseDamage"] = 10.0 };
 
+            // WHO is swinging and WITH WHAT, attached to the carrier the moment it is compiled.
+            //
+            // It rides on the spec rather than through a Show parameter because _pendingPlayerSweep
+            // hands this SAME object to the strike spawn at the end of the windup: telegraph and
+            // strike cannot disagree about the weapon, because there is only one of them. Nothing in
+            // the kernel reads SweepSpec.Strike, so no footprint, timing, tag or damage number moves
+            // by a hair for any of this.
+            var weapon = MainHandWeapon();
+            var (weaponClass, claimed, resolved) = WeaponClass.Resolve(
+                weapon?.ItemType, weapon?.Subtype, weapon?.Tags);
+
+            // The key the renderer looks a gesture up by is NOT always the resolved class.
+            //
+            // Resolve answers "unarmed" for a CLAIMED-but-unmapped word - a whip, a buckler, both of
+            // which ship - so that a rendering decision can never disarm the player. But
+            // "weapon:unarmed" has an authored gesture, so passing the resolved class on would draw a
+            // tidy fist for a weapon nobody wrote a profile for and the content gap would never be
+            // seen again. The rejected word is handed back instead, exactly as WeaponClass's own
+            // remarks invite the caller to do (it does not return the word because the caller already
+            // has it), so an unmapped weapon arrives as an unresolvable key and is drawn as the
+            // marked failure it is. The swing itself is identical on every branch.
+            //
+            // Bare hands take the third branch: nothing claimed, empty key, no rig and one info log.
+            // That is not a miss and must never be drawn as one.
+            var rejectedWord = (weapon?.Subtype ?? "").Trim().ToLowerInvariant();
+            if (rejectedWord.Length == 0) rejectedWord = (weapon?.ItemType ?? "").Trim().ToLowerInvariant();
+            var strikeKey = !claimed ? ""
+                          : resolved ? AttackRig.WeaponKey(weaponClass)
+                          : "weapon:" + rejectedWord;
+
+            // The timings are the ones the player ACTUALLY swings, not the equipped class's profile.
+            //
+            // CombatGen.WeaponProfiles would have been the flattering read - a hammer would load like
+            // a hammer - but every swing in the game still compiles from _unarmed (200/160/200 ms)
+            // until the per-weapon footprint swap lands as its own flagged change, because that swap
+            // is a balance change wearing a rendering change's clothes. Deriving the anticipation
+            // count from a profile the carrier is not running would draw three converging gather
+            // strokes over a 200 ms windup: a promise of danger the timing does not keep, which is the
+            // exact class of lie this channel exists to prevent. Reading the swing's own numbers is
+            // also self-correcting - the day the swap lands, this site needs no edit at all.
+            //
+            // _unarmed.WindupMs is by construction the PRE-RESPLIT number: ResplitForSweep below
+            // returns a NEW definition and never mutates this one. That is the player-path half of the
+            // ordering rule BeginEnemySweep states for the enemy path.
+            spec.Strike = new StrikeIdentity(
+                Key: strikeKey,
+                Family: "player",
+                IdentitySalt: weapon?.ItemId ?? WeaponClass.Unarmed,
+                BodyRadius: PlayerHurtboxRadius,
+                VisualSize: 1.0,
+                Tier: weapon is null ? 1L : (long)weapon.Tier,
+                Weight: PlayerStrikeWeight,
+                DamageMult: _unarmed.DamageMultiplier,
+                ShippedWindupMs: _unarmed.WindupMs,
+                ActiveMs: _unarmed.ActiveMs,
+                RecoveryMs: _unarmed.RecoveryMs,
+                Claimed: claimed);
+
             // Pay for the blade's travel time OUT of the windup. Skipping this would add however long
             // the blade takes to reach the target on TOP of the existing anticipation, so every
             // weapon in the game would silently get slower — a balance change wearing a rendering
@@ -1368,24 +1774,38 @@ public partial class CombatWorld : Node3D
 
 
     /// <summary>
+    /// The item the player is swinging, or null for bare hands.
+    ///
+    /// "mainHand", not "weapon".
+    ///
+    /// EquipmentManager's slot dictionary is keyed by the ten shipped slot names
+    /// (EquipmentManager.cs:15-19: mainHand, offHand, helmet, ... axe, pickaxe). There is no "weapon"
+    /// key, so TryGetValue silently returned false on EVERY call and the tag lookup this was
+    /// extracted from always fell through to the unarmed default. Equipping a sword changed nothing:
+    /// not the arc colour, not the blade profile, not the damage number's hue, and not the tags the
+    /// damage itself was resolved with. It failed quietly because the fallback is a legitimate value.
+    ///
+    /// Extracted because the strike identity needs the same item the tags come from. Asking the slot
+    /// dictionary twice is how the first copy of that defect would get a second one - and a mismatch
+    /// between them would be invisible, since both answers are legitimate on their own.
+    /// </summary>
+    private EquipmentItem? MainHandWeapon()
+    {
+        var eq = _pc?.Equipment.Slots;
+        if (eq is null) return null;
+        return eq.TryGetValue("mainHand", out var main) && main is not null
+            ? main
+            : eq.TryGetValue("offHand", out var off) ? off : null;
+    }
+
+    /// <summary>
     /// What the player's melee swing IS, as tags. One source for the arc's colour, the damage
     /// resolution and the damage number, so those three can never disagree about the element.
     /// Falls back to the unarmed default when nothing weapon-like is equipped.
     /// </summary>
     private List<string> MeleeTags()
     {
-        // "mainHand", not "weapon".
-        //
-        // EquipmentManager's slot dictionary is keyed by the ten shipped slot names
-        // (EquipmentManager.cs:15-19: mainHand, offHand, helmet, ... axe, pickaxe). There is no
-        // "weapon" key, so TryGetValue silently returned false on EVERY call and this method always
-        // fell through to the unarmed default. Equipping a sword changed nothing: not the arc colour,
-        // not the blade profile, not the damage number's hue, and not the tags the damage itself was
-        // resolved with. It failed quietly because the fallback is a legitimate value.
-        var eq = _pc?.Equipment.Slots;
-        var weapon = eq is not null && eq.TryGetValue("mainHand", out var main) && main is not null
-            ? main
-            : eq is not null && eq.TryGetValue("offHand", out var off) ? off : null;
+        var weapon = MainHandWeapon();
         if (weapon?.EffectTags is JsonArray arr)
         {
             var tags = arr
@@ -1510,10 +1930,19 @@ public partial class CombatWorld : Node3D
     /// <param name="at">Where on the carrier contact happened, when a sweep supplied it. The static
     /// path has no such point — it knows only that an overlap existed somewhere — which is exactly
     /// the resolution the swept path adds.</param>
+    /// <param name="look">
+    /// Presentation tags, when the carrier makes a separate claim about what it looks like. Null
+    /// means the damage tags are also the look, which is the truth for a plain weapon swing.
+    /// </param>
     private void ApplyPlayerHit(string targetId, IReadOnlyList<string> tags, double baseDamage,
-                                Vector3? at, Vector3 outward = default)
+                                Vector3? at, Vector3 outward = default,
+                                IReadOnlyList<string>? look = null)
     {
         if (_orch is null) return;
+        // Damage composes from `tags`; everything the player SEES of this blow comes off `look`.
+        // They are the same list for a weapon swing and differ only where a carrier makes its own
+        // claim - which is how an area skill can hit as physical and still read as fire.
+        look ??= tags;
         if (!_byId.TryGetValue(targetId, out var target) || !target.Runtime.IsAlive) return;
 
         // The CERTIFIED path: full composition + defense + loot + EXP
@@ -1539,19 +1968,23 @@ public partial class CombatWorld : Node3D
 
         // Impact feedback: white flash + punch + damage number
         target.FlashUntil = _now + 0.13;
-        _fx?.PunchScale(target.Node);
+        // The BODY, not the root. The root also parents the floating nameplate, the HP readout and
+        // the status aura, so punching it inflated the creature's own label and its status rings in
+        // lockstep with the hit - a reaction that belonged to the flesh, applied to the UI attached
+        // to it.
+        _fx?.PunchScale(target.Visual ?? target.Node);
         // Colour derived from the element row rather than a literal, so a fire strike's numbers match
         // its effect automatically and a new element needs no edit here.
         _fx?.FloatText(target.Node.GlobalPosition,
             $"{shown:F0}" + (res.IsCrit ? "!" : ""),
-            VisualTheme.DamageColor(tags, res.IsCrit),
+            VisualTheme.DamageColor(look, res.IsCrit),
             res.IsCrit ? FxManager.CritScale : 1f);
 
         // An impact exactly where the blade met the body, opening along the direction the blade was
         // pushing. Both facts are information the swept path has and the static one never did: an
         // overlap test knows only that a hit happened somewhere, so its feedback could only ever be a
         // symmetric puff on the target's centre.
-        if (at is { } pt) ImpactBurst.Play(this, pt, outward, tags);
+        if (at is { } pt) ImpactBurst.Play(this, pt, outward, look);
 
         if (!target.Runtime.IsAlive)
         {
@@ -1589,7 +2022,11 @@ public partial class CombatWorld : Node3D
 
         var dmg = EnemyAttackResolver.Resolve(e.Runtime, _pc);
         _lastEvent = $"{e.Runtime.Definition.Name} hits you for {dmg:F0}";
-        _fx?.FloatText(_player.GlobalPosition, $"-{dmg:F0}", new Color(1f, 0.25f, 0.2f));
+        // The number reads through the attacker's own element too. It was a literal red at every
+        // site while the tags were already in hand and the helper already existed one line below -
+        // so being set on fire and being clubbed produced the same red digits.
+        var hitTags = EnemyAttackTags(e.Runtime);
+        _fx?.FloatText(_player.GlobalPosition, $"-{dmg:F0}", VisualTheme.DamageColor(hitTags));
         // An enemy's blow reads through the enemy's own attack tags where it has them, so a burning
         // hound's bite does not land like a club.
         if (at is { } pt)
@@ -1639,7 +2076,12 @@ public partial class CombatWorld : Node3D
                     (float)c.HitPoint.Y);
                 var outward = new Vector3((float)c.Normal.X, 0, (float)c.Normal.Y);
 
-                if (c.AttackerId == "player") ApplyPlayerHit(c.TargetId, tags, baseDamage, at, outward);
+                // Damage composes from `tags`; the number and the impact read `look`. Without the
+                // split there was no way to give a fire skill orange digits except by changing the
+                // tags its damage resolves with, so every skill in the game hit for white.
+                var look = c.VisualTags.Count > 0 ? c.VisualTags : tags;
+                if (c.AttackerId == "player")
+                    ApplyPlayerHit(c.TargetId, tags, baseDamage, at, outward, look);
                 else if (c.TargetId == "player") ApplyEnemyHit(c.AttackerId, at, outward);
             }
         }
@@ -1649,6 +2091,12 @@ public partial class CombatWorld : Node3D
             var (inst, vis) = _sweptVisuals[i];
             if (inst.Finished)
             {
+                // ADVANCE, THEN finish. The kernel tests the terminal tick and then the instance
+                // reports Finished, so retiring the renderer here without advancing it first meant
+                // the final position of every swing in the game was hit-tested and never drawn: the
+                // blade visibly stopped short of the end of its own arc, worst on the deliberate
+                // ease where the last tick covers the most angle.
+                vis?.Advance(inst.UNow);
                 vis?.Finish();
                 _sweptVisuals.RemoveAt(i);
             }
@@ -1678,6 +2126,43 @@ public partial class CombatWorld : Node3D
             rt.AttackShape, reach, rt.AttackArcDegrees, 1.0, 0.5, reach, 0.0, 0.0,
             rt.AttackActiveMs, e.EntityId, rt.Position[0], rt.Position[1], z, rt.AttackAnimAngle);
         spec.HeightGate = CombatHeightGate;
+
+        // WHAT is striking, attached to the carrier BEFORE the re-split two lines below.
+        //
+        // The ordering is deliberate even though it is currently redundant. AttackShippedWindupMs is
+        // a snapshot EnemyRuntime takes at the moment the attack is chosen, so it survives
+        // ResplitWindupMs rewriting AttackWindupMs in place; building the identity ABOVE that line
+        // means a future edit that reaches for rt.AttackWindupMs here is visibly reading a number
+        // that has not been mutated yet, rather than silently picking up the post-split one. The
+        // post-split windup shrinks with engagement distance, so deriving heft from it would make the
+        // same creature read as a different one merely because it loaded from further away. The
+        // post-split value describes exactly one thing truthfully - the rate the tell fills at.
+        //
+        // AN EMPTY AttackVerbId IS A REAL ANSWER. It means a SpecialAbility drove this attack and no
+        // verb was claimed, and it is carried through as Claimed:false rather than repaired: the
+        // primary attack's key is sitting right there on the definition, and borrowing it would claim
+        // the creature bit you when what it actually did was cast. Absence is not a miss.
+        //
+        // The salt is the DEFINITION's id, never e.EntityId ("enemy_7_dire_wolf"): two wolves in one
+        // pack must bite identically while a wolf and a dire wolf must not, and seeding the
+        // micro-variation off the live entity would read as a glitch rather than as variety.
+        //
+        // Presentation only - SweepSystem and SweepContact never read this field. e.PendingSweep is
+        // this same object, so the strike spawned when the windup ends carries the identity for free
+        // and the tell and the hit can never describe different creatures.
+        spec.Strike = new StrikeIdentity(
+            Key: rt.AttackVerbId,
+            Family: rt.Definition.Category,
+            IdentitySalt: rt.Definition.EnemyId,
+            BodyRadius: rt.HurtboxRadius,
+            VisualSize: rt.Definition.VisualSize,
+            Tier: rt.Definition.Tier,
+            Weight: rt.AttackWeight,
+            DamageMult: rt.AttackDamageMult,
+            ShippedWindupMs: rt.AttackShippedWindupMs,
+            ActiveMs: rt.AttackActiveMs,
+            RecoveryMs: rt.AttackRecoveryMs,
+            Claimed: rt.AttackVerbId.Length > 0);
 
         var u = spec.CentreParamFor(rt.DistanceTo(playerSim), 0.4);
         rt.AttackWindupMs = SweepTiming.ResplitWindupMs(rt.AttackWindupMs, rt.AttackActiveMs, u);
@@ -1715,7 +2200,16 @@ public partial class CombatWorld : Node3D
          .Append(v.Spec.EchoOffset.LengthSquared() > 1e-4f ? "offset" : "-").Append('/')
          .Append(v.Spec.EchoScaleStep > 1.02f ? "grow" : v.Spec.EchoScaleStep < 0.98f ? "shrink" : "-").Append('/')
          .Append(v.Spec.WaveAmp > 0.01f ? "wavy" : "-").Append('/')
-         .Append(v.Placement).Append('/').Append(v.Delivery).Append('/').Append(v.Spec.Colour);
+         // SIZE BUCKET, not Placement and Delivery.
+         //
+         // This key fingerprints the ASSEMBLY — what SkillCast builds and draws. Placement and
+         // Delivery are real and are read (the director places the cast, and SkillDelivery renders
+         // the journey), but they describe where a payload arrives and how it gets there, not what is
+         // assembled when it does; counting them let two skills that build the identical object score
+         // as different, which is the failure mode of a guard whose whole job is to notice when every
+         // skill has collapsed onto one shape. The radius bucket replaces them because it IS assembly
+         // geometry: it is the Assembler's root scale, so it sizes the whole tree.
+         .Append(Mathf.RoundToInt(v.Radius * 2f)).Append('/').Append(v.Spec.Colour);
         foreach (var bind in v.Spec.Binds)
             b.Append('|').Append(bind.Mode).Append(':').Append(bind.Anchor)
              .Append(bind.Orbit ? ":orbit" : "").Append(':').Append(bind.Child.Gen);
@@ -1780,6 +2274,295 @@ public partial class CombatWorld : Node3D
         var origin = _player.GlobalPosition;
         var target = origin + new Vector3(3.5f, 0, 0);
         VfxDirector.PlaySkill(this, _player, def, new List<string>(), origin, target);
+    }
+
+    private bool _attackDumpDone;
+
+    /// <summary>The element every probe below is measured at, held constant on purpose - see the
+    /// element-blind remark in <see cref="DumpAttackRigs"/>. Read-only because a diagnostic that can
+    /// be edited by whatever it calls is measuring something it no longer controls.</summary>
+    private static readonly IReadOnlyList<string> ProbeElement = new List<string> { "physical" };
+
+    /// <summary>
+    /// ATTACKFX_DUMP=1 - derive every authored strike in the catalogue, print the sentence each one
+    /// produces, and count how many DISTINCT STRUCTURES the 27 enemy verbs and the 10 weapon classes
+    /// actually build.
+    ///
+    /// WHY A DUMP RATHER THAN A PLAYTEST. "The monster attacks all look the same" is a claim about
+    /// the WHOLE catalogue, and no amount of watching one wolf bite can confirm or refute it. Nine
+    /// categories and twenty-seven verbs of shipped content reached the renderer as one anonymous arc
+    /// for the entire life of this project: nothing logged, nothing failed, and every individual
+    /// attack looked perfectly fine on its own.
+    ///
+    /// WHAT THE NUMBER PROVES. RigPlan.StructureKey is composed only of AUTHORED values - the mount
+    /// set, the stroke kinds, the declared generator groups, which u-function drives which channel,
+    /// the lag kinds, whether the limb reaches behind the pivot, the ornament word and the band count
+    /// - and every one of those tokens is appended before the identity seed is consulted. So the
+    /// count says exactly this much: these rows build structurally different limbs, and no amount of
+    /// per-creature jitter can inflate the figure. That distinction is the whole point. This project
+    /// already shipped a distinctness metric measured over a field the seed jittered; it read 41/41
+    /// while every skill in the game drew the same ring. A metric the seed can move cannot fail, and
+    /// a metric that cannot fail is not a metric.
+    ///
+    /// WHAT IT DOES NOT PROVE, said plainly so the number is never quoted as a ship gate:
+    ///   * NOT that the difference is VISIBLE. The bite / mandible / grab family separates by 0.3-0.5
+    ///     tiles of vertical jaw gap against a fixed three-quarter view of unshaded additive ribbons.
+    ///     Whether a player can see that is a proving-ground question and this dump cannot answer it.
+    ///   * NOT that the rig DRAWS. It builds each plan for real - generators, deforms, echoes and the
+    ///     flatten - which is where a bad row throws or folds to a degenerate curve. The triangles are
+    ///     SweptAttack's half, and COMBAT_SELFTEST / PG_SELFTEST are where those are exercised.
+    ///   * NOT coverage of the RUNTIME. AttackProfileGenerator prefixes the key with the enemy's own
+    ///     category even when that category has no archetype row, so a hostile shipped as "critter"
+    ///     produces "critter_bite" - a key that can never appear in this dump and is correctly a loud
+    ///     miss in game.
+    ///   * NOT that two distinct structures read as two distinct CREATURES. Distinct is the floor.
+    ///
+    /// This builds plans and never spawns carriers, which is the one place it departs from
+    /// SKILLFX_DUMP's queue-every-skill-to-actually-render. A queued cast is a decoration; a queued
+    /// CARRIER is a live hit region that would step, test contacts and damage whatever stands near
+    /// the player. A diagnostic may not be able to hurt anyone.
+    /// </summary>
+    private void DumpAttackRigs()
+    {
+        // Stated before a single row is printed, so a threshold cannot be chosen after seeing the
+        // numbers it is meant to judge.
+        const int enemyThreshold = 24;
+        const int weaponThreshold = 9;
+
+        GD.Print($"[attackfx] THRESHOLDS, stated up front: >= {enemyThreshold} of 27 enemy keys and " +
+                 $">= {weaponThreshold} of 10 weapon classes must build a DISTINCT structure " +
+                 "(RigPlan.StructureKey, which excludes the identity seed by construction). The " +
+                 "number is printed even when it disappoints.");
+        GD.Print(AttackRig.ConfigLoaded
+            ? "[attackfx] attack-rigs.json loaded"
+            : "[attackfx] attack-rigs.json NOT loaded - built-in defaults in use: " + AttackRig.ConfigWarning);
+
+        // THE CATALOGUE IS MEASURED AT THE TEMPLATE'S OWN NUMBERS, not at any live enemy's.
+        //
+        // One probe definition per category at tier 2 with a "boss" meta tag: tier 2 is what makes the
+        // table publish its secondary slot and the boss tag is what makes it publish the heavy. Neither
+        // touches a timing - the behaviour keywords and the tanky/agile stat tests are the modifiers
+        // that scale windup, recovery and arc, and this definition trips none of them. So every windup,
+        // active, recovery, arc, weight and damage multiplier below is exactly the number in
+        // AttackProfileGenerator's table. Only Range carries the tier multiplier (x1.15), and Range
+        // moves the carrier's reach, never the band.
+        //
+        // Real instances DO cross the band thresholds under behaviour and tier scaling - that is the
+        // system working, not a flaw in the probe. What is being measured here is the catalogue.
+        var enemyByElement = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var enemyBlind = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var produced = new HashSet<string>(StringComparer.Ordinal);
+        var enemyDrawn = 0;
+
+        foreach (var category in AttackProfileGenerator.Categories)
+        {
+            var def = ProbeDefinition(category);
+            foreach (var atk in AttackProfileGenerator.Generate(def))
+            {
+                produced.Add(atk.AttackId);
+                var reach = atk.Range + 0.6;                              // BeginEnemySweep's own reach
+                var arc = atk.Shape == "arc" ? atk.Arc : 360.0;           // EnemyRuntime's own widening
+
+                // Compiled through the shipped compiler with the arguments BeginEnemySweep passes, so
+                // a row whose shape word stops compiling to the carrier kind its gesture needs - a
+                // FIELD mount on anything but a Disc - fails HERE, in a dump, rather than in front of
+                // a player. The origin and facing are zeros because world placement is a per-frame
+                // read that no part of the derivation consults.
+                var spec = SweepCompiler.FromFootprint(
+                    atk.Shape, reach, arc, 1.0, 0.5, reach, 0.0, 0.0, atk.Active,
+                    "attackfx_probe", 0.0, 0.0, 0.0, 0.0);
+                var id = new StrikeIdentity(
+                    Key: atk.AttackId,
+                    Family: category,
+                    IdentitySalt: def.EnemyId,
+                    BodyRadius: def.HurtboxRadius,
+                    VisualSize: def.VisualSize,
+                    Tier: def.Tier,
+                    Weight: atk.Weight,
+                    DamageMult: atk.DamageMultiplier,
+                    ShippedWindupMs: atk.Windup,
+                    ActiveMs: atk.Active,
+                    RecoveryMs: atk.Recovery,
+                    Claimed: true);
+                spec.Strike = id;
+
+                var plan = ProbeRig(id, spec, atk.Tags);
+                var blind = ProbeRig(id, spec, ProbeElement);
+
+                GD.Print($"[attackfx] {atk.AttackId,-24} {atk.Shape,-6} arc {arc,5:0} reach {reach:0.00} " +
+                         $"{atk.Windup:0}/{atk.Active:0}/{atk.Recovery:0}ms w{atk.Weight} x{atk.DamageMultiplier:0.00}" +
+                         $"\n           {ProbeSentence(plan)}");
+                if (plan.IsMiss) GD.Print("[attackfx]   MISS: " + plan.MissReason);
+                if (plan.IsNone) GD.Print("[attackfx]   NO RIG: " + plan.AbsenceReason);
+                if (plan.Notice is not null) GD.Print("[attackfx]   NOTICE: " + plan.Notice);
+
+                // A miss and an absence are NOT structures. Recording them would let a row that failed
+                // to resolve buy the catalogue a point of distinctness, which is the kind of arithmetic
+                // that turns an alarm into a score.
+                if (plan.IsMiss || plan.IsNone) continue;
+                enemyDrawn++;
+                RecordStructure(enemyByElement, plan.StructureKey, atk.AttackId);
+                RecordStructure(enemyBlind, blind.StructureKey, atk.AttackId);
+            }
+        }
+
+        // GUARD THE PROBE ITSELF. If a future edit to the slot-selection rules means tier 2 plus a boss
+        // tag no longer publishes all three slots, this dump would otherwise measure 18 keys of 27 and
+        // still print a healthy-looking distinctness ratio over them.
+        var expected = new HashSet<string>(AttackProfileGenerator.AllAttackKeys(), StringComparer.Ordinal);
+        foreach (var key in expected.Where(k => !produced.Contains(k)).OrderBy(k => k, StringComparer.Ordinal))
+            GD.Print($"[attackfx] PROBE GAP: '{key}' is in AttackProfileGenerator.AllAttackKeys() but the " +
+                     "probe definition never produced it - the measurement below is over fewer keys than it claims");
+        foreach (var key in produced.Where(k => !expected.Contains(k)).OrderBy(k => k, StringComparer.Ordinal))
+            GD.Print($"[attackfx] PROBE SURPLUS: '{key}' was produced but is not in AllAttackKeys()");
+
+        // THE THRESHOLD IS APPLIED TO THE ELEMENT-BLIND COUNT.
+        //
+        // The ornament word comes from the element row's own sibling word, and seven of the 27 rows
+        // ship a non-physical element, so counting at each row's shipped element lets the PALETTE break
+        // a structural tie. That is the same failure as a seed breaking one, displaced by a step: the
+        // claim being tested is that these limbs are built differently, not that they are coloured
+        // differently. Both numbers are printed; the strict one is the one that judges.
+        var enemyDistinct = enemyBlind.Count;
+        GD.Print($"[attackfx] ENEMY: {produced.Count} keys, {enemyDrawn} drew a rig, " +
+                 $"{enemyDistinct} DISTINCT STRUCTURES element-blind " +
+                 $"({enemyByElement.Count} at each row's own shipped element) - " +
+                 $"threshold {enemyThreshold} of 27 -> {(enemyDistinct >= enemyThreshold ? "PASS" : "FAIL")}");
+        PrintStructureCollisions("enemy", enemyBlind);
+
+        var unarmed = _unarmed;
+        if (unarmed is null)
+        {
+            // Not a score of zero, and it must never be readable as one: a half that did not run is a
+            // different fact from a half that ran and failed.
+            GD.Print("[attackfx] WEAPON HALF SKIPPED: no unarmed attack definition is bound, so the ten " +
+                     "classes were not measured at all. This is not a result.");
+            return;
+        }
+
+        // EVERY WEAPON CLASS IS MEASURED ON THE SAME CARRIER AND THE SAME TIMINGS, because that is
+        // what the game actually swings: StartMeleeSwing compiles every swing from _unarmed
+        // (200/160/200 ms on one 34.7 degree arc) until the per-weapon footprint swap lands as its own
+        // flagged change. The element is held at physical for all ten for the same reason the enemy
+        // threshold uses the element-blind count. So band count, fade, front width and hue are
+        // identical across all ten, and the only thing left that can separate them is the gesture's own
+        // silhouette. That is the hardest honest measurement available today, and it is the one that
+        // describes what a player currently sees.
+        var weaponStructures = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var weaponDrawn = 0;
+        var ease = SweepCompiler.EaseForArchetype(VisualTheme.ArchetypeFor(ProbeElement));
+
+        foreach (var cls in CombatGen.WeaponProfiles.Keys)
+        {
+            var spec = SweepCompiler.FromAttack(unarmed, "attackfx_probe", 0.0, 0.0, 0.0, 0.0, ease);
+            var id = new StrikeIdentity(
+                Key: AttackRig.WeaponKey(cls),
+                Family: "player",
+                // In game this is the item's own id; here it is the class word, because the salt moves
+                // only the micro-variation the structure key excludes by construction.
+                IdentitySalt: cls,
+                BodyRadius: PlayerHurtboxRadius,
+                VisualSize: 1.0,
+                Tier: 1,
+                Weight: PlayerStrikeWeight,
+                DamageMult: unarmed.DamageMultiplier,
+                ShippedWindupMs: unarmed.WindupMs,
+                ActiveMs: unarmed.ActiveMs,
+                RecoveryMs: unarmed.RecoveryMs,
+                Claimed: true);
+            spec.Strike = id;
+
+            var plan = ProbeRig(id, spec, ProbeElement);
+            var label = AttackRig.WeaponKey(cls);
+            GD.Print($"[attackfx] {label,-24} {unarmed.HitboxShape,-6} " +
+                     $"arc {spec.ArcDegrees,5:0} reach {spec.Radius:0.00} " +
+                     $"{unarmed.WindupMs:0}/{unarmed.ActiveMs:0}/{unarmed.RecoveryMs:0}ms" +
+                     $"\n           {ProbeSentence(plan)}");
+            if (plan.IsMiss) GD.Print("[attackfx]   MISS: " + plan.MissReason);
+            if (plan.IsNone) GD.Print("[attackfx]   NO RIG: " + plan.AbsenceReason);
+            if (plan.Notice is not null) GD.Print("[attackfx]   NOTICE: " + plan.Notice);
+            if (plan.IsMiss || plan.IsNone) continue;
+            weaponDrawn++;
+            RecordStructure(weaponStructures, plan.StructureKey, cls);
+        }
+
+        GD.Print($"[attackfx] WEAPON: {CombatGen.WeaponProfiles.Count} classes, {weaponDrawn} drew a rig, " +
+                 $"{weaponStructures.Count} DISTINCT STRUCTURES - threshold {weaponThreshold} of 10 -> " +
+                 $"{(weaponStructures.Count >= weaponThreshold ? "PASS" : "FAIL")}");
+        PrintStructureCollisions("weapon", weaponStructures);
+    }
+
+    /// <summary>
+    /// A category's archetype slots at the table's own numbers.
+    ///
+    /// Tier 2 publishes the secondary slot and the boss meta tag publishes the heavy; neither scales a
+    /// timing. Behavior is a word that deliberately contains NONE of the six behaviour keywords
+    /// (passive, docile, stationary, territorial, aggressive, boss) that would multiply windup and
+    /// recovery, and the stats sit outside both the tanky and the agile tests. Every other field is
+    /// left at its default because nothing downstream of Generate reads it.
+    /// </summary>
+    private static EnemyDefinition ProbeDefinition(string category) => new()
+    {
+        EnemyId = "attackfx_probe_" + category,
+        Name = "attackfx probe",
+        Tier = 2,
+        Category = category,
+        Behavior = "probe",
+        Ai = new AiPattern("idle", false, false, 0.0, 0.0, false, new List<string>()),
+        AttackSpeed = 1.0,
+        Speed = 1.0,
+        Defense = 0.0,
+        Tags = new List<string> { "boss" },
+    };
+
+    /// <summary>
+    /// Resolve the element row and the shape profile the way SweptAttack.Show does, then derive the
+    /// force and the rig. One place, so this diagnostic cannot end up measuring a derivation the
+    /// renderer does not perform.
+    ///
+    /// AttackRig.Tuning is passed explicitly: without it, attack-rigs.json's bands, edgeSpeed,
+    /// amplitude and fade blocks are parsed, held and never consulted - a configuration file that
+    /// lies, which is worse than one that is missing.
+    /// </summary>
+    private static RigPlan ProbeRig(StrikeIdentity id, SweepSpec spec, IReadOnlyList<string> tags)
+    {
+        var row = VisualTheme.RowFor(tags);
+        var shape = VisualTheme.Rows.ShapeFor(row.Shape);
+        var force = ForceProfile.From(id, spec, AttackRig.Tuning);
+        return AttackRig.For(id, spec, force, row, shape);
+    }
+
+    /// <summary>
+    /// The plan's own sentence, or the reason there is not one.
+    ///
+    /// An absence builds no sentence at all, and a blank line printed under a key would read as
+    /// "nothing to report" for the one outcome that means nothing was drawn.
+    /// </summary>
+    private static string ProbeSentence(RigPlan plan)
+        => plan.Sentence.Length > 0 ? plan.Sentence
+         : plan.AbsenceReason is not null ? "NO RIG - " + plan.AbsenceReason
+         : "NO SENTENCE - the plan built nothing and said nothing";
+
+    private static void RecordStructure(Dictionary<string, List<string>> into, string key, string member)
+    {
+        if (!into.TryGetValue(key, out var members)) into[key] = members = new List<string>();
+        members.Add(member);
+    }
+
+    /// <summary>
+    /// Name every group of keys that built the SAME structure.
+    ///
+    /// A bare count says a catalogue collapsed; it does not say where, and "26 of 27" is unactionable
+    /// without the pair. The two likeliest collisions are known in advance - unarmed against dagger
+    /// (a point and a short beam, twice) - so seeing which rows actually landed together is the
+    /// difference between a number and a next edit.
+    /// </summary>
+    private static void PrintStructureCollisions(string half, Dictionary<string, List<string>> groups)
+    {
+        foreach (var group in groups.Where(e => e.Value.Count > 1)
+                                    .OrderBy(e => e.Key, StringComparer.Ordinal))
+            GD.Print($"[attackfx] {half} COLLISION: {string.Join(", ", group.Value)} share one " +
+                     $"structure [{group.Key}]");
     }
 
     /// <summary>
@@ -1919,10 +2702,15 @@ public partial class CombatWorld : Node3D
         // The rule this keeps arriving at: a probe that changes the thing being measured belongs
         // outside the measurement, always.
         CastNovaForSelfTest();
-        if (_selfTestTarget is { } t2)
-            foreach (var st in new[] { "burn", "freeze", "shock" })
-                t2.Runtime.StatusManager.ApplyStatus(st, new JsonObject
-                { ["duration"] = 8.0, ["damage_per_second"] = 2.0 });
+        // `t`, not `_selfTestTarget` - the field is cleared thirty lines above, so this probe read
+        // null and silently did nothing, and the enemy status aura (the only readout that an enemy
+        // is burning, frozen or poisoned, and a path that has already regressed once) had no
+        // headless exercise at all. The local has been in scope the whole time.
+        foreach (var st in new[] { "burn", "freeze", "shock" })
+            t.Runtime.StatusManager.ApplyStatus(st, new JsonObject
+            { ["duration"] = 8.0, ["damage_per_second"] = 2.0 });
+        GD.Print($"[selftest] applied 3 statuses to {t.Runtime.Definition.Name} " +
+                 $"- the enemy aura path now has headless exercise");
         _selfTestDone = true;
     }
 
@@ -1966,6 +2754,7 @@ public partial class CombatWorld : Node3D
         // Skills/mana/buff ticks (character.py update loop)
         SkillMgr?.UpdateCooldowns(delta);
         _pc?.TickManaAndBuffs(delta);
+        if (_sandbox) SandboxUpkeep(delta);
         UpdateResourceNameplate(playerSim);
 
         // ONE pose pass, before any contact test. Enemy hurtboxes used to be refreshed later in the
@@ -2019,6 +2808,15 @@ public partial class CombatWorld : Node3D
             _skillDumpDone = true;
             if (global::System.Environment.GetEnvironmentVariable("SKILLFX_DUMP") == "1")
                 DumpSkillGrammar();
+        }
+        // Same one-second grace as the skill dump, and for the same reason: the databases and the
+        // visual row table finish loading during the first frames, and a catalogue measured against a
+        // half-loaded table would report a collapse that does not exist.
+        if (!_attackDumpDone && _now > 1.0)
+        {
+            _attackDumpDone = true;
+            if (global::System.Environment.GetEnvironmentVariable("ATTACKFX_DUMP") == "1")
+                DumpAttackRigs();
         }
         if (_skillCastQueue is not null && _now >= _skillCastAt) PumpSkillCastProbe();
         if (!_selfTestDone
@@ -2113,7 +2911,21 @@ public partial class CombatWorld : Node3D
             // shape the player is reading is literally the shape about to be tested — there is no
             // second set of numbers here that could be tuned out of agreement with the first.
             if (e.Telegraph is not null && rt.AttackPhase == "windup")
+            {
+                // RE-SEAT THE PROMISE EVERY FRAME. The pending carrier was posed once, at the moment
+                // of commitment, and the strike re-poses from the live position when it launches -
+                // so backing away from a winding-up enemy, or knocking it back, left the tell
+                // painted on ground the enemy had already left while the blow came from somewhere
+                // else. That breaks the first rule of this whole feature: the telegraph IS the
+                // footprint. Only the pose moves; reach, spread, timing and damage are untouched.
+                if (e.PendingSweep is { } armed)
+                {
+                    armed.OriginX = rt.Position[0];
+                    armed.OriginY = rt.Position[1];
+                    armed.OriginZ = TerrainHeightField.H(rt.Position[0], rt.Position[1]);
+                }
                 e.Telegraph.Telegraph(rt.WindupProgress);
+            }
 
             var transition = rt.UpdateAttackPhase(dtMs);
             if (transition == "active_start")
@@ -2128,8 +2940,15 @@ public partial class CombatWorld : Node3D
                     pending.OriginX = rt.Position[0];
                     pending.OriginY = rt.Position[1];
                     pending.OriginZ = TerrainHeightField.H(rt.Position[0], rt.Position[1]);
+                    // NO COLOUR OVERRIDE ON THE STRIKE. The tell is red because a tell reads as
+                    // danger first - that is deliberate and it stays. The strike is the other half
+                    // of the sentence: it is where the player learns WHAT hit them. Forcing the same
+                    // salmon on both made every enemy in the game swing the identical ribbon, so a
+                    // poison ooze's dissolve, a golem's arcane eruption and a drake's fire breath
+                    // were colour-identical at the only moment that could have told them apart -
+                    // while the row hue was resolved on this very line and thrown away.
                     SpawnSweep(pending, EnemyAttackTags(rt), VfxBudget.Priority.Critical,
-                               (float)pending.OriginZ + 0.5f, new Color(1f, 0.38f, 0.30f));
+                               (float)pending.OriginZ + 0.5f);
                     e.PendingSweep = null;
                 }
                 else if (rt.DistanceTo(playerSim) <= rt.AttackRadius + 0.6)
@@ -2143,7 +2962,7 @@ public partial class CombatWorld : Node3D
                         var dmg = EnemyAttackResolver.Resolve(rt, _pc);
                         _lastEvent = $"{rt.Definition.Name} hits you for {dmg:F0}";
                         _fx?.FloatText(_player.GlobalPosition, $"-{dmg:F0}",
-                            new Color(1f, 0.25f, 0.2f));
+                            VisualTheme.DamageColor(EnemyAttackTags(rt)));
                     }
                 }
             }

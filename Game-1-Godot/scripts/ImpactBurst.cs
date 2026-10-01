@@ -85,29 +85,24 @@ public partial class ImpactBurst : Node3D
     /// <summary>
     /// SHAPE -> how the impact breaks up: the bloom ring's facet count, how many streaks fly off, and
     /// how ragged the rim is. A blunt hit puts out two fat spurs; a shattered one sprays six.
+    ///
+    /// The numbers are DATA. This was the last of three private C# tables interpreting the same shape
+    /// words (SkillGrammar's silhouette and SweptAttack's blade profile were moved first), and it knew
+    /// eighteen of the twenty-six words the rows actually ship: an impact from anything whose row says
+    /// cracked, drag, drooped, droplet, starburst, tendril, rounded or missing fell through to a
+    /// generic hoop with no silhouette channel at all — the hue-is-the-only-channel failure the rows
+    /// exist to end, reintroduced one layer down. Do not reinstate a local table; read the rows.
+    ///
+    /// Facets of 0 means SMOOTH by the table's own convention, so a smooth word takes this file's own
+    /// 16 rather than asking <see cref="Disc"/> and <see cref="Ring"/> to draw a 0-gon. Where the two
+    /// tables disagreed the shared data kept the finer count, so nine words come out a touch smoother
+    /// than they did — a rounder burst ring, not a different one.
     /// </summary>
-    private static (int Segments, int Streaks, float Serration) Silhouette(string shape) => shape switch
+    private static (int Segments, int Streaks, float Serration) Silhouette(string shape)
     {
-        "hex" => (6, 2, 0f),
-        "faceted" => (8, 4, 0.05f),
-        "chunked" => (7, 3, 0.12f),
-        "runic" => (9, 3, 0f),
-        "shattered" => (5, 6, 0.20f),
-        "crescent" => (20, 2, 0.08f),
-        "wedge" => (3, 2, 0f),
-        "spike" => (12, 5, 0.18f),
-        "forked" => (10, 5, 0.16f),
-        "jagged" => (14, 5, 0.15f),
-        "bubbled" => (18, 3, 0.10f),
-        "wave" => (22, 3, 0.10f),
-        "streaked" => (24, 6, 0.05f),
-        "beam" => (24, 2, 0.03f),
-        "blunt" => (12, 2, 0f),
-        "hollow" => (16, 2, 0.04f),
-        "wisp" => (18, 4, 0.12f),
-        "radiant" => (20, 8, 0.06f),
-        _ => (16, 3, 0f),
-    };
+        var p = VisualTheme.Rows.ShapeFor(shape);
+        return (p.Facets > 2 ? p.Facets : 16, p.Streaks, p.Serration);
+    }
 
     /// <summary>
     /// MOTION -> which way the debris goes. The normal is only the DEFAULT direction; an element that
@@ -202,6 +197,13 @@ public partial class ImpactBurst : Node3D
         var bloom = (float)_seq.WeightOf(PhaseKind.Impact);
         var decay = (float)_seq.WeightOf(PhaseKind.Decay);
 
+        // Weight is for BRIGHTNESS only. Anything with a size reads PROGRESS instead, because a
+        // weight sits at 1 through the body of its phase and falls only as the next one crosses in —
+        // so the ring used to snap inward on contact, hold as a small static hoop while it was at its
+        // brightest, and expand outward only as it faded. That is an implosion, played on every hit.
+        var bloomOpen = (float)_seq.ProgressOf(PhaseKind.Impact);
+        var streakOut = (float)_seq.ProgressOf(PhaseKind.Decay);
+
         _mesh.ClearSurfaces();
         _mesh.SurfaceBegin(Mesh.PrimitiveType.Triangles);
         _verts = 0;
@@ -217,12 +219,10 @@ public partial class ImpactBurst : Node3D
         if (flash > 0.001f)
             Disc(a, b, 0.30f * _scale * (0.6f + 0.4f * flash), Shade(0.95f * flash));
 
-        // 2. The bloom: a ring expanding outward, brightest at its rim, faceted by the element.
+        // 2. The bloom: a ring expanding outward, brightest at its rim, faceted by the element. It
+        // opens monotonically from the contact point while its alpha cross-fades independently.
         if (bloom > 0.001f)
-        {
-            var grow = 1.0f - bloom;                       // Impact eases Out, so weight falls as it opens
-            Ring(a, b, (0.22f + 0.85f * grow) * _scale, 0.10f * _scale, Shade(0.75f * bloom));
-        }
+            Ring(a, b, (0.22f + 0.85f * bloomOpen) * _scale, 0.10f * _scale, Shade(0.75f * bloom));
 
         // 3. The decay: streaks thrown the way the element moves, as many as its shape implies.
         if (decay > 0.001f)
@@ -232,7 +232,7 @@ public partial class ImpactBurst : Node3D
                 var spread = _streaks <= 1 ? 0f : (i / (_streaks - 1f) - 0.5f) * 1.1f;
                 var basis = StreakDir(n, a, b, i);
                 var dir = (basis + a * Mathf.Sin(spread) * 0.6f).Normalized();
-                var len = (0.30f + 0.55f * (1f - decay)) * _scale * (1f + _serration * (i % 3));
+                var len = (0.30f + 0.55f * streakOut) * _scale * (1f + _serration * (i % 3));
                 Streak(dir, b, len, 0.045f * _scale, Shade(0.55f * decay));
             }
 
@@ -276,16 +276,23 @@ public partial class ImpactBurst : Node3D
     {
         var edge = new Color(c.R, c.G, c.B, 0f);
         var segs = Mathf.Max(3, _segments);
+
+        // Serration alternates the rim in and out, so a jagged element's bloom breaks up while a
+        // blunt one stays a clean hoop. It is a wave with a WHOLE number of lobes around the circle
+        // rather than an even/odd test on the facet index, because the index test does not close on
+        // itself: with an odd facet count the vertex at angle 0 got the outward sign and its own twin
+        // at Tau got the inward one, tearing a fixed radial seam into every shattered impact (5) and
+        // every chunked one (7). At an even count cos(t * segs/2) is exactly the old +/- alternation,
+        // so blunt, hex and the rest are untouched.
+        var lobes = Mathf.Max(1, segs / 2);
         for (var i = 0; i < segs; i++)
         {
             var t0 = Mathf.Tau * i / segs;
             var t1 = Mathf.Tau * (i + 1) / segs;
-            // Serration alternates the rim in and out, so a jagged element's bloom breaks up while a
-            // blunt one stays a clean hoop.
-            float Rad(int k, float rad) => rad * (1f + (k % 2 == 0 ? _serration : -_serration));
+            float Rad(float t, float rad) => rad * (1f + _serration * Mathf.Cos(t * lobes));
             Vector3 At(float t, float rad) => a * (Mathf.Cos(t) * rad) + b * (Mathf.Sin(t) * rad);
-            var i0 = At(t0, Rad(i, r - w)); var o0 = At(t0, Rad(i, r + w));
-            var i1 = At(t1, Rad(i + 1, r - w)); var o1 = At(t1, Rad(i + 1, r + w));
+            var i0 = At(t0, Rad(t0, r - w)); var o0 = At(t0, Rad(t0, r + w));
+            var i1 = At(t1, Rad(t1, r - w)); var o1 = At(t1, Rad(t1, r + w));
             Tri(i0, o0, o1, edge, c, c);
             Tri(i0, o1, i1, edge, c, edge);
         }

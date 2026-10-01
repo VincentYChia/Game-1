@@ -104,6 +104,41 @@ public sealed class SweepSpec
     public Dictionary<string, object?> DamageContext = new();
 
     /// <summary>
+    /// What this carrier LOOKS like, as tags - kept apart from <see cref="DamageContext"/> on
+    /// purpose, because the two answer different questions and only one of them is load-bearing.
+    ///
+    /// The tags in DamageContext are composed into damage by the certified pipeline; changing them
+    /// changes what an attack DOES. The presentation layer was reading that same list to pick a hue
+    /// and a blade profile, which meant the only way to make a fire skill's damage region look like
+    /// fire was to alter the tags its damage resolves with - a balance change wearing a rendering
+    /// change's clothes. So a skill's expanding ring drew white and blunt whatever element it was,
+    /// and its damage numbers came up white with it.
+    ///
+    /// Empty means "no separate claim": the renderer falls back to the damage tags, which is the
+    /// right answer for a plain weapon swing where the two genuinely are the same thing.
+    /// </summary>
+    public List<string> VisualTags = new();
+
+    /// <summary>
+    /// WHO is striking and with WHAT - kept apart from <see cref="DamageContext"/> for exactly the
+    /// reason <see cref="VisualTags"/> is, one level up from hue.
+    ///
+    /// The tags in DamageContext are composed into damage by the certified pipeline. If identity
+    /// travelled in them, the only way to make a wolf's bite read as a bite rather than as the same
+    /// anonymous sweep every creature draws would be to edit the tags its damage resolves with - a
+    /// balance change wearing a rendering change's clothes, which is the trade this project has
+    /// already been burned by twice. So the verb rides here instead, where the kernel cannot see it:
+    /// <see cref="SweepSystem"/> and <see cref="SweepContact"/> never read this field, and deleting
+    /// every consumer of it leaves every hit in the game landing identically.
+    ///
+    /// Null means "no identity claimed for this carrier" and is the correct, quiet answer for a
+    /// skill carrier, which is not a limb and has no verb. It is NOT the same as a
+    /// <see cref="StrikeIdentity"/> whose Claimed flag is false - see that type for why the
+    /// difference has to survive the trip.
+    /// </summary>
+    public StrikeIdentity? Strike;
+
+    /// <summary>
     /// Where a dead-ahead target at <paramref name="distance"/> actually sits on u — DERIVED, not
     /// assumed. An earlier draft hardcoded 0.5 ("a centred target is reached mid-swing"); that is
     /// false, because the blade touches the target's near edge asin(rr/d) BEFORE its centre bearing.

@@ -243,6 +243,11 @@ public sealed class EquipmentDatabase
             IconPath = string.IsNullOrEmpty(iconPath) ? null : iconPath,
             HandType = handType,
             ItemType = parsedItemType,
+            // Carried through unchanged from the JSON, NOT the parsed/mapped form: the damage
+            // formula above consumes this word and then the item was built without it, which left
+            // nothing downstream able to tell a greatsword from a shortsword. What the formula does
+            // with it is untouched.
+            Subtype = subtype,
             StatMultipliers = statMultipliers.DeepClone(),
             Tags = tags,
             EffectTags = effectTags,

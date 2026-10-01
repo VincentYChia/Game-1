@@ -10,6 +10,17 @@ public sealed class ContactEvent
     public string TargetId = "";
     public Dictionary<string, object?> DamageContext = new();
 
+    /// <summary>
+    /// The carrier's presentation tags, copied from <see cref="SweepSpec.VisualTags"/>. Empty means
+    /// "no separate claim" and the renderer should read the damage tags instead.
+    ///
+    /// A contact is already the place presentation reads from - the hit point, the tangent and the
+    /// normal are all here so sparks and knockback come off real geometry. What was missing was WHAT
+    /// the thing is: the only element available was the one damage is composed from, so making a
+    /// fire skill's numbers orange would have meant changing the tags its damage resolves with.
+    /// </summary>
+    public List<string> VisualTags = new();
+
     /// <summary>Where on the carrier the contact happened (world tiles).</summary>
     public (double X, double Y) HitPoint;
 
@@ -169,6 +180,7 @@ public sealed class SweepSystem
                 AttackerId = spec.OwnerId,
                 TargetId = t.EntityId,
                 DamageContext = spec.DamageContext,
+                VisualTags = spec.VisualTags,
                 HitPoint = (hx, hy),
                 ContactParam = u,
                 Tangent = tangent,

@@ -281,7 +281,7 @@ public static class Deform
         var d = dir.Normalized();
         foreach (var c in s.Curves)
         {
-            var f = c.Closed ? Mathf.Max(1f, Mathf.Round(freq)) : freq;
+            var f = c.Closed ? RingFreq((int)Mathf.Max(1f, Mathf.Round(freq)), c.Count) : freq;
             for (var i = 0; i < c.Pts.Count; i++)
             {
                 var t = c.TOf(i);
@@ -293,22 +293,87 @@ public static class Deform
         }
     }
 
-    /// <summary>Twist: rotate each sample about the curve's own principal axis (through its centroid)
-    /// by totalDeg · t. Straight lines are unchanged (samples lie on the axis); bowed/offset curves spiral.</summary>
+    /// <summary>
+    /// RESONANCE GUARD for the rim ripple. A closed ring samples the wave at t = i/n, so sample i is
+    /// displaced by sin(2π·f·i/n) — and that is EXACTLY zero at EVERY sample whenever 2f is a multiple
+    /// of n. The ripple does not get small, it vanishes: the ring draws as a plain regular polygon and
+    /// nothing anywhere reports it. Four shipped elements sat precisely on that resonance — spike
+    /// (12 facets, freq 12), radiant (24/12), forked (10/5), shattered (5/5) — and silently lost their
+    /// whole silhouette channel, which is the exact class of lie this system exists to kill. Guarding
+    /// here at the sink rather than in the table means no future row or JSON edit can rearm it.
+    /// The guard folds rather than nudges - see RingFreq. Five shipped rows sit on or past what
+    /// their own facet count can resolve: spike (12 facets / freq 12), radiant (24/12), forked
+    /// (10/5), shattered (5/5), and starburst (16/16), which this system's own shapes block authored
+    /// while the guard was being written. Four of the five were live before that block existed.
+    /// </summary>
+    private static int RingFreq(int freq, int n)
+    {
+        if (n < 4) return freq;                   // under four samples a ring resolves no lobe pattern at all
+
+        // A ring of n samples cannot tell f from f+n, nor f from n-f: both land on identical points.
+        // So fold the authored frequency into the half it CAN resolve, rather than stepping away from
+        // the zero and hoping. The first version of this guard only tested for the zero and nudged by
+        // one, which walked spike (12 facets, freq 12) to 11 - and 11 aliases to 1 on a 12-gon, so the
+        // element authored as the spikiest in the game drew a single lobe. That traded an invisible
+        // failure for a confidently wrong one, which is worse: nobody files a bug about a shape that
+        // looks deliberate.
+        var f = ((freq % n) + n) % n;
+        if (f > n / 2) f = n - f;
+
+        // Nyquist, exclusive. At exactly n/2 every sample lands on a zero crossing of the sine, which
+        // is the resonance itself; one below is the finest rim the ring can actually draw.
+        var finest = (n - 1) / 2;
+
+        // f == 0 means the author asked for a whole number of lobes per sample - "as many as there
+        // are facets", i.e. as serrated as this shape gets. Read it as that rather than as one lobe.
+        if (f == 0) f = finest;
+
+        return Mathf.Clamp(f, 1, Mathf.Max(1, finest));
+    }
+
+    /// <summary>Twist: rotate each sample about an axis through the curve's centroid.
+    ///
+    /// OPEN curves keep the original rule — rotate about the chord by totalDeg · t, so straight lines
+    /// are unchanged (their samples lie on the axis) and bowed/offset curves spiral.
+    ///
+    /// CLOSED rings cannot use that rule. A ring's principal axis IS its plane normal, so rotating
+    /// sample i about it by totalDeg · t merely advances that sample's angle around the same circle:
+    /// the shape does not change at all, and the last sample is carried PAST the first, so the closing
+    /// segment runs backwards and the tube renderer draws a doubled, folded lobe at the seam — an
+    /// "assembled" tell, and a reachable one (SkillGrammar's critical/precision/finisher family adds
+    /// TwistDeg to Circle specs). A rigid in-plane spin of a ring is geometrically meaningless, so a
+    /// ring is instead twisted about an axis lying IN its plane, by an angle that is PERIODIC over the
+    /// loop (cos, so the angle at t=1 equals the angle at t=0 and sample n-1 stays adjacent to sample
+    /// 0 — the ring stays closed). Lift then goes as sin(2πt)·cos(2πt): two lobes up, two lobes down.
+    /// That is the saddle the design doc means by "a twist on a ring".</summary>
     public static void Twist(Scaffold s, float totalDeg, Vector3? axisOverride = null)
     {
         if (Mathf.IsZeroApprox(totalDeg)) return;
+        var rad = Mathf.DegToRad(totalDeg);
         foreach (var c in s.Curves)
         {
+            var ctr = c.Centroid();
+            if (c.Closed)
+            {
+                var nrm = c.Axis();
+                if (nrm.LengthSquared() < 1e-8f) continue;
+                nrm = nrm.Normalized();
+                // the in-plane axis, derived and never random: an override flattened into the ring's
+                // plane if one was supplied, otherwise the ring's own first spoke.
+                var u = axisOverride ?? (c.Pts.Count > 0 ? c.Pts[0] - ctr : Vector3.Right);
+                u -= nrm * u.Dot(nrm);
+                if (u.LengthSquared() < 1e-8f) continue;
+                u = u.Normalized();
+                for (var i = 0; i < c.Pts.Count; i++)
+                    c.Pts[i] = ctr + (c.Pts[i] - ctr).Rotated(u, rad * Mathf.Cos(Mathf.Tau * c.TOf(i)));
+                continue;
+            }
+
             var axis = axisOverride ?? c.Axis();
             if (axis.LengthSquared() < 1e-8f) continue;
             axis = axis.Normalized();
-            var ctr = c.Centroid();
             for (var i = 0; i < c.Pts.Count; i++)
-            {
-                var ang = Mathf.DegToRad(totalDeg) * c.TOf(i);
-                c.Pts[i] = ctr + (c.Pts[i] - ctr).Rotated(axis, ang);
-            }
+                c.Pts[i] = ctr + (c.Pts[i] - ctr).Rotated(axis, rad * c.TOf(i));
         }
     }
 

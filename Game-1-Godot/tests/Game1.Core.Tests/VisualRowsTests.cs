@@ -294,6 +294,112 @@ public class VisualRowsTests
         Assert.Equal(shapes.Count, shapes.Distinct().Count());
     }
 
+    // ---- the shape channel is only a channel if every word means something ------------------------
+
+    /// <summary>Every `shape` string the file authors, read from the file rather than from the rows
+    /// table — statuses that share a key with an element (poison, shield) never reach
+    /// <see cref="VisualRows.Keys"/>, and a test built on Keys would not see their words at all.</summary>
+    private static List<string> ShapeWordsInTheFile()
+    {
+        var root = ContentPaths.TryGetContentRoot()!;
+        var file = Path.Combine(root, "Definitions.JSON", "visual-rows.json");
+        var found = new List<string>();
+        Collect(JsonNode.Parse(File.ReadAllText(file)), new HashSet<string>(new[] { "shape" }, StringComparer.Ordinal), found);
+        return found;
+    }
+
+    [Fact]
+    public void EveryShapeWordAnyRowUsesHasAProfile()
+    {
+        // THE test, and the reason the defect existed. The shape word is the only non-hue identity
+        // channel, and three hardcoded C# tables interpreted it independently: eight of the 26 shipped
+        // words (cracked, drag, drooped, droplet, missing, rounded, starburst, tendril) were in none
+        // of them and fell through to a generic default, so bleed, slow, stun, root, weaken,
+        // vulnerable and the MISS row had hue and nothing else. Nothing failed; it just looked flat.
+        //
+        // This fails the moment a row gains a shape word with no profile — which is the whole point.
+        var rows = Load();
+        var words = ShapeWordsInTheFile();
+        Assert.NotEmpty(words);
+
+        var unprofiled = words.Distinct(StringComparer.OrdinalIgnoreCase)
+                              .Where(w => rows.ShapeFor(w).IsFallback).ToList();
+        Assert.True(unprofiled.Count == 0,
+            "shape words used by a row with no profile: " + string.Join(", ", unprofiled));
+    }
+
+    [Fact]
+    public void TheMissRowsOwnShapeIsProfiledToo()
+    {
+        // A MISS is meant to be unmissable in a screenshot. It was loud in hue and silent in shape.
+        var rows = Load();
+        Assert.False(rows.ShapeFor(rows.Miss.Shape).IsFallback, "the MISS row's shape needs a profile");
+    }
+
+    [Fact]
+    public void AnUnknownShapeWordIsMarkedNotQuietlyDefaulted()
+    {
+        // The guard above can only fail if this passes: an unhandled word must be flagged, and it
+        // must carry the deliberately-wrong numbers so it shows up on screen as well as in a test.
+        var rows = Load();
+        var unknown = rows.ShapeFor("splorched");
+        Assert.True(unknown.IsFallback);
+        Assert.Equal(rows.ShapeFor("missing").Facets, unknown.Facets);
+        Assert.Equal(rows.ShapeFor("missing").Serration, unknown.Serration);
+        Assert.True(rows.ShapeFor("").IsFallback);
+    }
+
+    [Fact]
+    public void ShapeProfilesAreLoadedFromTheFileNotFromBuiltInDefaults()
+    {
+        var rows = Load();
+        Assert.True(rows.ShapesLoaded, "visual-rows.json must carry a shapes section");
+        Assert.True(rows.Shapes.Count >= 26, $"only {rows.Shapes.Count} shape profiles parsed");
+        Assert.False(rows.ShapeFor("JAGGED").IsFallback);   // case-insensitive, like every other lookup
+    }
+
+    [Fact]
+    public void TheEightWordsThatHadNoSilhouetteNowReadAsThemselves()
+    {
+        // Values, not just presence: a profile that parsed as all-zeroes would pass the coverage test
+        // above while still drawing nothing. Each of these is asserted against the word it names.
+        var rows = Load();
+        foreach (var w in new[] { "cracked", "drag", "drooped", "droplet", "starburst", "tendril" })
+            Assert.True(rows.ShapeFor(w).Facets > 0 || rows.ShapeFor(w).Ripple > 0f,
+                $"'{w}' has no silhouette of its own");
+
+        Assert.True(rows.ShapeFor("starburst").Streaks > rows.ShapeFor("drag").Streaks);   // spurs vs smear
+        Assert.True(rows.ShapeFor("drag").FrontWidth > rows.ShapeFor("tendril").FrontWidth); // wide vs thin
+        Assert.True(rows.ShapeFor("cracked").Serration > rows.ShapeFor("droplet").Serration); // ragged vs smooth
+        Assert.Equal(0, rows.ShapeFor("rounded").Facets);                                   // 0 == smooth
+    }
+
+    [Fact]
+    public void TheMissingProfileIsDeliberatelyWrongLooking()
+    {
+        // It is the one profile that must NOT be plausible: a 3-facet shard with the worst serration
+        // in the table, so a shape nobody handled is obvious rather than merely unremarkable.
+        var rows = Load();
+        var missing = rows.ShapeFor("missing");
+        Assert.True(missing.Facets <= 3);
+        foreach (var other in rows.Shapes.Values)
+            if (!string.Equals(other.Name, "missing", StringComparison.OrdinalIgnoreCase))
+                Assert.True(missing.Serration > other.Serration,
+                    $"'{other.Name}' is as ragged as the marked failure");
+    }
+
+    [Fact]
+    public void ShapesThatShareAWordShareAProfile()
+    {
+        // burn and fire both say "jagged". One word, one geometry — that is the entire reason this
+        // lives in the file instead of in three switch statements.
+        var rows = Load();
+        Assert.Same(rows.ShapeFor("jagged"), rows.ShapeFor("jagged"));
+        rows.TryGet("fire", out var fire);
+        rows.TryGet("burn", out var burn);
+        Assert.Same(rows.ShapeFor(fire.Shape), rows.ShapeFor(burn.Shape));
+    }
+
     [Fact]
     public void GreenSemanticsAreSeparatedByMotionNotColourAlone()
     {
