@@ -24,6 +24,14 @@ namespace Game1.Godot;
 ///   * WHEN. Each burst reserves its slot at the hit but starts drawing its row's delayMs later
 ///     (ImpactBurst's delay), past the impact's flash, so it reads as a consequence of the blow.
 ///
+/// THE FACING RULE. A proc is a figure to be READ, not a blow with a direction, so every burst opens
+/// toward the viewer: its outward is the active camera's backward axis, which puts the flash disc and
+/// bloom ring flat in the image plane, a full circle on screen. An impact has a true outward (the
+/// carrier-to-target normal), a proc has none; it used to be handed world Up, and from the game
+/// camera's -18 deg pitch that laid every ring nearly edge-on - a thin coloured line above the target
+/// (the W4a review). Only the orientation changes: where a burst sits, its size, its colour and its
+/// timing are the rules above, and nothing in the sim reads any of it.
+///
 /// THE BUDGET RULE (D28). Procs ask at Ambient, but the arbiter gives Ambient and BodyDetail - the
 /// impacts' class - one shared ceiling, first come first served: a lower priority does not make a
 /// proc yield. So before each burst this checks <see cref="VfxBudget.Room"/> and declines unless more
@@ -31,8 +39,9 @@ namespace Game1.Godot;
 /// procs stop first and the impacts keep their slots, which is the only ordering the arbiter can give.
 ///
 /// Engine-side (it creates nodes), so it is not linked into the Visual tests. Deterministic: anchors,
-/// order and scale are pure functions of the outcomes and the config; the only clock is the render
-/// clock the bursts' own delay and sequence already run on.
+/// order and scale are pure functions of the outcomes and the config, the facing is a pure function
+/// of the camera's pose at the hit, and the only clock is the render clock the bursts' own delay and
+/// sequence already run on.
 /// </summary>
 public static class WeaponProcFx
 {
@@ -69,6 +78,9 @@ public static class WeaponProcFx
         var drawn = 0;
         var refused = 0;
         var targetK = 0;
+        // One facing for the whole hit: every proc of one blow is seen from the same camera, and
+        // reading it once keeps a stack of them parallel rather than each fanned to its own ray.
+        var facing = ViewerFacing(parent);
 
         // "Considered" includes an outcome skipped for having no row: the cap is on the hit's outcome
         // list, in its fixed order, so which bursts a hit shows never depends on the config's gaps.
@@ -103,7 +115,7 @@ public static class WeaponProcFx
                 continue;
             }
 
-            if (ImpactBurst.Play(parent, anchor, Vector3.Up, new[] { look }, (float)(row.Scale * gradeScale),
+            if (ImpactBurst.Play(parent, anchor, facing, new[] { look }, (float)(row.Scale * gradeScale),
                                  VfxBudget.Priority.Ambient, row.DelayMs))
                 drawn++;
             else
@@ -113,6 +125,31 @@ public static class WeaponProcFx
         DrawnTotal += drawn;
         RefusedTotal += refused;
         return (drawn, refused);
+    }
+
+    /// <summary>
+    /// The outward every proc of a hit opens along (the facing rule above): the camera's backward axis,
+    /// the direction from the scene toward the viewer.
+    ///
+    /// The camera's AXIS, not the ray from the camera to each anchor: a disc normal to the view axis lies
+    /// in the image plane and projects to a true circle, where one turned to face the eye along an
+    /// off-centre ray projects as a slight ellipse - and the axis is one vector for the whole hit, so the
+    /// facing cannot vary with where a burst sits.
+    ///
+    /// It is read from the parent's viewport, so it is whatever camera is drawing that parent: the orbit
+    /// camera in third person, the first-person camera there (the heal at the hands then faces the eye),
+    /// the shot camera in a ProvingGround capture, which PlaceShotCamera poses before the hit is played.
+    /// A burst keeps the facing it was born with for its few hundred milliseconds - ImpactBurst bakes its
+    /// basis at Play - so a camera turning mid-burst tilts it slightly rather than the proc chasing the
+    /// view. No camera (a parent outside the tree, a viewport with none) falls back to world Up, the
+    /// facing every proc had before this rule, so the worst case is the old look, never a missing burst.
+    /// </summary>
+    private static Vector3 ViewerFacing(Node parent)
+    {
+        var cam = parent.IsInsideTree() ? parent.GetViewport()?.GetCamera3D() : null;
+        if (cam is null) return Vector3.Up;
+        var back = cam.GlobalTransform.Basis.Z;
+        return back.LengthSquared() > 1e-6f ? back.Normalized() : Vector3.Up;
     }
 
     /// <summary>Bursts actually granted and drawn, summed since boot, for acceptance J and the
