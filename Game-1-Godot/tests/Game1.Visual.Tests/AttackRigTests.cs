@@ -85,14 +85,19 @@ public class AttackRigTests
         attackerX: 0.0, attackerY: 0.0, attackerZ: 0.0, facingDeg: 0.0);
 
     /// <summary>
-    /// The player's carrier, as CombatWorld actually compiles it TODAY: every swing in the game is
-    /// compiled from the unarmed profile at weaponRange 1.8 (CombatWorld.cs:430, :1640). The
-    /// per-weapon footprint swap is quarantined in its own commit, so a weapon rig that only drew
-    /// correctly on its own future arc would be a rig nobody can see. Ten identities on one arc is
-    /// what ships, and it is what is tested.
+    /// The player's carrier for a weapon class, compiled from the class's OWN attack - the one
+    /// PlayerStrikes resolves from its WeaponProfiles row, with that row's arc, timing and reach
+    /// (WEAPON_INTEGRATION_SPEC section 4.9). This used to compile every class from the unarmed
+    /// profile at a hand-kept 1.8, because that is what every swing in the game did before the
+    /// weapon-profile swap; a test that keeps its own reach is the drifted second copy the swap
+    /// exists to retire, so the reach now comes from the same row the game reads and nowhere else.
+    /// A claimed-but-unresolved word (whip, buckler, an invented cutlass) swings the whole unarmed
+    /// row (D5), so its callers pass WeaponClass.Unarmed. The bow's attack is its 1.3-tile release
+    /// stub: in play the arrow is a Point carrier that builds no identity and draws no rig (D6, D25),
+    /// so the stub is the only carrier its authored gesture is ever measured on.
     /// </summary>
-    private static SweepSpec PlayerCarrier() => SweepCompiler.FromAttack(
-        CombatGen.GenerateWeaponAttack("unarmed", weaponRange: 1.8), "player",
+    private static SweepSpec PlayerCarrier(string cls) => SweepCompiler.FromAttack(
+        PlayerStrikes.ForClass(cls, new CombatDataLoader()).Attack, "player",
         attackerX: 0.0, attackerY: 0.0, attackerZ: 0.0, facingDeg: 0.0);
 
     /// <summary>One derivation, with everything the assertions need to explain a failure.</summary>
@@ -123,10 +128,16 @@ public class AttackRigTests
                         AttackRig.For(id, carrier, force, row, Env.Rows.ShapeFor(row.Shape)));
     }
 
+    /// <summary>
+    /// One weapon class's case on its own carrier. The identity's timings and damage multiplier are
+    /// the class attack's own numbers, pre-resplit, which is what StartMeleeSwing builds since D14
+    /// (they equal the profile row's at attack speed 1.0, so no band moved when this stopped reading
+    /// the row directly).
+    /// </summary>
     private static Case BuildWeapon(string weaponClass, string salt, IReadOnlyList<string>? tags = null)
     {
-        var p = CombatGen.WeaponProfiles[weaponClass];
-        var carrier = PlayerCarrier();
+        var atk = PlayerStrikes.ForClass(weaponClass, new CombatDataLoader()).Attack;
+        var carrier = PlayerCarrier(weaponClass);
         var id = new StrikeIdentity(
             Key: AttackRig.WeaponKey(weaponClass),
             Family: "player",
@@ -135,10 +146,10 @@ public class AttackRigTests
             VisualSize: 1.0,
             Tier: 1,
             Weight: 2,
-            DamageMult: 1.0,
-            ShippedWindupMs: p.Windup,
-            ActiveMs: p.Active,
-            RecoveryMs: p.Recovery,
+            DamageMult: atk.DamageMultiplier,
+            ShippedWindupMs: atk.WindupMs,
+            ActiveMs: atk.ActiveMs,
+            RecoveryMs: atk.RecoveryMs,
             Claimed: true);
         var force = ForceProfile.From(id, carrier, AttackRig.Tuning);
         var row = Env.Rows.Resolve(tags ?? new[] { "physical" });
@@ -406,7 +417,7 @@ public class AttackRigTests
     [InlineData("cutlass", "invented_item_nobody_mapped")]
     public void AClaimedWordWithNoGestureDrawsTheMarkedFailure(string word, string salt)
     {
-        var carrier = PlayerCarrier();
+        var carrier = PlayerCarrier(WeaponClass.Unarmed);   // a claimed-unresolved word swings the whole unarmed row (D5)
         var id = new StrikeIdentity(
             Key: AttackRig.WeaponKey(word),
             Family: "player",
@@ -510,7 +521,64 @@ public class AttackRigTests
         Assert.Equal("weapon:sword_1h", AttackRig.WeaponKey("sword_1h"));
     }
 
-    /// <summary>The sword_1h/dagger rig on today's player carrier with a given grade bonus. Built from
+    /// <summary>
+    /// ACCEPTANCE (a3): A NEW WEAPON OF AN EXISTING CLASS NEEDS NO CODE AND NO CONFIG - the rig half
+    /// (WEAPON_INTEGRATION_SPEC section 6; (a1) in PlayerStrikeTests pins its class, numbers and key,
+    /// (a2) in WeaponFxTests its look).
+    ///
+    /// The item is the same synthetic shortsword (a)'s other two halves use: no content row, no rig
+    /// row, no weapon-fx row names it. It is assembled exactly the way StartMeleeSwing assembles a
+    /// swing - PlayerStrikes.Resolve for the strike, PlayerStrikes.RigKey for the key, the class
+    /// attack's own numbers for the identity (D14), its damage tags for the row - and the rig must
+    /// come back as the sword_1h gesture rather than the marked failure: the authored row, and the
+    /// same structure a sword_1h case built directly from the class gets.
+    ///
+    /// Mutation: RigKey answering the rejected word for a resolved item ("weapon:shortsword", which no
+    /// gesture authors) turns it red, and so does dropping "shortsword" from WeaponClass.Words.
+    /// </summary>
+    [Fact]
+    public void ANewWeaponOfAnExistingClassDrawsItsClassGesture()
+    {
+        var item = new EquipmentItem
+        {
+            ItemId = "test_new_shortsword", Name = "New Shortsword", Tier = 2, Rarity = "uncommon",
+            Slot = "mainHand", Subtype = "shortsword",
+            EffectTags = new JsonArray("physical", "slashing", "single"),
+        };
+        var strike = PlayerStrikes.Resolve(item, new CombatDataLoader());
+        var key = PlayerStrikes.RigKey(strike, item.ItemType, item.Subtype);
+        Assert.Equal("weapon:sword_1h", key);
+
+        var carrier = SweepCompiler.FromAttack(strike.Attack, "player",
+            attackerX: 0.0, attackerY: 0.0, attackerZ: 0.0, facingDeg: 0.0);
+        var id = new StrikeIdentity(
+            Key: key, Family: "player", IdentitySalt: item.ItemId,
+            BodyRadius: 0.35, VisualSize: 1.0, Tier: (long)item.Tier, Weight: 2,
+            DamageMult: strike.Attack.DamageMultiplier,
+            ShippedWindupMs: strike.Attack.WindupMs,
+            ActiveMs: strike.Attack.ActiveMs,
+            RecoveryMs: strike.Attack.RecoveryMs,
+            Claimed: strike.Claimed);
+        var tags = PlayerStrikes.DamageTags(item);
+        var row = Env.Rows.Resolve(tags);
+        var plan = AttackRig.For(id, carrier, ForceProfile.From(id, carrier, AttackRig.Tuning),
+                                 row, Env.Rows.ShapeFor(row.Shape));
+
+        Assert.False(plan.IsMiss, $"a new shortsword drew the marked failure: {plan.MissReason}");
+        Assert.False(plan.IsNone, $"a new shortsword drew no rig at all: {plan.AbsenceReason}");
+        Assert.True(plan.Any, "a new shortsword produced a plan with no strokes");
+        Assert.Equal("weapon:sword_1h", plan.Key);
+        // The same limb, field for field, as the sword_1h class case with the same salt and tags: the new item
+        // draws exactly what its class draws, not merely something of the same structure. (The plan does not
+        // read the carrier's reach or arc - the renderer applies those at draw time - so neither this nor any
+        // other plan assertion here can tell one class's carrier from another's; the reach copy PlayerCarrier
+        // used to keep is held out by WeaponStructureTests instead.)
+        var reference = BuildWeapon("sword_1h", item.ItemId, tags).Plan;
+        Assert.Equal(reference.StructureKey, plan.StructureKey);
+        Assert.Equal(Fingerprint(reference), Fingerprint(plan));
+    }
+
+    /// <summary>The sword_1h/dagger rig on its class carrier with a given grade bonus. Built from
     /// BuildWeapon's own case so the identity is the one every other weapon assertion here uses, with
     /// only OrnamentBonus changed; the force profile is re-derived from the graded identity exactly as
     /// production would derive it, even though the bonus does not enter it.</summary>
@@ -1260,7 +1328,7 @@ public class AttackRigTests
     /// <summary>The marked failure for a claimed weapon word nothing authors.</summary>
     private static RigPlan MissPlan()
     {
-        var carrier = PlayerCarrier();
+        var carrier = PlayerCarrier(WeaponClass.Unarmed);   // a claimed-unresolved word swings the whole unarmed row (D5)
         var id = new StrikeIdentity(
             Key: AttackRig.WeaponKey("cutlass"), Family: "player", IdentitySalt: "socket_probe",
             BodyRadius: 0.35, VisualSize: 1.0, Tier: 1, Weight: 2, DamageMult: 1.0,

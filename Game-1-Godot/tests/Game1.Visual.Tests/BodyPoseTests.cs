@@ -398,16 +398,21 @@ public class BodyPoseTests
         throw new InvalidOperationException($"no shipped attack '{key}'");
     }
 
-    /// <summary>The ten player rows and the 27 enemy rows, each on the carrier its source compiles.</summary>
+    /// <summary>The ten player rows and the 27 enemy rows, each on the carrier its source compiles. A player row's
+    /// carrier and identity numbers are its class's own attack, resolved through PlayerStrikes from the one
+    /// WeaponProfiles row the game swings (WEAPON_INTEGRATION_SPEC section 4.9); they used to be the unarmed attack at a
+    /// hand-kept reach for every class, which was a second copy of the reach. The bow's row rides its release stub,
+    /// the only carrier its gesture is measured on (the arrow draws no rig, D6).</summary>
     private static IEnumerable<RigPlan> AllRows()
     {
         foreach (var key in AttackRig.GestureKeys.OrderBy(k => k, StringComparer.Ordinal))
         {
             if (!key.StartsWith("weapon:", StringComparison.Ordinal)) { yield return Attack(key).Plan; continue; }
-            var carrier = SweepCompiler.FromAttack(CombatGen.GenerateWeaponAttack("unarmed", weaponRange: 1.8), "player", 0.0, 0.0, 0.0, 0.0);
-            var p = CombatGen.WeaponProfiles[key["weapon:".Length..]];
+            var atk = PlayerStrikes.ForClass(key["weapon:".Length..], new CombatDataLoader()).Attack;
+            var carrier = SweepCompiler.FromAttack(atk, "player", 0.0, 0.0, 0.0, 0.0);
             var id = new StrikeIdentity(Key: key, Family: "player", IdentitySalt: "pose_item", BodyRadius: 0.35, VisualSize: 1.0, Tier: 1,
-                Weight: 2, DamageMult: 1.0, ShippedWindupMs: p.Windup, ActiveMs: p.Active, RecoveryMs: p.Recovery, Claimed: true);
+                Weight: 2, DamageMult: atk.DamageMultiplier, ShippedWindupMs: atk.WindupMs, ActiveMs: atk.ActiveMs,
+                RecoveryMs: atk.RecoveryMs, Claimed: true);
             var row = Env.Rows.Resolve(new[] { "physical" });
             yield return AttackRig.For(id, carrier, ForceProfile.From(id, carrier, AttackRig.Tuning), row, Env.Rows.ShapeFor(row.Shape));
         }
