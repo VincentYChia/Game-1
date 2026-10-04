@@ -77,6 +77,13 @@ namespace Game1.Core.Combat;
 /// <param name="RecoveryMs">Recovery, after the same scaling.</param>
 /// <param name="Claimed">True when a class or a verb was claimed - see the three shapes above.
 /// False is a legitimate answer, not a failure.</param>
+/// <param name="OrnamentBonus">The weapon's grade, as amplitude only (WEAPON_INTEGRATION_SPEC D18): extra
+/// instances of an ornament the rig's material ALREADY sheds, from rarity and craft quality
+/// (WeaponGrade.For, capped by weapon-fx.json's grades.maxOrnamentBonus). It never adds an ornament the
+/// material does not shed and never changes a family, so the rig's StructureKey - which carries the
+/// ornament family and not its count - is unchanged by it, and the "ten classes look distinct" gate keeps
+/// meaning classes rather than grades. It is optional and last so every construction that predates it
+/// compiles unchanged and means "no bonus". Nothing in the kernel reads it, like everything else here.</param>
 public sealed record StrikeIdentity(
     string Key,
     string Family,
@@ -89,7 +96,8 @@ public sealed record StrikeIdentity(
     double ShippedWindupMs,
     double ActiveMs,
     double RecoveryMs,
-    bool Claimed)
+    bool Claimed,
+    int OrnamentBonus = 0)   // grade amplitude (D18): extra ornament instances on an ornament the rig already sheds; never structure
 {
     /// <summary>
     /// The one string the deterministic micro-variation seed is taken over, defined here so its two
