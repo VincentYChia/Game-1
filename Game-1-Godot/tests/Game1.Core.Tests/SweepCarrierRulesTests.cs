@@ -161,6 +161,14 @@ public class SweepCarrierRulesTests
     /// re-derivation: regenerating it from the edited kernel would certify whatever the edit did.
     /// The point cases are the claim D7(c) rests on - SweepContact.Point is SweepContact.Line on every
     /// stationary target - and arc-owner-walking pins the owner re-seat that HoldFacing rewrote.
+    ///
+    /// THREE ARC LINES WERE RE-PINNED AT W2-kernelfix (spec Appendix D), the only lines that fix moved,
+    /// each checked by closed form rather than copied from the new kernel: the contact is the blade's TIP
+    /// at exactly the target's contact radius, and 1e-6 of progress earlier it is not touching.
+    /// arc-wide-inner-rev t02 (tick 15) was pinned at u 0.75 with its hit point (2.6, 0) 0.671 tiles from
+    /// a target whose contact radius is 0.6 - the old solve's infinite-ray tangent, a contact where the
+    /// blade touched nothing; the tip really enters at u 0.7649. arc-owner-walking t02 (tick 1) and t04
+    /// (tick 14) are tip entries the old solve never reported at all. Every other line is unchanged.
     /// </summary>
     private static readonly string[] Reference =
     {
@@ -173,12 +181,14 @@ public class SweepCarrierRulesTests
         "arc-wide-inner-rev|8|0|t05|3FC9EA34CD8B2E2B|3FE862403C52B829|3FFB02131509D71E",
         "arc-wide-inner-rev|12|0|t00|3FE0000000000000|3FE8000000000000|3FDBB67AE8584CAA",
         "arc-wide-inner-rev|13|0|t01|3FE2757A390926B1|40002E51AB908D93|3FE88F2CDFF84FB9",
-        "arc-wide-inner-rev|15|0|t02|3FE8000000000000|4004CCCCCCCCCCCD|0000000000000000",
+        "arc-wide-inner-rev|15|0|t02|3FE87A0D343826FC|4004CA3534D8B0A1|BFB4C41F01598E5C",
         "arc-owner-walking|0|0|t03|0000000000000000|3FBEBFF2632DF05A|BF8CD8EE5B7D7045",
+        "arc-owner-walking|1|0|t02|3FABCD02770306EF|4003A10C73BEAD7D|BFEA68DB985388F6",
         "arc-owner-walking|2|0|t01|3FC10647FDCC8928|40016E4DAD67C59C|BFB974F614493DBD",
         "arc-owner-walking|5|0|t00|3FCDA12F684BDA14|3FEB9CF33B9EB776|3FC84CF4E302F01F",
         "arc-owner-walking|5|1|t05|3FD0A599BE8552D8|3FFC5D4202EC7854|3FEDC14E288B593B",
         "arc-owner-walking|10|0|t06|3FDE87882E250F7D|3FD85B3E3ECB9CAA|4001C9059971E736",
+        "arc-owner-walking|14|0|t04|3FE5DD48FD4D2E1F|BFEAAD0F00DDF6E4|3FE1EFDABA25BD93",
         "disc-rim|0|0|t00|0000000000000000|3FE0000000000000|3FC999999999999A",
         "disc-rim|0|1|t03|0000000000000000|3FE0000000000000|3FC999999999999A",
         "disc-rim|5|0|t05|3FCDDDDDDDDDDDDD|3FED70A3D70A3D70|3FE851EB851EB852",

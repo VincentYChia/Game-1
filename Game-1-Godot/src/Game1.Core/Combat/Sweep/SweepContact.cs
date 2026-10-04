@@ -33,9 +33,28 @@ public readonly struct SweepHit
 public static class SweepContact
 {
     /// <summary>
-    /// A blade sweeping as a radial segment [inner, reach] from θ(uPrev) to θ(uNow).
-    /// The blade touches a circle of radius rr at bearing β when its angle is α = asin(rr/d) away,
-    /// so the single contact angle is θ* = β − dir·α. Hit iff θ* falls inside this tick's span.
+    /// A blade sweeping as a radial segment [inner, Radius] from theta(uPrev) to theta(uNow), where
+    /// theta(u) = facing + dir * (-arc/2 + arc * u). FIRST CONTACT is the earliest u in [0, 1] at which
+    /// that segment comes within rr (target radius + carrier radius) of the target's centre.
+    ///
+    /// The whole solve rests on one fact: seen from the pivot, the blade's distance to the target only
+    /// grows as the angle between the blade and the target's bearing grows. That distance is measured to
+    /// the blade's side, its tip or its inner end (the three cases <see cref="ContactHalfAngle"/> names);
+    /// each grows with the angle, and they meet continuously. So the blade touches exactly while that
+    /// angle is within one HALF-WINDOW of the bearing, and the sweep's first touch is either u = 0 (the
+    /// blade is already inside the window when the swing begins) or the instant it reaches the window's
+    /// near edge, bearing - dir * halfWindow. Hit iff that instant falls inside this tick's span.
+    ///
+    /// The half-window depends on WHICH part of the blade is nearest the target at its edge
+    /// (<see cref="ContactHalfAngle"/>): the blade's side (the infinite ray's tangent, asin(rr/d)), the
+    /// blade's TIP, or the guard's inner end. This method once used the side for every target, which
+    /// is only right while the ray's tangent point lies on the blade. For a target whose tangent point
+    /// lies beyond the tip it is wrong both ways: it reported contact up to the whole difference early
+    /// (or at all, when the tip never actually enters the target before the sweep ends), and when the
+    /// ray tangent fell before the sweep's start it reported NOTHING even though the tip then swept
+    /// through the target inside the span. That second half is the measured defect (weapon spec,
+    /// Appendix D, W2G1): a dagger, spear or staff clicked dead ahead at a big enemy, and bare hands at
+    /// golem_stone inside the click gate, whiffed through targets the blade visibly crossed.
     /// </summary>
     public static SweepHit Arc(SweepSpec s, double uPrev, double uNow, double tx, double ty, double targetRadius)
     {
@@ -43,55 +62,97 @@ public static class SweepContact
         var dy = ty - s.OriginY;
         var d = Math.Sqrt(dx * dx + dy * dy);
         var rr = targetRadius + s.CarrierRadius;
+        var inner = Math.Max(0, s.InnerRadius);
 
-        // Radial band: the blade is a segment, not an infinite ray.
-        if (d - targetRadius > s.Radius) return SweepHit.None;
-        if (s.InnerRadius > 0 && d + targetRadius < s.InnerRadius) return SweepHit.None;
+        // Radial band: the blade is the segment [inner, Radius], not an infinite ray. Pointed straight at
+        // the target it is as near as it ever gets, so if even then it is more than rr away it never
+        // touches. Measured with rr, the carrier's own contact radius, exactly as BladeTouches and
+        // Overlaps measure it; every compiled carrier has CarrierRadius 0, where rr IS the target radius,
+        // so for them this is the old test bit for bit.
+        if (d - rr > s.Radius) return SweepHit.None;
+        if (inner > 0 && d + rr < inner) return SweepHit.None;
 
         double u;
-        if (d <= rr || d < 1e-9)
+        if (d + inner <= rr || d < 1e-9)
         {
-            // Already overlapping the pivot region: touched from the first instant of the sweep.
+            // The target covers the blade's whole circle of motion (with no guard: it covers the pivot),
+            // so every angle touches - including the one the blade holds when the target walks in. That
+            // is why this answers uPrev rather than 0: a target that steps onto the pivot mid-swing is
+            // struck on that tick. With no guard this is exactly the old `d <= rr` test.
             u = uPrev;
+        }
+        else if (BladeTouches(s, 0.0, tx, ty, rr))
+        {
+            // Already inside the window when the swing begins: the earliest touch is the first instant.
+            // Asked before the window edge is solved, on the blade's own segment, because the edge's
+            // angle is reduced modulo 360 below - for a target hugging the pivot the window is so wide
+            // that its near edge can wrap round to a point the blade only reaches late, or never.
+            u = 0;
         }
         else
         {
             var beta = PyMath.Degrees(Math.Atan2(dy, dx));
-            var alpha = PyMath.Degrees(Math.Asin(Math.Clamp(rr / d, 0.0, 1.0)));
-            var thetaStar = beta - s.SweepDir * alpha;
+            var thetaStar = beta - s.SweepDir * ContactHalfAngle(d, rr, inner, s.Radius);
 
-            // Invert θ(u) = facing + dir·(−arc/2 + arc·u).
+            // Invert theta(u) = facing + dir * (-arc/2 + arc * u).
             var rel = HitboxGeometry.AngleDelta(s.FacingDeg, thetaStar);
             u = (rel * s.SweepDir + s.ArcDegrees / 2.0) / s.ArcDegrees;
 
-            if (u > 1) return SweepHit.None;
-            if (u < 0)
-            {
-                // θ* lies BEHIND the sweep's start. Clamping straight to 0 here (as this once did)
-                // collapses two completely different cases into one, because AngleDelta wraps: a
-                // target 150 degrees round the player's back solves to a large negative u exactly
-                // like one sitting a hair inside the start angle does. Both were being admitted at
-                // u=0, so the region actually swept was a two-thirds ANNULUS rather than a sector —
-                // measured at 3.1x the certified footprint's area, which in play means melee
-                // connecting with enemies standing behind you.
-                //
-                // The honest question is not "is u negative" but "is the blade already touching at
-                // the first instant", so ask exactly that, on the blade's own segment.
-                if (!BladeTouches(s, 0.0, tx, ty, rr)) return SweepHit.None;
-                u = 0;
-            }
+            // Not touching at u = 0, so a near edge that solves to u < 0 is not one the blade has just
+            // passed: AngleDelta wraps, and the edge really lies most of a turn ahead. Clamping such a u
+            // to 0 (as this once did) admitted targets standing behind the swing - the swept region
+            // measured 3.1x the certified sector's area, an annulus rather than a sector.
+            if (u < 0 || u > 1) return SweepHit.None;
         }
 
         if (u < uPrev - 1e-9 || u > uNow + 1e-9) return SweepHit.None;
         u = Math.Clamp(u, uPrev, uNow);
 
         var rad = PyMath.Radians(SweepSystem.BladeAngle(s, u));
-        var inner = Math.Max(0, s.InnerRadius);
         var (px, py) = HitboxGeometry.ClosestPointOnSegment(
             s.OriginX + Math.Cos(rad) * inner, s.OriginY + Math.Sin(rad) * inner,
             s.OriginX + Math.Cos(rad) * s.Radius, s.OriginY + Math.Sin(rad) * s.Radius,
             tx, ty);
         return new SweepHit(true, u, px, py);
+    }
+
+    /// <summary>
+    /// The half-window of <see cref="Arc"/>, in degrees: the largest angle between the blade and the
+    /// bearing of a target at distance <paramref name="d"/> at which the segment [inner, outer] is
+    /// still within <paramref name="rr"/> of the target's centre. The caller has already ruled out
+    /// "never touches" (the radial band) and "touches at every angle" (d + inner &lt;= rr), so d &gt; 0
+    /// and the window is a proper one.
+    ///
+    /// Which part of the blade is nearest the target at the window's edge decides the formula, and the
+    /// tangent foot - how far out along the blade a ray tangent to the target's circle touches it,
+    /// sqrt(d^2 - rr^2) - says which:
+    ///   on the blade (inner &lt;= foot &lt;= outer): the blade's SIDE touches, at asin(rr / d), the old
+    ///     solve's angle, kept as the very same expression so every contact it already got right is
+    ///     unchanged to the bit;
+    ///   beyond the tip (foot &gt; outer): the TIP touches first, where the circle of radius outer meets
+    ///     the target's circle: cos = (outer^2 + d^2 - rr^2) / (2 outer d) (the law of cosines);
+    ///   inside the guard (foot &lt; inner, or d &lt;= rr, where there is no foot): the guard's INNER END
+    ///     touches, by the same law with inner for outer.
+    /// At foot == outer or foot == inner the two neighbouring formulas give the same angle, so the
+    /// boundaries need no tolerance. The clamps only absorb rounding in an argument the band checks have
+    /// already bounded to [-1, 1].
+    /// </summary>
+    private static double ContactHalfAngle(double d, double rr, double inner, double outer)
+    {
+        if (d > rr)
+        {
+            var foot = Math.Sqrt(d * d - rr * rr);
+            if (foot > outer)
+                return PyMath.Degrees(Math.Acos(Math.Clamp(
+                    (outer * outer + d * d - rr * rr) / (2.0 * outer * d), -1.0, 1.0)));
+            if (foot >= inner)
+                return PyMath.Degrees(Math.Asin(Math.Clamp(rr / d, 0.0, 1.0)));
+        }
+
+        // Inside the guard. inner > 0 here: with no guard, d <= rr is "touches at every angle" and a foot
+        // is never below 0, so neither case reaches this line.
+        return PyMath.Degrees(Math.Acos(Math.Clamp(
+            (inner * inner + d * d - rr * rr) / (2.0 * inner * d), -1.0, 1.0)));
     }
 
     /// <summary>

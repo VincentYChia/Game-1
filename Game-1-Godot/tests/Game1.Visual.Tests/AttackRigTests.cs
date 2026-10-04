@@ -136,8 +136,21 @@ public class AttackRigTests
     /// </summary>
     private static Case BuildWeapon(string weaponClass, string salt, IReadOnlyList<string>? tags = null)
     {
-        var atk = PlayerStrikes.ForClass(weaponClass, new CombatDataLoader()).Attack;
+        var strike = PlayerStrikes.ForClass(weaponClass, new CombatDataLoader());
+        var atk = strike.Attack;
         var carrier = PlayerCarrier(weaponClass);
+        // The carrier must BE the class carrier (W2c's gap, named at gate-W2): no assertion in this file
+        // read its reach or arc, so PlayerCarrier compiling the unarmed attack for every class passed them
+        // all. An arc class reaches its Radius column past the 0.8 offset (section 2.1, "Outer reach") over
+        // its own subtended arc - the arc catches the dagger, whose reach equals the fist's. The bow's attack
+        // is its release stub (0.5 tiles at the same offset; the arrow builds no rig, D6).
+        Assert.Equal(PlayerStrikes.SwingOffsetForward
+                     + (strike.Projectile is null ? CombatGen.WeaponReach(weaponClass) : atk.HitboxParamsData.Radius!.Value),
+                     carrier.Radius, 9);
+        if (strike.Projectile is null)
+            Assert.Equal(SweepCompiler.SubtendedArcDegrees(PlayerStrikes.SwingOffsetForward, CombatGen.WeaponReach(weaponClass),
+                                                           CombatGen.WeaponProfiles[weaponClass].Arc),
+                         carrier.ArcDegrees, 9);
         var id = new StrikeIdentity(
             Key: AttackRig.WeaponKey(weaponClass),
             Family: "player",
