@@ -157,9 +157,15 @@ public partial class ProvingGround : Node3D
     // Physics seconds since the scene started: the clock a queued attack's body wait is measured on.
     private double _physTime;
 
-    /// <summary>CombatWorld's own melee reach - the literal every swing in the game still compiles
-    /// from. Named here rather than written as 1.8 so the copy is visible as a copy.</summary>
-    private const double PlayerMeleeReach = 1.8;
+    /// <summary>
+    /// The loader every player row resolves its strike through. There is no reach constant here any
+    /// more (weapon spec 4.8, 4.9): this browser used to keep its own copy of the player's 1.8, which
+    /// is exactly the second copy that lets a weapon be browsed at one reach and swung at another. A
+    /// row now asks PlayerStrikes - the one function the game's swing, gate and identity ask - and
+    /// carries the answer (<see cref="AttackEntry.Strike"/>). One loader, so every row of a class gets
+    /// the very cached definition the game's loader hands out for the same key.
+    /// </summary>
+    private readonly CombatDataLoader _strikeLoader = new();
 
     /// <summary>The player body a drawn limb starts at. CombatWorld.PlayerHurtboxRadius: 0.4, the
     /// radius it registers with the hitbox system, NOT the design note's 0.35 - two numbers for one
@@ -325,6 +331,28 @@ public partial class ProvingGround : Node3D
         public bool IsWeapon;
         public List<string> Tags = new();
 
+        /// <summary>
+        /// The player strike this row shows: set on every weapon row (the ten classes, the three alarm
+        /// probes, the arrow), null on enemy rows. A weapon row's class is <c>Strike.Class</c>, never
+        /// something parsed back out of its key: an alarm probe's key is "weapon:whip", and
+        /// PlayerStrikes.ForClass("whip") throws by design, because a word that is not a profile key
+        /// must never quietly become a plausible swing (weapon spec 4.8).
+        /// </summary>
+        public PlayerStrike? Strike;
+
+        /// <summary>
+        /// The arrow row (the bow's projectile), and only that row. It changes what the row compiles (a
+        /// Point carrier, not an arc) and what it may hang on it (nothing: an arrow is not a limb, spec
+        /// D6).
+        ///
+        /// WHY A FIELD AND NOT <c>Strike?.Projectile is not null</c> (the spec's wording): the bow's
+        /// CLASS row carries PlayerStrikes.ForClass("bow"), and that strike has a projectile too - it is
+        /// the same strike the game fires. Deriving the flag from the projectile would turn the class
+        /// row into a second arrow and take away the rig the spec says it keeps on its release stub.
+        /// "Only the arrow row is true" is the requirement; the arrow row is the one row that says so.
+        /// </summary>
+        public bool IsArrow;
+
         // Enemy rows only - the footprint BeginEnemySweep compiles.
         public string Shape = "arc";
         public double ArcDegrees;
@@ -382,7 +410,7 @@ public partial class ProvingGround : Node3D
         BuildAttackCatalogue();
         BuildUi();
         Say($"{_skills.Count} skills, {_enemyKeyCount} enemy verbs, {_weaponKeyCount} weapon classes " +
-            $"and {_alarmCount} alarm probes loaded");
+            $"and {_alarmCount} alarm probes + 1 arrow loaded");
 
         var plants = global::System.Environment.GetEnvironmentVariable("PG_PLANTS");
         if (!string.IsNullOrEmpty(plants))
@@ -636,15 +664,18 @@ public partial class ProvingGround : Node3D
     /// for ever after the real one moved.
     ///
     /// Weapon rows run WeaponClass.Resolve on a real shipped content word and then build the identity
-    /// exactly as StartMeleeSwing does - including the part that is easy to get flatteringly wrong:
-    /// the timings are the swing's OWN (unarmed 200/160/200), not the equipped class's profile,
-    /// because every swing in the game still compiles from _unarmed until the quarantined per-weapon
-    /// footprint swap lands. Deriving a hammer's anticipation from a hammer's profile here would draw
-    /// three gather strokes over a 200 ms windup: a promise of danger the timing does not keep.
+    /// exactly as StartMeleeSwing does: from the strike PlayerStrikes resolves for the class, so the
+    /// carrier AND the identity's timings are the class's own (weapon spec D14). They have to agree
+    /// with each other and with the game, in that order: a hammer's anticipation derived from a fist's
+    /// 200 ms windup would under-promise, and one derived from a hammer's profile over a fist's carrier
+    /// would promise danger the timing does not keep - which is what this browser drew while the swap
+    /// was quarantined and every swing in the game rode the unarmed arc.
     ///
     /// Then three alarm probes, because the loudness rules are otherwise the only part of this design
     /// with no way to look at them: a CLAIMED word with no gesture (the miss rig), and bare hands
     /// (absence, which must draw nothing at all and is NOT a miss).
+    ///
+    /// Then the arrow: the bow's real projectile carrier, which hangs no rig (spec D6).
     /// </summary>
     private void BuildAttackCatalogue()
     {
@@ -681,6 +712,9 @@ public partial class ProvingGround : Node3D
 
         BuildWeaponCatalogue();
         BuildAlarmProbes();
+        // AFTER the alarm count is taken (spec 4.8): the arrow is neither a class nor an alarm, so
+        // both counts stay what they were and every count line names it separately as "+ 1 arrow".
+        BuildArrowRow();
     }
 
     /// <summary>
@@ -756,12 +790,20 @@ public partial class ProvingGround : Node3D
         return list;
     }
 
+    /// <summary>
+    /// One row per WeaponProfiles class, each carrying the strike the game swings for that class
+    /// (weapon spec 4.8, D14): its own arc, reach and timings, from PlayerStrikes.ForClass, so the
+    /// identity's band, edge speed and fade describe the swing a player of that class actually makes.
+    /// Before the weapon-profile swap every row rode the unarmed carrier, because every swing in the
+    /// game did; the rows follow the game, never a re-derivation of it.
+    /// </summary>
     private void BuildWeaponCatalogue()
     {
-        var unarmed = new CombatDataLoader().GetWeaponAttack("unarmed", weaponRange: PlayerMeleeReach);
-
-        foreach (var (cls, profile) in CombatGen.WeaponProfiles)
+        foreach (var cls in CombatGen.WeaponProfiles.Keys)
         {
+            var strike = PlayerStrikes.ForClass(cls, _strikeLoader);
+            var atk = strike.Attack;
+
             // A real shipped content word for this class, taken out of WeaponClass's own map rather
             // than named here, so a renamed word moves the browser with it. "unarmed" has no word
             // pointing at it at all - see the remark it gets below.
@@ -788,6 +830,14 @@ public partial class ProvingGround : Node3D
                   "(see the absence probe below); browsed here only so the row is not invisible"
                 : $"resolved from the shipped word '{word}'";
 
+            // The bow's class row is the RELEASE STUB (the projectile-shape attack's 0.5-tile, 30 degree
+            // arc), kept so the authored draw gesture stays browsable. In play the bow fires the arrow
+            // row's Point carrier instead and nothing draws during the windup, so this gesture is seen
+            // nowhere else (spec D25).
+            if (strike.Projectile is not null)
+                remark += " - the draw gesture; not drawn in play until a player windup visual exists " +
+                          "(spec D25)";
+
             _attacks.Add(new AttackEntry
             {
                 Id = new StrikeIdentity(
@@ -798,23 +848,32 @@ public partial class ProvingGround : Node3D
                     VisualSize: 1.0,
                     Tier: 1,
                     Weight: PlayerStrikeWeight,
-                    // THE SWING'S OWN NUMBERS, not this class's profile. See the method remarks.
-                    DamageMult: unarmed.DamageMultiplier,
-                    ShippedWindupMs: unarmed.WindupMs,
-                    ActiveMs: unarmed.ActiveMs,
-                    RecoveryMs: unarmed.RecoveryMs,
+                    // The class attack's OWN numbers, pre-re-split, exactly as StartMeleeSwing builds the
+                    // identity (D14): the band and fade then describe this class's swing, not a fist's.
+                    DamageMult: atk.DamageMultiplier,
+                    ShippedWindupMs: atk.WindupMs,
+                    ActiveMs: atk.ActiveMs,
+                    RecoveryMs: atk.RecoveryMs,
                     Claimed: true),
                 Label = AttackRig.WeaponKey(cls),
-                Remark = $"{remark} - carrier + timings are UNARMED's " +
-                         $"({unarmed.WindupMs:0}/{unarmed.ActiveMs:0}/{unarmed.RecoveryMs:0} ms, " +
-                         $"{profile.Arc:0} deg profile UNUSED) - the per-weapon footprint swap is " +
-                         "quarantined, so all ten identities ride one arc",
+                // The printed footprint is what THIS row compiles. For the bow that is the stub, not the
+                // strike's 10.3-tile OuterReach, which belongs to the arrow row; printing the arrow's
+                // reach on the stub's row would describe a carrier this row never draws.
+                Remark = Inv($"{remark} - this class's own carrier and timings ") +
+                         Inv($"({atk.WindupMs:0}/{atk.ActiveMs:0}/{atk.RecoveryMs:0} ms, ") +
+                         (strike.Projectile is null
+                             ? Inv($"reach {strike.Reach:0.0} -> outer {strike.OuterReach:0.00} tiles, ") +
+                               Inv($"{atk.HitboxArcDegrees:0} deg)")
+                             : Inv($"release stub {atk.HitboxRadius:0.0} tiles, {atk.HitboxArcDegrees:0} deg; ") +
+                               Inv($"the arrow row flies {strike.OuterReach:0.00})")),
                 IsWeapon = true,
+                Strike = strike,
                 // The unarmed default. An equipped weapon's effectTags would supply the element, but
                 // 20 of 27 enemy templates are ["physical"] too: a monoculture the rig channel has to
                 // survive is exactly what this browser should be showing, not papering over.
                 Tags = new List<string> { "physical" },
             });
+            PrintPlayerRow(_attacks[^1]);
         }
         _weaponKeyCount = _attacks.Count - _enemyKeyCount;
     }
@@ -829,37 +888,37 @@ public partial class ProvingGround : Node3D
     /// </summary>
     private void BuildAlarmProbes()
     {
-        var unarmed = new CombatDataLoader().GetWeaponAttack("unarmed", weaponRange: PlayerMeleeReach);
-
         void Probe(string label, string? subtype, List<string>? tags, string remark)
         {
-            var (cls, claimed, resolved) = WeaponClass.Resolve(itemType: null, subtype: subtype, tags: tags);
-
-            // The key construction copied from StartMeleeSwing (CombatWorld.cs, the strikeKey block).
-            // It is a copy and it is a liability: if that block ever changes shape, this one has to
-            // move with it or the scene stops showing what the game does. Extracting it into one
-            // shared helper is the right fix and belongs in the file that owns the original.
+            // The strike and the key from the SAME two functions StartMeleeSwing calls (weapon spec
+            // D30). This used to be a hand copy of the game's key block that called itself a
+            // liability, and a browser holding a copy can only ever show what the copy does. The
+            // rule - the resolved branch keys on the CLASS, the claimed-but-unmapped branch on the
+            // rejected WORD, bare hands on nothing - and its reasons now live once, in
+            // PlayerStrikes.RigKey.
             //
-            // The resolved branch keys on the CLASS and the unresolved branch on the rejected WORD,
-            // which is the whole point: Resolve answers "unarmed" for a claimed-but-unmapped word so
-            // that a rendering decision can never disarm the player, and passing that answer on would
-            // draw a tidy fist for a weapon nobody wrote a profile for.
-            var word = (subtype ?? "").Trim().ToLowerInvariant();
-            var key = !claimed ? "" : resolved ? AttackRig.WeaponKey(cls) : "weapon:" + word;
+            // All three probes resolve to class "unarmed" (two claimed-but-unmapped words and bare
+            // hands, D5), so their carrier and timings are the bare-hand swing's, unchanged.
+            var strike = PlayerStrikes.ResolveWords(null, subtype, tags, _strikeLoader);
+            var key = PlayerStrikes.RigKey(strike, null, subtype);
+            var atk = strike.Attack;
 
             _attacks.Add(new AttackEntry
             {
                 Id = new StrikeIdentity(
                     Key: key, Family: "player", IdentitySalt: "probe_" + label,
                     BodyRadius: PlayerBodyRadius, VisualSize: 1.0, Tier: 1,
-                    Weight: PlayerStrikeWeight, DamageMult: unarmed.DamageMultiplier,
-                    ShippedWindupMs: unarmed.WindupMs, ActiveMs: unarmed.ActiveMs,
-                    RecoveryMs: unarmed.RecoveryMs, Claimed: claimed),
+                    Weight: PlayerStrikeWeight, DamageMult: atk.DamageMultiplier,
+                    ShippedWindupMs: atk.WindupMs, ActiveMs: atk.ActiveMs,
+                    RecoveryMs: atk.RecoveryMs, Claimed: strike.Claimed),
                 Label = label,
-                Remark = remark + $" - Resolve says claimed {claimed}, resolved {resolved}",
+                Remark = remark + $" - Resolve says claimed {strike.Claimed}, resolved {strike.Resolved}, " +
+                         $"class {strike.Class}, key '{key}'",
                 IsWeapon = true,
+                Strike = strike,
                 Tags = new List<string> { "physical" },
             });
+            PrintPlayerRow(_attacks[^1]);
         }
 
         var melee = new List<string> { "melee" };
@@ -872,6 +931,57 @@ public partial class ProvingGround : Node3D
               "over a working feature is how a team learns to ignore magenta");
 
         _alarmCount = _attacks.Count - _enemyKeyCount - _weaponKeyCount;
+    }
+
+    /// <summary>
+    /// The arrow: the carrier the bow ACTUALLY fires in play, as opposed to the bow's class row, which
+    /// browses the release stub's draw gesture (spec 4.8, D6, D25).
+    ///
+    /// Its identity is DISPLAY-ONLY and is never handed to a rig: the row needs one only because
+    /// AttackEntry.Id is non-nullable and every row is walked through ShowRigSentence and PlayAttack,
+    /// which read it. The key is "" (it claims no gesture), the salt names the row, and the timings
+    /// are the bow attack's own so the readout describes the windup the archer really draws. The spec
+    /// handed to the renderer carries no Strike at all (CompileEntry), exactly like the game's arrow,
+    /// so even the renderer's own derivation finds nothing to hang a limb on.
+    /// </summary>
+    private void BuildArrowRow()
+    {
+        var strike = PlayerStrikes.ForClass("bow", _strikeLoader);
+        var atk = strike.Attack;
+        var proj = strike.Projectile!;
+        _attacks.Add(new AttackEntry
+        {
+            Id = new StrikeIdentity(
+                Key: "", Family: "player", IdentitySalt: "arrow",
+                BodyRadius: PlayerBodyRadius, VisualSize: 1.0, Tier: 1,
+                Weight: PlayerStrikeWeight, DamageMult: atk.DamageMultiplier,
+                ShippedWindupMs: atk.WindupMs, ActiveMs: atk.ActiveMs,
+                RecoveryMs: atk.RecoveryMs, Claimed: false),
+            Label = "arrow",
+            Remark = Inv($"the bow's projectile as play fires it: a Point carrier, {proj.MaxRange:0.0} tiles at ") +
+                     Inv($"{proj.Speed:0} tiles/s, hit radius {proj.HitboxRadius:0.0}, ") +
+                     (proj.Piercing ? "piercing" : "stops at its first target") +
+                     Inv($", released after a {atk.WindupMs:0} ms draw - no rig, an arrow is not a limb (spec D6)"),
+            IsWeapon = true,
+            IsArrow = true,
+            Strike = strike,
+            Tags = new List<string> { "physical" },
+        });
+        PrintPlayerRow(_attacks[^1]);
+    }
+
+    /// <summary>
+    /// One stdout line per player row, at catalogue time. The panel shows the same remark, but a
+    /// headless PG_SELFTEST has no panel, and "each class prints its own timings; each alarm prints the
+    /// key PlayerStrikes.RigKey gave" (weapon spec 9, W2b) is only checkable if it reaches the log.
+    /// </summary>
+    private static void PrintPlayerRow(AttackEntry e)
+    {
+        var s = e.Strike!;
+        GD.Print(Inv($"[proving] player row '{e.Label}' class={s.Class} key='{e.Id.Key}' ") +
+                 Inv($"W/A/R={e.Id.ShippedWindupMs:0}/{e.Id.ActiveMs:0}/{e.Id.RecoveryMs:0} ms ") +
+                 Inv($"reach={s.Reach:0.0} outer={s.OuterReach:0.00} gate={s.GateReach:0.00} ") +
+                 (e.IsArrow ? "arrow" : s.Projectile is not null ? "release-stub" : "arc"));
     }
 
     /// <summary>
@@ -965,7 +1075,7 @@ public partial class ProvingGround : Node3D
 
         // ---- attack anatomy
         Header(v, $"ATTACK ANATOMY  ({_enemyKeyCount} verbs + {_weaponKeyCount} classes + " +
-                  $"{_alarmCount} alarms)");
+                  $"{_alarmCount} alarms + 1 arrow)");
         _attackOpt = new OptionButton();
         foreach (var a in _attacks) _attackOpt.AddItem(a.Label);
         _attackOpt.ItemSelected += _ => ShowRigSentence();
@@ -1125,18 +1235,40 @@ public partial class ProvingGround : Node3D
     /// BEFORE the re-split, and then the re-split itself - which is returned separately rather than
     /// written anywhere, because the shipped windup is what the anticipation count is derived from
     /// and the post-split number describes exactly one thing truthfully, the rate the tell fills at.
-    /// Weapon rows reproduce StartMeleeSwing: the carrier is _unarmed's, and the combo parity is real
-    /// because SweepDir is what a mirrored blade reads its sign from.
+    /// Weapon rows reproduce StartMeleeSwing: the carrier is the row's own class attack (the strike it
+    /// carries, weapon spec 4.8), and the combo parity is real because SweepDir is what a mirrored blade
+    /// reads its sign from. The arrow row reproduces the bow's release instead: a Point carrier, no
+    /// identity, no parity.
     /// </summary>
     private (SweepSpec Spec, double WindupMs, double Stand) CompileEntry(
         AttackEntry e, double bearingDeg, string ownerId)
     {
+        // Tested BEFORE IsWeapon, because the arrow is a weapon row too (it is played at the dummy like
+        // the class rows) but it is not an arc, and the arc branch below would compile the 0.5-tile
+        // release stub and call it an arrow.
+        if (e.IsArrow)
+        {
+            var target = _dummies.Count > 0 ? _dummies[0].Node.GlobalPosition : new Vector3(4.5f, 0, 0);
+            var d = target - _caster.GlobalPosition;
+            var facing = PyMath.Degrees(Math.Atan2(d.Z, d.X));
+            var arrow = SweepCompiler.FromProjectile(e.Strike!.Projectile!, ownerId, 0, 0, 0, facing);
+            // Every row in this browser takes the same generous gate: the stage is flat and the gate is
+            // not what any row is here to show.
+            arrow.HeightGate = 4.0;
+            // The player-arrow streak (spec D19): the renderer draws the last trailMs of the flight at
+            // the hit width only for a Point carrier that says it is a weapon's.
+            arrow.WeaponFx = true;
+            // No arrow.Strike, deliberately: LiveCarrierField would grow a 10-tile bow along the flight
+            // (fact 17), and the game's arrow carries none either.
+            return (arrow, 0.0, 0.0);
+        }
+
         if (e.IsWeapon)
         {
             var target = _dummies.Count > 0 ? _dummies[0].Node.GlobalPosition : new Vector3(4.5f, 0, 0);
             var d = target - _caster.GlobalPosition;
             var facing = PyMath.Degrees(Math.Atan2(d.Z, d.X));
-            var atk = new CombatDataLoader().GetWeaponAttack("unarmed", weaponRange: PlayerMeleeReach);
+            var atk = e.Strike!.Attack;
             var swing = SweepCompiler.FromAttack(
                 atk, ownerId, 0, 0, 0, facing,
                 SweepCompiler.EaseForArchetype(VisualTheme.ArchetypeFor(e.Tags)),
@@ -1178,6 +1310,12 @@ public partial class ProvingGround : Node3D
     /// </summary>
     private (RigPlan Plan, ForceProfile Force) DeriveRig(AttackEntry e, SweepSpec spec)
     {
+        // Before ForceProfile.From or AttackRig.For ever see the arrow's 10-tile Point spec: a rig
+        // derived there would be a limb ten tiles long (fact 17), and the arrow's display identity is
+        // not a claim on any gesture.
+        if (e.IsArrow)
+            return (RigPlan.NoneBecause("an arrow is not a limb (spec D6)"), ForceProfile.Neutral(AttackRig.Tuning));
+
         var row = VisualTheme.RowFor(e.Tags);
         var shape = VisualTheme.Rows.ShapeFor(row.Shape);
         // Tuning MUST come from the loaded config: without it attack-rigs.json's bands, edgeSpeed,
@@ -1270,7 +1408,11 @@ public partial class ProvingGround : Node3D
             _live.Add(new Carrier
             {
                 Inst = inst,
-                Vis = SweptAttack.Show(this, spec, e.Tags, VfxBudget.Priority.PlayerTell, 0.45f),
+                // An arrow flies at the configured flight height above the release point (the game's
+                // SpawnSweep reads the same weapon-fx.json number); a swing at the old chest height.
+                // The caster stands on the ground plane at origin height 0, so both are absolute here.
+                Vis = SweptAttack.Show(this, spec, e.Tags, VfxBudget.Priority.PlayerTell,
+                                       e.IsArrow ? (float)WeaponFxConfig.Current.PlayerArrowDrawHeight : 0.45f),
             });
             // The full report lives in the panel above; the log stays one line so it is still
             // readable when Play All is walking the catalogue.
@@ -1628,7 +1770,8 @@ public partial class ProvingGround : Node3D
         var d = target - _caster.GlobalPosition;
         var facing = PyMath.Degrees(Math.Atan2(d.Z, d.X));
 
-        var atk = new CombatDataLoader().GetWeaponAttack("unarmed", weaponRange: 1.8);
+        var atk = new CombatDataLoader().GetWeaponAttack(
+            "unarmed", weaponRange: CombatGen.WeaponReach(WeaponClass.Unarmed));
         var spec = SweepCompiler.FromAttack(atk, "caster", 0, 0, 0, facing,
             SweepCompiler.EaseForArchetype(VisualTheme.ArchetypeFor(new[] { tag })));
         spec.DurationMs = 260;   // slowed a little so the travel is actually watchable here
@@ -1836,7 +1979,7 @@ public partial class ProvingGround : Node3D
             GD.Print($"[proving] exercised {nSkills} skills, {HostileShapes.Length} hostile shapes, " +
                      $"{Deliveries.Length} deliveries, {Elements.Length} swings + impacts, " +
                      $"{Statuses.Length} statuses, {_enemyKeyCount} enemy attack verbs + " +
-                     $"{_weaponKeyCount} weapon classes + {_alarmCount} alarm probes, " +
+                     $"{_weaponKeyCount} weapon classes + {_alarmCount} alarm probes + 1 arrow, " +
                      $"3 layer toggles and {CrowdKeys.Length} simultaneous attackers - no errors");
             // Hostile strikes against the caster AND delivered payloads against the dummies both
             // land here, because both are carriers stepped by the same kernel. Saying "against the
