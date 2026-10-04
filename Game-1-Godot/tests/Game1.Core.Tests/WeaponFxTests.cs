@@ -16,8 +16,8 @@ namespace Game1.Core.Tests;
 /// - weapon-fx.json and WeaponFxConfig.BuiltIn are one table (change a number in either: red), and the
 ///   file's prose keys are silent (make "why" a notice: red).
 /// - The enchantments table covers every weapon-applicable effect type the game loads, both ways (delete
-///   a row, or add one for a type nothing loads: red) - through WeaponFxChecks.CoverageGaps, the same
-///   helper acceptance (c) calls on a synthetic config.
+///   a row, or add one for a type nothing loads: red; make CoverageGaps stop reporting either direction:
+///   red) - through WeaponFxChecks.CoverageGaps, the same helper acceptance (c) calls on a synthetic config.
 /// - A lent element agrees with the proc the REAL orchestrator produces (flip chain_damage.lendsElement to
 ///   true in weapon-fx.json: LentElementAgreesWithTheObservedProc goes red naming lightning_strike, with
 ///   no status observed) - through WeaponFxChecks.Disagreements, the same helper acceptance (b) calls.
@@ -195,6 +195,16 @@ public class WeaponFxTests
         var (missing, stale) = WeaponFxChecks.CoverageGaps(types, WeaponFxConfig.Load(Root));
         Assert.True(missing.Count == 0, "effect types with no enchantments row: " + string.Join(", ", missing));
         Assert.True(stale.Count == 0, "enchantments rows no loaded weapon enchantment uses: " + string.Join(", ", stale));
+
+        // The Stale direction, proven on a synthetic config through the same helper. On the shipped data
+        // Stale is empty, so without this case a CoverageGaps that never reported a stale row would pass
+        // every test here (the wave-1C gate's mutation "stale_blind" did exactly that); acceptance (c)
+        // below proves the Missing direction the same way.
+        var json = ShippedJson();
+        json["enchantments"]!["made_up_type"] = new JsonObject { ["lendsElement"] = false };
+        var (noneMissing, oneStale) = WeaponFxChecks.CoverageGaps(types, WeaponFxConfig.Parse(json.ToJsonString()));
+        Assert.Empty(noneMissing);
+        Assert.Equal(new[] { "made_up_type" }, oneStale);
     }
 
     [Fact]
