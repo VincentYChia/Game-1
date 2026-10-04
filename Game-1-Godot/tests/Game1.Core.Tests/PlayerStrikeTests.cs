@@ -66,7 +66,8 @@ internal static class GameEquipment
 /// ShippedBowsFireNonPiercingArrows; adding "piercing" to the arrow's tags fails
 /// ShippedBowsFireNonPiercingArrows for both bows; compiling an arc class at reach + 0.1 fails
 /// EveryClassMatchesTheAnnouncedTable for all nine arcs; making Unswapped return the resolved strike
-/// fails TheUnswappedStrikeIsTodaysSwing for all three items.
+/// fails TheUnswappedStrikeIsTodaysSwing for the three resolved items; making Unswapped drop its
+/// carried Claimed/Resolved fails it for steel_sickle and bare hands (rows added at gate-W1A).
 /// </summary>
 public class PlayerStrikeTests
 {
@@ -171,15 +172,25 @@ public class PlayerStrikeTests
 
     /// <summary>D31: with the flag off every item swings today's swing - the cached bare-hand
     /// definition, its reach and gate, no arrow - while keeping its own claim and its own rig key.
-    /// Fails if the flag-off strike keeps any class number, or if the rig key is taken from it.</summary>
+    /// Fails if the flag-off strike keeps any class number, or if the rig key is taken from it.
+    ///
+    /// The last two rows exist so the claim half can fail too. The three resolved items all carry
+    /// Claimed = Resolved = true, which is exactly what ForClass(unarmed) answers on its own, so an
+    /// Unswapped that dropped its `with { Claimed, Resolved }` passed them unchanged (gate-W1A,
+    /// mutation unswap_drop_with). steel_sickle is claimed but unresolved (Resolved must stay false)
+    /// and bare hands claim nothing (Claimed must stay false): drop either half of the `with` and one
+    /// of them turns red. The claim is not cosmetic - the strike identity's Claimed decides whether
+    /// the rig draws a band at all (WindupBand.Unclaimed).</summary>
     [Theory]
     [InlineData("iron_shortsword", "weapon:sword_1h")]
     [InlineData("frostbite_hammer", "weapon:hammer_2h")]
     [InlineData("pine_shortbow", "weapon:bow")]
+    [InlineData("steel_sickle", "weapon:sickle")]
+    [InlineData("", "")]   // bare hands
     public void TheUnswappedStrikeIsTodaysSwing(string itemId, string rigKey)
     {
         var loader = new CombatDataLoader();
-        var item = GameEquipment.Item(itemId);
+        var item = itemId.Length == 0 ? null : GameEquipment.Item(itemId);
         var resolved = PlayerStrikes.Resolve(item, loader);
         var flagOff = PlayerStrikes.Unswapped(resolved, loader);
 
@@ -189,7 +200,7 @@ public class PlayerStrikeTests
         Assert.Null(flagOff.Projectile);
         Assert.Equal(resolved.Claimed, flagOff.Claimed);
         Assert.Equal(resolved.Resolved, flagOff.Resolved);
-        Assert.Equal(rigKey, PlayerStrikes.RigKey(resolved, item.ItemType, item.Subtype));
+        Assert.Equal(rigKey, PlayerStrikes.RigKey(resolved, item?.ItemType, item?.Subtype));
     }
 
     // ---- the bounds the gate relies on ------------------------------------------------------------
