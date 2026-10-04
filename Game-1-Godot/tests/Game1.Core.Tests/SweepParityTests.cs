@@ -25,24 +25,20 @@ public class SweepParityTests
 
     public SweepParityTests(ITestOutputHelper output) => _out = output;
 
-    /// <summary>The certified path: does the STATIC footprint contain this target?</summary>
-    private static bool StaticHits(string shape, double radius, double arcDeg, double width,
-                                   double height, double length, double offsetForward,
-                                   double px, double py, double facingDeg,
+    /// <summary>The certified path: does the STATIC footprint contain this target?
+    /// Takes the HitboxDefinition itself so the AttackDefinition overload of Compare can hand it
+    /// exactly what CombatDataLoader.HitboxDefFromAttack builds - the footprint the game's static (F10)
+    /// path really tests - rather than a hand-assembled copy of it.</summary>
+    private static bool StaticHits(HitboxDefinition def, double px, double py, double facingDeg,
                                    double tx, double ty, double tr)
     {
-        var def = new HitboxDefinition
-        {
-            Shape = shape, Radius = radius, ArcDegrees = arcDeg,
-            Width = width, Height = height, Length = length, OffsetForward = offsetForward,
-        };
         var (hx, hy) = def.ComputeWorldPosition(px, py, facingDeg);
-        return shape switch
+        return def.Shape switch
         {
-            "circle" => HitboxGeometry.CircleCircle(hx, hy, radius, tx, ty, tr),
-            "rect" => HitboxGeometry.RectCircle(hx, hy, facingDeg, width, height, tx, ty, tr),
-            "line" => HitboxGeometry.LineCircle(hx, hy, facingDeg, length, tx, ty, tr),
-            _ => HitboxGeometry.ArcCircle(hx, hy, facingDeg, radius, arcDeg, tx, ty, tr),
+            "circle" => HitboxGeometry.CircleCircle(hx, hy, def.Radius, tx, ty, tr),
+            "rect" => HitboxGeometry.RectCircle(hx, hy, facingDeg, def.Width, def.Height, tx, ty, tr),
+            "line" => HitboxGeometry.LineCircle(hx, hy, facingDeg, def.Length, tx, ty, tr),
+            _ => HitboxGeometry.ArcCircle(hx, hy, facingDeg, def.Radius, def.ArcDegrees, tx, ty, tr),
         };
     }
 
@@ -67,23 +63,50 @@ public class SweepParityTests
     }
 
     /// <summary>Sweep a grid of target centres through both paths and tally the disagreement.</summary>
+    /// <param name="halfWidth">Half the side of the square grid, in tiles. 4.0 is the box every
+    /// hand-built footprint here was measured in, so their floors do not move; a longer weapon needs a
+    /// box that still holds its whole reach plus the target, or "lost" cells would fall off the edge
+    /// uncounted.</param>
     private static Parity Compare(string shape, double radius, double arcDeg, double width,
                                   double height, double length, double offsetForward,
-                                  double targetRadius, double facingDeg)
+                                  double targetRadius, double facingDeg, double halfWidth = 4.0)
     {
-        int both = 0, neither = 0, lost = 0, gained = 0;
+        var def = new HitboxDefinition
+        {
+            Shape = shape, Radius = radius, ArcDegrees = arcDeg,
+            Width = width, Height = height, Length = length, OffsetForward = offsetForward,
+        };
         var spec = SweepCompiler.FromFootprint(
             shape, radius, arcDeg, width, height, length, offsetForward, 0.0,
             160.0, "player", 0, 0, 0, facingDeg);
+        return Tally(def, spec, targetRadius, facingDeg, halfWidth);
+    }
 
-        // 0.05-tile grid over a box comfortably larger than any footprint here.
-        for (var gx = -400; gx <= 400; gx += 5)
-        for (var gy = -400; gy <= 400; gy += 5)
+    /// <summary>
+    /// The same comparison for a real AttackDefinition, compiled down BOTH of the game's paths: the
+    /// static footprint from CombatDataLoader.HitboxDefFromAttack (shape, radius, arc, offset) and the
+    /// carrier from SweepCompiler.FromAttack. That is exactly what the swing and the static fallback
+    /// compile, so this certifies the footprint the game swings, not one assembled by hand beside it.
+    /// </summary>
+    private static Parity Compare(AttackDefinition atk, double targetRadius, double facingDeg, double halfWidth)
+        => Tally(CombatDataLoader.HitboxDefFromAttack(atk),
+                 SweepCompiler.FromAttack(atk, "player", 0, 0, 0, facingDeg),
+                 targetRadius, facingDeg, halfWidth);
+
+    private static Parity Tally(HitboxDefinition def, SweepSpec spec, double targetRadius,
+                                double facingDeg, double halfWidth)
+    {
+        int both = 0, neither = 0, lost = 0, gained = 0;
+
+        // 0.05-tile grid over a box comfortably larger than the footprint. Integer hundredths so the
+        // cell centres are exact decimals and the grid is identical on every run.
+        var n = (int)Math.Round(halfWidth * 100.0);
+        for (var gx = -n; gx <= n; gx += 5)
+        for (var gy = -n; gy <= n; gy += 5)
         {
             var tx = gx / 100.0;
             var ty = gy / 100.0;
-            var s = StaticHits(shape, radius, arcDeg, width, height, length, offsetForward,
-                               0, 0, facingDeg, tx, ty, targetRadius);
+            var s = StaticHits(def, 0, 0, facingDeg, tx, ty, targetRadius);
             var w = SweptHits(spec, tx, ty, targetRadius);
             if (s && w) both++;
             else if (!s && !w) neither++;
@@ -94,9 +117,12 @@ public class SweepParityTests
     }
 
     [Fact]
-    public void TheUnarmedSwingCoversWhatItsStaticFootprintCovered()
+    public void TheLoaderDefaultFootprintStaysCertified()
     {
-        // The shipped unarmed/weapon default: arc, radius 1.5, 90 degrees, 0.8 tiles ahead.
+        // Arc, radius 1.5, 90 degrees, 0.8 tiles ahead: CombatDataLoader.HitboxDefFromAttack's
+        // null-coalescing DEFAULT, which no attack actually uses (bare hands swing r1.8 / 50 degrees,
+        // and every class's own row is certified by EveryShippedArcClassCoversWhatItsStaticFootprintCovered
+        // below). Kept because every earlier measurement of the compiler was taken on this footprint.
         var p = Compare("arc", 1.5, 90.0, 1.0, 0.5, 2.0, 0.8, targetRadius: 0.4, facingDeg: 0);
         _out.WriteLine($"arc r1.5 a90 off0.8 tr0.4 -> both={p.Both} lost={p.LostBySweep} " +
                        $"gained={p.GainedBySweep} agreement={p.HitAgreement:P1}");
@@ -121,6 +147,45 @@ public class SweepParityTests
             $"{p.Both + p.LostBySweep}");
         Assert.True(p.HitAgreement > 0.70,
             $"swept footprint diverged too far from the certified one ({p.HitAgreement:P1})");
+    }
+
+    /// <summary>
+    /// THE FOOTPRINTS THE GAME SWINGS. Every arc class through PlayerStrikes.ForClass - the very
+    /// definition the player's swing compiles - and the AttackDefinition overload, so the static
+    /// footprint and the carrier come out of the game's own two compile paths. Same three floors as the
+    /// loader-default fact. The bow is excluded by name: in play it fires an arrow, not an arc (spec D6).
+    ///
+    /// The grid's half-width is the reach plus the target plus the gate's grace, rounded up to the next
+    /// 0.05, so the whole region either path can touch is inside it whatever the class's Radius.
+    ///
+    /// Mutation that turns it red: setting a row's Radius to 0.5 (agreement falls to about 59%), or a
+    /// ForClass that compiled with the wrong range (the Radius assertion).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(PlayerStrikeTests.ArcClasses), MemberType = typeof(PlayerStrikeTests))]
+    public void EveryShippedArcClassCoversWhatItsStaticFootprintCovered(string cls)
+    {
+        Assert.NotEqual("bow", cls);
+        var atk = PlayerStrikes.ForClass(cls, new CombatDataLoader()).Attack;
+        var profile = CombatGen.WeaponProfiles[cls];
+        Assert.Equal(CombatGen.WeaponReach(cls), atk.HitboxParamsData.Radius);
+        Assert.Equal(profile.Arc, atk.HitboxParamsData.ArcDegrees);
+
+        var r = CombatGen.WeaponReach(cls);
+        var halfWidth = Math.Ceiling((0.8 + r + 0.4 + 0.5) * 20) / 20;
+        var p = Compare(atk, targetRadius: 0.4, facingDeg: 0, halfWidth: halfWidth);
+        var region = (double)(p.Both + p.GainedBySweep) / (p.Both + p.LostBySweep);
+        _out.WriteLine($"{cls,-9} r{r} a{profile.Arc} box +/-{halfWidth:F2} -> both={p.Both} " +
+                       $"lost={p.LostBySweep} gained={p.GainedBySweep} region x{region:F3} " +
+                       $"agreement={p.HitAgreement:P1}");
+
+        Assert.True(p.LostBySweep < p.Both * 0.01,
+            $"{cls}: the sweep stopped reaching {p.LostBySweep} cells the static hitbox hit (of {p.Both})");
+        Assert.True(p.Both + p.GainedBySweep < (p.Both + p.LostBySweep) * 1.5,
+            $"{cls}: swept region ballooned to {p.Both + p.GainedBySweep} cells against the certified " +
+            $"{p.Both + p.LostBySweep}");
+        Assert.True(p.HitAgreement > 0.70,
+            $"{cls}: swept footprint diverged too far from the certified one ({p.HitAgreement:P1})");
     }
 
     [Theory]

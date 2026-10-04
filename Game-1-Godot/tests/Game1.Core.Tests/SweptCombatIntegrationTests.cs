@@ -38,14 +38,18 @@ public class SweptCombatIntegrationTests
     /// compile the footprint, re-split the windup, run the state machine, spawn the carrier on the
     /// active-phase event, step it every physics tick, collect what it touched.
     /// </summary>
-    private static Swing RunSwing(AttackDefinition unarmed, HitboxSystem boxes,
+    /// <param name="ease">The ease the carrier compiles with. Linear by default, which is what every
+    /// existing call measured; EveryShippedSwingLandsWhenAnnounced passes the ease StartMeleeSwing
+    /// really compiles each item with (PlayerStrikes.SwingEase), because the ease moves first contact.</param>
+    private static Swing RunSwing(AttackDefinition attack, HitboxSystem boxes,
                                   double px, double py, double facingDeg,
                                   double engageDistance, double targetRadius,
-                                  Action<double>? moveTargets = null)
+                                  Action<double>? moveTargets = null,
+                                  SweepEase ease = SweepEase.Linear)
     {
-        var spec = SweepCompiler.FromAttack(unarmed, "player", px, py, 0, facingDeg);
+        var spec = SweepCompiler.FromAttack(attack, "player", px, py, 0, facingDeg, ease);
         spec.HeightGate = 2.0;
-        var swing = SweepCompiler.ResplitForSweep(unarmed, spec, engageDistance, targetRadius);
+        var swing = SweepCompiler.ResplitForSweep(attack, spec, engageDistance, targetRadius);
 
         var asm = new AttackStateMachine("player");
         Assert.True(asm.StartAttack(swing, new Dictionary<string, object?>()));
@@ -80,16 +84,19 @@ public class SweptCombatIntegrationTests
         return result;
     }
 
-    private static (AttackDefinition Atk, HitboxSystem Boxes) Setup(double enemyX, double enemyY)
+    private static (AttackDefinition Atk, HitboxSystem Boxes) Setup(double enemyX, double enemyY,
+                                                                    string cls = WeaponClass.Unarmed)
     {
-        // The exact call CombatWorld makes at startup.
-        var unarmed = new CombatDataLoader().GetWeaponAttack("unarmed", weaponRange: 1.8);
+        // The strike the game swings for this class. PlayerStrikes.ForClass is the one place a player
+        // strike's definition comes from; for bare hands it is the very object the old boot bind held
+        // (same loader cache key), so the facts below measure what they always measured.
+        var attack = PlayerStrikes.ForClass(cls, new CombatDataLoader()).Attack;
         var boxes = new HitboxSystem();
         boxes.RegisterHurtbox("player", 0.4);
         boxes.UpdateHurtboxPosition("player", 0, 0, 0);
         boxes.RegisterHurtbox("enemy", 0.4);
         boxes.UpdateHurtboxPosition("enemy", enemyX, enemyY, 0);
-        return (unarmed, boxes);
+        return (attack, boxes);
     }
 
     [Fact]
@@ -106,22 +113,82 @@ public class SweptCombatIntegrationTests
         Assert.Equal(1, s.Contacts);   // once per sweep, not once per tick of overlap
     }
 
-    [Fact]
-    public void TheSwingStillLandsWhenItUsedTo()
+    /// <summary>
+    /// WHAT THIS CERTIFIES, AND WHAT IT DOES NOT. At the LINEAR ease, for every arc class's geometry,
+    /// the re-split (SweepTiming.ResplitWindupMs) and the kernel agree: a swing at a target 1.5 tiles
+    /// away lands at the class's shipped windup, within one tick. On the static path the hit resolved
+    /// on the first active tick, i.e. at windupMs, so this is time-to-contact invariance.
+    ///
+    /// It is NOT the shipped-item balance guarantee. The player's swing compiles with its tags' ease,
+    /// and only bare hands and iron_warhammer swing Linear; every other ease moves first contact inside
+    /// the active window (spec fact 47). The guarantee for what players actually swing is
+    /// EveryShippedSwingLandsWhenAnnounced below.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(PlayerStrikeTests.ArcClasses), MemberType = typeof(PlayerStrikeTests))]
+    public void TheSwingStillLandsWhenItUsedTo(string cls)
     {
-        // THE BALANCE GUARANTEE. On the static path the hit resolved on the first active tick, i.e.
-        // at windupMs. If the swept path lands materially later, every weapon in the game just got
-        // slower and combat has been silently re-tuned by a rendering change.
-        var (unarmed, boxes) = Setup(1.5, 0);
-        var s = RunSwing(unarmed, boxes, 0, 0, 0, engageDistance: 1.5, targetRadius: 0.4);
+        var (attack, boxes) = Setup(1.5, 0, cls);
+        var s = RunSwing(attack, boxes, 0, 0, 0, engageDistance: 1.5, targetRadius: 0.4);
 
-        var drift = s.FirstContactMs - unarmed.WindupMs;
-        _out.WriteLine($"static landed at {unarmed.WindupMs:F0}ms, swept at {s.FirstContactMs:F0}ms " +
-                       $"(drift {drift:+0;-0}ms)");
+        var drift = s.FirstContactMs - attack.WindupMs;
+        _out.WriteLine($"{cls}: static landed at {attack.WindupMs:F0}ms, swept at {s.FirstContactMs:F1}ms " +
+                       $"(drift {drift:+0.0;-0.0}ms)");
 
         // One physics tick of slack, because contact is detected on a tick boundary.
+        Assert.True(s.FirstContactMs > 0, $"{cls}: the swing never connected");
         Assert.True(Math.Abs(drift) <= Tick + 1e-6,
-            $"time-to-contact moved by {drift:F1}ms — the re-split is not holding");
+            $"{cls}: time-to-contact moved by {drift:F1}ms - the re-split is not holding");
+    }
+
+    /// <summary>
+    /// THE SHIPPED-ITEM GUARANTEE (spec D32, section 2.2). Each item is built exactly as StartMeleeSwing
+    /// builds it - PlayerStrikes.Resolve, compiled with PlayerStrikes.SwingEase(PlayerStrikes.DamageTags(item)),
+    /// re-split at 1.5 tiles against hurtbox 0.4 - and must first touch the target within one tick of the
+    /// spec's announced "after" figure: the re-split windup plus active x Shape^-1(u) at the item's own
+    /// ease. Eased items land off their shipped windup by the announced amount; that drift is announced,
+    /// not corrected (owner decision O17).
+    ///
+    /// Mutation that turns it red: making SwingEase return Linear moves frostbite_hammer from 689.8 to
+    /// 600.0 ms - exactly the path TheSwingStillLandsWhenItUsedTo, compiled at Linear, cannot see.
+    /// </summary>
+    [Theory]
+    [InlineData("iron_shortsword", 289.5)]
+    [InlineData("steel_longsword", 289.5)]
+    [InlineData("blood_reaver", 319.2)]
+    [InlineData("inferno_blade", 468.1)]
+    [InlineData("copper_dagger", 160.0)]
+    [InlineData("mithril_dagger", 160.0)]
+    [InlineData("steel_battleaxe", 380.6)]
+    [InlineData("iron_warhammer", 600.0)]
+    [InlineData("frostbite_hammer", 689.8)]
+    [InlineData("copper_spear", 360.0)]
+    [InlineData("void_piercer", 360.0)]
+    [InlineData("fire_crystal_staff", 400.0)]
+    [InlineData("lightning_chain_whip", 195.7)]
+    [InlineData("steel_sickle", 195.7)]
+    [InlineData("bamboo_fishing_rod", 200.0)]
+    [InlineData("", 200.0)]   // bare hands
+    public void EveryShippedSwingLandsWhenAnnounced(string itemId, double announcedMs)
+    {
+        var item = itemId.Length == 0 ? null : GameEquipment.Item(itemId);
+        var strike = PlayerStrikes.Resolve(item, new CombatDataLoader());
+        Assert.Null(strike.Projectile);   // these sixteen are the arc swings; the bows fire arrows
+        var ease = PlayerStrikes.SwingEase(PlayerStrikes.DamageTags(item), GameEquipment.Rows.Value);
+
+        var boxes = new HitboxSystem();
+        boxes.RegisterHurtbox("player", 0.4);
+        boxes.UpdateHurtboxPosition("player", 0, 0, 0);
+        boxes.RegisterHurtbox("enemy", 0.4);
+        boxes.UpdateHurtboxPosition("enemy", 1.5, 0, 0);
+        var s = RunSwing(strike.Attack, boxes, 0, 0, 0, engageDistance: 1.5, targetRadius: 0.4, ease: ease);
+
+        var label = itemId.Length == 0 ? "(bare hands)" : itemId;
+        _out.WriteLine($"{label,-22} {strike.Class,-9} ease {ease,-6} first contact {s.FirstContactMs:F1}ms " +
+                       $"(announced {announcedMs:F1}, shipped windup {strike.Attack.WindupMs:F0})");
+        Assert.True(s.FirstContactMs > 0, $"{label}: the swing never connected");
+        Assert.True(Math.Abs(s.FirstContactMs - announcedMs) <= Tick + 1e-6,
+            $"{label}: first contact at {s.FirstContactMs:F1}ms, announced {announcedMs:F1}ms");
     }
 
     [Fact]
@@ -167,34 +234,57 @@ public class SweptCombatIntegrationTests
         Assert.Equal(0, s.Contacts);
     }
 
-    [Fact]
-    public void SwingingAtAirDoesNotReachAnEnemyBeyondTheWeaponsRange()
+    /// <summary>
+    /// An air click is never gated (spec fact 5), so the carrier itself must be the bound: a swing at
+    /// air, engaged at the class's own reach as StartMeleeSwing engages it, touches an enemy dead ahead
+    /// just inside OuterReach + its hurtbox and never one just outside. Per class, so a longer weapon's
+    /// reach is both delivered and bounded.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(PlayerStrikeTests.ArcClasses), MemberType = typeof(PlayerStrikeTests))]
+    public void SwingingAtAirDoesNotReachAnEnemyBeyondTheWeaponsRange(string cls)
     {
-        var (unarmed, boxes) = Setup(4.5, 0);
-        var s = RunSwing(unarmed, boxes, 0, 0, 0, engageDistance: 1.8, targetRadius: 0.4);
-        Assert.Equal(0, s.Contacts);
+        var strike = PlayerStrikes.ForClass(cls, new CombatDataLoader());
+        var edge = strike.OuterReach + 0.4;
+
+        var (attack, outside) = Setup(edge + 0.05, 0, cls);
+        var far = RunSwing(attack, outside, 0, 0, 0, engageDistance: strike.Reach, targetRadius: 0.4);
+        Assert.True(far.Contacts == 0, $"{cls}: reached an enemy at {edge + 0.05:F2} tiles, beyond {edge:F2}");
+
+        var (_, inside) = Setup(edge - 0.05, 0, cls);
+        var near = RunSwing(attack, inside, 0, 0, 0, engageDistance: strike.Reach, targetRadius: 0.4);
+        Assert.True(near.Contacts == 1,
+            $"{cls}: {near.Contacts} contacts with an enemy at {edge - 0.05:F2} tiles, inside {edge:F2}");
     }
 
-    [Fact]
-    public void TheSharedAttackDefinitionIsNeverMutated()
+    /// <summary>
+    /// The loader caches ONE AttackDefinition per weapon type and hands out the same reference every
+    /// swing. Re-splitting it in place would compound: each swing shorter than the last, from a line
+    /// that reads like ordinary bookkeeping.
+    ///
+    /// Probed at 2.0 tiles with a 0.05 target, where every class's centre parameter is 0.38-0.48. At
+    /// 1.5 tiles with 0.4 the dagger, staff and spear sit at u = 0, the re-split shortens nothing, and
+    /// the copy check could not fail for them.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(PlayerStrikeTests.ArcClasses), MemberType = typeof(PlayerStrikeTests))]
+    public void TheSharedAttackDefinitionIsNeverMutated(string cls)
     {
-        // The loader caches ONE AttackDefinition per weapon type and hands out the same reference
-        // every swing. Re-splitting it in place would compound: each swing shorter than the last,
-        // from a line that reads like ordinary bookkeeping.
         var loader = new CombatDataLoader();
-        var unarmed = loader.GetWeaponAttack("unarmed", weaponRange: 1.8);
-        var original = unarmed.WindupMs;
+        var attack = PlayerStrikes.ForClass(cls, loader).Attack;
+        var original = attack.WindupMs;
 
-        var spec = SweepCompiler.FromAttack(unarmed, "player", 0, 0, 0, 0);
+        var spec = SweepCompiler.FromAttack(attack, "player", 0, 0, 0, 0);
         for (var i = 0; i < 25; i++)
         {
-            var swing = SweepCompiler.ResplitForSweep(unarmed, spec, 1.5, 0.4);
-            Assert.True(swing.WindupMs < original);         // the conversion really did shorten it
-            Assert.Equal(original, unarmed.WindupMs, 9);    // ...on a copy
+            var swing = SweepCompiler.ResplitForSweep(attack, spec, 2.0, 0.05);
+            Assert.True(swing.WindupMs < original, $"{cls}: the re-split did not shorten the windup");
+            Assert.Equal(original, attack.WindupMs, 9);    // ...on a copy
         }
 
         // ...and the loader's cached instance is still pristine for the next caller.
-        Assert.Equal(original, loader.GetWeaponAttack("unarmed", weaponRange: 1.8).WindupMs, 9);
+        Assert.Equal(original,
+            loader.GetWeaponAttack(cls, 0, CombatGen.WeaponReach(cls), 1.0, null).WindupMs, 9);
     }
 
     [Fact]
