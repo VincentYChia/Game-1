@@ -455,6 +455,9 @@ public partial class CombatWorld : Node3D
         skillDb.LoadFromFiles(contentRoot);
         UpdateLoader.LoadAll(contentRoot, equipDb, skillDb,
                              matDb, recipeDb, titleDb);
+        // weapon-fx.json, settled once for the session, its load warning and notices said once (weapon
+        // spec 4.6 item 2). After LoadAll, beside the other content the weapon layer reads.
+        InitWeaponFx();
         TitleDb = titleDb;
         SkillDb = skillDb;
         EquipDb = equipDb;
@@ -1811,6 +1814,24 @@ public partial class CombatWorld : Node3D
         var swing = strike.Attack;
         SweepSpec? compiled = null;
 
+        // The weapon's LOOK and GRADE (weapon spec 4.6 item 4, D15, D18, D22), computed once for both
+        // branches. The look is the damage tags plus the elements the enchantments lend; it goes only to
+        // what is DRAWN - the carrier's VisualTags, which the spawn, the impact and the number read, and the
+        // F10 wedge's colour. DamageContext["tags"] and the ease keep `tags`: an enchantment word in the
+        // damage tags would auto-apply its status (damage), and in the ease it would move first contact
+        // (fact 20). The grade is amplitude only: an ornament bonus here, an impact scale at hit time.
+        var cfg = WeaponFxConfig.Current;
+        var (look, lent, notes) = WeaponFxOn
+            ? WeaponLook.For(tags, weapon?.Enchantments ?? (IEnumerable<JsonObject>)Array.Empty<JsonObject>(), cfg)
+            : (new List<string>(tags), new List<string>(), new List<string>());
+        foreach (var n in notes) WarnOnce("[weaponfx] " + n);
+        foreach (var w in lent) if (!VisualTheme.Rows.TryGet(w, out _))
+            WarnOnce($"[weaponfx] enchantment element '{w}' on '{weapon?.ItemId}' has no visual row");
+        var grade = WeaponFxOn && weapon is not null
+            ? WeaponGrade.For(weapon.Tier, weapon.Rarity, ItemTooltip.Quality(weapon), cfg)   // Tier is a double; For takes one (spec 3.3)
+            : (ImpactScale: 1.0, OrnamentBonus: 0, Notices: new List<string>());   // named: an unnamed literal drops the names
+        foreach (var n in grade.Notices) WarnOnce("[weaponfx] " + n);
+
         if (strike.Projectile is { } proj)
         {
             // D6: compiled now, re-seated at release, in BOTH F10 modes. An arrow is not a limb: no Strike.
@@ -1826,7 +1847,7 @@ public partial class CombatWorld : Node3D
             arrow.HeightGate = CombatHeightGate;
             arrow.DamageContext = new Dictionary<string, object?>
             { ["tags"] = tags, ["baseDamage"] = PlayerStrikes.SwingBaseDamage };
-            arrow.VisualTags = new List<string>(tags);
+            arrow.VisualTags = look;
             arrow.WeaponFx = true;
             compiled = arrow;
         }
@@ -1847,9 +1868,10 @@ public partial class CombatWorld : Node3D
             spec.DamageContext = new Dictionary<string, object?>
             { ["tags"] = tags, ["baseDamage"] = PlayerStrikes.SwingBaseDamage };
             // The look and the weapon on-hit flag ride the spec because the spec is the object handed to
-            // the strike at release (_pendingPlayerSweep). Both are presentation: the look equals the
-            // damage tags until wave 3 lends enchantment elements, and the kernel never reads WeaponFx.
-            spec.VisualTags = new List<string>(tags);
+            // the strike at release (_pendingPlayerSweep). Both are presentation: the look is the damage
+            // tags plus any lent enchantment element (D15), and the kernel never reads either - it only
+            // copies them onto the contact, where ApplyPlayerHit draws the impact and the procs from them.
+            spec.VisualTags = look;
             spec.WeaponFx = true;
 
             // WHO is swinging and WITH WHAT, attached to the carrier the moment it is compiled.
@@ -1880,7 +1902,8 @@ public partial class CombatWorld : Node3D
                 ShippedWindupMs: strike.Attack.WindupMs,             // PRE-resplit (ResplitForSweep copies)
                 ActiveMs: strike.Attack.ActiveMs,
                 RecoveryMs: strike.Attack.RecoveryMs,
-                Claimed: strike.Claimed);
+                Claimed: strike.Claimed,
+                OrnamentBonus: grade.OrnamentBonus);                 // D18: grade as ornament count, never structure
 
             // Pay for the blade's travel time OUT of the windup. Skipping this would add however long
             // the blade takes to reach the target on TOP of the existing anticipation, so every
@@ -1923,7 +1946,7 @@ public partial class CombatWorld : Node3D
             _skillVfx?.Wedge(_player.GlobalPosition, -(float)_playerFacingDeg,
                 Mathf.DegToRad((float)(SweepCompiler.SubtendedArcDegrees(
                     PlayerStrikes.SwingOffsetForward, strike.Reach, strike.Attack.HitboxArcDegrees) / 2.0)),
-                (float)strike.OuterReach, VisualTheme.ColorFor(tags));
+                (float)strike.OuterReach, VisualTheme.ColorFor(look));   // D15: the lent element shows on the wedge
         return true;
     }
 
@@ -2086,9 +2109,13 @@ public partial class CombatWorld : Node3D
     /// Presentation tags, when the carrier makes a separate claim about what it looks like. Null
     /// means the damage tags are also the look, which is the truth for a plain weapon swing.
     /// </param>
+    /// <param name="weaponFx">The contact came from a player weapon carrier (ContactEvent.WeaponFx): its
+    /// impact is scaled by the held weapon's grade and what the hit did is observed and drawn as procs
+    /// (weapon spec 4.6 item 5, D17, D18). False for skills, the static path and every other caller, which
+    /// keep today's impact exactly.</param>
     private void ApplyPlayerHit(string targetId, IReadOnlyList<string> tags, double baseDamage,
                                 Vector3? at, Vector3 outward = default,
-                                IReadOnlyList<string>? look = null)
+                                IReadOnlyList<string>? look = null, bool weaponFx = false)
     {
         if (_orch is null) return;
         // Damage composes from `tags`; everything the player SEES of this blow comes off `look`.
@@ -2099,6 +2126,18 @@ public partial class CombatWorld : Node3D
 
         // The CERTIFIED path: full composition + defense + loot + EXP
         var hpBefore = target.Runtime.CurrentHealth;
+        // Spec D17: what this hit DOES is read from state before and after the certified call, never re-derived.
+        //
+        // The orchestrator's on-hit rules ("a DoT only on a survivor, lifesteal always, before the death
+        // check") live in a golden-tested function that reports none of them, so the procs are drawn from
+        // the difference these three reads make with the same reads after it: the target's statuses, the
+        // attacker's health and the target's knockback timer. Reads only - nothing here is written, so the
+        // blow resolves exactly as it did. Only a contact point can anchor a proc (the static path has none,
+        // and draws neither an impact nor procs, as before), and WEAPON_FX=0 skips the reads entirely.
+        var observeProcs = weaponFx && WeaponFxOn && at is not null && _pc is not null;
+        var stBefore = observeProcs ? StatusVisualSnapshot.From(target.Runtime.StatusManager.ActiveEffects) : null;
+        var playerHpBefore = observeProcs ? _pc!.Health : 0.0;
+        var knockBefore = observeProcs ? target.Runtime.KnockbackDurationRemaining : 0.0;
         var res = _orch.PlayerAttackEnemyWithTags(
             target.Runtime, new List<string>(tags),
             new Dictionary<string, object?> { ["baseDamage"] = baseDamage });
@@ -2153,7 +2192,25 @@ public partial class CombatWorld : Node3D
         // pushing. Both facts are information the swept path has and the static one never did: an
         // overlap test knows only that a hit happened somewhere, so its feedback could only ever be a
         // symmetric puff on the target's centre.
-        if (at is { } pt) ImpactBurst.Play(this, pt, outward, look);
+        //
+        // A weapon contact's impact is scaled by the held weapon's grade (D18: amplitude only, never hue or
+        // shape), read at hit time from the hand (spec 11 item 9). Then the procs: one small burst per
+        // observed outcome, stacked above the target's drawn top or at the player's hands, each delayed past
+        // the impact's flash and drawn only while the shared budget keeps headroom for impacts (D28).
+        if (at is { } pt)
+        {
+            var gradeScale = weaponFx ? GradeScaleNow() : 1.0;
+            ImpactBurst.Play(this, pt, outward, look, (float)gradeScale);
+            if (stBefore is not null)
+            {
+                var outcomes = HitOutcome.Between(
+                    stBefore, StatusVisualSnapshot.From(target.Runtime.StatusManager.ActiveEffects),
+                    playerHpBefore, _pc!.Health, knockBefore, target.Runtime.KnockbackDurationRemaining);
+                if (AskedWeaponSelfTest) _weaponProbeOutcomes[targetId] = outcomes;   // spec 4.7 item 4, keyed by target
+                if (outcomes.Count > 0)
+                    WeaponProcFx.Play(this, DrawnTop(target), HandsAnchor(), outcomes, gradeScale, WeaponFxConfig.Current);
+            }
+        }
 
         if (!target.Runtime.IsAlive)
         {
@@ -2267,7 +2324,7 @@ public partial class CombatWorld : Node3D
                 // tags its damage resolves with, so every skill in the game hit for white.
                 var look = c.VisualTags.Count > 0 ? c.VisualTags : tags;
                 if (c.AttackerId == "player")
-                    ApplyPlayerHit(c.TargetId, tags, baseDamage, at, outward, look);
+                    ApplyPlayerHit(c.TargetId, tags, baseDamage, at, outward, look, c.WeaponFx);
                 else if (c.TargetId == "player") ApplyEnemyHit(c.AttackerId, at, outward);
             }
         }
@@ -3025,6 +3082,7 @@ public partial class CombatWorld : Node3D
         // pins reaches its hurtbox this same tick, and before the attack-phase loop, so the hold check
         // reads the phase the previous tick left. Inert unless the variable is set.
         if (AskedWeaponSelfTest) WeaponSelfTestHook(delta, playerSim);
+        StepWeaponFxTally(delta);   // the [weaponfx] procs line under VFX_VERBOSE=1 (weapon spec 4.6 item 7)
         UpdateResourceNameplate(playerSim);
 
         // ONE pose pass, before any contact test. Enemy hurtboxes used to be refreshed later in the

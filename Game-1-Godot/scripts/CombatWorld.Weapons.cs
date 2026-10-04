@@ -2,7 +2,9 @@ using System.Text.Json.Nodes;
 using Game1.Core;
 using Game1.Core.Combat;
 using Game1.Core.Combat.Sweep;
+using Game1.Core.Content;
 using Game1.Core.Data;
+using Game1.Core.Vfx;
 using Godot;
 
 namespace Game1.Godot;
@@ -11,7 +13,8 @@ namespace Game1.Godot;
 /// The weapon integration's half of CombatWorld (weapon integration spec, docs/WEAPON_INTEGRATION_SPEC.md).
 /// Wave 0 put the debug loadout here (spec 4.7 items 1-2); W2a-i added the click's last step and the input
 /// buffer (4.5 item 7); W2a-ii adds the swap's switch and the strike play swings (4.5 item 9), the bow's
-/// air-click aim (item 13) and WEAPON_SELFTEST (4.7 item 4), so CombatWorld.cs is edited only at the
+/// air-click aim (item 13) and WEAPON_SELFTEST (4.7 item 4); W3a adds the effects layer's switch, config,
+/// anchors and proc tally (4.6) and the self-test's proc probe, so CombatWorld.cs is edited only at the
 /// anchors the spec names.
 ///
 /// WHY A DEBUG LOADOUT EXISTS AT ALL. Two facts make the weapon work unverifiable through play: most shipped
@@ -348,13 +351,128 @@ public partial class CombatWorld
     }
 
     // ------------------------------------------------------------------------------------------------
+    // The weapon effects layer (weapon spec 4.6, D15-D18, D22, D28): the look a weapon lends its swing,
+    // its grade as amplitude, and the on-hit procs drawn from what a hit was OBSERVED to do.
+    //
+    // WHY IT IS ALL PRESENTATION. Every value below is read by a renderer and by nothing the sim reads:
+    // the look goes only to SweepSpec.VisualTags, the spawn's tags and the F10 wedge's colour (damage and
+    // the ease keep MeleeTags(), D15); the grade scales a burst and adds ornament instances the rig's
+    // structure key excludes (D18); the procs are bursts placed from reads taken around the certified call,
+    // never a second copy of its rules (D17). So no FINAL can move, which the trace proves per arm, and
+    // WEAPON_FX=0 switching it off leaves A11 - the enchanted arm - bit-identical (spec 5.2, wave 3).
+    // ------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// D22: WEAPON_FX=0 switches off the whole presentation layer - look lending, procs and grade - while
+    /// the gameplay swap keeps its own, separate switch (WEAPON_PROFILES, D31). Two switches, so a
+    /// playtester can compare the old and new swings with or without the effects, and so the wave-3 trace
+    /// pair can prove the layer is presentation only. Read once: the hit path reads it on every contact.
+    /// </summary>
+    private static readonly bool WeaponFxOn =
+        global::System.Environment.GetEnvironmentVariable("WEAPON_FX") != "0";
+
+    /// <summary>
+    /// Spec 4.6 item 2, called once from Build after UpdateLoader.LoadAll: settle weapon-fx.json for the
+    /// session and say what went wrong with it ONCE - the load warning when the file was missing or
+    /// unreadable (the built-in defaults, which equal the shipped file, then draw everything), and each
+    /// notice (an unknown key, a clamped value). Prose keys ("metadata", "why") never produce a notice
+    /// (D26), so a clean boot says nothing. Read whatever WEAPON_FX says: the arrow's trail and draw
+    /// height come from the same config and are not part of the switchable layer.
+    /// </summary>
+    private static void InitWeaponFx()
+    {
+        var cfg = WeaponFxConfig.Current;
+        if (WeaponFxConfig.LoadWarning is { } warning) WarnOnce(warning);
+        foreach (var n in cfg.Notices) WarnOnce(n);
+    }
+
+    /// The equipped weapon's impact scale for THIS hit (spec D18; read at hit time, spec 11 item 9). 1.0 with
+    /// nothing in hand or with WEAPON_FX=0.
+    private double GradeScaleNow()
+    {
+        var w = MainHandWeapon();
+        if (!WeaponFxOn || w is null) return 1.0;
+        return WeaponGrade.For(w.Tier, w.Rarity, ItemTooltip.Quality(w), WeaponFxConfig.Current).ImpactScale;
+    }
+
+    /// Where target-anchored procs stack from (D17): the drawn top - a body's apex, else the sprite top
+    /// FloatText already lifts its number to. One rule with the damage number's.
+    private static Vector3 DrawnTop(LiveEnemy target) => target.Node.GlobalPosition + Vector3.Up *
+        (target.BodyActive ? target.Body!.Apex : FxManager.SpriteTopLift);
+
+    /// Where attacker-anchored procs play (D17): at the player's hands, 0.6 tiles along the facing, so a
+    /// heal is in view in first person and at the chest in third person.
+    private Vector3 HandsAnchor()
+    {
+        var r = Mathf.DegToRad((float)_playerFacingDeg);
+        var fwd = new Vector3(Mathf.Cos(r), 0f, Mathf.Sin(r)) * 0.6f;
+        return (_hands?.PivotWorld ?? _player!.GlobalPosition + Vector3.Up * 0.85f) + fwd;
+    }
+
+    // ---- the proc tally (acceptance J, spec 4.6 item 7) --------------------------------------------
+
+    /// <summary>VFX_VERBOSE, read once, by the arbiter's own rule (set and not "0"): the tally rides the
+    /// same switch as the [vfx] line it is read beside.</summary>
+    private static readonly bool WeaponFxTallyOn =
+        !string.IsNullOrEmpty(global::System.Environment.GetEnvironmentVariable("VFX_VERBOSE"))
+        && global::System.Environment.GetEnvironmentVariable("VFX_VERBOSE") != "0";
+
+    /// <summary>
+    /// The tally's cadence: vfx-limits.json diagnostics.windowSeconds, the window the arbiter prints its
+    /// [vfx] line on, so the two lines arrive in step and a reader compares one window's procs with that
+    /// window's budget. VfxBudget keeps its copy private, so it is read here from the same key of the same
+    /// file, with the arbiter's own fallback (2.0) for a missing file, key or a non-positive value.
+    /// Read once, and only when the tally is on.
+    /// </summary>
+    private static double WeaponFxTallyWindow()
+    {
+        const double fallback = 2.0;
+        try
+        {
+            var path = ContentPaths.TryGetResource("Definitions.JSON/vfx-limits.json");
+            if (path is null) return fallback;
+            var root = JsonNode.Parse(global::System.IO.File.ReadAllText(path)) as JsonObject;
+            if (root?["diagnostics"] is JsonObject diag && diag["windowSeconds"] is JsonValue v
+                && v.TryGetValue<double>(out var seconds) && seconds > 0)
+                return seconds;
+        }
+        catch (Exception)
+        {
+            // The arbiter already warns once about an unreadable vfx-limits.json; a second warning for
+            // the same file would be noise, and the cadence of a diagnostic line is not worth failing over.
+        }
+        return fallback;
+    }
+
+    private double _weaponFxTallyWindow = -1.0;   // seconds; resolved on the first tick the tally runs
+    private double _weaponFxTallyTimer;
+
+    /// <summary>
+    /// Acceptance J's readout: with VFX_VERBOSE=1, print the running proc totals once per diagnostic
+    /// window - bursts that were actually granted and drew, and bursts declined for headroom or refused
+    /// by the arbiter. Totals since boot rather than per window, so the LAST line of a fight is its whole
+    /// count. Reads WeaponProcFx's counters only; nothing in the sim reads them.
+    /// </summary>
+    private void StepWeaponFxTally(double delta)
+    {
+        if (!WeaponFxTallyOn) return;
+        if (_weaponFxTallyWindow <= 0) _weaponFxTallyWindow = WeaponFxTallyWindow();
+        _weaponFxTallyTimer += delta;
+        if (_weaponFxTallyTimer < _weaponFxTallyWindow) return;
+        _weaponFxTallyTimer = 0;
+        GD.Print($"[weaponfx] procs drawn={WeaponProcFx.DrawnTotal} refused={WeaponProcFx.RefusedTotal}");
+    }
+
+    // ------------------------------------------------------------------------------------------------
     // WEAPON_SELFTEST=1 (weapon spec 4.7 item 4, D29): the swap, proven in the running game.
     //
     // WHAT IT PROVES THAT THE CORE TESTS CANNOT. PlayerStrikeTests and the sweep tests prove the numbers
     // and the kernel; nothing there runs the glue - ClickAt's gate, StartMeleeSwing's branch, the release
     // re-seat, the hold, the arrow's spawn and flight, the buffer pump - against a live hurtbox on a real
     // tick. This drives exactly what a click drives (ClickAt, QueueOrSwing), so a wrong GateReach, a lost
-    // hold, an arrow cut short or a buffer that never fires each turns an arm red.
+    // hold, an arrow cut short or a buffer that never fires each turns an arm red. The proc probe (W3a)
+    // runs the real hit path with an enchanted sword and checks what the hit was OBSERVED to do - exactly
+    // [status:burn, heal, knockback] with the effects layer on, and no observation at all with WEAPON_FX=0.
     //
     // WHY AN ISOLATED ARENA (D29, fact 42). The live sandbox restocks, roams and pins health, so a roaming
     // enemy could intercept an arrow, and a health read after the pin could never see a blow. So, once:
@@ -383,6 +501,33 @@ public partial class CombatWorld
     /// <summary>Damage dealt to each probe target by the player, recorded inside ApplyPlayerHit (4.5 item
     /// 15) and cleared before each probe. The ONLY measure of "damaged" the test uses (D29).</summary>
     private readonly Dictionary<string, double> _weaponProbeDealt = new(StringComparer.Ordinal);
+
+    /// <summary>What each probe target's last weapon hit was observed to do (HitOutcome.Between, spec 4.6
+    /// item 5), recorded inside ApplyPlayerHit and cleared before each probe. Keyed by target id, so no
+    /// other hit - another target's, an enemy's - can overwrite the proc probe's (the old static "last
+    /// outcomes" could). No entry at all means nothing was observed: that is what WEAPON_FX=0 must give.</summary>
+    private readonly Dictionary<string, List<ProcOutcome>> _weaponProbeOutcomes = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The proc probe's loadout and its exact expected observation (spec 4.7 item 4, W3a): fire_aspect
+    /// burns a survivor, lifesteal heals a wounded attacker, knockback starts a shove, in HitOutcome's
+    /// fixed order (statuses, then heal, then knockback). Typed from the spec, not derived from the
+    /// orchestrator, so a future orchestrator rule the observation misses turns this red instead of
+    /// moving the expectation with it (WeaponFxTests.OutcomesMatchTheOrchestrator is its Core twin).
+    /// </summary>
+    private const string ProcProbeLoadout = "iron_shortsword+fire_aspect+knockback+lifesteal";
+    private static readonly string[] ProcProbeExpected = { "status:burn", "heal", "knockback" };
+
+    /// <summary>The proc probe stands its target 2.0 tiles dead ahead: inside sword_1h's 2.80 + 0.8 contact
+    /// limit and its 3.3-tile gate at hurtbox 0.8, and outside every enemy's hard-coded 1.5 attack range.</summary>
+    private const double ProcProbeDistance = 2.0;
+
+    /// <summary>
+    /// While set, the hook holds the player at half health (fact 26): the sandbox pins the player's health
+    /// to full every tick, and a full-health attacker has nothing for lifesteal to restore, so the heal
+    /// outcome could never be observed. Set for the proc probe only; every other probe leaves it full.
+    /// </summary>
+    private bool _wtHalfHealth;
 
     /// <summary>The probe target every arm swings at: 600 HP, hurtbox 0.8 (spec 4.7 item 4).</summary>
     private const string ProbeEnemyId = "wolf_elder";
@@ -487,10 +632,12 @@ public partial class CombatWorld
     /// Hold every probe target where the probe put it: its sim position, full health, AI Idle and an
     /// attack cooldown no fight outlasts (so CanAttack is false whatever the state). The node is moved too,
     /// because ClickAt aims a targeted click at the node; the enemy loop rewrites the node from the sim
-    /// position anyway, so this only removes the AI's sub-tick drift from the aim.
+    /// position anyway, so this only removes the AI's sub-tick drift from the aim. During the proc probe
+    /// the player is held at half health, after SandboxUpkeep's full-health pin (see _wtHalfHealth).
     /// </summary>
     private void PinProbeTargets()
     {
+        if (_wtHalfHealth && _pc is not null) _pc.Health = _pc.MaxHealthValue * 0.5;
         foreach (var (e, x, y) in _wtTargets)
         {
             if (!e.Runtime.IsAlive) continue;
@@ -676,14 +823,56 @@ public partial class CombatWorld
             }
         }
 
+        // procs (W3a; spec 4.7 item 4, D17, D22): one gated click with the enchanted sword at a target 2.0
+        // tiles dead ahead, the player held at half health. With the effects layer on, what the hit was
+        // OBSERVED to do must be exactly [status:burn, heal, knockback]; with WEAPON_FX=0 nothing may be
+        // observed at all (no entry), and an entry is a FAIL - that is the switch's proof on the hit path.
+        {
+            checks++;
+            if (!ApplyLoadout(ProcProbeLoadout, out var procLoadoutError))
+            {
+                GD.PushError($"[weapontest] procs: loadout refused: {procLoadoutError}");
+                failures.Add("procs:loadout");
+            }
+            else
+            {
+                var procP = new WtProbe(new[] { ProcProbeDistance }, Targeted: true);
+                _wtHalfHealth = true;
+                foreach (var _ in RunProbe(procP, probeDef)) yield return 0;
+                _wtHalfHealth = false;
+
+                var landed = procP.Valid && procP.Started && procP.Damaged(0);
+                var observed = procP.Outcomes?.Select(ProcWord).ToList();
+                bool procsOk;
+                string verdict;
+                if (WeaponFxOn)
+                {
+                    procsOk = landed && observed is not null && observed.SequenceEqual(ProcProbeExpected);
+                    verdict = PF(procsOk);
+                }
+                else
+                {
+                    procsOk = landed && observed is null;
+                    verdict = procsOk ? "off" : "F";
+                }
+                GD.Print($"[weapontest] procs={verdict} loadout={ProcProbeLoadout} landed={PF(landed)} " +
+                         $"observed={(observed is null ? "none" : "[" + string.Join(", ", observed) + "]")} " +
+                         $"expected={(WeaponFxOn ? "[" + string.Join(", ", ProcProbeExpected) + "]" : "none (WEAPON_FX=0)")}" +
+                         (procP.Valid ? "" : $" INVALID({procP.InvalidWhy})"));
+                if (!procsOk) failures.Add("procs");
+            }
+        }
+
         // Leave the arena empty: nothing this test spawned should outlive it.
         ClearStreamedEnemies();
         _wtTargets.Clear();
-        if (failures.Count == 0) FinishWeaponSelfTest(true, $"PASS {checks}/{checks} ({WeaponTestArms.Length} arms + buffer)");
+        if (failures.Count == 0)
+            FinishWeaponSelfTest(true, $"PASS {checks}/{checks} ({WeaponTestArms.Length} arms + buffer + procs)");
         else FinishWeaponSelfTest(false, $"FAIL {string.Join(" ", failures)}");
 
         static string PF(bool ok) => ok ? "P" : "F";
         static string Ms(double ms) => double.IsNaN(ms) ? "none" : ms.ToString("0.0");
+        static string ProcWord(ProcOutcome o) => o.Word.Length > 0 ? o.Kind + ":" + o.Word : o.Kind;
     }
 
     /// <summary>One probe's setup and what it observed.</summary>
@@ -699,6 +888,7 @@ public partial class CombatWorld
         public int HoldTicks;
         public double ClickedAt = -1, ReleasedAt = -1, HitAt = -1;
         public double[] Dealt = Array.Empty<double>();
+        public List<ProcOutcome>? Outcomes;    // the nearest target's observed outcomes; null = no entry
         public bool Damaged(int i) => i < Dealt.Length && Dealt[i] > 0;
     }
 
@@ -748,6 +938,7 @@ public partial class CombatWorld
         ClearStreamedEnemies();
         _wtTargets.Clear();
         _weaponProbeDealt.Clear();
+        _weaponProbeOutcomes.Clear();   // "cleared before the swing" (4.7 item 4): an entry is THIS probe's
         _wtInvalid = null;
         var ps = _wtPlayerSim;
         var rad = PyMath.Radians(_wtHeading);
@@ -848,12 +1039,16 @@ public partial class CombatWorld
         Collect(p);
     }
 
-    /// <summary>Copy the per-target damage and the validity verdict out of the live state into the probe.</summary>
+    /// <summary>Copy the per-target damage, the nearest target's observed outcomes and the validity verdict
+    /// out of the live state into the probe.</summary>
     private void Collect(WtProbe p)
     {
         p.Dealt = new double[_wtTargets.Count];
         for (var i = 0; i < _wtTargets.Count; i++)
             p.Dealt[i] = _weaponProbeDealt.GetValueOrDefault(_wtTargets[i].Enemy.EntityId);
+        p.Outcomes = _wtTargets.Count > 0
+                     && _weaponProbeOutcomes.TryGetValue(_wtTargets[0].Enemy.EntityId, out var seen)
+            ? new List<ProcOutcome>(seen) : null;
         if (_wtInvalid is not null && p.Valid) { p.Valid = false; p.InvalidWhy = _wtInvalid; }
     }
 

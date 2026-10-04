@@ -1461,18 +1461,18 @@ Filled by the gates. Every cell is a `FINAL` hash in the default arm (Mesh), **t
 
 | Arm | `COMBAT_TRACE_WEAPON` | W0 | Wave 1A | Wave 1C | W2a-i | W2a-ii (= W2) | W2a-ii, `WEAPON_PROFILES=0` | Wave 3 | Wave 3, `WEAPON_FX=0` | Final | Final, `WEAPON_PROFILES=0` |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| A0 | (unset) | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | — | = W2 | — | = W2 | — |
-| A1 | iron_shortsword | `2f8bf06b31b6e668` | `2f8bf06b31b6e668` | `2f8bf06b31b6e668` | `2f8bf06b31b6e668` | `44a536957ce96a41` | `2f8bf06b31b6e668` | = W2 | — | = W2 | = W0 |
-| A2 | inferno_blade | `3e82583193f6a94b` | `3e82583193f6a94b` | `3e82583193f6a94b` | `3e82583193f6a94b` | `984779be87038d2e` | `3e82583193f6a94b` | = W2 | — | = W2 | = W0 |
-| A3 | copper_dagger | `0bef6d523b5ba40d` | `0bef6d523b5ba40d` | `0bef6d523b5ba40d` | `0bef6d523b5ba40d` | `2bae41f9e1dc0df1` | `0bef6d523b5ba40d` | = W2 | — | = W2 | = W0 |
-| A4 | steel_battleaxe | `b0ced7defbff5fce` | `b0ced7defbff5fce` | `b0ced7defbff5fce` | `b0ced7defbff5fce` | `86b3accb934244fb` | `b0ced7defbff5fce` | = W2 | — | = W2 | = W0 |
-| A5 | iron_warhammer | `83a6ebb1fbc87954` | `83a6ebb1fbc87954` | `83a6ebb1fbc87954` | `83a6ebb1fbc87954` | `0cf0ce049cc8be3b` | `83a6ebb1fbc87954` | = W2 | — | = W2 | = W0 |
-| A6 | copper_spear | `21fa60e672746b03` | `21fa60e672746b03` | `21fa60e672746b03` | `21fa60e672746b03` | `b1302cce4adf07c7` | `21fa60e672746b03` | = W2 | — | = W2 | = W0 |
-| A7 | fire_crystal_staff | `4f4d27a33ed900d5` | `4f4d27a33ed900d5` | `4f4d27a33ed900d5` | `4f4d27a33ed900d5` | `198730cc57952d87` | `4f4d27a33ed900d5` | = W2 | — | = W2 | = W0 |
-| A8 | pine_shortbow | `1fa3544be30cff8b` | `1fa3544be30cff8b` | `1fa3544be30cff8b` | `1fa3544be30cff8b` | `59d03b42aefa4d4b` | `1fa3544be30cff8b` | = W2 | — | = W2 | = W0 |
-| A9 | steel_sickle | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | = W2 | — | = W2 | = W0 |
-| A10 | off:iron_round_shield | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | = W2 | — | = W2 | = W0 |
-| A11 | iron_shortsword+fire_aspect+knockback+lifesteal | `dc0129c5241d22be` | `dc0129c5241d22be` | `dc0129c5241d22be` | `dc0129c5241d22be` | `4c46be1e25cbbe06` | `dc0129c5241d22be` | = W2 | = W2 | = W2 | = W0 |
+| A0 | (unset) | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | — | `8f2e12f7e27871ca` | — | = W2 | — |
+| A1 | iron_shortsword | `2f8bf06b31b6e668` | `2f8bf06b31b6e668` | `2f8bf06b31b6e668` | `2f8bf06b31b6e668` | `44a536957ce96a41` | `2f8bf06b31b6e668` | `44a536957ce96a41` | — | = W2 | = W0 |
+| A2 | inferno_blade | `3e82583193f6a94b` | `3e82583193f6a94b` | `3e82583193f6a94b` | `3e82583193f6a94b` | `984779be87038d2e` | `3e82583193f6a94b` | `984779be87038d2e` | — | = W2 | = W0 |
+| A3 | copper_dagger | `0bef6d523b5ba40d` | `0bef6d523b5ba40d` | `0bef6d523b5ba40d` | `0bef6d523b5ba40d` | `2bae41f9e1dc0df1` | `0bef6d523b5ba40d` | `2bae41f9e1dc0df1` | — | = W2 | = W0 |
+| A4 | steel_battleaxe | `b0ced7defbff5fce` | `b0ced7defbff5fce` | `b0ced7defbff5fce` | `b0ced7defbff5fce` | `86b3accb934244fb` | `b0ced7defbff5fce` | `86b3accb934244fb` | — | = W2 | = W0 |
+| A5 | iron_warhammer | `83a6ebb1fbc87954` | `83a6ebb1fbc87954` | `83a6ebb1fbc87954` | `83a6ebb1fbc87954` | `0cf0ce049cc8be3b` | `83a6ebb1fbc87954` | `0cf0ce049cc8be3b` | — | = W2 | = W0 |
+| A6 | copper_spear | `21fa60e672746b03` | `21fa60e672746b03` | `21fa60e672746b03` | `21fa60e672746b03` | `b1302cce4adf07c7` | `21fa60e672746b03` | `b1302cce4adf07c7` | — | = W2 | = W0 |
+| A7 | fire_crystal_staff | `4f4d27a33ed900d5` | `4f4d27a33ed900d5` | `4f4d27a33ed900d5` | `4f4d27a33ed900d5` | `198730cc57952d87` | `4f4d27a33ed900d5` | `198730cc57952d87` | — | = W2 | = W0 |
+| A8 | pine_shortbow | `1fa3544be30cff8b` | `1fa3544be30cff8b` | `1fa3544be30cff8b` | `1fa3544be30cff8b` | `59d03b42aefa4d4b` | `1fa3544be30cff8b` | `59d03b42aefa4d4b` | — | = W2 | = W0 |
+| A9 | steel_sickle | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | — | = W2 | = W0 |
+| A10 | off:iron_round_shield | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | — | = W2 | = W0 |
+| A11 | iron_shortsword+fire_aspect+knockback+lifesteal | `dc0129c5241d22be` | `dc0129c5241d22be` | `dc0129c5241d22be` | `dc0129c5241d22be` | `4c46be1e25cbbe06` | `dc0129c5241d22be` | `4c46be1e25cbbe06` | `4c46be1e25cbbe06` | = W2 | = W0 |
 
 ## Appendix C. Research disposition
 
