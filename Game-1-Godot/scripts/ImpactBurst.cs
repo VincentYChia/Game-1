@@ -45,6 +45,13 @@ public partial class ImpactBurst : Node3D
     private VfxBudget.Reservation _hold;
     private bool _drawing;
     private bool _released;
+    /// <summary>
+    /// Render-clock milliseconds still to wait before the sequence starts. The SLOT is held from the
+    /// moment of Play (the budget decision belongs to the hit, not to whenever the burst happens to
+    /// appear), but nothing is drawn and the sequence does not age until this reaches zero. 0 for every
+    /// caller that predates the delay, which is what keeps their per-frame behaviour exactly as it was.
+    /// </summary>
+    private double _delayLeftMs;
 
     /// <summary>
     /// Play an impact for <paramref name="tags"/>, opening away from <paramref name="outward"/> — the
@@ -59,9 +66,28 @@ public partial class ImpactBurst : Node3D
     /// word and a motion word, so fire throws jagged sparks upward, frost breaks into faceted shards,
     /// water splashes down and shadow draws its wisps back inward — all from data that was already
     /// shipped and, until now, never read.
+    ///
+    /// <paramref name="priority"/> defaults to BodyDetail for the reason above; a caller that is even
+    /// MORE droppable than an impact (a weapon's on-hit proc) passes Ambient. Be aware the arbiter gives
+    /// those two classes the same ceiling, so a lower priority alone does not make a burst yield - a
+    /// caller that must leave room for impacts has to check <see cref="VfxBudget.Room"/> itself first.
+    ///
+    /// <paramref name="delayMs"/> holds the burst back on the render clock: the node exists and its
+    /// slot is reserved NOW, but it draws nothing and its sequence does not start until the delay has
+    /// passed. A proc that should read as a consequence of the blow, rather than as part of its flash,
+    /// waits out the impact's contact phase this way. 0 is today's behaviour exactly.
+    ///
+    /// Returns whether the budget granted the reservation, i.e. whether this burst will ever be drawn.
+    /// The node is created either way (an ungranted one ages out invisibly, as before), and existing
+    /// callers use this as a statement, so the return value changes nothing for them. The node itself
+    /// is deliberately NOT returned: a caller that must age bursts by an exact amount (a frozen
+    /// screenshot) parents them under a root of its own whose ProcessMode is Disabled - this node never
+    /// sets its own, so it inherits that and its _Process never runs - and drives each child through
+    /// <see cref="AdvanceForShot"/>.
     /// </summary>
-    public static void Play(Node parent, Vector3 at, Vector3 outward, IReadOnlyList<string> tags,
-                            float scale = 1f)
+    public static bool Play(Node parent, Vector3 at, Vector3 outward, IReadOnlyList<string> tags,
+                            float scale = 1f, VfxBudget.Priority priority = VfxBudget.Priority.BodyDetail,
+                            double delayMs = 0.0)
     {
         var row = VisualTheme.RowFor(tags);
         var (segments, streaks, serration) = Silhouette(row.Shape);
@@ -76,10 +102,14 @@ public partial class ImpactBurst : Node3D
             _serration = serration,
             _motion = string.IsNullOrEmpty(row.Motion) ? "out" : row.Motion,
             _seq = new Sequence(SpecFor(row.Archetype)),
+            // NaN and negatives mean "no delay": a bad number from configuration must not hold a
+            // reserved slot forever (NaN compares false, so it would never count down).
+            _delayLeftMs = delayMs > 0.0 ? delayMs : 0.0,
         };
-        n._hold = VfxBudget.Take(1, VfxBudget.Priority.BodyDetail);
+        n._hold = VfxBudget.Take(1, priority);
         n._drawing = n._hold.Granted;
         parent.AddChild(n);
+        return n._drawing;
     }
 
     /// <summary>
@@ -163,13 +193,44 @@ public partial class ImpactBurst : Node3D
             VertexColorUseAsAlbedo = true,
             DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled,
         };
-        _mi = new MeshInstance3D { Mesh = _mesh, MaterialOverride = _mat, Visible = _drawing };
+        // A delayed burst is hidden until its delay runs out, so the empty mesh it holds meanwhile is
+        // never presented; Step turns it on the moment the sequence starts.
+        _mi = new MeshInstance3D { Mesh = _mesh, MaterialOverride = _mat, Visible = _drawing && _delayLeftMs <= 0 };
         AddChild(_mi);
     }
 
-    public override void _Process(double delta)
+    public override void _Process(double delta) => Step(delta * 1000.0);
+
+    /// <summary>
+    /// The frozen-clock entry: age this burst by exactly <paramref name="ms"/>, as one frame of that
+    /// length would. The render clock otherwise sets a burst's age by frame pacing, so a capture
+    /// "N ms after the hit" would show a different moment on every machine (spec fact 43). Only a
+    /// screenshot path calls this, on bursts parented under a root with ProcessMode Disabled, so
+    /// _Process never runs alongside it. No caller in play.
+    /// </summary>
+    public void AdvanceForShot(double ms) => Step(ms);
+
+    /// <summary>
+    /// One step of the presentation clock, in milliseconds. The delay is consumed FIRST and only what
+    /// is left of the step ages the sequence, so a step that straddles the end of the delay starts the
+    /// sequence part-way in rather than dropping or double-counting the remainder. With no delay this
+    /// is exactly the old _Process body: advance, free when finished, otherwise rebuild.
+    /// </summary>
+    private void Step(double ms)
     {
-        _seq.Advance(delta * 1000.0);
+        if (_delayLeftMs > 0.0)
+        {
+            if (ms < _delayLeftMs)
+            {
+                _delayLeftMs -= ms;
+                return;
+            }
+            ms -= _delayLeftMs;
+            _delayLeftMs = 0.0;
+            if (_mi is not null) _mi.Visible = _drawing;
+        }
+
+        _seq.Advance(ms);
         if (_seq.Finished)
         {
             ReleaseOnce();

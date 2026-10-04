@@ -533,13 +533,28 @@ public partial class SweptAttack : Node3D
         _finishing = true;
     }
 
-    public override void _Process(double delta)
+    public override void _Process(double delta) => StepFade(delta);
+
+    /// <summary>
+    /// The frozen-clock entry: age a FADING carrier by exactly <paramref name="ms"/>, as one frame of
+    /// that length would. The fade runs on the render clock, so a capture taken "N ms after the
+    /// strike" would otherwise show whatever age the frame pacing produced (spec fact 43). Only a
+    /// screenshot path calls this, on carriers parented under a root with ProcessMode Disabled (this
+    /// node never sets its own, so it inherits that and _Process never runs alongside). It touches the
+    /// fade and nothing else: the carrier's sim-driven drawing still comes only from the sweep.
+    /// No caller in play.
+    /// </summary>
+    public void AdvanceForShot(double ms) => StepFade(ms / 1000.0);
+
+    /// <summary>The post-finish fade, one step of <paramref name="seconds"/>. Moved verbatim out of
+    /// _Process so the frame clock and the frozen screenshot clock run the SAME code.</summary>
+    private void StepFade(double seconds)
     {
         if (!_finishing) return;
         // The attack's own recovery window, not a literal every attack in the game shares. Clamped
         // into [0.10, 0.75] by ForceProfile, so the divisor is never zero; the guard is here anyway
         // because a division by a number arriving from configuration is not a place to be trusting.
-        _fade -= delta / Math.Max(1e-3, _fadeSeconds);
+        _fade -= seconds / Math.Max(1e-3, _fadeSeconds);
         if (_fade <= 0)
         {
             ReleaseOnce();
@@ -757,15 +772,39 @@ public partial class SweptAttack : Node3D
     private void BuildLine(double u, float wakeAlpha, float frontAlpha)
     {
         var reach = _spec.Radius * u;
+        // D19: the player's arrow is a moving point, not a growing shaft - draw only the stretch it covered
+        // in the last playerArrow.trailMs, so it is never drawn as a beam out of the bow. Any other Point
+        // carrier (none exists) keeps today's drawing until its own system gives it a trail.
+        var tailAt = PointTailAt(reach);
         var w = Mathf.Max(0.08, _spec.CarrierRadius > 0 ? _spec.CarrierRadius : 0.12);
         var perp = _spec.FacingDeg + 90.0;
         var pr = Mathf.DegToRad((float)perp);
         var off = new Vector3(Mathf.Cos(pr) * (float)w, 0, Mathf.Sin(pr) * (float)w);
 
-        var tail = Polar(_spec.FacingDeg, 0);
+        var tail = Polar(_spec.FacingDeg, tailAt);
         var tip = Polar(_spec.FacingDeg, reach);
         Quad(tail - off, tail + off, tip + off, tip - off, Shade(wakeAlpha), Shade(frontAlpha));
     }
+
+    /// <summary>
+    /// Where the drawn stretch of a Line/Point carrier begins, in tiles from its origin, when the front
+    /// is at <paramref name="reach"/>. 0 - the whole shaft from the caster, today's drawing - for
+    /// everything except a player weapon's Point carrier (the arrow), which draws only the distance it
+    /// flew in the last <c>playerArrow.trailMs</c>: Radius x trailMs / DurationMs behind the front
+    /// (10 x 150 / 833.3 = 1.80 tiles at the arrow's 0.6-tile hit width, a 3:1 streak), floored at the
+    /// origin while the arrow has not yet flown that far.
+    ///
+    /// The carrier is the hit, and the renderer draws the hit region (theory section 17): a point that
+    /// is drawn as a shaft from the bow claims ten tiles of contact it never tests. How much of its past
+    /// to show is a presentation choice, so the number is weapon-fx.json data, and it is scoped to
+    /// <see cref="SweepSpec.WeaponFx"/> so a player-weapon config can never restyle a future enemy or
+    /// skill projectile. BuildLine and MotesLine both call this, so the streak and its motes cannot
+    /// disagree about where the arrow is. It is one double per call: no allocation per frame.
+    /// </summary>
+    private double PointTailAt(double reach) =>
+        _spec.Kind == SweepKind.Point && _spec.WeaponFx && _spec.DurationMs > 0
+            ? Math.Max(0.0, reach - _spec.Radius * Game1.Core.Vfx.WeaponFxConfig.Current.PlayerArrowTrailMs / _spec.DurationMs)
+            : 0.0;
 
     private void BuildRect(float alpha)
     {
@@ -1310,13 +1349,19 @@ public partial class SweptAttack : Node3D
         var perp = Dir(_spec.FacingDeg + 90.0);
         var size = MoteSize();
         var drift = (float)reach * 0.04f;
+        // The player's arrow sheds along the streak BuildLine draws, never back toward the bow (D19).
+        // The same helper decides both, so there is no second formula; for every other carrier it is
+        // 0 and the original span [0.35 reach, reach] below is kept expression for expression.
+        var tailAt = PointTailAt(reach);
 
         for (var i = 0; i < _moteCount; i++)
         {
             // Crowded toward the tip, because a thrust or a beam is brightest where it is currently
             // arriving rather than along the length it has already claimed.
             var along = (i + 0.5f) / _moteCount;
-            var d = reach * (0.35 + 0.65 * along * along);
+            var d = tailAt > 0.0
+                ? tailAt + (reach - tailAt) * along * along
+                : reach * (0.35 + 0.65 * along * along);
             var off = (Hash01(_seed, i) - 0.5f) * (1f + _serration * 8f) * size * 2.5f;
             var p = Polar(_spec.FacingDeg, d) + perp * off + MoteDrift(axis, perp, i, drift);
             Mote(p, size * (0.6f + 0.5f * Hash01(_seed, i + 128)), Ember(frontAlpha * 0.5f, 0.3f));

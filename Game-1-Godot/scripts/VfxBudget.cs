@@ -225,6 +225,30 @@ public partial class VfxBudget : Node
     }
 
     /// <summary>
+    /// How much a reservation at <paramref name="prio"/> in <paramref name="scope"/> could still take
+    /// right now: (live slots, per-frame slots) left under that priority's ceilings, floored at 0.
+    ///
+    /// READ-ONLY. It reserves nothing, moves no counter and books no refusal, so asking is free and
+    /// asking twice is the same as asking once. It exists for a caller that must leave room for
+    /// someone ELSE: the arbiter has no rung between Ambient and BodyDetail (see <see cref="Limits"/>),
+    /// so "the cosmetic thing yields to the impact" cannot be expressed as a priority, only as the
+    /// cosmetic caller declining to take the last N slots of the ceiling they share. WeaponProcFx is
+    /// that caller (spec D28): an on-hit proc draws only while this leaves more than its configured
+    /// headroom, so a crowd's procs stop before its impacts are refused.
+    ///
+    /// Critical, and every priority when no arbiter is running (headless tests, a tool scene without
+    /// the autoload), answer int.MaxValue for both, because <see cref="Take"/> grants everything in
+    /// exactly those cases and a probe must never report less room than the arbiter would give.
+    /// </summary>
+    public static (int Live, int Frame) Room(Priority prio, Scope scope = Scope.Combat)
+    {
+        if (_instance is null || prio >= Priority.Critical) return (int.MaxValue, int.MaxValue);
+        var s = (int)scope;
+        var (live, frame) = Limits(prio, s);
+        return (Math.Max(0, live - _instance._live[s]), Math.Max(0, frame - _instance._frame[s]));
+    }
+
+    /// <summary>
     /// Spike smoothing: if there's no frame headroom for <paramref name="prio"/> in
     /// <paramref name="scope"/>, defer <paramref name="spawn"/> to a later frame instead of dropping it
     /// (bounded queue; the spawn action does its own TryReserve/Release when it finally runs). Runs
@@ -357,6 +381,32 @@ public partial class VfxBudget : Node
 
     // ---- Implementation ------------------------------------------------------------------------
 
+    /// <summary>
+    /// The ceilings a reservation at <paramref name="prio"/> in scope index <paramref name="s"/> is held
+    /// to: (live, per-frame).
+    ///
+    /// ONE copy, because there used to be two - <see cref="ReserveImpl"/> and <see cref="RequestImpl"/>
+    /// each spelled the same ternaries out, differing only in line order - and <see cref="Room"/> makes
+    /// a third reader. A headroom probe that computed its ceiling from a private copy could drift from
+    /// the ceiling the arbiter actually enforces and report room that a real Take would then refuse;
+    /// sharing the expression is what makes "Room says yes" mean "Take would say yes". Note what it
+    /// says about the bottom of the ladder: Ambient and BodyDetail get the SAME ceilings (3/4 of soft
+    /// live, the soft per-frame allowance), first come first served, so there is no rung between them.
+    /// Critical never reaches this from ReserveImpl (it is never refused and returns before asking) or
+    /// from Room (which reports it unbounded for the same reason); RequestImpl still probes it at the
+    /// PlayerTell ceilings, exactly as its own copy of the expression always did.
+    /// </summary>
+    private static (int Live, int Frame) Limits(Priority prio, int s)
+    {
+        // Player-facing tells get the hard ceiling and a doubled per-frame allowance; everything
+        // below tightens: enemy tells at the soft ceiling, body/ambient at 3/4 of it.
+        var liveLimit = prio >= Priority.PlayerTell ? HardLive[s]
+                      : prio >= Priority.EnemyTell ? SoftLive[s]
+                      : SoftLive[s] * 3 / 4;
+        var frameLimit = prio >= Priority.PlayerTell ? HardPerFrame[s] : SoftPerFrame[s];
+        return (liveLimit, frameLimit);
+    }
+
     private bool ReserveImpl(int cost, Priority prio, Scope scope)
     {
         if (cost < 1) cost = 1;
@@ -375,12 +425,7 @@ public partial class VfxBudget : Node
             return true;
         }
 
-        // Player-facing tells get the hard ceiling and a doubled per-frame allowance; everything
-        // below tightens: enemy tells at the soft ceiling, body/ambient at 3/4 of it.
-        var liveLimit = prio >= Priority.PlayerTell ? HardLive[s]
-                      : prio >= Priority.EnemyTell ? SoftLive[s]
-                      : SoftLive[s] * 3 / 4;
-        var frameLimit = prio >= Priority.PlayerTell ? HardPerFrame[s] : SoftPerFrame[s];
+        var (liveLimit, frameLimit) = Limits(prio, s);
 
         if (_live[s] + cost > liveLimit || _frame[s] + cost > frameLimit)
         {
@@ -441,9 +486,7 @@ public partial class VfxBudget : Node
         // Both ceilings are tested, because a burst that clears the frame allowance and then fails
         // the live one is the same dropped burst.
         var s = (int)scope;
-        var frameLimit = prio >= Priority.PlayerTell ? HardPerFrame[s] : SoftPerFrame[s];
-        var liveLimit = prio >= Priority.PlayerTell ? HardLive[s]
-                      : prio >= Priority.EnemyTell ? SoftLive[s] : SoftLive[s] * 3 / 4;
+        var (liveLimit, frameLimit) = Limits(prio, s);
         if (_frame[s] + cost <= frameLimit && _live[s] + cost <= liveLimit) { spawn(); return; }
 
         if (_spill.Count >= SpillCap) _spill.Dequeue();   // drop oldest under sustained overload
