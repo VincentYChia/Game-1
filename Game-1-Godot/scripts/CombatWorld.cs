@@ -1743,19 +1743,10 @@ public partial class CombatWorld : Node3D
             return;
         }
 
-        // Enemy or air: face the click, then the certified swing/hitbox path
+        // Enemy or air: face the click, refuse an out-of-reach target, then swing or buffer (ClickAt, in
+        // CombatWorld.Weapons.cs - the same statements in the same order, plus the input buffer, D10).
         var playerSim = (X: (double)_player.Position.X, Y: (double)_player.Position.Z);
-        var aim = hitEnemy is not null
-            ? hitEnemy.Node.GlobalPosition - _player.GlobalPosition
-            : dir;
-        _playerFacingDeg = PyMath.Degrees(Math.Atan2(aim.Z, aim.X));
-
-        if (hitEnemy is not null && OutOfSwingReach(hitEnemy, playerSim))
-        {
-            _lastEvent = $"{hitEnemy.Runtime.Definition.Name}: out of reach";
-            return;
-        }
-        StartMeleeSwing(hitEnemy, playerSim);
+        ClickAt(hitEnemy, dir, playerSim);
     }
 
     /// <summary>
@@ -1773,10 +1764,15 @@ public partial class CombatWorld : Node3D
     /// Extracted from the click handler so the swing is reachable by something other than a mouse:
     /// the boot self-test drives this exact method, which is the only way a headless run can prove
     /// the engine-side wiring works. A self-test that called a near-copy would prove nothing.
+    ///
+    /// Returns true exactly when the attack state machine ACCEPTED the swing; false on the early return
+    /// and on a refusal. The click path needs the answer to decide whether to remember the click for the
+    /// input buffer (weapon spec D10, QueueOrSwing in CombatWorld.Weapons.cs); the trace and the combat
+    /// self-test call this as a statement and ignore it, exactly as before.
     /// </summary>
-    private void StartMeleeSwing(LiveEnemy? hitEnemy, (double X, double Y) playerSim)
+    private bool StartMeleeSwing(LiveEnemy? hitEnemy, (double X, double Y) playerSim)
     {
-        if (_player is null || _unarmed is null) return;
+        if (_player is null || _unarmed is null) return false;
 
         var swing = _unarmed;
         SweepSpec? compiled = null;
@@ -1789,8 +1785,15 @@ public partial class CombatWorld : Node3D
                 SweepCompiler.EaseForArchetype(VisualTheme.ArchetypeFor(tags)),
                 sweepDir: _swingParity);
             spec.HeightGate = CombatHeightGate;
+            // The swing keeps the facing it is released with (weapon spec D8, Python parity, fact 12):
+            // Python froze its hitbox at the angle captured at spawn, while this owner-anchored carrier
+            // re-read _playerFacingDeg every tick - and every click writes that field, refused clicks
+            // included - so clicking during the active window steered the blade already in flight. The
+            // carrier still follows the player's POSITION, and clicks during the WINDUP still re-aim the
+            // pending swing (the release re-seat below writes the facing it then holds), as in Python.
+            spec.HoldFacing = true;
             spec.DamageContext = new Dictionary<string, object?>
-            { ["tags"] = tags, ["baseDamage"] = 10.0 };
+            { ["tags"] = tags, ["baseDamage"] = PlayerStrikes.SwingBaseDamage };
 
             // WHO is swinging and WITH WHAT, attached to the carrier the moment it is compiled.
             //
@@ -1871,7 +1874,11 @@ public partial class CombatWorld : Node3D
         if (_playerAttack.StartAttack(swing, new Dictionary<string, object?>()))
         {
             _lastEvent = "swing!";
-            _hands?.PlayAttack();
+            // The hands move on the swing's own timing (D20): wind up over the windup, strike over the
+            // active window, settle over the recovery. `swing` is the definition the machine accepted -
+            // post-resplit on the swept path - so the hands strike when the blade does; the old fixed
+            // 0.12 s + 0.22 s tween finished before a long windup had even released. Presentation only.
+            _hands?.PlayAttack(swing.WindupMs, swing.ActiveMs, swing.RecoveryMs);
             _swingParity = -_swingParity;
             _pendingPlayerSweep = compiled;
 
@@ -1882,54 +1889,52 @@ public partial class CombatWorld : Node3D
             if (!SweptAttacksEnabled)
                 _skillVfx?.Wedge(_player.GlobalPosition, -(float)_playerFacingDeg,
                     0.5f, 2.0f, VisualTheme.ColorFor(MeleeTags()));
+            return true;
         }
+        return false;
     }
 
 
 
     /// <summary>
-    /// The item the player is swinging, or null for bare hands.
+    /// The item the player is swinging: whatever is in mainHand, or null for bare hands.
     ///
-    /// "mainHand", not "weapon".
+    /// ONE HAND FOR THE SWING (weapon spec D9). Class, reach, timing, tags, identity, rig and look all
+    /// come from mainHand - the same hand the certified damage call reads its base weapon damage, hand
+    /// multiplier and lifesteal from (PlayerCharacter.SelectedSlot = "mainHand", TagAttackOrchestrator.
+    /// EquippedWeapon). An empty mainHand is bare hands, even with something in offHand.
     ///
-    /// EquipmentManager's slot dictionary is keyed by the ten shipped slot names
-    /// (EquipmentManager.cs:15-19: mainHand, offHand, helmet, ... axe, pickaxe). There is no "weapon"
-    /// key, so TryGetValue silently returned false on EVERY call and the tag lookup this was
-    /// extracted from always fell through to the unarmed default. Equipping a sword changed nothing:
-    /// not the arc colour, not the blade profile, not the damage number's hue, and not the tags the
-    /// damage itself was resolved with. It failed quietly because the fallback is a legitimate value.
+    /// WHY THE offHand FALLBACK WAS REMOVED (spec fact 10). This used to fall back to offHand when mainHand
+    /// was empty, so a shield alone made the swing's tags, identity and rig come from the SHIELD while the
+    /// damage came from bare hands: the swing and the hit disagreed about which hand was held, and the
+    /// player saw a buckler blow that the damage never dealt. Only a shield can occupy offHand with shipped
+    /// content (fact 9) and no offhand attack is ported, so there was never anything legitimate for the
+    /// fallback to find. The shield-alone swing is now bare hands, drawn with no rig, which is what it hits
+    /// as. The trace's A10 arm (off:iron_round_shield) proves the removal is presentation only: shield tags
+    /// were "physical" either way, and the base damage and hand multiplier never read offHand.
     ///
-    /// Extracted because the strike identity needs the same item the tags come from. Asking the slot
-    /// dictionary twice is how the first copy of that defect would get a second one - and a mismatch
-    /// between them would be invisible, since both answers are legitimate on their own.
+    /// WHAT STILL READS BOTH HANDS. The orchestrator's on-hit enchantment loop
+    /// (TagAttackOrchestrator.ApplyWeaponEnchantmentEffects, foreach mainHand/offHand) is golden-tested
+    /// and is NOT edited. Nothing in play can enchant an offhand item (enchanting is not ported, fact 22),
+    /// and the debug loadout refuses an enchanted off: entry (D23), so no build can reach an offhand proc
+    /// this one-hand rule would hide.
+    ///
+    /// "mainHand", not "weapon": EquipmentManager's slot dictionary is keyed by the ten shipped slot
+    /// names (EquipmentManager.cs:15-19); a "weapon" key once made every lookup silently miss and every
+    /// swing fall through to the unarmed default. One method, because the strike identity, the tags and
+    /// the rig must name the same item - two lookups are how a mismatch between legitimate answers hides.
     /// </summary>
     private EquipmentItem? MainHandWeapon()
-    {
-        var eq = _pc?.Equipment.Slots;
-        if (eq is null) return null;
-        return eq.TryGetValue("mainHand", out var main) && main is not null
-            ? main
-            : eq.TryGetValue("offHand", out var off) ? off : null;
-    }
+    { var eq = _pc?.Equipment.Slots; return eq is not null && eq.TryGetValue("mainHand", out var main) ? main : null; }
 
     /// <summary>
-    /// What the player's melee swing IS, as tags. One source for the arc's colour, the damage
+    /// What the player's melee swing IS, as tags: one source for the arc's colour, the damage
     /// resolution and the damage number, so those three can never disagree about the element.
-    /// Falls back to the unarmed default when nothing weapon-like is equipped.
+    /// The rule (the held item's effectTags, else ["physical"]) lives in Core as PlayerStrikes.DamageTags,
+    /// so WeaponFxProbe - which asks the real orchestrator what an enchanted hit does - swings with exactly
+    /// the tags the game swings with (weapon spec 3.3; the rule moved there verbatim).
     /// </summary>
-    private List<string> MeleeTags()
-    {
-        var weapon = MainHandWeapon();
-        if (weapon?.EffectTags is JsonArray arr)
-        {
-            var tags = arr
-                .Select(n => n?.GetValue<string>() ?? "")
-                .Where(t => t.Length > 0)
-                .ToList();
-            if (tags.Count > 0) return tags;
-        }
-        return new List<string> { "physical" };
-    }
+    private List<string> MeleeTags() => PlayerStrikes.DamageTags(MainHandWeapon());
 
     private static float? RayHit(Vector3 origin, Vector3 dir, Vector3 center,
                                  float radius)
@@ -3009,6 +3014,13 @@ public partial class CombatWorld : Node3D
             }
         }
 
+        // A click the machine refused, remembered for BufferWindowMs (D10), fires on the first tick the
+        // machine is Idle. ONCE per tick, after the phase loop above has closed: inside it, it would run
+        // once per attack EVENT, and the phase the machine ends this tick in is only final once the loop
+        // has drained. Before StepSweepKernel, at the spec's anchor (4.5 item 7); a swing it starts here
+        // is a windup with no carrier yet, so nothing the kernel steps this tick depends on it.
+        PumpBufferedClick(playerSim);
+
         // Advance every live carrier one tick and apply what it touched. Drawing them waits for
         // DrawPass, after the enemy loop.
         StepSweepKernel(dtMs);
@@ -3059,7 +3071,7 @@ public partial class CombatWorld : Node3D
             }
 
             if (heightOk && hit.AttackerId == "player")
-                ApplyPlayerHit(hit.TargetId, MeleeTags(), 10.0, null);
+                ApplyPlayerHit(hit.TargetId, MeleeTags(), PlayerStrikes.SwingBaseDamage, null);
         }
 
         // Enemy AI + phased attacks (all certified EnemyRuntime logic)

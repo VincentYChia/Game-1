@@ -169,6 +169,7 @@ public partial class CombatWorld
             TraceFail($"the player's attack state machine is {_playerAttack.Phase} at the reset, not Idle");
             return false;
         }
+        _bufferedClick = null;   // weapon spec 4.5 item 7: no remembered click survives into tick 0, by construction
 
         // The arm's hands (weapon spec 4.7 item 3), inside the reset so they are part of tick 0's state and
         // land identically however the frames were paced before it. Only when an arm was asked: with

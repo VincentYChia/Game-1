@@ -1,4 +1,6 @@
 using System.Text.Json.Nodes;
+using Game1.Core;
+using Game1.Core.Combat;
 using Game1.Core.Data;
 using Godot;
 
@@ -6,8 +8,9 @@ namespace Game1.Godot;
 
 /// <summary>
 /// The weapon integration's half of CombatWorld (weapon integration spec, docs/WEAPON_INTEGRATION_SPEC.md).
-/// Wave 0 puts only the debug loadout here (spec 4.7 items 1-2); the swing, the buffer and the weapon self-test
-/// join it in later waves, so CombatWorld.cs is edited only at the anchors the spec names.
+/// Wave 0 put the debug loadout here (spec 4.7 items 1-2); W2a-i adds the click's last step and the input
+/// buffer (4.5 item 7); the swing swap and the weapon self-test join it in later waves, so CombatWorld.cs is
+/// edited only at the anchors the spec names.
 ///
 /// WHY A DEBUG LOADOUT EXISTS AT ALL. Two facts make the weapon work unverifiable through play: most shipped
 /// weapons need levels 8-20 and stats a fresh character lacks (EquipmentItem.CanEquip, spec fact 32), and
@@ -188,5 +191,92 @@ public partial class CombatWorld
         if (spec.Length == 0) return;
         if (!ApplyLoadout(spec, out var error))
             GD.PushError($"[weapon] WEAPON_LOADOUT refused: {error}");
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // The click's last step and the input buffer (weapon spec 4.5 item 7, D10).
+    //
+    // WHY A BUFFER. AttackStateMachine.StartAttack accepts only from Idle (weapon attacks have no combo
+    // window), so before this every click made during a swing was silently dropped. With bare hands' ~660 ms
+    // cycle that went unnoticed; the per-class timings W2a-ii brings stretch a cycle up to 1,560 ms (hammer),
+    // and a game that eats clicks for a second and a half reads as unresponsive. Python remembered a refused
+    // attack click for 200 ms (Combat/player_actions.py:57, fact 13); this keeps its window.
+    //
+    // WHERE IT DIFFERS FROM PYTHON (stated, spec 11 item 12). Python's per-hand cooldown floor dropped most
+    // clicks before they could be buffered, and it consumed the buffer at the cooldown phase too, so in
+    // practice only a click in the last ~100 ms fired. Godot has no floor (O16), so here any click within
+    // 200 ms of the machine going Idle fires, on that first Idle tick.
+    //
+    // WHY IT CANNOT MOVE THE PARITY TRACE. It lives on the click path only: TryClickAction and the weapon
+    // self-test reach it through ClickAt/QueueOrSwing, while the trace scripts StartMeleeSwing directly and
+    // ignores input, and TraceReset clears the field anyway (CombatWorld.Trace.cs).
+    // ------------------------------------------------------------------------------------------------
+
+    /// Python's InputBuffer.BUFFER_WINDOW_MS (Combat/player_actions.py:57). 0 disables the buffer (O6).
+    private const double BufferWindowMs = 200.0;
+
+    /// The one remembered click: its target (null = air), the facing the click wrote, and the _now (seconds)
+    /// after which it is stale. A newer refused click replaces it - the latest intent wins, as in Python.
+    private (LiveEnemy? Target, double FacingDeg, double ExpiresAt)? _bufferedClick;
+
+    /// Remember a click the state machine refused. The facing is captured now because an air click has no
+    /// target to re-aim at later; a targeted click re-aims at its target's position when it fires instead.
+    private void BufferClick(LiveEnemy? target)
+    {
+        // The guard is the documented off switch (O6: set BufferWindowMs to 0). With the shipped 200 the
+        // compiler folds the constant and calls the return unreachable (CS0162); the warning is silenced
+        // here only, so the build stays at its one pre-existing warning and the switch keeps working.
+#pragma warning disable CS0162
+        if (BufferWindowMs <= 0) return;
+#pragma warning restore CS0162
+        _bufferedClick = (target, _playerFacingDeg, _now + BufferWindowMs / 1000.0);
+    }
+
+    /// Called once per physics tick, right after the player attack-phase loop. Fires the remembered click
+    /// on the first tick the machine is Idle, while it is fresh. A targeted click re-checks its target at
+    /// that moment, behind the same reach guard a fresh click would face: a target that died or walked out
+    /// of reach in the meantime fires NOTHING - swinging at the spot where it stood would spend a full cycle
+    /// on empty air the player never aimed at.
+    private void PumpBufferedClick((double X, double Y) playerSim)
+    {
+        if (_bufferedClick is not { } b) return;
+        if (_now > b.ExpiresAt) { _bufferedClick = null; return; }
+        if (_playerAttack.Phase != AttackPhase.Idle) return;
+        _bufferedClick = null;
+        if (b.Target is { } t)
+        {
+            if (!t.Runtime.IsAlive || OutOfSwingReach(t, playerSim)) return;   // gone or out of reach: no swing at where it stood
+            _playerFacingDeg = PyMath.Degrees(Math.Atan2(t.Runtime.Position[1] - playerSim.Y,
+                                                         t.Runtime.Position[0] - playerSim.X));
+        }
+        else _playerFacingDeg = b.FacingDeg;
+        StartMeleeSwing(b.Target, playerSim);
+    }
+
+    /// The click's last step: swing now, or remember the click for BufferWindowMs. True when a swing started now.
+    private bool QueueOrSwing(LiveEnemy? hitEnemy, (double X, double Y) playerSim)
+    {
+        if (StartMeleeSwing(hitEnemy, playerSim)) return true;
+        BufferClick(hitEnemy);
+        return false;
+    }
+
+    /// Everything a click does after the pick: face the target (or the air aim), refuse out-of-reach
+    /// targets, then swing or buffer. TryClickAction calls it, and so does WEAPON_SELFTEST, so the self-test
+    /// exercises exactly what a click does (the gate included). True when a swing started now.
+    ///
+    /// The facing is written BEFORE the reach refusal, as it always was: a refused click still turns the
+    /// player toward what was clicked. A refused out-of-reach click is not buffered - it was never a swing
+    /// the machine turned down, it was a swing the gate turned down, and it would be turned down again.
+    private bool ClickAt(LiveEnemy? hitEnemy, Vector3 airAim, (double X, double Y) playerSim)
+    {
+        var aim = hitEnemy is not null ? hitEnemy.Node.GlobalPosition - _player!.GlobalPosition : airAim;
+        _playerFacingDeg = PyMath.Degrees(Math.Atan2(aim.Z, aim.X));
+        if (hitEnemy is not null && OutOfSwingReach(hitEnemy, playerSim))
+        {
+            _lastEvent = $"{hitEnemy.Runtime.Definition.Name}: out of reach";
+            return false;
+        }
+        return QueueOrSwing(hitEnemy, playerSim);
     }
 }
