@@ -40,11 +40,11 @@ public static class BodyMesher
     /// margin (or the blend margin, when that is wider); the surface, the fillet and the cull still read the spec
     /// 3.3 margin.
     /// NO LONGER BEYOND THE FARTHEST TAP: the shipped mesher.ao (calibrated 2026-09-27: h0 .06, hSpan .26) reaches
-    /// 0.32. A tap past every part's grown bounds reads the sentinel, its (h - U) term swamps the sum, and that vertex
-    /// bakes no AO at all; that switch is what draws slime_green's box-edged noon patch (spec AD-97, measured at the
-    /// fold-in gate). It is left as is on purpose: either fix (a margin past the farthest tap, or a culled tap read
-    /// as open air) moves every shipped mesh and breaks the seam-AO pin the calibration was tuned against, so it is
-    /// the owner's call (spec 12.3 #5).
+    /// 0.32, so a tap can pass every part's grown bounds and reach no part at all. The AO loop reads such a tap as
+    /// open air (U = h, a zero term; see there). Read raw, its sentinel term swamped the sum and the vertex baked no
+    /// AO at all, which is what drew slime_green's box-edged noon patch (spec AD-97; the owner chose this fix,
+    /// variant A, over widening this margin past the farthest tap, variant B). The margin itself is unchanged, so a
+    /// part that reaches a tap still reads exactly what it read before.
     /// </summary>
     internal const float AoCullMargin = 0.2f;
 
@@ -1619,7 +1619,8 @@ public static class BodyMesher
                 }
                 covers[v] = paint.Cover;
 
-                // AO (spec 3.7): taps along the normal into min(F_mass, F_detail), detail culled at +0.2.
+                // AO (spec 3.7): taps along the normal into min(F_mass, F_detail), detail culled at +0.2 and MASS at
+                // the AO field's margin (AoCullMargin, or the blend margin when that is wider).
                 var a = 1f;
                 if (!(v >= massCount && _flame[pi]))
                 {
@@ -1631,7 +1632,17 @@ public static class BodyMesher
                         var u = count > 0 ? field.Eval(q, d) : field.Sentinel;
                         for (var s = 0; s < detailShapes.Length; s++)
                             if (Inside(detailBounds[s], q, AoCullMargin)) u = Math.Min(u, detailShapes[s].Distance(q));
-                        occ += (h - u) * decay;
+                        // A tap that NO part reaches (every part culled, so U is still the sentinel: no union part lowered
+                        // it, a join needs both its parts and a subtract's smax cannot bring it down) is OPEN AIR (spec
+                        // AD-97, the owner's variant A). p lies on the surface, so the nearest surface to q = p + n·h is
+                        // never farther than h; with nothing nearer, U = h and the term (h - U) is exactly 0. That is
+                        // also what a convex part reads from just inside its margin (its own surface, at h), so the
+                        // term does not jump when a tap crosses the margin of the last part that reaches it. Read raw,
+                        // the sentinel's (h - 1000)·decay^(k-1) swamped the sum: the vertex baked no AO at all, even
+                        // where its first taps were occluded, and the margin's box faces drew straight-edged lit
+                        // patches (slime_green's dome side at noon). The decay still advances past an open-air tap, so
+                        // a tap beyond it that reaches a part again keeps its own weight.
+                        occ += (u >= field.Sentinel ? 0f : h - u) * decay;
                         decay *= ao.Decay;
                     }
                     a = Math.Clamp(1f - ao.Gain * occ, 0f, 1f);

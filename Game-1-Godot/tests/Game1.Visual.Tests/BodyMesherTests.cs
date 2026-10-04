@@ -257,6 +257,122 @@ public class BodyMesherTests
         Assert.True(open.Mean >= 0.93f, $"open AO {open.Mean}");
     }
 
+    [Fact]
+    public void AoTapThatNoPartReachesIsOpenAirAndKeepsTheDecay()
+    {
+        // Spec 3.7, AD-97 (the owner's variant A). These taps reach h0 + hSpan = 0.32, the shipped reach, past the AO
+        // cull margin m: each part is read only within its bounds + m. A floor slab under a roof slab, 0.5 apart and
+        // both 1.2 wide. A floor-top vertex (normal +Y) casts tap k to y = 0.2 + h_k; it reaches the floor while
+        // y <= 0.2 + m and the roof once y >= 0.7 - m, and in between it reaches NO part. Such a tap is open air
+        // (U = h, term 0), and the decay still advances past it, so the last tap, which reaches the roof again, keeps
+        // its own weight decay^4. By hand: taps 1-2 read the floor at exactly h (term 0), taps 3-4 reach nothing
+        // (term 0) and tap 5 reads the roof's underside 0.18 above it, so occ = (0.32 - 0.18)·0.8^4. The roof's
+        // underside sees the same, mirrored. Read raw, the two culled taps' sentinel swamped the sum (AO 1, the
+        // slime_green noon patch); a loop that skipped an open-air tap's decay would weigh tap 5 by 0.8^2 (AO 0.80).
+        var parts = new PartDef[]
+        {
+            M.Box("floor", new Vector3(0, 0.1f, 0), new Vector3(0.6f, 0.1f, 0.6f)),
+            M.Box("roof", new Vector3(0, 0.78f, 0), new Vector3(0.6f, 0.08f, 0.6f)),     // thick enough to stay MASS
+        };
+        var cfg = M.Config();
+        cfg.Mesher.Ao = new BodyConfig.AoParams { Taps = 5, H0 = 0.06f, HSpan = 0.26f, Decay = 0.8f, Gain = 2.2f, Strength = 0.85f };
+        var a = M.Build(M.Recipe("roof", parts), cfg, 0, out var rep);
+        Assert.Equal(new[] { "floor", "roof" }, rep.MassPartIds.OrderBy(s => s, StringComparer.Ordinal));
+        var m = BodyMesher.AoCullMargin;
+        // No join, so the blend margin is 3 cells, under m: the AO field reads every part within its bounds + m.
+        Assert.True(3f * rep.Cell < m, $"the blend margin {3f * rep.Cell} would set the AO margin here, not {m}");
+
+        var occ = 0.0;
+        var open = 0;
+        var reachedAfterOpen = false;
+        for (var k = 1; k <= 5; k++)
+        {
+            var h = 0.06 + 0.26 * k / 5.0;
+            var y = 0.2 + h;
+            bool floor = y <= 0.2 + m, roof = y >= 0.7 - m;
+            if (!floor && !roof) { open++; continue; }
+            reachedAfterOpen |= open > 0;
+            var u = Math.Min(floor ? h : double.MaxValue, roof ? 0.7 - y : double.MaxValue);
+            occ += (h - u) * Math.Pow(0.8, k - 1);
+        }
+        Assert.Equal(2, open);                                                 // the case has open-air taps...
+        Assert.True(reachedAfterOpen, "no tap reaches a part after the open-air ones; the decay would go untested");
+        var expect = (float)Math.Clamp(1.0 - 2.2 * occ, 0.0, 1.0);
+        Assert.True(expect < 0.9f, $"hand AO {expect}: too little occlusion for the case to tell open air from a swamped sum");
+
+        var matched = 0;
+        for (var v = 0; v < rep.MassVertexCount; v++)
+        {
+            var p = a.Positions[v];
+            var n = a.Normals[v];
+            var floorTop = n.Y > 0.99999f && Math.Abs(p.Y - 0.2f) < 1e-4f;
+            var roofUnder = n.Y < -0.99999f && Math.Abs(p.Y - 0.7f) < 1e-4f;
+            if (!(floorTop || roofUnder) || Math.Abs(p.X) > 0.5f || Math.Abs(p.Z) > 0.5f) continue;
+            Assert.True(Math.Abs(a.Colors[v].A - expect) < 2e-3f,
+                        $"{(floorTop ? "floor-top" : "roof-underside")} vertex at ({p.X}, {p.Z}): AO {a.Colors[v].A}, by hand {expect}");
+            matched++;
+        }
+        Assert.True(matched >= 40, $"only {matched} vertices qualified");
+    }
+
+    [Fact]
+    public void AoIsContinuousAcrossTheMarginOfTheLastPartATapReaches()
+    {
+        // Spec 3.7, AD-97: a tap just inside and just outside the cull margin of the last part that reaches it must
+        // add the same. Open air is U = h because that is exactly what a convex part reads from just inside its
+        // margin: its own surface, at h. The case needs that part to be the vertex's own and something else to
+        // occlude an earlier tap, so: a floor slab, a small DETAIL ball resting on it (DETAIL is culled for AO at
+        // AoCullMargin) and a far subtract that carves nothing but carries k 0.2, so the MASS AO margin widens to the
+        // blend margin M = 3·cell + 1.5·kmax (spec 3.3), past AoCullMargin. Two taps: tap 1 (h 0.2) reads the ball
+        // beside the vertex; tap 2 sits a hair inside M in one config and a hair outside it in the other, tap 1
+        // unchanged. Inside, tap 2 reads its own floor at exactly h (term 0); outside, it reaches no part and is open
+        // air (term 0). So both configs bake the same AO, and that AO is the ball's occlusion alone, by hand. Read
+        // raw, the outside config baked AO 1 wherever the ball occluded.
+        var ball = new Vector3(0, 0.24f, 0);
+        const float br = 0.06f, kSub = 0.2f, h1 = 0.2f, hair = 0.005f;
+        var r = M.Recipe("margin",
+        [
+            M.Box("floor", new Vector3(0, 0.1f, 0), new Vector3(0.6f, 0.1f, 0.6f)),
+            M.Blob("ball", ball, br, fuse: Fuse.Detail),
+            M.Blob("far", new Vector3(0, -0.5f, 0), 0.05f, op: PartOp.Subtract, join: "floor", k: kSub),
+        ]);
+        M.Build(r, M.Config(), 0, out var probe);
+        var bigM = 3f * probe.Cell + 1.5f * kSub;
+        Assert.True(bigM > BodyMesher.AoCullMargin + 0.1f, $"blend margin {bigM}: the floor would not outlast the ball's margin");
+
+        BodyArrays Run(float h2, out BodyMesher.MeshReport rep)
+        {
+            // h_k = h0 + hSpan·k/2: tap 1 stays at h1 while tap 2 moves to h2.
+            var c = M.Config();
+            c.Mesher.Ao = new BodyConfig.AoParams { Taps = 2, H0 = 2f * h1 - h2, HSpan = 2f * (h2 - h1), Decay = 0.8f, Gain = 2.2f, Strength = 0.85f };
+            return M.Build(r, c, 0, out rep);
+        }
+        var inside = Run(bigM - hair, out var rep);
+        var outside = Run(bigM + hair, out _);
+        Assert.Equal(inside.Positions, outside.Positions);
+
+        var ballReach = br + BodyMesher.AoCullMargin;                          // the ball's grown box, about its centre
+        var matched = 0;
+        var occluded = 0;
+        for (var v = 0; v < rep.MassVertexCount; v++)
+        {
+            var p = inside.Positions[v];
+            var s = new Vector2(p.X - ball.X, p.Z - ball.Z).Length();
+            if (inside.Normals[v].Y < 0.99999f || Math.Abs(p.Y - 0.2f) > 1e-4f || s < br + 2f * rep.Cell || s > 0.25f) continue;
+            var q1 = p + Vector3.Up * h1;
+            Assert.True(Math.Abs(q1.X - ball.X) <= ballReach && Math.Abs(q1.Z - ball.Z) <= ballReach && q1.Y - ball.Y <= ballReach);
+            var expect = (float)Math.Clamp(1.0 - 2.2 * (h1 - Math.Min(h1, (q1 - ball).Length() - br)), 0.0, 1.0);
+            Assert.True(Math.Abs(inside.Colors[v].A - expect) < 2e-3f, $"vertex {s} from the ball: AO {inside.Colors[v].A}, by hand {expect}");
+            Assert.True(Math.Abs(outside.Colors[v].A - inside.Colors[v].A) < 1e-4f,
+                        $"vertex {s} from the ball: AO {inside.Colors[v].A} with tap 2 just inside the floor's margin, " +
+                        $"{outside.Colors[v].A} just outside it");
+            matched++;
+            if (expect < 0.95f) occluded++;
+        }
+        Assert.True(matched >= 20, $"only {matched} vertices qualified");
+        Assert.True(occluded >= 10, $"only {occluded} qualifying vertices were occluded; the case would not test the margin");
+    }
+
     // ---- paint (spec 3.7) --------------------------------------------------------------------------------------
 
     [Fact]
@@ -972,6 +1088,16 @@ public class BodyMesherTests
         Assert.DoesNotContain(a.Stats.Notices, n => n.Contains("budget", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// Spec 9.1's seam-AO pin on golem_stone. The open bound is 0.91 here, not the spec's 0.93, since AD-97 (the
+    /// owner's variant A, 2026-10-03), re-pinned on this measurement: the 2026-09-27 mesher.ao calibration reached
+    /// 0.93 (it read 0.935) only because a tap that reached no part read the sentinel and forced its vertex's AO to
+    /// 1.0, and 479 of the 1,870 open vertices took that switch (481 moved in all). Read as open air, those vertices
+    /// bake their own AO (mean 0.927 instead of 1.0), so the open mean is 0.916 and the junction mean 0.828 (it was
+    /// 0.845; its bound is unchanged). The open vertices the switch never touched read 0.913 before and after, so
+    /// 0.93 was never this body's open surface. 0.91 keeps about the calibration's own 0.005 of margin. Getting 0.93
+    /// back is a data round on mesher.ao (spec 12.3 #5), not a mesher change.
+    /// </summary>
     [Fact(Skip = BodyTestGates.ProbeSkip)]
     [Trait(BodyTestGates.Trait, BodyTestGates.Gate)]
     public void SeamAoIsPinnedForGolemStone()
@@ -982,7 +1108,7 @@ public class BodyMesherTests
         _out.WriteLine($"golem_stone seam AO: junction {junction.Mean:F3} (n {junction.N}), open {open.Mean:F3} (n {open.N})");
         Assert.True(junction.N > 0 && open.N > 0);
         Assert.True(junction.Mean <= 0.85f, $"junction AO {junction.Mean}");
-        Assert.True(open.Mean >= 0.93f, $"open AO {open.Mean}");
+        Assert.True(open.Mean >= 0.91f, $"open AO {open.Mean}");
     }
 
     [Fact(Skip = BodyTestGates.ProbeSkip)]
