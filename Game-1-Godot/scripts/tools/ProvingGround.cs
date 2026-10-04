@@ -6,6 +6,7 @@ using Game1.Core.Content;
 using Game1.Core.Data;
 using Game1.Core.Progression;
 using Game1.Core.Vfx;
+using System.Text.Json.Nodes;
 
 namespace Game1.Godot;
 
@@ -171,6 +172,13 @@ public partial class ProvingGround : Node3D
     /// radius it registers with the hitbox system, NOT the design note's 0.35 - two numbers for one
     /// body is the drift this codebase is named for, and the game already picked one.</summary>
     private const double PlayerBodyRadius = 0.4;
+
+    /// <summary>How tall a dummy's box is drawn: its drawn top, where a target-anchored weapon proc stacks
+    /// from (weapon spec D17, 7).</summary>
+    private const float DummyHeight = 1.5f;
+
+    /// <summary>The hurtbox every dummy registers with, the stage's three and PG_WEAPON_SHOT's target.</summary>
+    private const double DummyHurtboxRadius = 0.5;
 
     /// <summary>CombatWorld.PlayerStrikeWeight. The player has no attack roster and therefore no
     /// selection weight; 2 is the middle of an enemy's 1-3 range and is read once, as an amplitude.
@@ -404,6 +412,10 @@ public partial class ProvingGround : Node3D
 
     public override void _Ready()
     {
+        // PG_WEAPON_SHOT is judged (and refused) BEFORE anything is loaded or drawn, BodyLab's BODY_SHOT
+        // rule: a refused run must not first spend a minute building a stage it will never photograph.
+        if (!ShotPreflight()) return;
+
         BuildStage();
         LoadSkills();
         LoadBodies();
@@ -411,6 +423,18 @@ public partial class ProvingGround : Node3D
         BuildUi();
         Say($"{_skills.Count} skills, {_enemyKeyCount} enemy verbs, {_weaponKeyCount} weapon classes " +
             $"and {_alarmCount} alarm probes + 1 arrow loaded");
+
+        if (_shotDir.Length > 0)
+        {
+            // The capture run owns the stage, the kernel and the camera end to end, so neither the
+            // self-test nor the plant scenario may run beside it; and it prewarms no marker body,
+            // because no marker appears in any shot.
+            foreach (var other in new[] { "PG_SELFTEST", "PG_PLANTS" })
+                if (!string.IsNullOrEmpty(global::System.Environment.GetEnvironmentVariable(other)))
+                    GD.PushWarning($"[weaponshot] {other} is ignored: PG_WEAPON_SHOT owns the scene");
+            RunWeaponShots();
+            return;
+        }
 
         var plants = global::System.Environment.GetEnvironmentVariable("PG_PLANTS");
         if (!string.IsNullOrEmpty(plants))
@@ -483,7 +507,7 @@ public partial class ProvingGround : Node3D
             var d = MakeDummy(x, z, name);
             _dummies.Add(d);
             // Real hurtboxes, so a delivered carrier can genuinely connect with one and say so.
-            _boxes.RegisterHurtbox(d.Id, 0.5);
+            _boxes.RegisterHurtbox(d.Id, DummyHurtboxRadius);
             _boxes.UpdateHurtboxPosition(d.Id, x, z, 0);
         }
 
@@ -559,12 +583,7 @@ public partial class ProvingGround : Node3D
     {
         var node = new Node3D { Position = new Vector3(x, 0, z) };
         AddChild(node);
-        node.AddChild(new MeshInstance3D
-        {
-            Mesh = new BoxMesh { Size = new Vector3(0.8f, 1.5f, 0.8f) },
-            MaterialOverride = new StandardMaterial3D { AlbedoColor = new Color(0.45f, 0.38f, 0.38f) },
-            Position = new Vector3(0, 0.75f, 0),
-        });
+        node.AddChild(DummyBox());
         node.AddChild(new Label3D
         {
             Text = name, FontSize = 34, Position = new Vector3(0, 1.95f, 0),
@@ -575,6 +594,16 @@ public partial class ProvingGround : Node3D
         d.Aura = StatusAura.Attach(node, 0.5f);
         return d;
     }
+
+    /// <summary>A dummy's drawn body: a box <see cref="DummyHeight"/> tall standing on the floor. One
+    /// builder, because PG_WEAPON_SHOT stacks its procs above "the dummy's drawn top" (weapon spec 7), and
+    /// a second copy of the box's height there is a number that could quietly stop being the top.</summary>
+    private static MeshInstance3D DummyBox() => new()
+    {
+        Mesh = new BoxMesh { Size = new Vector3(0.8f, DummyHeight, 0.8f) },
+        MaterialOverride = new StandardMaterial3D { AlbedoColor = new Color(0.45f, 0.38f, 0.38f) },
+        Position = new Vector3(0, DummyHeight / 2f, 0),
+    };
 
     private void Grid()
     {
@@ -1315,13 +1344,23 @@ public partial class ProvingGround : Node3D
         // not a claim on any gesture.
         if (e.IsArrow)
             return (RigPlan.NoneBecause("an arrow is not a limb (spec D6)"), ForceProfile.Neutral(AttackRig.Tuning));
+        return RigFor(e.Id, spec, e.Tags);
+    }
 
-        var row = VisualTheme.RowFor(e.Tags);
+    /// <summary>
+    /// The four calls SweptAttack.Show makes, in its order, for an identity drawn with <paramref name="tags"/>.
+    /// Shared by the browser's readout and PG_WEAPON_SHOT's ornament count, so the count a capture records
+    /// is the one the renderer derives for the same carrier, not a third copy of the derivation.
+    /// </summary>
+    private static (RigPlan Plan, ForceProfile Force) RigFor(StrikeIdentity id, SweepSpec spec,
+                                                             IReadOnlyList<string> tags)
+    {
+        var row = VisualTheme.RowFor(tags);
         var shape = VisualTheme.Rows.ShapeFor(row.Shape);
         // Tuning MUST come from the loaded config: without it attack-rigs.json's bands, edgeSpeed,
         // amplitude and fade blocks are parsed, held and never consulted - a file that lies.
-        var force = ForceProfile.From(e.Id, spec, AttackRig.Tuning);
-        return (AttackRig.For(e.Id, spec, force, row, shape), force);
+        var force = ForceProfile.From(id, spec, AttackRig.Tuning);
+        return (AttackRig.For(id, spec, force, row, shape), force);
     }
 
     /// <summary>
@@ -2018,7 +2057,8 @@ public partial class ProvingGround : Node3D
 
     public override void _Process(double delta)
     {
-        if (_plants is not null) return;
+        // A capture run steps everything it draws itself, on a fixed clock (RunWeaponShots).
+        if (_plants is not null || _shotDir.Length > 0) return;
         if (_stStep >= 0) RunSelfTest(delta);
 
         // Statuses tick on their real manager, so auras fade and expire exactly as in game.
@@ -2107,6 +2147,9 @@ public partial class ProvingGround : Node3D
     /// </summary>
     public override void _PhysicsProcess(double delta)
     {
+        // The capture run's kernel is ProvingGround's own _sweeps, stepped ONLY by its fixed ticks: a
+        // physics tick here would age a frozen shot by however long the frame happened to take.
+        if (_shotDir.Length > 0) return;
         if (_plants is not null)
         {
             StepPlants(delta);
@@ -2945,6 +2988,703 @@ public partial class ProvingGround : Node3D
     }
 
     // =============================================================================================
+    // PG_WEAPON_SHOT - the weapon integration's visual review captures (weapon spec 4.8 item 2, 7)
+    // =============================================================================================
+
+    /// <summary>The absolute directory PG_WEAPON_SHOT writes to, or "" when this is not a capture run.
+    /// Non-empty only after <see cref="ShotPreflight"/> accepted it.</summary>
+    private string _shotDir = "";
+
+    /// <summary>
+    /// The parent of every carrier and burst a shot creates, and the reason a capture is a pure function of
+    /// its manifest entry.
+    ///
+    /// ProcessMode Disabled: SweptAttack and ImpactBurst never set their own, so every one made under this
+    /// root inherits Disabled and its render-clock _Process never runs. The carrier's fade, the burst's
+    /// sequence and a proc's delay then move ONLY through AdvanceForShot, by exactly the manifest's seqMs
+    /// (spec fact 43: on the render clock a frame captured "N ms after the hit" shows whatever age the frame
+    /// pacing produced). Frozen by PARENT, not by handle (spec 4.4 item 4): ImpactBurst.Play and
+    /// WeaponProcFx.Play deliberately never return the nodes they make, so the shot reaches them as this
+    /// root's children and nowhere else. _Ready still runs under a disabled parent, so each node builds.
+    /// </summary>
+    private Node3D _shotRoot = null!;
+
+    /// <summary>The shot's furniture, kept for the whole run (only _shotRoot's children are freed after each
+    /// save): the 4-tile ruler, the 11-tile ruler for the arrow, and the target dummy.</summary>
+    private Node3D _ruler4 = null!, _ruler11 = null!, _shotTarget = null!;
+
+    /// <summary>The kernel's fixed tick: the game's 60 Hz physics step, so a contact lands on the tick it
+    /// lands on in play rather than wherever a frame happened to fall.</summary>
+    private const double ShotTickMs = 1000.0 / 60.0;
+
+    /// <summary>Where an enchant and a grade row's target stands, dead ahead: the WEAPON_SELFTEST proc
+    /// probe's 2.0 tiles (spec 4.7 item 4), inside sword_1h's 2.80 + 0.5 contact limit.</summary>
+    private const double ShotMeleeTargetAt = 2.0;
+
+    /// <summary>Where the arrow's target stands: inside its 10.30-tile contact limit and far enough out that
+    /// the 30% and 60% flight frames (tips at 3.0 and 6.0) are free flight. The arrow's front reaches the
+    /// target's near edge at 8.0 - 0.3 - 0.5 = 7.2 tiles, u = 0.72.</summary>
+    private const double ShotArrowTargetAt = 8.0;
+
+    /// <summary>The impact's height on a target with no body: CombatWorld.ImpactHeight's sprite answer, and
+    /// the height this scene's own Impact button plays at.</summary>
+    private const float ShotImpactHeight = 0.9f;
+
+    /// <summary>The age every impact frame of a set is captured at. The enchant pair (30, 160) is spec 7's:
+    /// at 30 the impact alone (the procs are inside their 90 ms delay), at 160 the procs 70 ms into their
+    /// own sequence. The grade rows only need ONE equal age; 60 sits inside the impact's bloom for every
+    /// archetype, which is where a difference in scale is easiest to read.</summary>
+    private static readonly double[] EnchantImpactSeqMs = { 30.0, 160.0 };
+    private const double GradeImpactSeqMs = 60.0;
+    private const double ArrowHitSeqMs = 60.0;
+
+    /// <summary>
+    /// One row of the capture list: what is swung, how it is drawn and what its hit observes.
+    ///
+    /// The class rows and the arrow ARE the catalogue's rows (<see cref="Entry"/>), compiled by
+    /// CompileEntry exactly as the browser compiles them. The enchant, grade and miss rows are built from
+    /// real shipped items only for a capture run (they need the equipment and recipe databases, which no
+    /// other part of this scene loads): each is the swing StartMeleeSwing would build for that item, its
+    /// look from WeaponLook.For, its grade from WeaponGrade.For, and the outcomes its hit draws from
+    /// WeaponFxProbe - the real orchestrator's answer, never a hand-written list (spec D16, D17).
+    /// </summary>
+    private sealed class ShotRow
+    {
+        public string Set = "", Name = "", Item = "";
+        public AttackEntry? Entry;
+        public PlayerStrike Strike = null!;
+        /// <summary>Null only for the arrow, which carries no identity (spec D6).</summary>
+        public StrikeIdentity? Id;
+        /// <summary>What the swing EASES by (spec D15, D32): the damage tags, never the look.</summary>
+        public List<string> DamageTags = new();
+        /// <summary>What is DRAWN: the damage tags plus any lent enchantment element (spec D15).</summary>
+        public List<string> Look = new();
+        public List<string> Lent = new();
+        public double ImpactScale = 1.0;
+        public List<ProcOutcome> Outcomes = new();
+        /// <summary>Grade rows: spec 4.8's typed numbers, checked against the derivation so a capture whose
+        /// grade drifted fails instead of being photographed.</summary>
+        public double? ExpectImpactScale;
+        public int? ExpectOrnamentCount;
+        public bool IsArrow => Entry?.IsArrow == true;
+    }
+
+    /// <summary>One PNG: a row, a camera, and either a swing progress <see cref="U"/> (the kernel's own,
+    /// eased u) or an age <see cref="SeqMs"/> after the hit, with the target dummy dead ahead at
+    /// <see cref="TargetAt"/> tiles or absent.</summary>
+    private sealed record ShotFrame(ShotRow Row, string Camera, double? U, double? SeqMs, double? TargetAt)
+    {
+        public string Id => $"{Row.Set}_{Row.Name}_" +
+            (U is { } u ? FormattableString.Invariant($"u{Math.Round(u * 100):000}")
+                        : FormattableString.Invariant($"{(Row.IsArrow ? "hit" : "impact")}{SeqMs:000}")) +
+            "_" + Camera;
+    }
+
+    /// <summary>
+    /// PG_WEAPON_SHOT's two refusals, BodyLab's BODY_SHOT rules (BodyLab.PathInside is the one containment
+    /// test): a directory inside the Godot project is refused because the editor would import every PNG as a
+    /// game resource, and a headless run is refused because the dummy renderer returns no image, so it would
+    /// write nothing and could look like it passed. Both exit 2, before anything is loaded. Unset or blank
+    /// is not a capture run.
+    /// </summary>
+    private bool ShotPreflight()
+    {
+        var shot = global::System.Environment.GetEnvironmentVariable("PG_WEAPON_SHOT");
+        if (string.IsNullOrWhiteSpace(shot)) return true;
+
+        var project = Path.GetFullPath(ProjectSettings.GlobalizePath("res://"));
+        var full = Path.GetFullPath(shot.Trim());
+        string? refusal = null;
+        if (BodyLab.PathInside(full, project))
+            refusal = $"[weaponshot] REFUSED: PG_WEAPON_SHOT='{shot}' resolves to '{full}', which is inside the " +
+                      $"Godot project '{project}'. Godot would import every capture as a game resource. Point " +
+                      "PG_WEAPON_SHOT at a directory outside Game-1-Godot.";
+        else if (DisplayServer.GetName() == "headless")
+            refusal = "[weaponshot] REFUSED: PG_WEAPON_SHOT needs a windowed run (the headless renderer returns " +
+                      "no image, so it would write nothing)";
+        if (refusal is null)
+        {
+            _shotDir = full;
+            return true;
+        }
+        GD.PushError(refusal);
+        GD.PrintErr(refusal);
+        // Nothing was built, so nothing may tick until the quit lands at the end of this frame.
+        SetProcess(false);
+        SetPhysicsProcess(false);
+        SetProcessUnhandledInput(false);
+        GetTree().Quit(2);
+        return false;
+    }
+
+    /// <summary>
+    /// The capture run: every spec 7 PNG and <c>manifest.json</c>, then quit (0 = every shot clean, 1 = any
+    /// problem, each named in the log and in its manifest entry).
+    /// </summary>
+    private async void RunWeaponShots()
+    {
+        var failed = new List<string>();
+        var shots = new JsonArray();
+        var count = 0;
+        try
+        {
+            Directory.CreateDirectory(_shotDir);
+            var root = ContentPaths.TryGetContentRoot()
+                       ?? throw new InvalidOperationException("content root not found - set GAME1_CONTENT_ROOT");
+            var cfg = WeaponFxConfig.Current;
+            if (WeaponFxConfig.LoadWarning is { } warning)
+                failed.Add("weapon-fx.json did not load, so the shots would show the built-in defaults: " + warning);
+
+            PrepareShotStage();
+            var frames = BuildShotList(BuildShotRows(root, cfg, failed));
+            if (failed.Count == 0)
+                foreach (var f in frames)
+                {
+                    shots.Add(await CaptureShot(f, cfg, failed));
+                    count++;
+                }
+
+            var manifest = new JsonObject
+            {
+                ["version"] = 1,
+                ["spec"] = "Game-1-Godot/docs/WEAPON_INTEGRATION_SPEC.md sections 4.8 item 2 and 7",
+                ["viewport"] = new JsonArray(GetViewport().GetVisibleRect().Size.X, GetViewport().GetVisibleRect().Size.Y),
+                ["tickMs"] = ShotTickMs,
+                ["cameras"] = new JsonObject
+                {
+                    ["top"] = "pitch -70 deg from behind the caster, FOV 40; looking at 2.0 tiles ahead from 8 tiles " +
+                              "(the arrow: 5.5 ahead from 18), so +X runs up the frame",
+                    ["game"] = "the player camera's default pitch -18.3 deg, FOV 72, from behind the caster and 30 deg " +
+                               "to its -Z side (the side a swing meets the target on); looking at 1.4 tiles ahead at " +
+                               "chest height from 4.2 tiles (the arrow: 4.5 ahead from 9)",
+                },
+                ["shots"] = shots,
+            };
+            File.WriteAllText(Path.Combine(_shotDir, "manifest.json"),
+                manifest.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch (Exception ex)
+        {
+            failed.Add("the capture run threw: " + ex);
+        }
+
+        foreach (var f in failed) GD.PrintErr("[weaponshot] FAIL " + f);
+        GD.Print(failed.Count == 0
+            ? $"[weaponshot] RESULT PASS {count} PNGs + manifest.json in {_shotDir}"
+            : $"[weaponshot] RESULT FAIL {failed.Count} problem(s); {count} PNGs written to {_shotDir}");
+        GetTree().Quit(failed.Count == 0 ? 0 : 1);
+    }
+
+    /// <summary>
+    /// Clear the stage down to the caster and build the shot's furniture: the UI and the three stage dummies
+    /// are hidden (the panel would cover the frame, dummy A stands in the arrow's path), the frozen root,
+    /// both rulers and the target dummy are added.
+    /// </summary>
+    private void PrepareShotStage()
+    {
+        GetNode<CanvasLayer>("UI").Visible = false;
+        foreach (var d in _dummies) d.Node.Visible = false;
+
+        _shotRoot = new Node3D { Name = "ShotRoot", ProcessMode = ProcessModeEnum.Disabled };
+        AddChild(_shotRoot);
+        _ruler4 = BuildRuler(4.0, 1.0f);
+        _ruler11 = BuildRuler(11.0, 2.2f);
+        _shotTarget = new Node3D { Name = "ShotTarget", Visible = false };
+        _shotTarget.AddChild(DummyBox());
+        AddChild(_shotTarget);
+        _cam.Current = true;
+    }
+
+    /// <summary>
+    /// The floor ruler (spec 4.8): a thin quad every 0.5 tile along +X from the caster out to
+    /// <paramref name="toTiles"/>, whole tiles twice as long and labelled. Laid across the axis the shots
+    /// face, so a wake's outer edge and an arrow's tail can be read straight off it. <paramref name="k"/>
+    /// scales the marks with the camera's distance (the arrow's top view is from more than twice as far).
+    /// The colour is a pale straw that no visual row uses, and never magenta: spec 7's miss check is that
+    /// nothing but a miss rig is.
+    /// </summary>
+    private Node3D BuildRuler(double toTiles, float k)
+    {
+        var ruler = new Node3D { Name = FormattableString.Invariant($"Ruler{toTiles:0}"), Visible = false };
+        AddChild(ruler);
+        var colour = new Color(0.86f, 0.84f, 0.70f);
+        var mat = new StandardMaterial3D { ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, AlbedoColor = colour };
+        var halves = (int)Math.Round(toTiles / 0.5);
+        for (var i = 0; i <= halves; i++)
+        {
+            var whole = i % 2 == 0;
+            var x = i * 0.5f;
+            var length = (whole ? 0.6f : 0.3f) * k;
+            ruler.AddChild(new MeshInstance3D
+            {
+                // A PlaneMesh lies in XZ: X is the tick's width along the ruler, Z its length across it.
+                Mesh = new PlaneMesh { Size = new Vector2(0.04f * k, length) },
+                MaterialOverride = mat,
+                Position = new Vector3(x, 0.015f, 0),
+            });
+            if (whole)
+                ruler.AddChild(new Label3D
+                {
+                    Text = (i / 2).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    FontSize = 64,
+                    PixelSize = 0.004f * k,
+                    Position = new Vector3(x, 0.02f, length / 2f + 0.2f * k),
+                    Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
+                    Modulate = colour,
+                });
+        }
+        return ruler;
+    }
+
+    /// <summary>
+    /// The rows spec 7 photographs, in its order: the ten class rows and the arrow (the catalogue's own),
+    /// then six enchant rows, three grade rows and three miss rows built from shipped items. Any item,
+    /// enchantment or refusal problem is added to <paramref name="failed"/>, and the run then captures
+    /// nothing: a shot set missing a row would look complete.
+    /// </summary>
+    private List<ShotRow> BuildShotRows(string root, WeaponFxConfig cfg, List<string> failed)
+    {
+        var rows = new List<ShotRow>();
+        for (var i = _enemyKeyCount; i < _enemyKeyCount + _weaponKeyCount; i++)
+        {
+            var e = _attacks[i];
+            rows.Add(new ShotRow
+            {
+                Set = "class", Name = e.Strike!.Class, Entry = e, Strike = e.Strike, Id = e.Id,
+                DamageTags = new List<string>(e.Tags), Look = new List<string>(e.Tags),
+            });
+        }
+        var arrow = _attacks.Single(a => a.IsArrow);
+        rows.Add(new ShotRow
+        {
+            Set = "arrow", Name = "arrow", Entry = arrow, Strike = arrow.Strike!,
+            DamageTags = new List<string>(arrow.Tags), Look = new List<string>(arrow.Tags),
+        });
+
+        // The equippable set and every loadable enchantment, loaded as CombatWorld.Build loads them: the two
+        // base item files, the recipes, then every installed update (fact 8, fact 44).
+        var equipDb = new EquipmentDatabase();
+        foreach (var f in new[] { "items-tools-1.JSON", "items-smithing-2.JSON" })
+        {
+            var p = Path.Combine(root, "items.JSON", f);
+            if (File.Exists(p)) equipDb.LoadFromFile(p);
+        }
+        var recipeDb = new RecipeDatabase();
+        recipeDb.LoadFromFiles(root);
+        UpdateLoader.LoadAll(root, equipDb, new SkillDatabase(), new MaterialDatabase(), recipeDb, new TitleDatabase());
+
+        EquipmentItem? Make(string itemId, params string[] enchantments)
+        {
+            var item = equipDb.CreateEquipmentFromId(itemId);
+            if (item is null) { failed.Add($"no equipment item '{itemId}' is loaded"); return null; }
+            foreach (var enchId in enchantments)
+            {
+                // The debug loadout's own checks (spec 4.7 item 1), in its order: a loaded enchantment
+                // recipe, applicable to this item by its applicableTo, and accepted by ApplyEnchantment.
+                var recipe = recipeDb.Recipes.Values.FirstOrDefault(r => r.IsEnchantment && r.OutputId == enchId);
+                if (recipe is null) { failed.Add($"no enchantment recipe '{enchId}' is loaded"); return null; }
+                var (applicable, why) = item.CanApplyEnchantment(null, recipe.ApplicableTo as JsonArray);
+                if (!applicable) { failed.Add($"'{enchId}' does not apply to {itemId}: {why}"); return null; }
+                var (ok, reason) = item.ApplyEnchantment(enchId, recipe.EnchantmentName,
+                                                         (JsonObject)recipe.Effect.DeepClone());
+                if (!ok) { failed.Add($"'{enchId}' was refused on {itemId}: {reason}"); return null; }
+            }
+            return item;
+        }
+
+        // Enchant rows (spec 4.8): each on iron_shortsword, its look lent by the real recipe effect.
+        foreach (var enchId in new[] { "fire_aspect", "frost_touch", "poison", "lightning_strike", "lifesteal", "knockback" })
+            if (Make("iron_shortsword", enchId) is { } item)
+                rows.Add(ItemRow("enchant", enchId, item, root, cfg));
+
+        // Grade rows (spec D18, 4.8): ONE item, so one class and one element; only the grade differs, and it
+        // comes from WeaponGrade.For on the (tier, rarity, quality) combinations the spec names. The typed
+        // pairs are spec 4.8's, so a drifted grade table fails the run rather than being photographed.
+        if (Make("iron_shortsword") is { } sword)
+            foreach (var (name, tier, rarity, quality, scale, ornaments) in new[]
+                     {
+                         ("a_t1_common", 1.0, "common", (string?)null, 1.000, 2),
+                         ("b_t2_uncommon_masterwork", 2.0, "uncommon", "Masterwork", 1.113, 3),
+                         ("c_t4_legendary_legendary", 4.0, "legendary", "Legendary", 1.454, 4),
+                     })
+            {
+                var row = ItemRow("grade", name, sword, root, cfg, (tier, rarity, quality));
+                row.ExpectImpactScale = scale;
+                row.ExpectOrnamentCount = ornaments;
+                rows.Add(row);
+            }
+
+        // Miss rows: shipped items whose subtype is claimed and unmapped, so their key is the rejected word
+        // and the renderer must draw the magenta miss rig.
+        foreach (var missId in new[] { "lightning_chain_whip", "iron_round_shield", "steel_sickle" })
+            if (Make(missId) is { } item)
+                rows.Add(ItemRow("miss", missId, item, root, cfg));
+
+        return rows;
+    }
+
+    /// <summary>
+    /// The swing StartMeleeSwing builds for <paramref name="item"/>, as a capture row: the strike, the rig
+    /// key and the identity from the item (D14, D30), the look from WeaponLook.For (D15), the grade from
+    /// WeaponGrade.For (D18) - from <paramref name="grade"/> instead of the item's own when given - and the
+    /// hit's outcomes from WeaponFxProbe (D17). The row prints its look, outcomes and grade.
+    /// </summary>
+    private ShotRow ItemRow(string set, string name, EquipmentItem item, string root, WeaponFxConfig cfg,
+                            (double Tier, string Rarity, string? Quality)? grade = null)
+    {
+        var strike = PlayerStrikes.Resolve(item, _strikeLoader);
+        var damage = PlayerStrikes.DamageTags(item);
+        var (look, lent, notes) = WeaponLook.For(damage, item.Enchantments, cfg);
+        var (tier, rarity, quality) = grade ?? (item.Tier, item.Rarity, ItemTooltip.Quality(item));
+        var g = WeaponGrade.For(tier, rarity, quality, cfg);
+        foreach (var n in notes.Concat(g.Notices)) GD.PushWarning("[weaponshot] " + n);
+
+        var row = new ShotRow
+        {
+            Set = set, Name = name, Item = item.ItemId, Strike = strike,
+            Id = new StrikeIdentity(
+                Key: PlayerStrikes.RigKey(strike, item.ItemType, item.Subtype), Family: "player",
+                IdentitySalt: item.ItemId, BodyRadius: PlayerBodyRadius, VisualSize: 1.0,
+                Tier: (long)tier, Weight: PlayerStrikeWeight,
+                DamageMult: strike.Attack.DamageMultiplier, ShippedWindupMs: strike.Attack.WindupMs,
+                ActiveMs: strike.Attack.ActiveMs, RecoveryMs: strike.Attack.RecoveryMs,
+                Claimed: strike.Claimed, OrnamentBonus: g.OrnamentBonus),
+            DamageTags = damage, Look = look, Lent = lent, ImpactScale = g.ImpactScale,
+            Outcomes = WeaponFxProbe.ObservedOutcomes(root, item),
+        };
+        GD.Print(Inv($"[weaponshot] row {set} {name} item={item.ItemId} class={strike.Class} key='{row.Id!.Key}' ") +
+                 $"look=[{string.Join(", ", look)}] lent=[{string.Join(", ", lent)}] " +
+                 $"outcomes=[{string.Join(", ", row.Outcomes.Select(OutcomeWord))}] " +
+                 Inv($"grade=WeaponGrade.For({tier:0}, {rarity}, {quality ?? "none"}) -> scale {g.ImpactScale:0.000}, ornament +{g.OrnamentBonus}"));
+        return row;
+    }
+
+    private static string OutcomeWord(ProcOutcome o) => o.Kind == HitOutcome.Status ? $"status:{o.Word}" : o.Kind;
+
+    /// <summary>The spec 7 list, set by set: classes (u 0.25 / 0.5 / 0.75 top, u 0.5 game), the arrow (30%
+    /// and 60% of flight and 60 ms after the hit, top and game), enchant (swing u 0.5, impacts at 30 and
+    /// 160 ms), grade (impact at one shared age, swing u 0.5) and miss (u 0.5).</summary>
+    private static List<ShotFrame> BuildShotList(List<ShotRow> rows)
+    {
+        var frames = new List<ShotFrame>();
+        foreach (var r in rows)
+        {
+            switch (r.Set)
+            {
+                case "class":
+                    foreach (var u in new[] { 0.25, 0.5, 0.75 }) frames.Add(new ShotFrame(r, "top", u, null, null));
+                    frames.Add(new ShotFrame(r, "game", 0.5, null, null));
+                    break;
+                case "arrow":
+                    foreach (var cam in new[] { "top", "game" })
+                    {
+                        frames.Add(new ShotFrame(r, cam, 0.3, null, ShotArrowTargetAt));
+                        frames.Add(new ShotFrame(r, cam, 0.6, null, ShotArrowTargetAt));
+                        frames.Add(new ShotFrame(r, cam, null, ArrowHitSeqMs, ShotArrowTargetAt));
+                    }
+                    break;
+                case "enchant":
+                    frames.Add(new ShotFrame(r, "game", 0.5, null, null));
+                    foreach (var seq in EnchantImpactSeqMs) frames.Add(new ShotFrame(r, "game", null, seq, ShotMeleeTargetAt));
+                    break;
+                case "grade":
+                    frames.Add(new ShotFrame(r, "game", null, GradeImpactSeqMs, ShotMeleeTargetAt));
+                    frames.Add(new ShotFrame(r, "game", 0.5, null, null));
+                    break;
+                case "miss":
+                    frames.Add(new ShotFrame(r, "game", 0.5, null, null));
+                    break;
+            }
+        }
+        return frames;
+    }
+
+    /// <summary>
+    /// The carrier a row swings, facing +X from the caster at the origin. Catalogue rows go through
+    /// CompileEntry, so the capture is the row as the browser plays it (its swing parity pinned to 1, so
+    /// every capture travels the same way round and side-by-side frames compare like with like). Item rows
+    /// are compiled as StartMeleeSwing compiles: the ease from the DAMAGE tags (D32), the look only on what
+    /// is drawn (D15), the facing held (D8).
+    /// </summary>
+    private SweepSpec CompileShot(ShotRow r)
+    {
+        if (r.Entry is { } e)
+        {
+            _swingParity = 1;
+            return CompileEntry(e, 0.0, "caster").Spec;
+        }
+        var spec = SweepCompiler.FromAttack(r.Strike.Attack, "caster", 0, 0, 0, 0.0,
+                                            PlayerStrikes.SwingEase(r.DamageTags, VisualTheme.Rows), sweepDir: 1);
+        spec.HeightGate = 4.0;
+        spec.HoldFacing = true;
+        spec.VisualTags = new List<string>(r.Look);
+        spec.WeaponFx = true;
+        spec.Strike = r.Id;
+        return spec;
+    }
+
+    /// <summary>The linear progress at which a carrier eased by <paramref name="ease"/> reaches kernel progress
+    /// <paramref name="u"/>. Bisection on SweepTiming.Shape itself (monotone on [0, 1]), so the capture asks
+    /// the kernel's own curve rather than a second copy of its inverse.</summary>
+    private static double LinearFor(double u, SweepEase ease)
+    {
+        double lo = 0.0, hi = 1.0;
+        for (var i = 0; i < 64; i++)
+        {
+            var mid = 0.5 * (lo + hi);
+            if (SweepTiming.Shape(mid, ease) < u) lo = mid; else hi = mid;
+        }
+        return hi;
+    }
+
+    /// <summary>
+    /// One capture: set the stage, swing, step the kernel on fixed ticks, play what the hit does, age every
+    /// burst and fading carrier by the same seqMs, check that all of them hang under the frozen root, save,
+    /// free. Returns the manifest entry; every problem is named in it and added to <paramref name="failed"/>.
+    /// </summary>
+    private async Task<JsonObject> CaptureShot(ShotFrame f, WeaponFxConfig cfg, List<string> failed)
+    {
+        var r = f.Row;
+        var problems = new List<string>();
+        var arrowHeight = (float)cfg.PlayerArrowDrawHeight;
+
+        _ruler4.Visible = !r.IsArrow;
+        _ruler11.Visible = r.IsArrow;
+        PlaceShotCamera(f.Camera, r.IsArrow);   // before Show: a carrier reads its camera once, at _Ready
+
+        var boxes = new HitboxSystem();
+        _shotTarget.Visible = f.TargetAt is not null;
+        if (f.TargetAt is { } targetAt)
+        {
+            _shotTarget.Position = new Vector3((float)targetAt, 0f, 0f);
+            boxes.RegisterHurtbox("shot_target", DummyHurtboxRadius);
+            boxes.UpdateHurtboxPosition("shot_target", targetAt, 0, 0);
+        }
+
+        _sweeps.Clear();
+        var spec = CompileShot(r);
+        if (Math.Abs(spec.FacingDeg) > 1e-9)
+            problems.Add(Inv($"the carrier faces {spec.FacingDeg:0.###} deg, not +X"));
+        var inst = _sweeps.Spawn(spec);
+        var vis = SweptAttack.Show(_shotRoot, spec, r.Look, VfxBudget.Priority.PlayerTell,
+                                   r.IsArrow ? arrowHeight : 0.45f);
+
+        // One fixed tick, in the order the scene's own physics tick uses: the kernel, then the renderer.
+        List<ContactEvent> Tick(double ms)
+        {
+            var contacts = _sweeps.Step(ms, boxes.Hurtboxes);
+            if (inst.Finished) vis.Finish();
+            else vis.Advance(inst.UNow);
+            return contacts;
+        }
+
+        ContactEvent? hit = null;
+        var procsDrawn = 0;
+        if (f.U is { } u)
+        {
+            // Whole fixed ticks up to the last one at or before the target, then the remainder, so the
+            // carrier sits at EXACTLY u: frames of different classes are compared at one progress, not at
+            // whichever u the 60 Hz grid happened to land a short swing on. Deterministic either way.
+            var targetMs = spec.DurationMs * LinearFor(u, spec.Ease);
+            while (inst.ElapsedMs + ShotTickMs <= targetMs + 1e-9)
+                if (Tick(ShotTickMs).Count > 0) problems.Add("a contact landed before the frame's u");
+            var rest = targetMs - inst.ElapsedMs;
+            if (rest > 1e-9 && Tick(rest).Count > 0) problems.Add("a contact landed before the frame's u");
+            if (Math.Abs(inst.UNow - u) > 1e-6) problems.Add(Inv($"the carrier stands at u {inst.UNow:0.######}, not {u}"));
+        }
+        else
+        {
+            // Whole fixed ticks until the hit; the frame is that tick, its bursts aged by seqMs.
+            while (!inst.Finished && hit is null && inst.ElapsedMs < 10_000)
+            {
+                var contacts = Tick(ShotTickMs);
+                if (contacts.Count > 0) hit = contacts[0];
+            }
+            if (hit is null) problems.Add("the swing never reached the target");
+            else
+            {
+                var at = new Vector3((float)hit.HitPoint.X, ShotImpactHeight, (float)hit.HitPoint.Y);
+                var outward = new Vector3((float)hit.Normal.X, 0f, (float)hit.Normal.Y);
+                if (!ImpactBurst.Play(_shotRoot, at, outward, r.Look, (float)r.ImpactScale))
+                    problems.Add("the impact's budget reservation was refused");
+                if (r.Outcomes.Count > 0)
+                {
+                    // The drawn top is the dummy's box; the hands are the caster's chest-height point 0.6 tiles
+                    // along its facing (spec 4.8), the same offset CombatWorld.HandsAnchor adds.
+                    var top = _shotTarget.Position + Vector3.Up * DummyHeight;
+                    var hands = _caster.GlobalPosition + Vector3.Up * 0.85f + Vector3.Right * 0.6f;
+                    var (drawn, refused) = WeaponProcFx.Play(_shotRoot, top, hands, r.Outcomes, r.ImpactScale, cfg);
+                    procsDrawn = drawn;
+                    if (refused > 0) problems.Add($"{refused} proc burst(s) refused");
+                }
+            }
+        }
+
+        var seqMs = f.SeqMs ?? 0.0;
+        var bursts = 0;
+        var carriers = 0;
+        foreach (var child in _shotRoot.GetChildren())
+        {
+            if (child is ImpactBurst b) { b.AdvanceForShot(seqMs); bursts++; }
+            else if (child is SweptAttack s) { s.AdvanceForShot(seqMs); carriers++; }
+        }
+        // The done-when's claim, checked rather than assumed: every burst and carrier in the scene hangs
+        // directly under the frozen root, and the root is still Disabled.
+        var strays = new List<string>();
+        CollectStrays(GetTree().Root, strays);
+        if (strays.Count > 0) problems.Add("not under the frozen shot root: " + string.Join(", ", strays));
+        if (_shotRoot.ProcessMode != ProcessModeEnum.Disabled) problems.Add("the shot root is not Disabled");
+
+        var plan = r.Id is { } id ? RigFor(id, spec, r.Look).Plan : null;
+        var entry = ShotEntry(f, spec, inst, hit, plan, seqMs, procsDrawn, bursts, carriers, cfg, problems);
+
+        await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+        await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+        var file = f.Id + ".png";
+        var img = GetViewport().GetTexture().GetImage();
+        if (img is null) problems.Add("the viewport returned no image");
+        else if (img.SavePng(Path.Combine(_shotDir, file)) is var err && err != Error.Ok)
+            problems.Add($"could not write {file}: {err}");
+
+        foreach (var child in _shotRoot.GetChildren()) child.Free();
+        _sweeps.Clear();
+
+        entry["file"] = file;
+        entry["problems"] = new JsonArray(problems.Select(p => (JsonNode?)p).ToArray());
+        foreach (var p in problems) failed.Add($"{f.Id}: {p}");
+        GD.Print(Inv($"[weaponshot] {f.Id} seqMs={seqMs:0} look={entry["expectLook"]} ") +
+                 $"outcomes={entry["expectOutcomes"]!.ToJsonString()} bursts={bursts} carriers={carriers} " +
+                 (problems.Count == 0 ? "ok" : "PROBLEMS " + string.Join("; ", problems)));
+        return entry;
+    }
+
+    /// <summary>Every ImpactBurst and SweptAttack in the tree whose parent is not the frozen shot root.</summary>
+    private void CollectStrays(Node n, List<string> strays)
+    {
+        foreach (var c in n.GetChildren())
+        {
+            if ((c is ImpactBurst || c is SweptAttack) && c.GetParent() != _shotRoot)
+                strays.Add($"{c.GetType().Name} under {c.GetParent()?.Name}");
+            CollectStrays(c, strays);
+        }
+    }
+
+    /// <summary>
+    /// The manifest entry for one PNG (spec 4.8): what was captured and what the reviewer should see in it.
+    /// The expectations are derived from the same objects the frame drew from - the compiled carrier, the
+    /// resolved row, the probe's outcomes - and, where the spec types a number (the grade rows' scale and
+    /// ornament count, the arrow's streak), checked against it here, so a drifted number fails the run.
+    /// </summary>
+    private JsonObject ShotEntry(ShotFrame f, SweepSpec spec, SweepInstance inst, ContactEvent? hit, RigPlan? plan,
+                                 double seqMs, int procsDrawn, int bursts, int carriers, WeaponFxConfig cfg,
+                                 List<string> problems)
+    {
+        var r = f.Row;
+        static double R(double v) => Math.Round(v, 4);
+        var e = new JsonObject
+        {
+            ["id"] = f.Id,
+            ["set"] = r.Set,
+            ["row"] = r.Name,
+            ["item"] = r.Item.Length > 0 ? r.Item : null,
+            ["camera"] = f.Camera,
+            ["u"] = f.U is { } fu ? fu : null,
+            ["ms"] = R(inst.ElapsedMs),
+            ["seqMs"] = seqMs,
+            ["class"] = r.Strike.Class,
+            ["rigKey"] = r.Id?.Key,
+            ["expectLook"] = VisualTheme.Rows.Resolve(r.Look).Key,
+            ["look"] = new JsonArray(r.Look.Select(t => (JsonNode?)t).ToArray()),
+            ["lent"] = new JsonArray(r.Lent.Select(t => (JsonNode?)t).ToArray()),
+            ["expectOutcomes"] = new JsonArray(r.Outcomes.Select(o => (JsonNode?)OutcomeWord(o)).ToArray()),
+            ["target"] = f.TargetAt is { } ta
+                ? new JsonObject { ["at"] = ta, ["hurtbox"] = DummyHurtboxRadius, ["drawnTop"] = DummyHeight }
+                : null,
+            ["contact"] = hit is null ? null : new JsonObject
+            {
+                ["u"] = R(hit.ContactParam), ["ms"] = R(inst.ElapsedMs),
+                ["x"] = R(hit.HitPoint.X), ["y"] = R(hit.HitPoint.Y),
+            },
+            ["impactScale"] = R(r.ImpactScale),
+            ["procsDrawn"] = procsDrawn,
+            ["bursts"] = bursts,
+            ["carriers"] = carriers,
+            ["ornamentCount"] = plan?.Ornament.Count,
+            ["rig"] = plan is null ? "none (an arrow is not a limb)" : plan.IsMiss ? "MISS" : plan.IsNone ? "NONE" : "drawn",
+        };
+
+        if (spec.Kind == SweepKind.Point)
+        {
+            // The arrow (spec D19): its streak is the last trailMs of its own travel, at its hit width.
+            var streak = spec.Radius * cfg.PlayerArrowTrailMs / spec.DurationMs;
+            var aspect = streak / (2.0 * spec.CarrierRadius);
+            if (Math.Abs(streak - 1.80) > 0.005) problems.Add(Inv($"the arrow's streak is {streak:0.000} tiles, spec 7 says 1.80"));
+            if (Math.Abs(aspect - 3.0) > 0.01) problems.Add(Inv($"the arrow's aspect is {aspect:0.000}, spec 7 says 3.0"));
+            var tip = spec.Radius * inst.UNow;
+            e["expectOuterReach"] = R(spec.Radius + spec.CarrierRadius);
+            e["expectStreakTiles"] = R(streak);
+            e["expectAspect"] = R(aspect);
+            e["expectTipAt"] = R(tip);
+            e["expectTailAt"] = R(Math.Max(0.0, tip - streak));
+        }
+        else
+        {
+            e["expectOuterReach"] = R(spec.Radius);
+            e["expectArcDeg"] = R(spec.ArcDegrees);
+        }
+
+        if (r.ExpectImpactScale is { } wantScale)
+        {
+            e["expectImpactScale"] = wantScale;
+            if (Math.Abs(r.ImpactScale - wantScale) > 0.0005)
+                problems.Add(Inv($"WeaponGrade.For gives impact scale {r.ImpactScale:0.0000}, spec 4.8 says {wantScale:0.000}"));
+        }
+        if (r.ExpectOrnamentCount is { } wantCount)
+        {
+            e["expectOrnamentCount"] = wantCount;
+            if (plan?.Ornament.Count != wantCount)
+                problems.Add($"the rig sheds {plan?.Ornament.Count} ornaments, spec 4.8 says {wantCount}");
+        }
+        return e;
+    }
+
+    /// <summary>
+    /// The two spec 7 cameras. <b>top</b>: pitch -70 deg from behind the caster, so +X runs up the frame and
+    /// reach reads straight off the ruler. <b>game</b>: the player camera's default pitch, -18.3 deg (body
+    /// spec fact 24) at its third-person FOV 72, from behind and 30 deg to the caster's -Z side, 4.2 tiles out.
+    /// Three choices, each made from a capture that could not be reviewed without it: the -Z side because a
+    /// swing travelling the scene's way round (parity 1) meets the target on ITS -Z face (contact z = -0.48),
+    /// which from the +Z side sits behind the dummy's box; 30 deg because the line from the camera to the
+    /// blade then clears the caster's capsule (it passes x = 0 about 0.7 tiles off the axis); 4.2 tiles
+    /// because from 6 the impact and its procs are a few pixels each, and spec 7 asks the reviewer to tell
+    /// the procs apart from the impact and from each other.
+    /// </summary>
+    private void PlaceShotCamera(string camera, bool arrow)
+    {
+        Vector3 look, dir;
+        float dist;
+        if (camera == "top")
+        {
+            look = new Vector3(arrow ? 5.5f : 2.0f, 0f, 0f);
+            var p = Mathf.DegToRad(70f);
+            dir = new Vector3(-Mathf.Cos(p), Mathf.Sin(p), 0f);
+            dist = arrow ? 18f : 8f;
+            _cam.Fov = 40f;
+        }
+        else
+        {
+            look = new Vector3(arrow ? 4.5f : 1.4f, 0.9f, 0f);
+            var p = Mathf.DegToRad(18.3f);
+            var y = Mathf.DegToRad(30f);
+            dir = new Vector3(-Mathf.Cos(p) * Mathf.Cos(y), Mathf.Sin(p), -Mathf.Cos(p) * Mathf.Sin(y));
+            dist = arrow ? 9f : 4.2f;
+            _cam.Fov = 72f;
+        }
+        _cam.Position = look + dir * dist;
+        _cam.LookAt(look, Vector3.Up);
+    }
+
+    // =============================================================================================
     // input
     // =============================================================================================
 
@@ -2957,6 +3697,9 @@ public partial class ProvingGround : Node3D
             if (e is InputEventKey { Pressed: true, Echo: false, PhysicalKeycode: Key.Escape }) GetTree().Quit();
             return;
         }
+        // A capture run is scripted too: a stray key would start an attack into the frozen shot root's
+        // stage, and a drag would move the camera between a shot's setup and its save.
+        if (_shotDir.Length > 0) return;
         if (e is InputEventMouseMotion m && Input.IsMouseButtonPressed(MouseButton.Left))
         {
             _yaw -= m.Relative.X * 0.007f;
