@@ -3066,6 +3066,10 @@ public partial class ProvingGround : Node3D
         /// grade drifted fails instead of being photographed.</summary>
         public double? ExpectImpactScale;
         public int? ExpectOrnamentCount;
+        /// <summary>The stacking row: how many TARGET procs its one hit must stack above the dummy. Set
+        /// only there, because it is the only row whose hit carries more than one outcome; every other
+        /// row leaves its manifest entry exactly as it was before this row existed.</summary>
+        public int? ExpectTargetStack;
         public bool IsArrow => Entry?.IsArrow == true;
     }
 
@@ -3238,9 +3242,9 @@ public partial class ProvingGround : Node3D
 
     /// <summary>
     /// The rows spec 7 photographs, in its order: the ten class rows and the arrow (the catalogue's own),
-    /// then six enchant rows, three grade rows and three miss rows built from shipped items. Any item,
-    /// enchantment or refusal problem is added to <paramref name="failed"/>, and the run then captures
-    /// nothing: a shot set missing a row would look complete.
+    /// then six enchant rows, one stacking row, three grade rows and three miss rows built from shipped
+    /// items. Any item, enchantment or refusal problem is added to <paramref name="failed"/>, and the run
+    /// then captures nothing: a shot set missing a row would look complete.
     /// </summary>
     private List<ShotRow> BuildShotRows(string root, WeaponFxConfig cfg, List<string> failed)
     {
@@ -3296,6 +3300,21 @@ public partial class ProvingGround : Node3D
         foreach (var enchId in new[] { "fire_aspect", "frost_touch", "poison", "lightning_strike", "lifesteal", "knockback" })
             if (Make("iron_shortsword", enchId) is { } item)
                 rows.Add(ItemRow("enchant", enchId, item, root, cfg));
+
+        // The stacking row (spec 7, W4a flag wpn-proc-stacking-unshown): every enchant row above carries
+        // ONE outcome, so none of them shows what spec 4.4 item 6's stacking index is for - two procs of
+        // one hit as two figures above the dummy, k = 1 and k = 2, with the heal at the hands. This is
+        // the WEAPON_SELFTEST proc probe's loadout (CombatWorld.ProcProbeLoadout), so the frame draws the
+        // hit acceptance J and the probe already measure: burn and knockback stacked on the target, the
+        // heal at the caster. Its outcomes are the probe's like every row's, never a list typed here; a
+        // drift that left fewer than two target procs fails the run (ShotStack) instead of photographing
+        // a stack of one.
+        if (Make("iron_shortsword", "fire_aspect", "knockback", "lifesteal") is { } stacked)
+        {
+            var row = ItemRow("stack", "fire_aspect_knockback_lifesteal", stacked, root, cfg);
+            row.ExpectTargetStack = 2;
+            rows.Add(row);
+        }
 
         // Grade rows (spec D18, 4.8): ONE item, so one class and one element; only the grade differs, and it
         // comes from WeaponGrade.For on the (tier, rarity, quality) combinations the spec names. The typed
@@ -3363,7 +3382,8 @@ public partial class ProvingGround : Node3D
 
     /// <summary>The spec 7 list, set by set: classes (u 0.25 / 0.5 / 0.75 top, u 0.5 game), the arrow (30%
     /// and 60% of flight and 60 ms after the hit, top and game), enchant (swing u 0.5, impacts at 30 and
-    /// 160 ms), grade (impact at one shared age, swing u 0.5) and miss (u 0.5).</summary>
+    /// 160 ms), stack (one impact at 160 ms), grade (impact at one shared age, swing u 0.5) and miss
+    /// (u 0.5).</summary>
     private static List<ShotFrame> BuildShotList(List<ShotRow> rows)
     {
         var frames = new List<ShotFrame>();
@@ -3386,6 +3406,12 @@ public partial class ProvingGround : Node3D
                 case "enchant":
                     frames.Add(new ShotFrame(r, "game", 0.5, null, null));
                     foreach (var seq in EnchantImpactSeqMs) frames.Add(new ShotFrame(r, "game", null, seq, ShotMeleeTargetAt));
+                    break;
+                case "stack":
+                    // ONE frame, at the enchant rows' proc age (the last of the pair, 70 ms into every
+                    // proc's own sequence): its swing and its seqMs-30 impact are the enchant rows'
+                    // frames again, so only the age where the procs are drawn says anything new.
+                    frames.Add(new ShotFrame(r, "game", null, EnchantImpactSeqMs[^1], ShotMeleeTargetAt));
                     break;
                 case "grade":
                     frames.Add(new ShotFrame(r, "game", null, GradeImpactSeqMs, ShotMeleeTargetAt));
@@ -3478,6 +3504,13 @@ public partial class ProvingGround : Node3D
             return contacts;
         }
 
+        // The two proc anchors (spec 4.8). The drawn top is the dummy's box; the hands are the caster's
+        // chest-height point 0.6 tiles along its facing, the same offset CombatWorld.HandsAnchor adds.
+        // Named here, not inside the hit branch, because the stacking row's check (ShotStack) states
+        // where each proc must sit from the same two points the procs were played at.
+        var top = _shotTarget.Position + Vector3.Up * DummyHeight;
+        var hands = _caster.GlobalPosition + Vector3.Up * 0.85f + Vector3.Right * 0.6f;
+
         ContactEvent? hit = null;
         var procsDrawn = 0;
         if (f.U is { } u)
@@ -3509,10 +3542,6 @@ public partial class ProvingGround : Node3D
                     problems.Add("the impact's budget reservation was refused");
                 if (r.Outcomes.Count > 0)
                 {
-                    // The drawn top is the dummy's box; the hands are the caster's chest-height point 0.6 tiles
-                    // along its facing (spec 4.8), the same offset CombatWorld.HandsAnchor adds.
-                    var top = _shotTarget.Position + Vector3.Up * DummyHeight;
-                    var hands = _caster.GlobalPosition + Vector3.Up * 0.85f + Vector3.Right * 0.6f;
                     var (drawn, refused) = WeaponProcFx.Play(_shotRoot, top, hands, r.Outcomes, r.ImpactScale, cfg);
                     procsDrawn = drawn;
                     if (refused > 0) problems.Add($"{refused} proc burst(s) refused");
@@ -3523,9 +3552,10 @@ public partial class ProvingGround : Node3D
         var seqMs = f.SeqMs ?? 0.0;
         var bursts = 0;
         var carriers = 0;
+        var burstAt = new List<Vector3>();
         foreach (var child in _shotRoot.GetChildren())
         {
-            if (child is ImpactBurst b) { b.AdvanceForShot(seqMs); bursts++; }
+            if (child is ImpactBurst b) { b.AdvanceForShot(seqMs); bursts++; burstAt.Add(b.Position); }
             else if (child is SweptAttack s) { s.AdvanceForShot(seqMs); carriers++; }
         }
         // The done-when's claim, checked rather than assumed: every burst and carrier in the scene hangs
@@ -3537,6 +3567,8 @@ public partial class ProvingGround : Node3D
 
         var plan = r.Id is { } id ? RigFor(id, spec, r.Look).Plan : null;
         var entry = ShotEntry(f, spec, inst, hit, plan, seqMs, procsDrawn, bursts, carriers, cfg, problems);
+        if (r.ExpectTargetStack is { } wantStack)
+            entry["stack"] = ShotStack(r, wantStack, top, hands, burstAt, procsDrawn, hit is not null, cfg, problems);
 
         await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
         await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
@@ -3646,6 +3678,87 @@ public partial class ProvingGround : Node3D
                 problems.Add($"the rig sheds {plan?.Ornament.Count} ornaments, spec 4.8 says {wantCount}");
         }
         return e;
+    }
+
+    /// <summary>
+    /// The stacking row's manifest block and its checks (spec 7; the stacking index of spec 4.4 item 6).
+    ///
+    /// <b>expectProcAnchors</b> states where each of the hit's procs must sit, from the SPEC's rule
+    /// rather than from WeaponProcFx: in outcome order, up to maxOutcomesPerHit, a target proc at the
+    /// drawn top plus lift x k (k counting this hit's target procs from 1), an attacker proc at the
+    /// hands plus its lift. <b>procsAt</b> is where the bursts actually are, read off the frozen root's
+    /// children (ImpactBurst.Play places its node at its anchor; the impact is played first, so every
+    /// burst after the first is a proc, in the order WeaponProcFx played them). The two are compared, so
+    /// a renderer that stopped stacking - every target proc at k = 1, one figure drawn over another -
+    /// fails the run rather than being photographed as a stack. Restating the rule here is the point:
+    /// a check that called WeaponProcFx's own arithmetic would agree with any change to it.
+    ///
+    /// It also fails a hit that stacks fewer than <paramref name="wantStack"/> target procs (an outcome
+    /// drift would otherwise leave a frame of one proc labelled "stacking"), two target procs at one
+    /// point (a lift of 0 in weapon-fx.json), an outcome with no row, and any proc not drawn. Whether
+    /// the FIGURES overlap on screen is a reading of the PNG (their size is the burst's own sequence),
+    /// which the section 7 reviewer makes; this pins only that they are played apart.
+    /// </summary>
+    private static JsonObject ShotStack(ShotRow r, int wantStack, Vector3 top, Vector3 hands,
+                                        IReadOnlyList<Vector3> burstAt, int procsDrawn, bool hit,
+                                        WeaponFxConfig cfg, List<string> problems)
+    {
+        static double R(double v) => Math.Round(v, 4);
+        static JsonArray P(Vector3 v) => new(R(v.X), R(v.Y), R(v.Z));
+        const float Tol = 1e-3f;
+
+        var anchors = new JsonArray();
+        var expected = new List<Vector3>();
+        var targetAt = new List<Vector3>();
+        var considered = Math.Min(r.Outcomes.Count, Math.Max(0, cfg.MaxOutcomesPerHit));
+        for (var i = 0; i < considered; i++)
+        {
+            var o = r.Outcomes[i];
+            if (!cfg.Outcomes.TryGetValue(o.Kind, out var row))
+            {
+                problems.Add($"weapon-fx.json has no outcomes.{o.Kind} row, so '{OutcomeWord(o)}' is not drawn");
+                continue;
+            }
+            var onTarget = row.At != "attacker";
+            var k = onTarget ? targetAt.Count + 1 : 0;
+            var lift = onTarget ? row.Lift * k : row.Lift;
+            var at = (onTarget ? top : hands) + Vector3.Up * (float)lift;
+            if (onTarget) targetAt.Add(at);
+            expected.Add(at);
+            anchors.Add(new JsonObject
+            {
+                ["outcome"] = OutcomeWord(o),
+                ["at"] = onTarget ? "target" : "attacker",
+                ["k"] = onTarget ? k : null,
+                ["lift"] = R(lift),
+                ["expectAt"] = P(at),
+            });
+        }
+
+        if (targetAt.Count < wantStack)
+            problems.Add($"the stacking row's hit stacks {targetAt.Count} target proc(s) above the dummy, spec 7 asks for {wantStack}");
+        for (var i = 1; i < targetAt.Count; i++)
+            if (targetAt[i].DistanceTo(targetAt[i - 1]) <= Tol)
+                problems.Add(Inv($"target procs {i} and {i + 1} are played at one point ({targetAt[i].Y:0.###} high)"));
+
+        var procs = burstAt.Skip(1).ToList();
+        if (!hit) problems.Add("the stacking row's swing never hit, so nothing was stacked");
+        else if (procs.Count != expected.Count)
+            problems.Add($"{procs.Count} proc burst(s) under the shot root, {expected.Count} expected");
+        else
+            for (var i = 0; i < procs.Count; i++)
+                if (procs[i].DistanceTo(expected[i]) > Tol)
+                    problems.Add(Inv($"proc {i + 1} ({anchors[i]!["outcome"]}) sits at ({procs[i].X:0.###}, {procs[i].Y:0.###}, {procs[i].Z:0.###}), ") +
+                                 Inv($"the stacking rule puts it at ({expected[i].X:0.###}, {expected[i].Y:0.###}, {expected[i].Z:0.###})"));
+        if (hit && procsDrawn != expected.Count)
+            problems.Add($"{procsDrawn} of the stacking row's {expected.Count} procs drew");
+
+        return new JsonObject
+        {
+            ["expectTargetStack"] = wantStack,
+            ["expectProcAnchors"] = anchors,
+            ["procsAt"] = new JsonArray(procs.Select(p => (JsonNode?)P(p)).ToArray()),
+        };
     }
 
     /// <summary>
