@@ -1453,7 +1453,151 @@ The default applies until the owner decides. **The playtest lever for every deci
 
 ## Appendix A. As built
 
-To be written at W4b. Record each departure from this document with its reason; the measured `WEAPON_SELFTEST` contact times per class (the bow's against its prediction); `EveryShippedSwingLandsWhenAnnounced`'s measured first contacts against §2.2's; the `SweepParityTests` theory's measured numbers; `ArrowCoversWhatThePythonProjectileCovered`'s and `ArrowHitsAnApproachingTarget`'s measured numbers; the `WeaponStructureTests` falsification hit list from the wave-1C tree; and the acceptance J tally (`procs drawn`, `refused`).
+Written at W4b (2026-10-03), from the task and gate reports of the build (session scratchpad, `checkpoints/weapons/<task>/RESULT.md`; each figure below names its source). The build ran as a no-commit run: every task left a checkpoint diff, and the owner commits. At the end of wave 3 the tree builds with 0 errors (1 pre-existing warning, `InventionService.cs:68` CS8604), Core passes 473/473 and Visual 753/753 with `WeaponStructureTests`' repository scan executing, the four Python-parity goldens have no diff, and bare hands still print `8f2e12f7e27871ca`.
+
+### A.1 Order of the build
+
+Reconcile (citations against `33506c8a`; Appendix D, RC1-RC15), W0, Wave 1A (W1a, W1b) and its gate, Wave 1B (W1c), Wave 1C (W1d, W1e) and its gate, Wave 2 (W2a-i, W2a-ii, W2b, W2c), the wave-2 gate's first attempt (it failed: W2G1), **W2-kernelfix** (not in section 9: the arc first-contact fix, decided on the owner's behalf pending review), the wave-2 gate's re-run, Wave 3 (W3a, W3b, W3c) and its gate, W4a (the section 7 review) and W4b (this record). Commit order for the owner: W0, W1a, W1b (its reference-list checkpoint first, then the kernel), gate-W1A's test fix-up, W1c, W1d, W1e, gate-W1C's test fix-up and Wave 1C column, W2a-i, W2a-ii (message `W2a/commit-ii.txt`), W2b, W2c, W2-kernelfix (with gate-W2-r2's two spec lines), the wave-2 gate commit (`ScanSkip = null`), W3a, W3b, W3c, then this document.
+
+### A.2 Departures from this document, with their reasons
+
+None of these changes behaviour a test or a trace pins, except where marked **(sim)**.
+
+| Task | Departure | Reason |
+|---|---|---|
+| W0 | The bare-hands spec (`""`, `none`) prints no `[weapon] loadout` line. | Section 4.7 item 1 says to stop and succeed before the print. |
+| W0 | Extra refusals, each naming its entry: a hand named twice, an empty item id, an empty enchantment id after `+`, databases not yet built. Every entry is built before any slot is assigned. | A later entry would otherwise overwrite an earlier one silently; building first is what makes "on failure the slots stay empty" true. |
+| W0 | The "headless bound/unbound outputs" are the `Game1.Visual.Headless` probe's modes (`tests/Game1.Visual.Tests/Headless/Program.cs`, which exercise `Assembler.Build`, not `AttackRig`); its `skills` mode was captured too. | The W1e done-when names them without defining them. |
+| W1a | `WeaponProfiles` had no doc comment, so one was created to hold section 3.1's paragraph. `SwingOffsetForward` moved from `CombatDataLoader.cs:76` to `:101`. | Section 3.1 said the comment "gains" a paragraph. |
+| W1a | `EveryClassMatchesTheAnnouncedTable` asserts, for the bow, the projectile, `OuterReach` 10.30 and `GateReach` 9.50, and not its stub's arc and band cells. | The stub is not in play (R2-G6). |
+| W1b | `ACappedCarrierAdmitsByContactOrder` uses a carrier travelling 1 tile per tick. | At the shipped arrow's 0.2 tiles per tick, targets at 3.0 and 3.15 straddle a tick boundary (near edges 2.30 and 2.45), so they never share one tick's capsule. |
+| W1b | The `MaxTargets == 0` loop builds its `ContactEvent` into a local before the ledger write. | One construction serves both paths; `UncappedCarriersAreUnchanged` pins the 88 contacts bit for bit. |
+| W1b | `ArrowHitsAnApproachingTarget` also asserts no phantom hit (a target invulnerable until the tip passes 5 tiles, then standing at 2). | Without it D7(c)'s far-intersection test could be deleted with every section 6 test green. |
+| W1c | A second `WeaponFxConfig.Parse(json, knownEnchantmentIds)` overload. `ProbeContent` also loads materials, equipment, recipes, skills and titles. The probe sets `DebugInfiniteDurability`. The probe enemy draws its construction roll from the 13000 global stream. Missing-key rules beyond the spec's one case (a missing setting takes its built-in value with a notice; a missing row stays absent; a missing table is every row absent with one notice; a missing `enchantmentOverrides` is `{}` silently; an incomplete row throws naming the key path). `WeaponLook.For` keeps the weapon's own tags as they are and lists an element the weapon already carries under `Lent`. `WeaponGrade.For` treats a null rarity as an unknown word. | The override-id notice needs the loaded ids; the probe must run `UpdateLoader.LoadAll` and loot as `CombatWorld.Build` does; asking what an item does must not wear it; the golden `TagAttackTests` harness uses that stream. |
+| W1d | `PointTailAt` names `Game1.Core.Vfx.WeaponFxConfig` in full. `MotesLine` keeps the old expression on a zero tail rather than one span formula. The proc stacking index counts every outcome that has a row, refused bursts included. | Avoids importing `Sequence`/`Ease` into `SweptAttack.cs`; one span formula is not bit-identical for Line carriers; positions must depend only on the outcome list (section 5). |
+| W1e | "Dagger with bonus 2 -> `RigOrnament.None`" is asserted by meaning (`!Any`, `Count` 0, empty `Word`); a bonus of -3 is asserted to clamp to 2. | `None` returns a fresh instance; nothing else could catch the clamp being dropped. |
+| W2a-i | The buffer guard is wrapped in `#pragma warning disable/restore CS0162`. | The literal `const` guard is unreachable code to the compiler; `static readonly` would have changed the spec's text. |
+| W2a-ii | `WEAPON_SELFTEST`'s probe targets get 1e6 health (pinned). | The test enters the sandbox, which grants STR and INT 30; inferno_blade killed a 600 HP wolf_elder on the first hit. |
+| W2a-ii | The hold check compares on every Active tick with a live Arc carrier and requires at least one. | The machine's last Active tick can outlive the carrier by one tick; the literal rule was a false red on every arm. `no_hold` still turns it red. |
+| W2a-ii | `_weaponProbeOutcomes` was declared by W3a, its only writer. The `[weapontest]` line adds `fromRelease=<ms>`, and the bow's adds `(P|F)` after `predicted=`. The buffer probe times its clicks with a cloned `AttackStateMachine` (9 and 24 ticks before the Idle tick). | An unused private field is a compiler warning; the spec asks for both timings. |
+| W2b | `AttackEntry.IsArrow` is a plain field set only on the arrow row, not `Strike?.Projectile is not null`. One `GD.Print` per player row (`PrintPlayerRow`). The arrow's `SweepSpec` gets `HeightGate = 4.0` like every other `CompileEntry` branch. | `ForClass("bow")` has a non-null `Projectile`, so the computed form would make the bow class row an arrow too; `Say` writes only to an on-screen label, so a headless run could not show the done-when. |
+| W2c | `ScanSkip`'s text reads "(spec section 9, W2c)". Rule (1) matches `weaponRange\s*:\s*1\.80*(?![0-9])`. Rules (2) and (3) key on repository-relative paths; the repository fact also asserts that it walked the files its rules key on. | ASCII-only strings; a strict superset of the literal; the scan must not pass vacuously on a wrong root. |
+| W2-kernelfix | **(sim)** The arc first-contact rule (D3, Appendix D W2G1), outside `WEAPON_PROFILES`. `SweepCarrierRulesTests.UncappedCarriersAreUnchanged` re-pinned on three arc lines (each checked by closed form). `AttackRigTests.BuildWeapon` asserts that `PlayerCarrier(cls)` is the class carrier. | The old solve broke D4 in the kernel (`WEAPON_SELFTEST` in=F for dagger, spear and staff; gated clicks whiffing). The three re-pinned lines were the defect itself. Moved no trace `FINAL`. |
+| W3a | The no-grade branch is a named tuple literal `(ImpactScale: 1.0, OrnamentBonus: 0, Notices: ...)`. The proc tally reads `diagnostics.windowSeconds` from `vfx-limits.json` (fallback 2.0) and steps on the physics clock. The proc probe prints `[weapontest] procs=<P|F|off> loadout=... landed=<P|F> observed=[...] expected=[...]`, and RESULT reads `PASS 12/12 (10 arms + buffer + procs)`. | Section 4.6 item 4's unnamed literal gives CS1061; `VfxBudget.DiagWindow` is private and `VfxBudget.cs` was not a W3a file; the line was not typed. A second `1.9f` (a non-enemy float-text anchor near `CombatWorld.cs:3583`) was left, because item 5 names only FxManager's copy. |
+| W3b | The game camera is 4.2 tiles out, 30 degrees to the caster's -Z side (pitch -18.3, FOV 72). "u" is the kernel's eased progress, so the manifest records both u and ms. | At the first try's 6 tiles on the +Z side the contact (z = -0.48) was hidden behind the dummy. |
+| W3c | The separator is "|" and the arc unit "deg"; the line uses `PlayerStrikes.SwingOffsetForward` for 0.8 and `TotalDurationMs` for W+A+R+CD. | ASCII-only rendered strings; the same numbers. |
+| gate-W1A | Two rows added to `TheUnswappedStrikeIsTodaysSwing`: `steel_sickle` (claimed, unresolved) and bare hands. | With only the spec's three items, an `Unswapped` that dropped `Claimed`/`Resolved` passed. |
+| gate-W1C | `EnchantmentRowsCoverWeaponApplicableTypesBothWays` gains a synthetic stale row (`made_up_type`). | On shipped data Stale is empty, so a `CoverageGaps` blind to stale rows passed every test. |
+| gate-W2 | The `Co-Authored-By` trailer appended to `W2a/commit-ii.txt`. | It was missing. |
+| gate-W2-r2 | W2G1's enemy delay corrected to 49.1 ms at the real scaled active time (42.9 ms kept as the unscaled figure); one sentence in section 5 on the arc rule being sim outside `WEAPON_PROFILES`. | The first measurement used shipped, unscaled active times; section 5 said the gameplay change was W2a-ii alone. |
+
+### A.3 Measured values
+
+**`WEAPON_SELFTEST`** (gate-W3 final binary, headless, Mesh; identical at W3a and gate-W2-r2). Arena at (8.00, 8.00), heading 0, probe target wolf_elder (hurtbox 0.8). `contact` is click-to-first-damage for the in-probe at `OuterReach + h - 0.05`, inside the tip-first band; `fromRelease` is from the end of the windup. The pre-fix column is W2a-ii's run on the old arc solve, kept to show what W2G1 moved.
+
+| Item | Class | gate / in / out / hold | contact (ms) | fromRelease (ms) | pre-fix contact (ms) |
+|---|---|---|---|---|---|
+| (bare hands) | unarmed | P / P / P / P | 216.7 | 50.0 | 166.7 |
+| iron_shortsword | sword_1h | P / P / P / P | 283.3 | 33.3 | 266.7 |
+| inferno_blade | sword_2h | P / P / P / P | 466.7 | 66.7 | 433.3 |
+| copper_dagger | dagger | P / P / P / P | 200.0 | 50.0 | none (in=F) |
+| steel_battleaxe | axe | P / P / P / P | 383.3 | 50.0 | 350.0 |
+| iron_warhammer | hammer_2h | P / P / P / P | 616.7 | 150.0 | 566.7 |
+| copper_spear | spear | P / P / P / P | 416.7 | 66.7 | none (in=F) |
+| fire_crystal_staff | staff | P / P / P / P | 416.7 | 33.3 | none (in=F) |
+| pine_shortbow | bow | P / P / P / - | **1400.0** against the predicted **1429.2** (window +/-33.4, P) | 816.7 | 1400.0 |
+| steel_sickle | unarmed | P / P / P / P | 183.3 | 16.7 | 166.7 |
+
+Buffer: `early(150ms)=P fired=True late(400ms)=P fired=False`. Procs: `observed=[status:burn, heal, knockback]`, equal to the typed expectation; `procs=off` under `WEAPON_FX=0`. RESULT `PASS 12/12 (10 arms + buffer + procs)`, exit 0. **The bow lands 29.2 ms early, about 4 ms inside its window**: the release comes one tick early (the click tick's update counts) and the kernel steps the arrow on its spawn tick. A full-range arrow expires on its 51st tick, not its 50th (fifty 1000/60 ms steps sum to just under 833.33 ms in doubles).
+
+**`EveryShippedSwingLandsWhenAnnounced`** (W1a; unchanged by W2-kernelfix, because every section 2.2 contact at 1.5 tiles is a side contact). The measured first contact lands on the 16.67 ms tick grid, inside the test's one-tick tolerance; the test therefore cannot see drifts smaller than a tick.
+
+| Item | Measured (ms) | Section 2.2 (ms) |
+|---|---|---|
+| iron_shortsword, steel_longsword | 283.3 | 289.5 |
+| blood_reaver | 316.7 | 319.2 |
+| inferno_blade | 466.7 | 468.1 |
+| copper_dagger, mithril_dagger | 166.7 | 160.0 |
+| steel_battleaxe | 383.3 | 380.6 |
+| iron_warhammer | 600.0 | 600.0 |
+| frostbite_hammer | 700.0 | 689.8 |
+| copper_spear, void_piercer | 366.7 | 360.0 |
+| fire_crystal_staff | 400.0 | 400.0 |
+| lightning_chain_whip, steel_sickle | 200.0 | 195.7 |
+| bamboo_fishing_rod, bare hands | 200.0 | 200.0 |
+
+`TheSwingStillLandsWhenItUsedTo` (Linear arithmetic check): 0.0 ms drift for unarmed, sword_1h, axe, staff, sword_2h and hammer_2h; +6.7 ms for dagger and spear; +10.0 ms for mace.
+
+**`SweepParityTests.EveryShippedArcClassCoversWhatItsStaticFootprintCovered`** (W1a; 0.4 target, facing 0). Predicted: lost 0, region x1.23-1.32, agreement 75.5-81.2%. **Missed on two counts, every floor held** (lost < 1%, region < 1.5x, agreement > 70%): lost is 6-13 grid cells per class at the rim (grid quantisation, the same kind as the loader-default fact's 3 cells), and the dagger's agreement is below the predicted band.
+
+| Class | lost | region | agreement |
+|---|---|---|---|
+| unarmed | 9/1584 | x1.320 | 75.0% |
+| dagger | 11/1168 | x1.326 | 74.2% |
+| sword_1h | 7/1909 | x1.294 | 76.8% |
+| axe | 7/2101 | x1.298 | 76.6% |
+| mace | 8/1802 | x1.301 | 76.3% |
+| staff | 13/1584 | x1.272 | 77.5% |
+| sword_2h | 6/2971 | x1.261 | 79.0% |
+| hammer_2h | 6/2971 | x1.261 | 79.0% |
+| spear | 11/1609 | x1.231 | 80.2% |
+
+**`ArrowCoversWhatThePythonProjectileCovered`** (W1b): both 6002, **lost 0**, gained 411, region x1.068, **agreement 93.6%**. Predicted: agreement 95.8-98.2%, gained 109-259, lost 0. **The agreement prediction missed; every floor held** (lost < 1%, region < 1.10, agreement > 0.90). The gain is 140 cells at the spawn tick (Python never tests the arrow's first position), 31 on the last stretch (Python despawns before testing it) and 240 on the grazing grid row at |y| = 0.70, which lies exactly at rr = 0.7: the capsule admits the whole row, Python's point samples only the cells a sample lands on. Section 11 item 12's "95.8-98.2%" is the replication's figure; the kernel's is 93.6% with no Python hit lost.
+
+**`ArrowHitsAnApproachingTarget`** (W1b): the Python port hits 840/840 at every speed and radius; the kernel loses **0** at 1.0, 2.4, 2.8 and 4.0 tiles/s for radius 0.4 and 0.8, and gains 0. With the Point carrier routed back to `SweepContact.Line` (the mutation), it loses, per 840:
+
+| Radius | 1.0 tiles/s | 2.4 tiles/s | 2.8 tiles/s | 4.0 tiles/s |
+|---|---|---|---|---|
+| 0.4 | 66 | 139 | 161 | 210 |
+| 0.8 | 67 | 139 | 160 | 210 |
+
+That is 7.9-25.0%, the replication's figures (fact 14).
+
+**`WeaponStructureTests` falsification** (W2c; scan un-parked locally against the wave-1C tree plus the new file): `NoOldReachSiteSurvives` failed with 23 hits while `TheGuardCanFail` passed, and no hit was in the test's own file. The list matched a plain grep hit for hit, minus the comment lines the stripper drops (CombatWorld.cs:1828, :1836, :2617; ProvingGround.cs:641, :1128; PlayerStrike.cs:126). Rules (2) and (3) had no hits outside their exemptions; the enemy read `atk.Range + 0.6` (CombatWorld.cs:2529) was correctly not matched. At the wave-2 gate, with W2a-ii and W2b in, the scan executes and passes.
+
+```
+scripts/CombatWorld.cs:247: _unarmed
+scripts/CombatWorld.cs:271: MeleeReach
+scripts/CombatWorld.cs:545: _unarmed
+scripts/CombatWorld.cs:545: weaponRange: 1.8
+scripts/CombatWorld.cs:1674: _unarmed
+scripts/CombatWorld.cs:1768: MeleeReach
+scripts/CombatWorld.cs:1779: _unarmed
+scripts/CombatWorld.cs:1781: _unarmed
+scripts/CombatWorld.cs:1788: _unarmed
+scripts/CombatWorld.cs:1847: _unarmed
+scripts/CombatWorld.cs:1848: _unarmed
+scripts/CombatWorld.cs:1849: _unarmed
+scripts/CombatWorld.cs:1850: _unarmed
+scripts/CombatWorld.cs:1858: MeleeReach
+scripts/CombatWorld.cs:1860: _unarmed
+scripts/CombatWorld.cs:2606: _unarmed
+scripts/tools/ProvingGround.cs:162: PlayerMeleeReach
+scripts/tools/ProvingGround.cs:761: PlayerMeleeReach
+scripts/tools/ProvingGround.cs:832: PlayerMeleeReach
+scripts/tools/ProvingGround.cs:1139: PlayerMeleeReach
+scripts/tools/ProvingGround.cs:1631: weaponRange: 1.8
+tests/Game1.Visual.Tests/AttackRigTests.cs:95: weaponRange: 1.8
+tests/Game1.Visual.Tests/BodyPoseTests.cs:407: weaponRange: 1.8
+```
+
+The CombatWorld lines are one below section 6's citations (`:1768` for `:1767`, `:1858` for `:1857`, `:1847-1850` for `:1846-1849`): W0's one-line insert shifted them.
+
+**Acceptance J: not yet met as written.** The 60 s windowed sandbox fight with `WEAPON_LOADOUT=iron_shortsword+fire_aspect+knockback+lifesteal` and `VFX_VERBOSE=1` was attempted once by automation (W4a): the synthetic swings never connected, so the last line read `procs drawn=0`, and leaving the sandbox left a budget residual (combat=3, critical=3 against 0 before). A bare-hand control run left a residual too (combat=1, critical=1), so the residual predates this build, but it means "returns to its pre-fight value" cannot be judged across a sandbox exit. Headless, the tally works: an A11 trace under `VFX_VERBOSE=1` prints `[weaponfx] procs drawn=18 refused=0` and keeps its `FINAL` `4c46be1e25cbbe06`; `WEAPON_SELFTEST` prints `procs drawn=7 refused=0`. Nothing was ever refused. J is left to the owner, by hand.
+
+**Appendix B's Final columns** were measured at W4b on the wave-3 tree (byte-identical to gate-W3's snapshot): one uncapped headless run per arm, every header `mode=mesh requested=unset weapon=<spec|none>` with `profiles=on` (12 arms, each equal to W2) or `profiles=off` (A1-A11, each equal to W0), 21 running hashes each, socket-lock checked 187-950, exit 0. The final gate's cross-mode check (A0, A1, A8 and A11 in sprite and portrait) is the final gate's own.
+
+**Other measured values.** `ATTACKFX_DUMP`: 10 classes, 10 drew a rig, 9 DISTINCT STRUCTURES, PASS (dagger and unarmed share a structure, as before); every class prints section 2.1's arc, reach and timings. `COMBAT_SELFTEST`: `swept=37.9 vs static=37.9 - IDENTICAL` in sprite, portrait and mesh. `PG_SELFTEST`: 368 contacts (52 before socket-lock), socket-lock PASS over 25 subjects, budget clean, identical before and after W2G1. `PG_WEAPON_SHOT`: 73 PNGs (40 class, 6 arrow, 18 enchant, 6 grade, 3 miss) and the manifest, byte-identical across two captures at 1280x720; grade impact widths measured 1.000 / 1.109 / 1.443 against 1.000 / 1.113 / 1.454. Tooltip hovers: bow "Arrow 10.3 tiles | Cycle 1200 ms | Weight 1"; sickle "Reach 2.6 tiles | Arc 35 deg | Cycle 660 ms | Weight 1 (no weapon class: swings as bare hands)"; bow with `WEAPON_PROFILES=0` "Reach 2.6 tiles | Arc 35 deg | Cycle 660 ms | Weight 1". The arc fix's player and enemy measurements are in Appendix D, W2G1.
+
+### A.4 Open at the end of the build
+
+1. **Section 7 Grade, a blocking-category FAIL (W4a, flag `wpn-grade-ornament-count`).** "Ornament counts read 2 / 3 / 4" cannot be read on the u 0.5 frame section 7 prescribes: `SweptAttack.ShedFromLimb` paces instance i to `edge >= (1 - rate) * (i + 0.5) / count`, so at the slashing rate 0.4 count 4's fourth instance appears only at u 0.525, and the shed glyphs stack within about 0.14 tiles of the tip (a u 0.75 frame differs by 5 px). The counts are right in data: the manifest's 2/3/4 comes from the renderer's own `RigFor`, and a mutation turns the shot run red. The owner decides: accept the manifest count, or space the shed instances and add a later or closer frame. Criterion I waits on that decision.
+2. **The arc first-contact fix (W2G1)** was decided on the owner's behalf: keep it, revert it with its three re-pinned reference lines, or take the narrower patch (`gate-W2/experiment/SweepContact.tipfix.patch`, which fails the no-false-hit and first-touch tests).
+3. **Manual checks left to the owner:** the first-person heal (lifesteal needs missing health; the sandbox pins it, and automation could not get the player hit in the open world) and acceptance J.
+4. **Soft flags from the review:** target procs are horizontal rings (`outward = Vector3.Up`) seen nearly edge-on from the -18.3 degree camera; rig ornaments overhang the carrier (the staff's ring is about twice the carrier's width, the hammer's trailing shed ring); proc stacking is never shown (every enchant row carries one outcome; a three-enchant row would show it); fire's flame ornaments are small.
+5. **Section 7 wording:** the run line opens at 1920x1080 (the gates captured at 1280x720); "zoom the camera out" is SHIFT+wheel only (`OrbitCamera.cs:115-116`); the arrow streak reads 2.1 tiles on screen, not 1.8, because the drawn region is the hit region and includes the 0.3-tile tip cap (the tail positions match exactly).
+6. **Harness gaps found and not changed:** `PG_SELFTEST`'s summary line is unconditional and the process exits 0 on an exception, so green is judged by zero ERROR lines, socket-lock PASS and a clean budget. A trace run with `WEAPON_LOADOUT` set and `COMBAT_TRACE_WEAPON` unset hashes the loadout under a `weapon=none` header, so every gate harness unsets `WEAPON_LOADOUT`. `GameEquipment.Item` (a W1a test helper) calls `CreateEquipmentFromId` on a shared, lazily built database without a lock, which parallel test classes could race; every run was green. W3a's notices would print a double prefix, `[weaponfx] [weapon-fx]` (none printed). `none` in the loadout grammar is case-sensitive (`None` is refused, loudly).
+7. **Owner decisions O1-O17** keep their section 12 defaults. The W2a-ii commit message puts section 2.4's inversion (O4 and O16, coupled to O1 and O3), section 2.2's first-contact drift (O17) and section 2.5's leash finding (O14) as questions.
 
 ## Appendix B. Trace baselines
 
@@ -1461,18 +1605,18 @@ Filled by the gates. Every cell is a `FINAL` hash in the default arm (Mesh), **t
 
 | Arm | `COMBAT_TRACE_WEAPON` | W0 | Wave 1A | Wave 1C | W2a-i | W2a-ii (= W2) | W2a-ii, `WEAPON_PROFILES=0` | Wave 3 | Wave 3, `WEAPON_FX=0` | Final | Final, `WEAPON_PROFILES=0` |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| A0 | (unset) | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | — | `8f2e12f7e27871ca` | — | = W2 | — |
-| A1 | iron_shortsword | `2f8bf06b31b6e668` | `2f8bf06b31b6e668` | `2f8bf06b31b6e668` | `2f8bf06b31b6e668` | `44a536957ce96a41` | `2f8bf06b31b6e668` | `44a536957ce96a41` | — | = W2 | = W0 |
-| A2 | inferno_blade | `3e82583193f6a94b` | `3e82583193f6a94b` | `3e82583193f6a94b` | `3e82583193f6a94b` | `984779be87038d2e` | `3e82583193f6a94b` | `984779be87038d2e` | — | = W2 | = W0 |
-| A3 | copper_dagger | `0bef6d523b5ba40d` | `0bef6d523b5ba40d` | `0bef6d523b5ba40d` | `0bef6d523b5ba40d` | `2bae41f9e1dc0df1` | `0bef6d523b5ba40d` | `2bae41f9e1dc0df1` | — | = W2 | = W0 |
-| A4 | steel_battleaxe | `b0ced7defbff5fce` | `b0ced7defbff5fce` | `b0ced7defbff5fce` | `b0ced7defbff5fce` | `86b3accb934244fb` | `b0ced7defbff5fce` | `86b3accb934244fb` | — | = W2 | = W0 |
-| A5 | iron_warhammer | `83a6ebb1fbc87954` | `83a6ebb1fbc87954` | `83a6ebb1fbc87954` | `83a6ebb1fbc87954` | `0cf0ce049cc8be3b` | `83a6ebb1fbc87954` | `0cf0ce049cc8be3b` | — | = W2 | = W0 |
-| A6 | copper_spear | `21fa60e672746b03` | `21fa60e672746b03` | `21fa60e672746b03` | `21fa60e672746b03` | `b1302cce4adf07c7` | `21fa60e672746b03` | `b1302cce4adf07c7` | — | = W2 | = W0 |
-| A7 | fire_crystal_staff | `4f4d27a33ed900d5` | `4f4d27a33ed900d5` | `4f4d27a33ed900d5` | `4f4d27a33ed900d5` | `198730cc57952d87` | `4f4d27a33ed900d5` | `198730cc57952d87` | — | = W2 | = W0 |
-| A8 | pine_shortbow | `1fa3544be30cff8b` | `1fa3544be30cff8b` | `1fa3544be30cff8b` | `1fa3544be30cff8b` | `59d03b42aefa4d4b` | `1fa3544be30cff8b` | `59d03b42aefa4d4b` | — | = W2 | = W0 |
-| A9 | steel_sickle | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | — | = W2 | = W0 |
-| A10 | off:iron_round_shield | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | — | = W2 | = W0 |
-| A11 | iron_shortsword+fire_aspect+knockback+lifesteal | `dc0129c5241d22be` | `dc0129c5241d22be` | `dc0129c5241d22be` | `dc0129c5241d22be` | `4c46be1e25cbbe06` | `dc0129c5241d22be` | `4c46be1e25cbbe06` | `4c46be1e25cbbe06` | = W2 | = W0 |
+| A0 | (unset) | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | — | `8f2e12f7e27871ca` | — | `8f2e12f7e27871ca` | — |
+| A1 | iron_shortsword | `2f8bf06b31b6e668` | `2f8bf06b31b6e668` | `2f8bf06b31b6e668` | `2f8bf06b31b6e668` | `44a536957ce96a41` | `2f8bf06b31b6e668` | `44a536957ce96a41` | — | `44a536957ce96a41` | `2f8bf06b31b6e668` |
+| A2 | inferno_blade | `3e82583193f6a94b` | `3e82583193f6a94b` | `3e82583193f6a94b` | `3e82583193f6a94b` | `984779be87038d2e` | `3e82583193f6a94b` | `984779be87038d2e` | — | `984779be87038d2e` | `3e82583193f6a94b` |
+| A3 | copper_dagger | `0bef6d523b5ba40d` | `0bef6d523b5ba40d` | `0bef6d523b5ba40d` | `0bef6d523b5ba40d` | `2bae41f9e1dc0df1` | `0bef6d523b5ba40d` | `2bae41f9e1dc0df1` | — | `2bae41f9e1dc0df1` | `0bef6d523b5ba40d` |
+| A4 | steel_battleaxe | `b0ced7defbff5fce` | `b0ced7defbff5fce` | `b0ced7defbff5fce` | `b0ced7defbff5fce` | `86b3accb934244fb` | `b0ced7defbff5fce` | `86b3accb934244fb` | — | `86b3accb934244fb` | `b0ced7defbff5fce` |
+| A5 | iron_warhammer | `83a6ebb1fbc87954` | `83a6ebb1fbc87954` | `83a6ebb1fbc87954` | `83a6ebb1fbc87954` | `0cf0ce049cc8be3b` | `83a6ebb1fbc87954` | `0cf0ce049cc8be3b` | — | `0cf0ce049cc8be3b` | `83a6ebb1fbc87954` |
+| A6 | copper_spear | `21fa60e672746b03` | `21fa60e672746b03` | `21fa60e672746b03` | `21fa60e672746b03` | `b1302cce4adf07c7` | `21fa60e672746b03` | `b1302cce4adf07c7` | — | `b1302cce4adf07c7` | `21fa60e672746b03` |
+| A7 | fire_crystal_staff | `4f4d27a33ed900d5` | `4f4d27a33ed900d5` | `4f4d27a33ed900d5` | `4f4d27a33ed900d5` | `198730cc57952d87` | `4f4d27a33ed900d5` | `198730cc57952d87` | — | `198730cc57952d87` | `4f4d27a33ed900d5` |
+| A8 | pine_shortbow | `1fa3544be30cff8b` | `1fa3544be30cff8b` | `1fa3544be30cff8b` | `1fa3544be30cff8b` | `59d03b42aefa4d4b` | `1fa3544be30cff8b` | `59d03b42aefa4d4b` | — | `59d03b42aefa4d4b` | `1fa3544be30cff8b` |
+| A9 | steel_sickle | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | `62c7a2c641c332bb` | — | `62c7a2c641c332bb` | `62c7a2c641c332bb` |
+| A10 | off:iron_round_shield | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` | — | `8f2e12f7e27871ca` | `8f2e12f7e27871ca` |
+| A11 | iron_shortsword+fire_aspect+knockback+lifesteal | `dc0129c5241d22be` | `dc0129c5241d22be` | `dc0129c5241d22be` | `dc0129c5241d22be` | `4c46be1e25cbbe06` | `dc0129c5241d22be` | `4c46be1e25cbbe06` | `4c46be1e25cbbe06` | `4c46be1e25cbbe06` | `dc0129c5241d22be` |
 
 ## Appendix C. Research disposition
 
