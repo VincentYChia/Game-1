@@ -173,6 +173,59 @@ public static class SweepContact
     }
 
     /// <summary>
+    /// A POINT travelling along facing (a projectile). Line's solve asks when the FRONT reaches the target's
+    /// near edge, which is right for a shaft but wrong for a point against a target that moves: a target
+    /// walking toward the arrow can step from just ahead of the tip to just behind it within one tick, and
+    /// Line then reports the touch as "before this tick" and drops it - measured 8-25% of Python's hits lost
+    /// at shipped chase speeds. A point has hit whatever now overlaps the stretch it flew this tick, so
+    /// when the first-touch solve lies before uPrev, admit the target at uPrev if its circle still reaches
+    /// that stretch (far intersection >= uPrev). Everything else is Line verbatim, so every stationary
+    /// target resolves exactly as Line resolves it.
+    /// </summary>
+    public static SweepHit Point(SweepSpec s, double uPrev, double uNow, double tx, double ty, double targetRadius)
+    {
+        if (s.Radius <= 1e-9) return SweepHit.None;
+        var rad = PyMath.Radians(s.FacingDeg);
+        var fx = Math.Cos(rad);
+        var fy = Math.Sin(rad);
+        var dx = tx - s.OriginX;
+        var dy = ty - s.OriginY;
+
+        var proj = dx * fx + dy * fy;                    // along the flight line
+        var perpX = dx - proj * fx;
+        var perpY = dy - proj * fy;
+        var perp = Math.Sqrt(perpX * perpX + perpY * perpY);
+        var rr = targetRadius + s.CarrierRadius;
+        if (perp > rr) return SweepHit.None;             // passes to the side
+
+        var back = Math.Sqrt(Math.Max(0, rr * rr - perp * perp));
+        var contactDist = proj - back;
+        var u = contactDist / s.Radius;
+        if (u > 1) return SweepHit.None;
+        if (u < 0)
+        {
+            // Line's guard, kept: proj is SIGNED, so a target behind the archer gives a large negative
+            // contactDist, and clamping that to u=0 would admit a strip running backwards out of the
+            // bow. At u=0 the point is the origin, so only a target overlapping it is admitted there.
+            if (dx * dx + dy * dy > rr * rr) return SweepHit.None;
+            u = 0;
+        }
+        if (u > uNow + 1e-9) return SweepHit.None;
+        if (u < uPrev - 1e-9)
+        {
+            // The point already flew past the near edge - but if the target's circle still reaches the
+            // stretch [p(uPrev), p(uNow)], it walked onto the arrow this tick: a hit, at the start of the stretch.
+            var far = (proj + back) / s.Radius;
+            if (far < uPrev - 1e-9) return SweepHit.None;
+            u = uPrev;
+        }
+        u = Math.Clamp(u, uPrev, uNow);
+
+        var reach = s.Radius * u;
+        return new SweepHit(true, u, s.OriginX + fx * reach, s.OriginY + fy * reach);
+    }
+
+    /// <summary>
     /// SUSTAINED OVERLAP, as opposed to first touch. A swing is a moving front: it touches once and
     /// moves on, which is why <see cref="Arc"/> solves a single contact instant. A CHANNEL (a held
     /// beam, a lingering zone) is the other kind of attack — its carrier keeps occupying space, so

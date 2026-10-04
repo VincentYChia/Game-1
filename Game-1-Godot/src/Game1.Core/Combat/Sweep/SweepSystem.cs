@@ -21,6 +21,14 @@ public sealed class ContactEvent
     /// </summary>
     public List<string> VisualTags = new();
 
+    /// <summary>
+    /// Presentation only, copied from <see cref="SweepSpec.WeaponFx"/> exactly as VisualTags is: this
+    /// contact came from a player weapon's swing or arrow, so the weapon on-hit layer (weapon-fx.json)
+    /// may draw its procs for it. The kernel never reads it, and deleting every reader leaves every hit
+    /// landing identically - the flag says which layer draws, never what was hit.
+    /// </summary>
+    public bool WeaponFx;
+
     /// <summary>Where on the carrier the contact happened (world tiles).</summary>
     public (double X, double Y) HitPoint;
 
@@ -101,12 +109,15 @@ public sealed class SweepSystem
             if (s.Finished) { done.Add(s); continue; }
 
             // Owner-anchored sweeps track the attacker's pose this tick (a swing follows the body).
+            // The position always follows; the facing follows only when the carrier does not hold it
+            // (SweepSpec.HoldFacing, D8): the player's swing commits its facing at release, as Python
+            // did, so a click during the active window can no longer steer a blade already in flight.
             if (s.Spec.Anchor == SweepAnchor.Owner && Poses is not null &&
                 Poses(s.Spec.OwnerId, out var ox, out var oy, out var of))
             {
                 s.Spec.OriginX = ox;
                 s.Spec.OriginY = oy;
-                s.Spec.FacingDeg = of;
+                if (!s.Spec.HoldFacing) s.Spec.FacingDeg = of;   // D8: position follows, a held facing does not
             }
 
             s.ElapsedMs += dtMs;
@@ -120,6 +131,14 @@ public sealed class SweepSystem
             if (expiring) { s.UNow = 1.0; s.Finished = true; done.Add(s); }
 
             CollectContacts(s, hurtboxes, contacts);
+
+            // D7(b): an arrow that has spent its targets is gone. Contacts are unaffected - CollectContacts
+            // already admits nothing past capacity - so this changes only how long the carrier is drawn.
+            // Point only: a capped arc or line is a blade or a shaft, which keeps sweeping (and keeps being
+            // drawn) after it has struck its quota; only a projectile stops where it lands.
+            if (!s.Finished && s.Spec.Kind == SweepKind.Point && s.Spec.MaxTargets > 0
+                && s.ContactCount >= s.Spec.MaxTargets)
+            { s.Finished = true; done.Add(s); }
         }
 
         foreach (var s in done) Active.Remove(s);
@@ -133,6 +152,17 @@ public sealed class SweepSystem
     private void CollectContacts(SweepInstance s, IReadOnlyList<Hurtbox> hurtboxes, List<ContactEvent> outList)
     {
         var spec = s.Spec;
+
+        // D7(a): a CAPPED carrier (MaxTargets > 0) must spend its capacity on the targets it touched
+        // FIRST, not on whichever hurtbox happened to be registered first. Admitting inside the loop
+        // below - as this once did for every carrier - meant a non-piercing arrow passing two enemies
+        // within one tick hit the one that spawned earlier, even when the other stood in front of it.
+        // So a capped carrier's solved contacts are held in `capped` (the ledger and the count stay
+        // untouched while the loop runs, so every target is solved against the same state) and admitted
+        // in contact order after it. An uncapped carrier never allocates the list and runs the loop
+        // exactly as before, which UncappedCarriersAreUnchanged pins bit for bit.
+        var capped = spec.MaxTargets > 0 ? new List<ContactEvent>() : null;
+
         foreach (var t in hurtboxes)
         {
             if (t.EntityId == spec.OwnerId) continue;
@@ -172,21 +202,44 @@ public sealed class SweepSystem
             if (nlen > 1e-9) { nx /= nlen; ny /= nlen; }
             else { nx = tangent.X; ny = tangent.Y; }
 
-            s.Ledger[t.EntityId] = s.ElapsedMs;
-            s.ContactCount++;
-
-            outList.Add(new ContactEvent
+            var contact = new ContactEvent
             {
                 AttackerId = spec.OwnerId,
                 TargetId = t.EntityId,
                 DamageContext = spec.DamageContext,
                 VisualTags = spec.VisualTags,
+                WeaponFx = spec.WeaponFx,
                 HitPoint = (hx, hy),
                 ContactParam = u,
                 Tangent = tangent,
                 Normal = (nx, ny),
                 HitGroup = spec.HitGroup,
-            });
+            };
+
+            // Capped: hold it; admission waits until every target has been solved (D7a, above).
+            if (capped is not null) { capped.Add(contact); continue; }
+
+            s.Ledger[t.EntityId] = s.ElapsedMs;
+            s.ContactCount++;
+            outList.Add(contact);
+        }
+
+        if (capped is null || capped.Count == 0) return;
+
+        // Contact order, then target id (ordinal) so a tie - two targets mirrored about the flight
+        // line touch at the same u - resolves the same way on every machine and in every hurtbox order.
+        capped.Sort((a, b) =>
+        {
+            var byParam = a.ContactParam.CompareTo(b.ContactParam);
+            return byParam != 0 ? byParam : string.CompareOrdinal(a.TargetId, b.TargetId);
+        });
+        var room = spec.MaxTargets - s.ContactCount;
+        for (var i = 0; i < capped.Count && i < room; i++)
+        {
+            var c = capped[i];
+            s.Ledger[c.TargetId] = s.ElapsedMs;
+            s.ContactCount++;
+            outList.Add(c);
         }
     }
 
@@ -196,7 +249,10 @@ public sealed class SweepSystem
         {
             SweepKind.Arc => SweepContact.Arc(spec, uPrev, uNow, t.WorldX, t.WorldY, t.Radius),
             SweepKind.Disc => SweepContact.Disc(spec, uPrev, uNow, t.WorldX, t.WorldY, t.Radius),
-            SweepKind.Line or SweepKind.Point => SweepContact.Line(spec, uPrev, uNow, t.WorldX, t.WorldY, t.Radius),
+            SweepKind.Line => SweepContact.Line(spec, uPrev, uNow, t.WorldX, t.WorldY, t.Radius),
+            // D7(c): a projectile is a point, not a shaft - see SweepContact.Point for why the Line
+            // solve drops targets that walk into it.
+            SweepKind.Point => SweepContact.Point(spec, uPrev, uNow, t.WorldX, t.WorldY, t.Radius),
             SweepKind.Rect => HitboxGeometry.RectCircle(spec.OriginX, spec.OriginY, spec.FacingDeg,
                                   spec.Width, spec.Height, t.WorldX, t.WorldY, t.Radius)
                               ? new SweepHit(true, uNow, spec.OriginX, spec.OriginY)

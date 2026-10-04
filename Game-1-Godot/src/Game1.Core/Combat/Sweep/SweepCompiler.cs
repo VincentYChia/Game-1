@@ -215,4 +215,31 @@ public static class SweepCompiler
             p.OffsetForward, p.OffsetLateral ?? 0.0,
             atk.ActiveMs, ownerId, attackerX, attackerY, attackerZ, facingDeg, ease, sweepDir);
     }
+
+    /// <summary>
+    /// Compile a projectile into a Point carrier: a point travelling MaxRange along the facing at Speed,
+    /// tested per tick against the stretch it swept (SweepContact.Point), which is tunnel-proof for a
+    /// target standing still or walking into it, from a FIXED origin - an arrow does not follow the
+    /// archer. Non-piercing projectiles stop at their first target (MaxTargets 1; the kernel finishes a
+    /// Point carrier that has spent its capacity). Homing and gravity are NOT compiled; the caller is
+    /// told through PlayerStrike.Notice.
+    /// </summary>
+    public static SweepSpec FromProjectile(ProjectileDefinition p, string ownerId,
+                                           double x, double y, double z, double facingDeg) => new()
+    {
+        Kind = SweepKind.Point,
+        Anchor = SweepAnchor.Fixed,
+        Ease = SweepEase.Linear,
+        OwnerId = ownerId,
+        OriginX = x, OriginY = y, OriginZ = z,
+        FacingDeg = facingDeg,
+        Radius = p.MaxRange,
+        CarrierRadius = p.HitboxRadius,
+        // Flight time is travel over speed, so the arrow keeps Python's 12 tiles/s whatever its range;
+        // the floors keep a degenerate definition (zero speed, zero range) from dividing by zero or
+        // spawning a carrier that never ticks.
+        DurationMs = Math.Max(1.0, 1000.0 * p.MaxRange / Math.Max(1e-6, p.Speed)),
+        MaxTargets = p.Piercing ? 0 : 1,
+        SweepDir = 1,
+    };
 }

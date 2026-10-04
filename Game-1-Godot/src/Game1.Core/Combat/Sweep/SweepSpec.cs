@@ -30,7 +30,8 @@ public enum SweepKind
     Rect,
 
     /// <summary>A projectile: the carrier is the moving point p(u); the per-tick test is the capsule
-    /// [p(u_prev), p(u_now)], which is what makes fast bolts tunnel-proof.</summary>
+    /// [p(u_prev), p(u_now)], which is what makes fast bolts tunnel-proof. Solved by SweepContact.Point,
+    /// which also admits a target that moved onto the stretch swept this tick.</summary>
     Point,
 }
 
@@ -137,6 +138,17 @@ public sealed class SweepSpec
     /// difference has to survive the trip.
     /// </summary>
     public StrikeIdentity? Strike;
+
+    /// <summary>Owner-anchored carriers re-read the owner's POSITION every tick; with HoldFacing they keep
+    /// the FACING the spawn (or the release re-seat) gave them. The player's swing sets it: Python froze the
+    /// swing at the facing captured at spawn (_attack_facing_locked), and a blade that turns with every click
+    /// during its active window is a steering lever, not an attack. False everywhere else.</summary>
+    public bool HoldFacing;
+
+    /// <summary>Presentation only: this carrier is a player weapon's swing or arrow, so its contacts play the
+    /// weapon on-hit layer (weapon-fx.json). Copied to ContactEvent.WeaponFx exactly as VisualTags is; the
+    /// kernel never reads it, and deleting every reader leaves every hit landing identically.</summary>
+    public bool WeaponFx;
 
     /// <summary>
     /// Where a dead-ahead target at <paramref name="distance"/> actually sits on u — DERIVED, not

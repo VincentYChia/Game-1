@@ -1,6 +1,7 @@
 using Game1.Core.Combat;
 using Game1.Core.Combat.Sweep;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Game1.Core.Tests;
 
@@ -12,10 +13,31 @@ namespace Game1.Core.Tests;
 /// arc, disc, line and uncapped point sweeps over twelve stationary targets, every contact written as
 /// (case, tick, rank, target, ContactParam bits, hit point bits). Any change to an uncapped carrier's
 /// contacts - a different target, order, tick or even one bit of u - turns it red.
+///
+/// The mutations that turn the rest red, each one the rule it guards:
+///   - SweepSystem.Step re-seating FacingDeg unconditionally (HoldFacing ignored): HoldFacingFollowsPositionNotFacing.
+///   - CollectContacts admitting inside the hurtbox loop again (today's break): ACappedCarrierAdmitsByContactOrder.
+///   - the D7(b) finish deleted: AnArrowAtCapacityIsFinished.
+///   - SweepSystem.Solve routing SweepKind.Point back to SweepContact.Line: ArrowHitsAnApproachingTarget
+///     (the Python port hits targets the Line solve drops).
+///   - SweepContact.Point admitting at uPrev without its far-intersection test: ArrowHitsAnApproachingTarget
+///     (a target that becomes hittable behind the arrow is struck).
+///   - FromProjectile with MaxTargets fixed at 0, or DurationMs from Speed alone: FromProjectileCompilesThePythonNumbers.
 /// </summary>
 public class SweepCarrierRulesTests
 {
     private const double Tick = 1000.0 / 60.0;
+    private readonly ITestOutputHelper _out;
+
+    public SweepCarrierRulesTests(ITestOutputHelper output) => _out = output;
+
+    /// <summary>The arrow every rule below is about: CombatGen's projectile with Python's defaults
+    /// (speed 12, range 10, radius 0.3, non-piercing for physical tags) - the numbers the bow's
+    /// strike will carry (fact 15). Built here directly rather than through PlayerStrikes, which is a
+    /// sibling task's code in the same wave.</summary>
+    private static ProjectileDefinition Arrow(bool piercing = false) =>
+        CombatGen.GenerateProjectileFromTags("bow",
+            piercing ? new List<string> { "physical", "piercing" } : new List<string> { "physical" });
 
     // ---- UncappedCarriersAreUnchanged -------------------------------------------------------------
 
@@ -242,9 +264,309 @@ public class SweepCarrierRulesTests
     public void UncappedCarriersAreUnchanged()
     {
         var got = Fingerprint();
+        // Every moved contact is listed, not just the first, so a failure names every case it reached.
+        var moved = new List<string>();
         for (var i = 0; i < Math.Min(got.Count, Reference.Length); i++)
-            Assert.True(Reference[i] == got[i],
-                $"contact {i} moved: reference {Reference[i]} / now {got[i]}");
+            if (Reference[i] != got[i]) moved.Add($"#{i}: reference {Reference[i]} / now {got[i]}");
+        foreach (var m in moved) _out.WriteLine(m);
+        Assert.True(moved.Count == 0,
+            $"{moved.Count} of {Reference.Length} contacts moved; first {moved.FirstOrDefault()}");
         Assert.Equal(Reference.Length, got.Count);
+    }
+
+    // ---- D8: HoldFacing ---------------------------------------------------------------------------
+
+    /// <summary>
+    /// An owner-anchored carrier whose owner walks 0.1 tile and turns 10 degrees per tick. With
+    /// HoldFacing it follows the walk and keeps the facing it was spawned with; without it, both
+    /// track - today's rule, still the default for every enemy, skill and channel. Fails if the
+    /// re-seat writes the facing regardless (the steering lever is back), or stops writing the
+    /// position (the swing would detach from the body).
+    /// </summary>
+    [Fact]
+    public void HoldFacingFollowsPositionNotFacing()
+    {
+        foreach (var hold in new[] { true, false })
+        {
+            var sys = new SweepSystem { Poses = Walker() };
+            var inst = sys.Spawn(new SweepSpec
+            {
+                Kind = SweepKind.Arc, Anchor = SweepAnchor.Owner, FacingDeg = 0, ArcDegrees = 90,
+                Radius = 2.0, DurationMs = 360, OwnerId = "player", HoldFacing = hold,
+            });
+            for (var call = 1; call <= 12; call++)
+            {
+                sys.Step(Tick, Array.Empty<Hurtbox>());
+                Assert.Equal(0.1 * call, inst.Spec.OriginX, 12);
+                Assert.Equal(0.0, inst.Spec.OriginY, 12);
+                Assert.Equal(hold ? 0.0 : 10.0 * call, inst.Spec.FacingDeg, 12);
+            }
+        }
+    }
+
+    // ---- D7(a): capped carriers admit by contact order ---------------------------------------------
+
+    /// <summary>
+    /// MaxTargets 1; two targets on the flight line at 3.0 and 3.15 (radius 0.4) whose near edges
+    /// (2.30 and 2.45 tiles of travel, with the carrier's 0.3) fall inside ONE tick's stretch, the far
+    /// one registered first. The near one must take the only slot, for a point and for a line. Fails on
+    /// the old in-loop admission, which gave the slot to the first-registered (far) target. The mirrored
+    /// pair pins the tie rule: identical u, so the ordinal id decides, whatever the registration order.
+    /// </summary>
+    [Fact]
+    public void ACappedCarrierAdmitsByContactOrder()
+    {
+        foreach (var kind in new[] { SweepKind.Point, SweepKind.Line })
+        {
+            // 10 tiles in 10 ticks: one tile per tick, so tick 3 sweeps [2, 3] and holds both near edges.
+            var spec = new SweepSpec
+            {
+                Kind = kind, Anchor = SweepAnchor.Fixed, FacingDeg = 0, Radius = 10.0,
+                CarrierRadius = 0.3, DurationMs = 10 * Tick, MaxTargets = 1, OwnerId = "player",
+            };
+            var far = new Hurtbox("far", 0.4) { WorldX = 3.15, WorldY = 0.0 };
+            var near = new Hurtbox("near", 0.4) { WorldX = 3.0, WorldY = 0.0 };
+            var got = Run(spec, far, near);
+            Assert.True(got.Count == 1, $"{kind}: {got.Count} contacts, expected exactly one");
+            Assert.True(got[0].Contact.TargetId == "near",
+                $"{kind}: the capped carrier spent its slot on '{got[0].Contact.TargetId}', registered first, " +
+                "not on the target it reached first");
+            Assert.Equal(3, got[0].Tick);
+
+            var tie = spec.Clone();
+            var b = new Hurtbox("b", 0.4) { WorldX = 3.0, WorldY = 0.2 };
+            var a = new Hurtbox("a", 0.4) { WorldX = 3.0, WorldY = -0.2 };
+            var tied = Run(tie, b, a);
+            Assert.Single(tied);
+            Assert.Equal("a", tied[0].Contact.TargetId);
+        }
+    }
+
+    /// <summary>Run a fresh copy of <paramref name="spec"/> to completion; every contact with its tick (1-based).</summary>
+    private static List<(int Tick, ContactEvent Contact)> Run(SweepSpec spec, params Hurtbox[] targets)
+    {
+        var sys = new SweepSystem();
+        sys.Spawn(spec.Clone());
+        var all = new List<(int, ContactEvent)>();
+        for (var tick = 1; tick <= 1000 && sys.Active.Count > 0; tick++)
+            foreach (var c in sys.Step(Tick, targets)) all.Add((tick, c));
+        return all;
+    }
+
+    // ---- D7(b): an arrow at capacity is finished ---------------------------------------------------
+
+    /// <summary>
+    /// The non-piercing arrow is Finished and gone from Active on the very tick of its first contact,
+    /// well short of its 833 ms flight, so the target behind is never touched. A piercing arrow
+    /// (MaxTargets 0) hits both and flies to DurationMs. Fails if the finish rule is deleted (the
+    /// arrow is drawn flying on through the enemy it struck) or applied to an uncapped carrier.
+    /// </summary>
+    [Fact]
+    public void AnArrowAtCapacityIsFinished()
+    {
+        var front = new Hurtbox("front", 0.4) { WorldX = 4.0, WorldY = 0.0 };
+        var behind = new Hurtbox("behind", 0.4) { WorldX = 6.0, WorldY = 0.0 };
+        var targets = new[] { front, behind };
+
+        var sys = new SweepSystem();
+        var arrow = sys.Spawn(SweepCompiler.FromProjectile(Arrow(), "player", 0, 0, 0, 0));
+        var hits = new List<string>();
+        var ticks = 0;
+        while (sys.Active.Count > 0 && ticks < 1000)
+        {
+            ticks++;
+            var c = sys.Step(Tick, targets);
+            hits.AddRange(c.Select(x => x.TargetId));
+            if (c.Count > 0)
+            {
+                Assert.True(arrow.Finished, "the arrow struck its one target but is not Finished");
+                Assert.DoesNotContain(arrow, sys.Active);
+                Assert.True(arrow.ElapsedMs < arrow.Spec.DurationMs,
+                    $"the arrow was finished by its flight time ({arrow.ElapsedMs:F1} ms), not by its hit");
+            }
+        }
+        Assert.Equal(new[] { "front" }, hits);
+
+        var pierceSys = new SweepSystem();
+        var pierce = pierceSys.Spawn(SweepCompiler.FromProjectile(Arrow(piercing: true), "player", 0, 0, 0, 0));
+        Assert.Equal(0, pierce.Spec.MaxTargets);
+        var pierced = new List<string>();
+        ticks = 0;
+        while (pierceSys.Active.Count > 0 && ticks < 1000)
+        {
+            ticks++;
+            pierced.AddRange(pierceSys.Step(Tick, targets).Select(x => x.TargetId));
+        }
+        Assert.Equal(new[] { "front", "behind" }, pierced);
+        Assert.True(pierce.ElapsedMs >= pierce.Spec.DurationMs,
+            $"the piercing arrow stopped at {pierce.ElapsedMs:F1} ms of its {pierce.Spec.DurationMs:F1}");
+        // ...and stopped on the first tick that reached it, by the expiry rule, not by the capacity rule.
+        // (Fifty sixtieths sum to a hair under 833.33 ms in doubles, so the expiring tick is the 51st;
+        // the assertion is on elapsed time, which is what the rule reads.)
+        Assert.True(pierce.ElapsedMs - Tick < pierce.Spec.DurationMs,
+            $"the piercing arrow outlived its flight: {pierce.ElapsedMs:F3} ms after {ticks} ticks");
+    }
+
+    // ---- D6/D7(c): the arrow against Python's projectile -------------------------------------------
+
+    /// <summary>Python's projectile (the Core port, 60 Hz) fired from the origin along +x: does it ever
+    /// touch a target standing at (tx, ty) - or, with <paramref name="closing"/> > 0, walking toward the
+    /// archer at that speed (tiles/s), moved after every tick?</summary>
+    private static bool PythonHits(double tx, double ty, double targetRadius, double closing = 0)
+    {
+        var hs = new HitboxSystem();
+        var hb = hs.RegisterHurtbox("t", targetRadius);
+        hb.WorldX = tx; hb.WorldY = ty;
+        var ps = new ProjectileSystem(hs);
+        ps.Spawn(Arrow(), (0, 0), 0.0, "player", new Dictionary<string, object?>());
+        for (var tick = 0; tick < 400 && ps.Count > 0; tick++)
+        {
+            if (ps.Update(Tick).Count > 0) return true;
+            hb.WorldX -= closing * Tick / 1000.0;
+        }
+        return false;
+    }
+
+    /// <summary>The kernel's arrow under exactly the same conditions as <see cref="PythonHits"/>.</summary>
+    private static bool KernelHits(double tx, double ty, double targetRadius, double closing = 0)
+    {
+        var hb = new Hurtbox("t", targetRadius) { WorldX = tx, WorldY = ty };
+        var targets = new[] { hb };
+        var sys = new SweepSystem();
+        sys.Spawn(SweepCompiler.FromProjectile(Arrow(), "player", 0, 0, 0, 0));
+        for (var tick = 0; tick < 400 && sys.Active.Count > 0; tick++)
+        {
+            if (sys.Step(Tick, targets).Count > 0) return true;
+            hb.WorldX -= closing * Tick / 1000.0;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Stationary coverage: a 0.05-tile grid of target centres (radius 0.4) over x in [-1.5, 12],
+    /// y in [-1.5, 1.5], through the Python port and through FromProjectile + SweepSystem. The kernel
+    /// may cover a little more (it tests the spawn tick and the final stretch, which Python never
+    /// tests) but must lose almost nothing. Floors: lost &lt; 1% of both, region &lt; 1.10x,
+    /// agreement &gt; 0.90. Fails if the arrow's numbers drift from Python's (a 0.5-tile melee stub
+    /// covers a sliver), or if the Point solve starts dropping or inventing targets wholesale.
+    /// </summary>
+    [Fact]
+    public void ArrowCoversWhatThePythonProjectileCovered()
+    {
+        int both = 0, lost = 0, gained = 0, gainedNear = 0, gainedFar = 0;
+        for (var gx = -150; gx <= 1200; gx += 5)
+        for (var gy = -150; gy <= 150; gy += 5)
+        {
+            var tx = gx / 100.0;
+            var ty = gy / 100.0;
+            var py = PythonHits(tx, ty, 0.4);
+            var k = KernelHits(tx, ty, 0.4);
+            if (py && k) both++;
+            else if (py) lost++;
+            else if (k)
+            {
+                gained++;
+                if (tx < 1.0) gainedNear++;        // the spawn tick: Python never tests p(0)
+                else if (tx > 9.0) gainedFar++;    // the last stretch: Python despawns before testing it
+            }
+        }
+        var region = (double)(both + gained) / Math.Max(1, both + lost);
+        var agreement = (double)both / Math.Max(1, both + lost + gained);
+        _out.WriteLine($"arrow vs python: both={both} lost={lost} gained={gained} region x{region:F3} " +
+                       $"agreement={agreement:P1} (gained near the bow {gainedNear}, at the end of the flight " +
+                       $"{gainedFar}, along the flanks {gained - gainedNear - gainedFar})");
+
+        Assert.True(lost < 0.01 * both, $"the arrow loses {lost} of {both} cells Python's projectile hits");
+        Assert.True(region < 1.10, $"the arrow's region ballooned to x{region:F3} of Python's");
+        Assert.True(agreement > 0.90, $"agreement {agreement:P1} is below the 90% floor");
+    }
+
+    /// <summary>
+    /// Approaching targets (fact 14): radius 0.4 and 0.8, starting 9 tiles dead ahead, closing head-on
+    /// at 1.0, 2.4, 2.8 and 4.0 tiles/s (slime/golem to inferno_drake), over 60 start phases (fractions
+    /// of one tick's relative travel) x lateral offsets 0, 0.05, ..., 0.65. The target moves between
+    /// Step calls, and the same motion feeds the Python port. EVERY case the Python port hits, the
+    /// kernel hits. Mutation: routing SweepKind.Point back to SweepContact.Line drops 8-25% of them
+    /// (the target steps from just ahead of the tip to just behind it within one tick).
+    /// </summary>
+    [Fact]
+    public void ArrowHitsAnApproachingTarget()
+    {
+        var failures = new List<string>();
+        var misses = new List<string>();
+        foreach (var radius in new[] { 0.4, 0.8 })
+        foreach (var speed in new[] { 1.0, 2.4, 2.8, 4.0 })
+        {
+            var relativePerTick = (12.0 + speed) * Tick / 1000.0;
+            int pyHits = 0, lostCount = 0, gainedCount = 0;
+            for (var phase = 0; phase < 60; phase++)
+            for (var lane = 0; lane <= 13; lane++)
+            {
+                var tx = 9.0 + relativePerTick * phase / 60.0;
+                var ty = lane * 0.05;
+                var py = PythonHits(tx, ty, radius, speed);
+                var k = KernelHits(tx, ty, radius, speed);
+                if (py) pyHits++;
+                if (py && !k)
+                {
+                    lostCount++;
+                    if (failures.Count < 5) failures.Add($"r{radius} v{speed} phase {phase} lane {ty:F2}");
+                }
+                if (k && !py) gainedCount++;
+            }
+            _out.WriteLine($"r{radius:F1} closing {speed:F1} t/s: python hits {pyHits}/840, kernel lost " +
+                           $"{lostCount}, gained {gainedCount}");
+            if (lostCount > 0) misses.Add($"r{radius} at {speed} t/s: {lostCount} of {pyHits}");
+        }
+        // Asserted after every speed has run, so a failure reports the whole table, not its first row.
+        Assert.True(misses.Count == 0,
+            $"the arrow misses approaching targets Python's projectile hits: {string.Join("; ", misses)} " +
+            $"(first cases: {string.Join("; ", failures)})");
+
+        // The other half of the rule: the Point solve admits a late target only while its circle still
+        // reaches the stretch flown THIS tick (far intersection >= uPrev). A target that becomes
+        // hittable in the lane BEHIND the arrow - here, invulnerable until the tip is past 5 tiles,
+        // then standing at 2 - is not hit. Without the far test it would be struck at uPrev: a phantom
+        // hit three tiles behind the arrow, which no stationary or approaching case above can see.
+        var late = new Hurtbox("late", 0.4) { WorldX = 2.0, WorldY = 0.0, Invulnerable = true };
+        var behindLane = new[] { late };
+        var sys = new SweepSystem();
+        var arrow = sys.Spawn(SweepCompiler.FromProjectile(Arrow(), "player", 0, 0, 0, 0));
+        var phantom = new List<double>();
+        for (var tick = 0; tick < 400 && sys.Active.Count > 0; tick++)
+        {
+            if (arrow.UNow * arrow.Spec.Radius > 5.0) late.Invulnerable = false;
+            phantom.AddRange(sys.Step(Tick, behindLane).Select(c => c.ContactParam * arrow.Spec.Radius));
+        }
+        Assert.True(phantom.Count == 0,
+            $"the arrow struck a target 3 tiles behind its tip, at {string.Join(", ", phantom.Select(d => d.ToString("F2")))} tiles");
+    }
+
+    /// <summary>
+    /// The compiled carrier carries Python's arrow, not a melee stub: Point, Fixed (an arrow does not
+    /// follow the archer), travel 10, radius 0.3, flight 833.33 ms (10 tiles at 12 tiles/s), one target
+    /// unless piercing, from the given origin and facing.
+    /// </summary>
+    [Fact]
+    public void FromProjectileCompilesThePythonNumbers()
+    {
+        var s = SweepCompiler.FromProjectile(Arrow(), "player", 1.5, -2.0, 0.75, 37.0);
+        Assert.Equal(SweepKind.Point, s.Kind);
+        Assert.Equal(SweepAnchor.Fixed, s.Anchor);
+        Assert.Equal(SweepEase.Linear, s.Ease);
+        Assert.Equal(10.0, s.Radius, 12);
+        Assert.Equal(0.3, s.CarrierRadius, 12);
+        Assert.Equal(833.33, s.DurationMs, 2);
+        Assert.Equal(1, s.MaxTargets);
+        Assert.Equal("player", s.OwnerId);
+        Assert.Equal((1.5, -2.0, 0.75, 37.0), (s.OriginX, s.OriginY, s.OriginZ, s.FacingDeg));
+        Assert.False(s.HoldFacing);
+        Assert.False(s.WeaponFx);
+
+        Assert.Equal(0, SweepCompiler.FromProjectile(Arrow(piercing: true), "player", 0, 0, 0, 0).MaxTargets);
+
+        // Flight time is travel over speed: a 5-tile, 10-tiles/s bolt flies 500 ms.
+        var bolt = new ProjectileDefinition { MaxRange = 5.0, Speed = 10.0, HitboxRadius = 0.2 };
+        Assert.Equal(500.0, SweepCompiler.FromProjectile(bolt, "x", 0, 0, 0, 0).DurationMs, 9);
     }
 }
