@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Game1.Core;
 using Game1.Core.Combat;
+using Game1.Core.Combat.Sweep;
 using Game1.Core.Data;
 using Godot;
 
@@ -8,9 +9,10 @@ namespace Game1.Godot;
 
 /// <summary>
 /// The weapon integration's half of CombatWorld (weapon integration spec, docs/WEAPON_INTEGRATION_SPEC.md).
-/// Wave 0 put the debug loadout here (spec 4.7 items 1-2); W2a-i adds the click's last step and the input
-/// buffer (4.5 item 7); the swing swap and the weapon self-test join it in later waves, so CombatWorld.cs is
-/// edited only at the anchors the spec names.
+/// Wave 0 put the debug loadout here (spec 4.7 items 1-2); W2a-i added the click's last step and the input
+/// buffer (4.5 item 7); W2a-ii adds the swap's switch and the strike play swings (4.5 item 9), the bow's
+/// air-click aim (item 13) and WEAPON_SELFTEST (4.7 item 4), so CombatWorld.cs is edited only at the
+/// anchors the spec names.
 ///
 /// WHY A DEBUG LOADOUT EXISTS AT ALL. Two facts make the weapon work unverifiable through play: most shipped
 /// weapons need levels 8-20 and stats a fresh character lacks (EquipmentItem.CanEquip, spec fact 32), and
@@ -278,5 +280,647 @@ public partial class CombatWorld
             return false;
         }
         return QueueOrSwing(hitEnemy, playerSim);
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // The swap's switch and the strike play swings (weapon spec 4.5 item 9, D31).
+    // ------------------------------------------------------------------------------------------------
+
+    /// <summary>Every text WarnOnce has already pushed this session.</summary>
+    private static readonly HashSet<string> WarnedOnce = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Push <paramref name="text"/> as a warning the first time it is seen, and never again (the
+    /// SweptAttack.SayOnce posture). A strike's notice is computed on every click and every trace swing;
+    /// a warning that repeated at that rate would bury itself, and a channel that floods teaches everyone
+    /// to stop reading it.
+    /// </summary>
+    private static void WarnOnce(string text)
+    {
+        if (WarnedOnce.Add(text)) GD.PushWarning(text);
+    }
+
+    /// <summary>
+    /// The ONE place the WEAPON_PROFILES flag is read on the play path (D31): on, the item's own class
+    /// strike; off, PlayerStrikes.Unswapped - the whole unarmed row (its cached attack, reach 1.8, its gate,
+    /// no projectile) carrying the resolved strike's Claimed and Resolved. Every play consumer (the swing,
+    /// the gate, the bow's air aim) goes through here, so the flag cannot revert one of them and miss another.
+    /// The rig key is never taken from this (see StartMeleeSwing): the flag reverts the sim, not the look.
+    /// </summary>
+    private PlayerStrike PlayStrike(PlayerStrike resolved)
+        => WeaponProfilesEnabled ? resolved : PlayerStrikes.Unswapped(resolved, _combatData);
+
+    /// <summary>
+    /// The strike the held item swings right now, as play swings it (PlayStrike). Resolved per call
+    /// rather than cached: a loadout, a trace arm or a future equip screen can change the hand between
+    /// any two clicks, and a cached strike is how a gate ends up measuring the previous weapon. It costs
+    /// a WeaponClass lookup and a loader cache hit (spec 8). A notice (a bow's homing or gravity that the
+    /// arrow does not compile) is warned once.
+    /// </summary>
+    private PlayerStrike CurrentStrike()
+    {
+        var s = PlayStrike(PlayerStrikes.Resolve(MainHandWeapon(), _combatData));
+        if (s.Notice is { } n) WarnOnce("[weapon] " + n);
+        return s;
+    }
+
+    /// <summary>
+    /// D27: with a bow, an air click aims at the ground point under the cursor (the ray meets the
+    /// horizontal plane at the player's feet), not along the camera's heading. Arc classes, and any ray
+    /// that cannot meet that plane ahead of the camera, keep the ray's own heading.
+    ///
+    /// WHY ONLY THE BOW. From a third-person camera six tiles back, a point eight tiles ahead and three to
+    /// the side is mis-aimed by about 8.6 degrees along the camera's heading (fact 37): harmless for a
+    /// 2.6-tile swing, decisive for a 10-tile arrow whose lateral tolerance at 8 tiles is about 5 degrees.
+    /// The plane at the archer's feet is the arrow's own flight plane (it flies level from the release
+    /// point, D6), so it needs no terrain march. Within 0.5 tiles of the player the intersection is too
+    /// close to give a stable heading, so the ray's own heading stands. Input mapping only: the trace
+    /// scripts StartMeleeSwing and ignores input, so no FINAL can see this.
+    /// </summary>
+    private Vector3 AirAim(Vector3 rayOrigin, Vector3 rayDir)
+    {
+        if (CurrentStrike().Projectile is null || rayDir.Y > -1e-3f) return rayDir;
+        var t = (_player!.GlobalPosition.Y - rayOrigin.Y) / rayDir.Y;
+        if (t <= 0f) return rayDir;
+        var flat = rayOrigin + rayDir * t - _player.GlobalPosition;
+        flat.Y = 0f;
+        return flat.Length() < 0.5f ? rayDir : flat;
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // WEAPON_SELFTEST=1 (weapon spec 4.7 item 4, D29): the swap, proven in the running game.
+    //
+    // WHAT IT PROVES THAT THE CORE TESTS CANNOT. PlayerStrikeTests and the sweep tests prove the numbers
+    // and the kernel; nothing there runs the glue - ClickAt's gate, StartMeleeSwing's branch, the release
+    // re-seat, the hold, the arrow's spawn and flight, the buffer pump - against a live hurtbox on a real
+    // tick. This drives exactly what a click drives (ClickAt, QueueOrSwing), so a wrong GateReach, a lost
+    // hold, an arrow cut short or a buffer that never fires each turns an arm red.
+    //
+    // WHY AN ISOLATED ARENA (D29, fact 42). The live sandbox restocks, roams and pins health, so a roaming
+    // enemy could intercept an arrow, and a health read after the pin could never see a blow. So, once:
+    // every carrier, static hitbox and streamed enemy is dropped, the restock is held for the rest of the
+    // run, a heading flat to +-0.25 tiles out to 12 tiles is chosen, and only this test's own targets
+    // (wolf_elder, hurtbox 0.8) are spawned, pinned on that heading every tick. Every target stands more
+    // than 1.5 tiles out, beyond every enemy's hard-coded attack range (fact 36), so none can swing back;
+    // "damaged" is the health delta recorded inside ApplyPlayerHit per target id, never health read after
+    // the pin. A target that dies or arms an attack makes its probe INVALID, which fails the arm.
+    //
+    // DETERMINISTIC. Every step is counted in physics ticks from the hook; no clock beyond the sim's own
+    // _now, no RNG of its own. The arena heading depends only on the terrain where the sandbox put the
+    // player.
+    // ------------------------------------------------------------------------------------------------
+
+    /// <summary>WEAPON_SELFTEST=1, read once (the hook runs every tick).</summary>
+    private static readonly bool AskedWeaponSelfTest =
+        global::System.Environment.GetEnvironmentVariable("WEAPON_SELFTEST") == "1";
+
+    /// <summary>Set once the test has printed its RESULT line (or refused); QuitWhenDiagnosticsSettle waits for it.</summary>
+    private bool _weaponSelfTestDone;
+
+    /// <summary>The verdict the exit code carries: true only for RESULT PASS. A refusal is a FAIL.</summary>
+    private bool _weaponSelfTestPassed;
+
+    /// <summary>Damage dealt to each probe target by the player, recorded inside ApplyPlayerHit (4.5 item
+    /// 15) and cleared before each probe. The ONLY measure of "damaged" the test uses (D29).</summary>
+    private readonly Dictionary<string, double> _weaponProbeDealt = new(StringComparer.Ordinal);
+
+    /// <summary>The probe target every arm swings at: 600 HP, hurtbox 0.8 (spec 4.7 item 4).</summary>
+    private const string ProbeEnemyId = "wolf_elder";
+
+    /// <summary>
+    /// The probe target's health pool, raised from wolf_elder's own 600. WHY: the spec chose wolf_elder
+    /// because "every arm's largest hit, inferno_blade 155 x 2 on a crit before STR and titles, is under
+    /// its health" - but the test enters the sandbox the way the trace does, and the sandbox grants STR and
+    /// INT 30, so inferno_blade's fire swing lands 155 x 2.5 (STR) x 2.5 (INT elemental) before defence and
+    /// a crit, and killed the target on the first measured run, which D29 counts as an invalid probe. A dead
+    /// target is never what this test measures (it measures WHETHER and WHEN a blow lands, recorded as the
+    /// health delta inside ApplyPlayerHit), so the pool is made large enough that no blow can empty it,
+    /// rather than reaching into the player's sandbox stats. Reach, timing and the hurtbox (0.8) are the
+    /// definition's own; only the pool changes, and only on this test's own targets.
+    /// </summary>
+    private const double ProbeTargetHealth = 1_000_000.0;
+
+    /// <summary>The arena's flatness rule (D29): +-0.25 tiles of the player's ground height at every
+    /// 0.25-tile sample out to 12 tiles, which covers the bow's farthest probe (11.15 tiles).</summary>
+    private const double ProbeFlatTolerance = 0.25, ProbeFlatStep = 0.25, ProbeFlatReach = 12.0;
+
+    /// <summary>Distances the probes stand at either side of a limit: 0.05 inside and outside (spec 4.7).</summary>
+    private const double ProbeEdge = 0.05;
+
+    /// <summary>
+    /// The bow's contact prediction, typed from the spec (2.1 and 4.7 item 4), NOT read from the strike:
+    /// a prediction derived from the strike's own numbers would move with a wrong speed, windup or travel
+    /// and could never catch one. predicted = windup + 1000 x (d - radius - h) / speed.
+    /// </summary>
+    private const double SpecBowWindupMs = 600.0, SpecArrowRadius = 0.3, SpecArrowSpeed = 12.0;
+
+    /// <summary>Two ticks at 60 Hz: the release tick's quantisation and the kernel stepping the arrow on
+    /// its spawn tick each move contact by up to one (spec 4.7 item 4, Appendix D G2).</summary>
+    private const double BowContactToleranceMs = 33.4;
+
+    /// <summary>The arms, in the spec's order; "" is bare hands (it clears both hands, R2-C5).</summary>
+    private static readonly string[] WeaponTestArms =
+    {
+        "", "iron_shortsword", "inferno_blade", "copper_dagger", "steel_battleaxe", "iron_warhammer",
+        "copper_spear", "fire_crystal_staff", "pine_shortbow", "steel_sickle",
+    };
+
+    /// <summary>The test, as one iterator advanced once per physics tick by the hook: every yield is one
+    /// tick, so the whole sequence is a straight-line script rather than a hand-kept state machine.</summary>
+    private IEnumerator<int>? _weaponTest;
+
+    /// <summary>This tick's player sim position, handed in by the hook for the iterator to read.</summary>
+    private (double X, double Y) _wtPlayerSim;
+
+    /// <summary>This tick's length in ms, exactly as _PhysicsProcess hands it to the attack machine
+    /// (delta * 1000), so the buffer probe's tick arithmetic is the machine's own, bit for bit.</summary>
+    private double _wtDtMs;
+
+    /// <summary>The probe targets currently standing, with the sim point each is pinned to.</summary>
+    private readonly List<(LiveEnemy Enemy, double X, double Y)> _wtTargets = new();
+
+    /// <summary>Why the current probe became invalid (a target died or armed an attack), or null.</summary>
+    private string? _wtInvalid;
+
+    /// <summary>The probe heading in degrees (sim frame, as _playerFacingDeg), chosen once.</summary>
+    private double _wtHeading;
+
+    /// <summary>
+    /// The per-tick hook (called right after SandboxUpkeep, before the pose pass). In order: judge the
+    /// standing targets (a dead or armed target invalidates the probe), pin them, advance the script one
+    /// tick, then pin again so a target the script spawned this tick is pinned before the pose pass.
+    /// </summary>
+    private void WeaponSelfTestHook(double delta, (double X, double Y) playerSim)
+    {
+        if (_weaponSelfTestDone) return;
+        _wtPlayerSim = playerSim;
+        _wtDtMs = delta * 1000.0;
+        JudgeProbeTargets();
+        PinProbeTargets();
+        _weaponTest ??= WeaponSelfTestScript();
+        if (!_weaponTest.MoveNext()) _weaponTest = null;
+        PinProbeTargets();
+    }
+
+    /// <summary>
+    /// A probe target that died, or that armed an attack - an attack phase other than idle, a pending
+    /// enemy sweep, or a live carrier it owns - makes the probe invalid (D29). The AI state is not part of
+    /// the rule: a hit legitimately sets Chase (aggroOnDamage), and distance plus the held cooldown are
+    /// what keep the target from swinging.
+    /// </summary>
+    private void JudgeProbeTargets()
+    {
+        foreach (var (e, _, _) in _wtTargets)
+        {
+            string? why = null;
+            if (!e.Runtime.IsAlive) why = $"{e.EntityId} died";
+            else if (e.Runtime.AttackPhase != "idle") why = $"{e.EntityId} is in attack phase {e.Runtime.AttackPhase}";
+            else if (e.PendingSweep is not null) why = $"{e.EntityId} has a pending sweep";
+            else
+                foreach (var inst in _sweeps.Active)
+                    if (inst.Spec.OwnerId == e.EntityId) { why = $"{e.EntityId} owns a live carrier"; break; }
+            if (why is not null && _wtInvalid is null) _wtInvalid = why;
+        }
+    }
+
+    /// <summary>
+    /// Hold every probe target where the probe put it: its sim position, full health, AI Idle and an
+    /// attack cooldown no fight outlasts (so CanAttack is false whatever the state). The node is moved too,
+    /// because ClickAt aims a targeted click at the node; the enemy loop rewrites the node from the sim
+    /// position anyway, so this only removes the AI's sub-tick drift from the aim.
+    /// </summary>
+    private void PinProbeTargets()
+    {
+        foreach (var (e, x, y) in _wtTargets)
+        {
+            if (!e.Runtime.IsAlive) continue;
+            e.Runtime.Position[0] = x;
+            e.Runtime.Position[1] = y;
+            e.Runtime.CurrentHealth = e.Runtime.MaxHealth;
+            e.Runtime.State = AiState.Idle;
+            e.Runtime.AttackCooldown = 3600.0;
+            var p = e.Node.Position;
+            e.Node.Position = new Vector3((float)x, p.Y, (float)y);
+        }
+    }
+
+    /// <summary>Print the RESULT and settle the verdict the exit code carries.</summary>
+    private void FinishWeaponSelfTest(bool passed, string result)
+    {
+        GD.Print("[weapontest] RESULT " + result);
+        _weaponSelfTestPassed = passed;
+        _weaponSelfTestDone = true;
+    }
+
+    /// <summary>The whole test, one physics tick per yield.</summary>
+    private IEnumerator<int> WeaponSelfTestScript()
+    {
+        // Refusals first (D29): the trace owns the player's hands and input for its whole run, and with
+        // WEAPON_PROFILES=0 every expectation below (the class rows) is the wrong one.
+        if (TraceRequested)
+        {
+            GD.PushError("[weapontest] WEAPON_SELFTEST refuses to run with COMBAT_TRACE=1: both drive the player's swing");
+            FinishWeaponSelfTest(false, "FAIL trace-conflict");
+            yield break;
+        }
+        if (!WeaponProfilesEnabled)
+        {
+            GD.PushError("[weapontest] WEAPON_SELFTEST refuses to run with WEAPON_PROFILES=0: its expectations are the class rows");
+            FinishWeaponSelfTest(false, "FAIL profiles-off");
+            yield break;
+        }
+
+        // COMBAT_SELFTEST first, when both are asked: it fights in the open world and leaves
+        // iron_shortsword in mainHand, which every arm below replaces through ApplyLoadout.
+        while ((AskedCombatSelfTest && !_selfTestDone) || _now < TraceSandboxAtSeconds) yield return 0;
+
+        // Enter the sandbox the way the trace does, and wait for the same still world: the player on the
+        // floor for TraceSettleTicks and streaming idle.
+        if (!_sandbox) ToggleCombatSandbox();
+        var floorRun = 0;
+        while (true)
+        {
+            if (!_sandbox)
+            {
+                FinishWeaponSelfTest(false, "FAIL no-sandbox");
+                yield break;
+            }
+            floorRun = _player is not null && _player.IsOnFloor() ? floorRun + 1 : 0;
+            if (floorRun >= TraceSettleTicks && TraceStreamingIdle() && _playerAttack.Phase == AttackPhase.Idle) break;
+            yield return 0;
+        }
+
+        // The arena, once (D29).
+        ClearSweeps();
+        _hitboxes.Clear();
+        ClearStreamedEnemies();
+        _wtTargets.Clear();
+        _sandboxRestockIn = double.PositiveInfinity;   // SandboxUpkeep returns while it is positive
+        _bufferedClick = null;
+        SweptAttacksEnabled = true;                    // the swept path is what is under test
+        _player!.Velocity = Vector3.Zero;
+
+        var origin = _wtPlayerSim;
+        var groundH = TerrainHeightField.H(origin.X, origin.Y);
+        double? heading = null;
+        for (var k = 0; k < 8 && heading is null; k++)
+        {
+            var deg = 45.0 * k;
+            var rad = PyMath.Radians(deg);
+            var flat = true;
+            for (var i = 1; flat && i * ProbeFlatStep <= ProbeFlatReach + 1e-9; i++)
+            {
+                var s = i * ProbeFlatStep;
+                var h = TerrainHeightField.H(origin.X + Math.Cos(rad) * s, origin.Y + Math.Sin(rad) * s);
+                flat = Math.Abs(h - groundH) <= ProbeFlatTolerance;
+            }
+            if (flat) heading = deg;
+        }
+        if (heading is null)
+        {
+            GD.PushError("[weapontest] no heading is flat to +-0.25 tiles out to 12 tiles from the arena centre");
+            FinishWeaponSelfTest(false, "FAIL no-flat-heading");
+            yield break;
+        }
+        _wtHeading = heading.Value;
+        if (_enemyDb is null || !_enemyDb.Enemies.TryGetValue(ProbeEnemyId, out var probeDef))
+        {
+            GD.PushError($"[weapontest] the probe enemy '{ProbeEnemyId}' is not loaded");
+            FinishWeaponSelfTest(false, "FAIL no-probe-enemy");
+            yield break;
+        }
+        GD.Print($"[weapontest] arena at ({origin.X:0.00}, {origin.Y:0.00}) ground {groundH:0.00}, " +
+                 $"heading {_wtHeading:0} deg, probe target {ProbeEnemyId}");
+
+        var failures = new List<string>();
+        var checks = 0;
+        foreach (var arm in WeaponTestArms)
+        {
+            var armName = arm.Length == 0 ? "none" : arm;
+            if (!ApplyLoadout(arm, out var loadoutError))
+            {
+                GD.PushError($"[weapontest] {armName}: loadout refused: {loadoutError}");
+                failures.Add(armName + ":loadout");
+                checks++;
+                continue;
+            }
+            var strike = CurrentStrike();
+            var arc = strike.Projectile is null;
+            var h = probeDef.HurtboxRadius;
+
+            // gate: a gated click just inside the gate starts a swing AND lands; just outside it starts
+            // nothing and buffers nothing. The first half is what lets this fail on a wrong GateReach.
+            var g = strike.GateReach + h + 0.5;
+            var gateIn = new WtProbe(new[] { g - ProbeEdge }, Targeted: true);
+            foreach (var _ in RunProbe(gateIn, probeDef)) yield return 0;
+            var gateOut = new WtProbe(new[] { g + ProbeEdge }, Targeted: true) { ExpectNoStart = true };
+            foreach (var _ in RunProbe(gateOut, probeDef)) yield return 0;
+            var gateOk = gateIn.Valid && gateIn.Started && gateIn.Damaged(0)
+                         && gateOut.Valid && !gateOut.Started && gateOut.NoStartHeld && !gateOut.Damaged(0);
+
+            // in / out: an AIR swing at a target just inside and just outside the contact limit. The hold
+            // is checked during the in swing (arc classes only).
+            var limit = strike.OuterReach + h;
+            var inP = new WtProbe(new[] { limit - ProbeEdge }, Targeted: false) { TrackHold = arc };
+            foreach (var _ in RunProbe(inP, probeDef)) yield return 0;
+            var outP = new WtProbe(new[] { limit + ProbeEdge }, Targeted: false);
+            foreach (var _ in RunProbe(outP, probeDef)) yield return 0;
+            var inOk = inP.Valid && inP.Started && inP.Damaged(0);
+            var outOk = outP.Valid && outP.Started && !outP.Damaged(0);
+            var holdOk = !arc || (inP.HoldTicks > 0 && inP.HoldHeld);
+
+            var contactMs = inP.HitAt >= 0 ? (inP.HitAt - inP.ClickedAt) * 1000.0 : double.NaN;
+            var fromReleaseMs = inP.HitAt >= 0 && inP.ReleasedAt >= 0 ? (inP.HitAt - inP.ReleasedAt) * 1000.0 : double.NaN;
+            var line = $"[weapontest] {armName} class={strike.Class} gate={PF(gateOk)} in={PF(inOk)} out={PF(outOk)} " +
+                       $"hold={(arc ? PF(holdOk) : "-")}";
+
+            var bowOk = true;
+            var contactOk = true;
+            if (!arc)
+            {
+                // bow: a non-piercing arrow hits the NEARER of two targets and stops (D7a, D7b).
+                var bowP = new WtProbe(new[] { 4.0, 6.0 }, Targeted: false);
+                foreach (var _ in RunProbe(bowP, probeDef)) yield return 0;
+                bowOk = bowP.Valid && bowP.Started && bowP.Damaged(0) && !bowP.Damaged(1) && bowP.PointGoneAfterHit;
+                line += $" bow={PF(bowOk)}";
+
+                // contact, asserted for the bow: |contact - predicted| <= 2 ticks.
+                var predicted = SpecBowWindupMs + 1000.0 * (inP.Distances[0] - SpecArrowRadius - h) / SpecArrowSpeed;
+                contactOk = !double.IsNaN(contactMs) && Math.Abs(contactMs - predicted) <= BowContactToleranceMs;
+                line += $" contact={Ms(contactMs)} predicted={predicted:0.0} ({PF(contactOk)}) fromRelease={Ms(fromReleaseMs)}";
+            }
+            else line += $" contact={Ms(contactMs)} fromRelease={Ms(fromReleaseMs)}";
+
+            foreach (var p in new[] { gateIn, gateOut, inP, outP })
+                if (!p.Valid) line += $" INVALID({p.InvalidWhy})";
+            GD.Print(line);
+            checks++;
+            if (!(gateOk && inOk && outOk && holdOk && bowOk && contactOk))
+                failures.Add(armName);
+
+            if (arm == "iron_shortsword")
+            {
+                // buffer: a refused click 150 ms before the cycle ends fires on the first Idle tick; one
+                // made 400 ms before has expired by then and fires nothing (D10's 200 ms window).
+                var early = new WtBuffer(150.0);
+                foreach (var _ in RunBufferProbe(early)) yield return 0;
+                var late = new WtBuffer(400.0);
+                foreach (var _ in RunBufferProbe(late)) yield return 0;
+                var bufferOk = early.Ok && early.Fired && late.Ok && !late.Fired;
+                var bufferWhy = early.Why ?? late.Why;
+                GD.Print($"[weapontest] buffer early(150ms)={PF(early.Ok && early.Fired)} fired={early.Fired} " +
+                         $"late(400ms)={PF(late.Ok && !late.Fired)} fired={late.Fired}" +
+                         (bufferWhy is not null ? $" ({bufferWhy})" : ""));
+                checks++;
+                if (!bufferOk) failures.Add("buffer");
+            }
+        }
+
+        // Leave the arena empty: nothing this test spawned should outlive it.
+        ClearStreamedEnemies();
+        _wtTargets.Clear();
+        if (failures.Count == 0) FinishWeaponSelfTest(true, $"PASS {checks}/{checks} ({WeaponTestArms.Length} arms + buffer)");
+        else FinishWeaponSelfTest(false, $"FAIL {string.Join(" ", failures)}");
+
+        static string PF(bool ok) => ok ? "P" : "F";
+        static string Ms(double ms) => double.IsNaN(ms) ? "none" : ms.ToString("0.0");
+    }
+
+    /// <summary>One probe's setup and what it observed.</summary>
+    private sealed class WtProbe
+    {
+        public WtProbe(double[] distances, bool Targeted) { Distances = distances; this.Targeted = Targeted; }
+        public readonly double[] Distances;   // targets pinned dead ahead, nearest first
+        public readonly bool Targeted;         // ClickAt(first target) rather than ClickAt(null, heading)
+        public bool ExpectNoStart;             // the gate-out probe: judged on the click itself
+        public bool TrackHold;                 // the hold check rides this probe's swing
+        public bool Started, NoStartHeld = true, Valid = true, PointGoneAfterHit = true, HoldHeld = true;
+        public string? InvalidWhy;
+        public int HoldTicks;
+        public double ClickedAt = -1, ReleasedAt = -1, HitAt = -1;
+        public double[] Dealt = Array.Empty<double>();
+        public bool Damaged(int i) => i < Dealt.Length && Dealt[i] > 0;
+    }
+
+    /// <summary>One buffer probe: a refused click made LeadMs before the cycle ends.</summary>
+    private sealed class WtBuffer
+    {
+        public WtBuffer(double leadMs) { LeadMs = leadMs; }
+        public readonly double LeadMs;
+        public bool Ok = true, Fired;
+        public string? Why;
+    }
+
+    /// <summary>Wait until the player is Idle with no carrier, pending sweep or remembered click of its
+    /// own, so a probe never starts on top of the previous one's tail (an arrow outlives its swing).</summary>
+    private IEnumerable<int> WaitForQuietPlayer()
+    {
+        while (_playerAttack.Phase != AttackPhase.Idle || _pendingPlayerSweep is not null
+               || _bufferedClick is not null || PlayerCarrierLive(pointOnly: false))
+            yield return 0;
+    }
+
+    private bool PlayerCarrierLive(bool pointOnly)
+    {
+        foreach (var inst in _sweeps.Active)
+            if (!inst.Finished && inst.Spec.OwnerId == "player" && (!pointOnly || inst.Spec.Kind == SweepKind.Point))
+                return true;
+        return false;
+    }
+
+    /// <summary>The unit vector along the probe heading, in the world frame ClickAt reads (x, 0, z = sim y).</summary>
+    private Vector3 HeadingAim()
+    {
+        var r = PyMath.Radians(_wtHeading);
+        return new Vector3((float)Math.Cos(r), 0f, (float)Math.Sin(r));
+    }
+
+    /// <summary>
+    /// Run one probe: clear the previous targets, stand the new ones dead ahead, click exactly as a click
+    /// does, and watch the window - for an arc class until the attack machine is Idle again, for the bow
+    /// until no player-owned Point carrier is live, plus one tick (the arrow outlives the swing).
+    /// </summary>
+    private IEnumerable<int> RunProbe(WtProbe p, EnemyDefinition def)
+    {
+        foreach (var _ in WaitForQuietPlayer()) yield return 0;
+
+        // Fresh targets for every probe, so no damage, status or knockback carries from one to the next.
+        ClearStreamedEnemies();
+        _wtTargets.Clear();
+        _weaponProbeDealt.Clear();
+        _wtInvalid = null;
+        var ps = _wtPlayerSim;
+        var rad = PyMath.Radians(_wtHeading);
+        foreach (var d in p.Distances)
+        {
+            var x = ps.X + Math.Cos(rad) * d;
+            var y = ps.Y + Math.Sin(rad) * d;
+            SpawnEnemy(def, (x, y), ((long)Math.Floor(x / 16.0), (long)Math.Floor(y / 16.0)), SpawnReason.Sandbox);
+            var target = _enemies[^1];
+            // A health pool no single hit can empty (see ProbeTargetHealth); the pin restores it every tick.
+            target.Runtime.MaxHealth = ProbeTargetHealth;
+            target.Runtime.CurrentHealth = ProbeTargetHealth;
+            _wtTargets.Add((target, x, y));
+        }
+        // Two ticks for the targets to take their pose (hurtbox, node) before anything is swung at them.
+        yield return 0;
+        yield return 0;
+
+        _playerFacingDeg = _wtHeading;
+        var first = _wtTargets[0].Enemy;
+        p.Started = ClickAt(p.Targeted ? first : null, HeadingAim(), _wtPlayerSim);
+        p.ClickedAt = _now;
+        if (p.ExpectNoStart || !p.Started)
+        {
+            // Judged on the click: no swing started and nothing remembered for the buffer. One tick later
+            // the machine must still be Idle (a buffered click would have fired on that tick's pump).
+            p.NoStartHeld = _playerAttack.Phase == AttackPhase.Idle && _bufferedClick is null;
+            yield return 0;
+            p.NoStartHeld &= _playerAttack.Phase == AttackPhase.Idle && _bufferedClick is null;
+            Collect(p);
+            yield break;
+        }
+
+        var swingDef = _playerAttack.CurrentAttack;
+        var prevPhase = _playerAttack.Phase;
+        var prevNow = _now;
+        double holdRelease = double.NaN;
+        var pointSeen = false;
+        var afterPoint = 0;
+        const int guardTicks = 6 * 60;   // no probe window is longer than about 1.6 s; 6 s means it hung
+        for (var tick = 0; tick < guardTicks; tick++)
+        {
+            yield return 0;
+
+            // The release happened in the previous tick's phase loop if the machine left Windup since.
+            if (p.ReleasedAt < 0 && prevPhase == AttackPhase.Windup && _playerAttack.Phase != AttackPhase.Windup)
+                p.ReleasedAt = prevNow;
+            // First damage on the nearest target: dealt inside the previous tick's kernel step.
+            if (p.HitAt < 0 && _weaponProbeDealt.GetValueOrDefault(first.EntityId) > 0)
+            {
+                p.HitAt = prevNow;
+                // The tick after the hit: an arrow that has spent its one target is gone (D7b).
+                if (!p.Targeted && PlayerCarrierLive(pointOnly: true)) p.PointGoneAfterHit = false;
+            }
+
+            // hold (D8), read at the hook on every Active tick of this swing: record the release value
+            // from the live carrier, compare, THEN turn the player 90 degrees. The release tick itself is
+            // excluded because the hook runs before the phase loop that re-seats the facing, so the first
+            // Active tick the hook sees already has a carrier holding the unrotated aim.
+            if (p.TrackHold && ReferenceEquals(_playerAttack.CurrentAttack, swingDef)
+                && _playerAttack.Phase == AttackPhase.Active)
+            {
+                SweepInstance? carrier = null;
+                foreach (var inst in _sweeps.Active)
+                    if (!inst.Finished && inst.Spec.OwnerId == "player" && inst.Spec.Kind == SweepKind.Arc)
+                    { carrier = inst; break; }
+                // The machine's last Active tick can outlive the carrier by one tick (each phase lasts whole
+                // ticks; the carrier expires on the tick its elapsed time reaches its duration), so a tick
+                // with no live carrier has nothing to steer and is skipped, not failed. HoldTicks > 0
+                // makes sure the check saw the carrier at all.
+                if (carrier is not null)
+                {
+                    if (double.IsNaN(holdRelease)) holdRelease = carrier.Spec.FacingDeg;
+                    if (carrier.Spec.FacingDeg != holdRelease) p.HoldHeld = false;
+                    p.HoldTicks++;
+                    _playerFacingDeg += 90.0;
+                }
+            }
+
+            prevPhase = _playerAttack.Phase;
+            prevNow = _now;
+
+            if (swingDef?.ProjectileId is null)
+            {
+                if (_playerAttack.Phase == AttackPhase.Idle) { Collect(p); yield break; }
+            }
+            else
+            {
+                if (PlayerCarrierLive(pointOnly: true) || _pendingPlayerSweep is not null) pointSeen = true;
+                if (p.ReleasedAt >= 0 && !PlayerCarrierLive(pointOnly: true) && _pendingPlayerSweep is null)
+                {
+                    if (afterPoint++ >= 1) { Collect(p); yield break; }
+                }
+            }
+        }
+        p.Valid = false;
+        p.InvalidWhy = $"the observation window never closed (pointSeen={pointSeen})";
+        Collect(p);
+    }
+
+    /// <summary>Copy the per-target damage and the validity verdict out of the live state into the probe.</summary>
+    private void Collect(WtProbe p)
+    {
+        p.Dealt = new double[_wtTargets.Count];
+        for (var i = 0; i < _wtTargets.Count; i++)
+            p.Dealt[i] = _weaponProbeDealt.GetValueOrDefault(_wtTargets[i].Enemy.EntityId);
+        if (_wtInvalid is not null && p.Valid) { p.Valid = false; p.InvalidWhy = _wtInvalid; }
+    }
+
+    /// <summary>
+    /// The buffer probe: an air swing, then a refused QueueOrSwing made LeadMs before that swing's cycle
+    /// ends. The tick the machine goes Idle is found by running a fresh AttackStateMachine over the accepted
+    /// definition at this tick's length, which is exactly the real machine's arithmetic (each phase lasts
+    /// whole ticks; the overshoot is dropped at every boundary), so "150 ms before" is 9 ticks, not an estimate.
+    /// Fired means a NEW swing was current within one tick of the first one leaving.
+    /// </summary>
+    private IEnumerable<int> RunBufferProbe(WtBuffer b)
+    {
+        foreach (var _ in WaitForQuietPlayer()) yield return 0;
+        ClearStreamedEnemies();
+        _wtTargets.Clear();
+        _wtInvalid = null;
+
+        _playerFacingDeg = _wtHeading;
+        if (!ClickAt(null, HeadingAim(), _wtPlayerSim) || _playerAttack.CurrentAttack is not { } first)
+        {
+            b.Ok = false;
+            b.Why = "the first swing did not start";
+            yield break;
+        }
+        var startNow = _now;
+        // The machine was started at this hook and is first updated in this tick's phase loop, so it goes
+        // Idle in the loop of tick (start + ticksToIdle - 1); the pump runs right after that loop.
+        var dtMs = _wtDtMs;
+        var sim = new AttackStateMachine("probe");
+        sim.StartAttack(first, new Dictionary<string, object?>());
+        var ticksToIdle = 0;
+        while (sim.Phase != AttackPhase.Idle && ticksToIdle < 100000) { sim.Update(dtMs); ticksToIdle++; }
+        var leadTicks = (int)Math.Round(b.LeadMs / dtMs);
+        var clickTick = ticksToIdle - 1 - leadTicks;
+        if (clickTick < 1)
+        {
+            b.Ok = false;
+            b.Why = $"the cycle ({ticksToIdle} ticks) is shorter than the {b.LeadMs:0} ms lead";
+            yield break;
+        }
+        for (var t = 0; t < clickTick; t++) yield return 0;
+
+        // The refused click: the machine is mid-cycle, so this must be refused and remembered.
+        if (QueueOrSwing(null, _wtPlayerSim) || _bufferedClick is null)
+        {
+            b.Ok = false;
+            b.Why = $"the {b.LeadMs:0} ms click was not refused and remembered (phase {_playerAttack.Phase})";
+            yield break;
+        }
+
+        // Watch for the first swing to leave, then whether a new one is current within one tick.
+        var guard = 0;
+        while (ReferenceEquals(_playerAttack.CurrentAttack, first) && guard++ < 600) yield return 0;
+        if (_playerAttack.CurrentAttack is not null) { b.Fired = true; yield break; }
+        yield return 0;
+        if (_playerAttack.CurrentAttack is not null) { b.Fired = true; yield break; }
+        // Not fired within one tick. Keep watching past the click's expiry, so a late, wrongly timed
+        // fire is still seen (and fails the early probe for being late, the late probe for firing at all).
+        for (var t = 0; t < 15; t++)
+        {
+            yield return 0;
+            if (_playerAttack.CurrentAttack is not null)
+            {
+                b.Why = $"a swing started {(_now - startNow) * 1000.0:0} ms after the first click, later than one tick after Idle";
+                b.Ok = false;
+                yield break;
+            }
+        }
     }
 }

@@ -133,6 +133,23 @@ public partial class CombatWorld : Node3D
     public static bool SweptAttacksEnabled = true;
 
     /// <summary>
+    /// WEAPON_PROFILES=0 - the weapon swap's own switch (weapon spec D31; attack spec 16 required the swap
+    /// "behind its own flag beside SweptAttacksEnabled"). On (the default), every swing compiles from the
+    /// equipped item's class row - arc, timing, reach, the click gate and, for a bow, the arrow. Off, play
+    /// swings PlayerStrikes.Unswapped: the whole unarmed row, so every item swings, gates and reaches
+    /// exactly as it did before the swap, while its rig key (presentation) still comes from its own class.
+    ///
+    /// WHY A RUNTIME FLAG AND NOT A REVERT. The swap is a balance change (spec 2.1-2.5): slow weapons slow
+    /// down, the dagger ranking inverts, the bow outranges three leashes. Every owner question it raises
+    /// (O1, O4, O14, O16, O17) waits on a playtest, and a playtest needs the old and the new swing in one
+    /// build. The trace proves the flag really reverts the sim: with it off, every weapon arm prints its
+    /// pre-swap FINAL (spec 5.2). It does NOT revert the hold, the one-hand rule, the buffer or the hands
+    /// (W2a-i), none of which moved a FINAL. ATTACKFX and ProvingGround ignore it: they browse the class
+    /// rows as catalogues, not as play.
+    /// </summary>
+    public static bool WeaponProfilesEnabled = global::System.Environment.GetEnvironmentVariable("WEAPON_PROFILES") != "0";
+
+    /// <summary>
     /// The carrier for the skill currently being cast, or null when the skill has no location.
     ///
     /// This replaced a bare "was caster centred" boolean, and the upgrade matters: a boolean could
@@ -244,7 +261,6 @@ public partial class CombatWorld : Node3D
 
     private PlayerController? _player;
     private AttackStateMachine _playerAttack = new("player");
-    private AttackDefinition? _unarmed;
     private double _playerFacingDeg;
     private PlayerCharacter? _pc;
     private TagAttackOrchestrator? _orch;
@@ -268,7 +284,6 @@ public partial class CombatWorld : Node3D
     private Sprite3D? _resIcon;   // proximity resource nameplate — icon + name, near only
     private Label3D? _resName;
     private Node3D? _resTarget;
-    private const double MeleeReach = 1.8;   // matches the unarmed weaponRange
 
     /// <summary>
     /// The player's body, as the sim models it - the radius registered with the hitbox system at
@@ -542,7 +557,6 @@ public partial class CombatWorld : Node3D
                 new Color(1f, 0.25f, 0.2f));
         };
 
-        _unarmed = _combatData.GetWeaponAttack("unarmed", weaponRange: 1.8);
         _hitboxes.RegisterHurtbox("player", PlayerHurtboxRadius);
 
         // Owner-anchored carriers re-read the attacker's pose every tick, so a swing follows the body
@@ -1671,7 +1685,7 @@ public partial class CombatWorld : Node3D
     /// along the ray) — talk, gather, or attack. Empty click swings at air.</summary>
     private void TryClickAction(Vector2 mousePos)
     {
-        if (_player is null || _unarmed is null || _pc is null) return;
+        if (_player is null || _pc is null) return;
         var camera = GetViewport().GetCamera3D();
         if (camera is null) return;
 
@@ -1745,21 +1759,31 @@ public partial class CombatWorld : Node3D
 
         // Enemy or air: face the click, refuse an out-of-reach target, then swing or buffer (ClickAt, in
         // CombatWorld.Weapons.cs - the same statements in the same order, plus the input buffer, D10).
+        // An air click with a bow aims at the ground point under the cursor (AirAim, D27); every other
+        // class keeps the ray's own heading, as before.
         var playerSim = (X: (double)_player.Position.X, Y: (double)_player.Position.Z);
-        ClickAt(hitEnemy, dir, playerSim);
+        ClickAt(hitEnemy, AirAim(origin, dir), playerSim);
     }
 
     /// <summary>
-    /// The click path's reach guard: a swing at an enemy starts only within the unarmed reach plus the
-    /// target's own hurtbox and half a tile of grace. One definition, because the parity trace's
-    /// scripted swing stands behind this same guard - a trace that swung at targets a click refuses
-    /// would be measuring a game nobody plays, and a copy of the sum would drift from this one.
+    /// The click path's reach guard (weapon spec D4): a swing at an enemy starts only within the held
+    /// strike's GateReach plus the target's own hurtbox and half a tile of grace. One definition, because
+    /// the parity trace's scripted swing stands behind this same guard - a trace that swung at targets a
+    /// click refuses would be measuring a game nobody plays, and a copy of the sum would drift from this one.
+    ///
+    /// GateReach comes from the same strike the swing compiles from (CurrentStrike, which honours
+    /// WEAPON_PROFILES), so the gate and the carrier can never disagree about reach: for an arc class it is
+    /// the class Radius, which keeps the gate 0.3 tiles inside what the carrier can touch; for the bow it is
+    /// the arrow's contact limit minus 0.8, the same 0.3-tile margin (PlayerStrikeTests pins both). It is an
+    /// instance method now because the reach depends on what is in the hand. The expression keeps the old
+    /// operand order (reach + hurtbox + 0.5), so for bare hands, whose GateReach is exactly 1.8, it is
+    /// bit-identical to the old hand-kept 1.8 sum and the bare trace cannot move.
     /// </summary>
-    private static bool OutOfSwingReach(LiveEnemy target, (double X, double Y) playerSim)
-        => target.Runtime.DistanceTo(playerSim) > MeleeReach + target.Runtime.HurtboxRadius + 0.5;
+    private bool OutOfSwingReach(LiveEnemy target, (double X, double Y) playerSim)
+        => target.Runtime.DistanceTo(playerSim) > CurrentStrike().GateReach + target.Runtime.HurtboxRadius + 0.5;
 
     /// <summary>
-    /// Begin a melee swing at <paramref name="hitEnemy"/> (null = swinging at air).
+    /// Begin a melee swing - or, with a bow, a shot - at <paramref name="hitEnemy"/> (null = at air).
     ///
     /// Extracted from the click handler so the swing is reachable by something other than a mouse:
     /// the boot self-test drives this exact method, which is the only way a headless run can prove
@@ -1769,31 +1793,64 @@ public partial class CombatWorld : Node3D
     /// and on a refusal. The click path needs the answer to decide whether to remember the click for the
     /// input buffer (weapon spec D10, QueueOrSwing in CombatWorld.Weapons.cs); the trace and the combat
     /// self-test call this as a statement and ignore it, exactly as before.
+    ///
+    /// THE SWAP (weapon spec W2a-ii). Every swing used to compile from one boot-time unarmed definition,
+    /// whatever was held. It now compiles from the held item's own class row through PlayerStrikes: arc,
+    /// the four timings and the reach (the WeaponProfiles Radius column) all come from that one row, and
+    /// the click gate (OutOfSwingReach) reads the same strike, so reach, arc and timing have one source.
+    /// WEAPON_PROFILES=0 swings the old unarmed row instead (PlayStrike, D31).
     /// </summary>
     private bool StartMeleeSwing(LiveEnemy? hitEnemy, (double X, double Y) playerSim)
     {
-        if (_player is null || _unarmed is null) return false;
-
-        var swing = _unarmed;
+        if (_player is null || _pc is null) return false;
+        var weapon = MainHandWeapon();
+        var resolved = PlayerStrikes.Resolve(weapon, _combatData);   // the item's own class: the rig key
+        var strike = PlayStrike(resolved);                          // what play swings (D31)
+        if (strike.Notice is { } note) WarnOnce("[weapon] " + note);
+        var tags = MeleeTags();
+        var swing = strike.Attack;
         SweepSpec? compiled = null;
-        if (SweptAttacksEnabled)
+
+        if (strike.Projectile is { } proj)
         {
-            var tags = MeleeTags();
+            // D6: compiled now, re-seated at release, in BOTH F10 modes. An arrow is not a limb: no Strike.
+            //
+            // The arrow is a Point carrier from a FIXED origin travelling MaxRange at Speed (Python's 10
+            // tiles at 12 tiles/s, radius 0.3, non-piercing: fact 15), tested against the stretch it flew
+            // each tick, so it is tunnel-proof for a target standing still or walking into it (D7c). It
+            // carries no StrikeIdentity because LiveCarrierField would hang a 10-tile bow rig on it
+            // (fact 17). No re-split either: the windup is the draw, and the flight is paid for AFTER it,
+            // as Python's projectile was - an arrow's travel is not a blade's sweep.
+            var arrow = SweepCompiler.FromProjectile(proj, "player", playerSim.X, playerSim.Y,
+                                                     _player.Position.Y, _playerFacingDeg);
+            arrow.HeightGate = CombatHeightGate;
+            arrow.DamageContext = new Dictionary<string, object?>
+            { ["tags"] = tags, ["baseDamage"] = PlayerStrikes.SwingBaseDamage };
+            arrow.VisualTags = new List<string>(tags);
+            arrow.WeaponFx = true;
+            compiled = arrow;
+        }
+        else if (SweptAttacksEnabled)
+        {
             var pz = TerrainHeightField.H(playerSim.X, playerSim.Y);
             var spec = SweepCompiler.FromAttack(
-                _unarmed, "player", playerSim.X, playerSim.Y, pz, _playerFacingDeg,
-                SweepCompiler.EaseForArchetype(VisualTheme.ArchetypeFor(tags)),
-                sweepDir: _swingParity);
+                strike.Attack, "player", playerSim.X, playerSim.Y, pz, _playerFacingDeg,
+                PlayerStrikes.SwingEase(tags, VisualTheme.Rows), sweepDir: _swingParity);   // D32: same chain, one home
             spec.HeightGate = CombatHeightGate;
             // The swing keeps the facing it is released with (weapon spec D8, Python parity, fact 12):
             // Python froze its hitbox at the angle captured at spawn, while this owner-anchored carrier
             // re-read _playerFacingDeg every tick - and every click writes that field, refused clicks
             // included - so clicking during the active window steered the blade already in flight. The
             // carrier still follows the player's POSITION, and clicks during the WINDUP still re-aim the
-            // pending swing (the release re-seat below writes the facing it then holds), as in Python.
+            // pending swing (the release re-seat writes the facing it then holds), as in Python.
             spec.HoldFacing = true;
             spec.DamageContext = new Dictionary<string, object?>
             { ["tags"] = tags, ["baseDamage"] = PlayerStrikes.SwingBaseDamage };
+            // The look and the weapon on-hit flag ride the spec because the spec is the object handed to
+            // the strike at release (_pendingPlayerSweep). Both are presentation: the look equals the
+            // damage tags until wave 3 lends enchantment elements, and the kernel never reads WeaponFx.
+            spec.VisualTags = new List<string>(tags);
+            spec.WeaponFx = true;
 
             // WHO is swinging and WITH WHAT, attached to the carrier the moment it is compiled.
             //
@@ -1802,65 +1859,39 @@ public partial class CombatWorld : Node3D
             // strike cannot disagree about the weapon, because there is only one of them. Nothing in
             // the kernel reads SweepSpec.Strike, so no footprint, timing, tag or damage number moves
             // by a hair for any of this.
-            var weapon = MainHandWeapon();
-            var (weaponClass, claimed, resolved) = WeaponClass.Resolve(
-                weapon?.ItemType, weapon?.Subtype, weapon?.Tags);
-
-            // The key the renderer looks a gesture up by is NOT always the resolved class.
             //
-            // Resolve answers "unarmed" for a CLAIMED-but-unmapped word - a whip, a buckler, both of
-            // which ship - so that a rendering decision can never disarm the player. But
-            // "weapon:unarmed" has an authored gesture, so passing the resolved class on would draw a
-            // tidy fist for a weapon nobody wrote a profile for and the content gap would never be
-            // seen again. The rejected word is handed back instead, exactly as WeaponClass's own
-            // remarks invite the caller to do (it does not return the word because the caller already
-            // has it), so an unmapped weapon arrives as an unresolvable key and is drawn as the
-            // marked failure it is. The swing itself is identical on every branch.
+            // The key is PlayerStrikes.RigKey on the RESOLVED strike (D30: bare hands "", a resolved
+            // class its gesture, a claimed-but-unmapped word the marked miss rig - the rule and its
+            // reasons live with RigKey). Never `strike`: with WEAPON_PROFILES=0 that is the unarmed row,
+            // and a hammer would lose its rig to a fist; with the flag on the two are the same object.
             //
-            // Bare hands take the third branch: nothing claimed, empty key, no rig and one info log.
-            // That is not a miss and must never be drawn as one.
-            var rejectedWord = (weapon?.Subtype ?? "").Trim().ToLowerInvariant();
-            if (rejectedWord.Length == 0) rejectedWord = (weapon?.ItemType ?? "").Trim().ToLowerInvariant();
-            var strikeKey = !claimed ? ""
-                          : resolved ? AttackRig.WeaponKey(weaponClass)
-                          : "weapon:" + rejectedWord;
-
-            // The timings are the ones the player ACTUALLY swings, not the equipped class's profile.
-            //
-            // CombatGen.WeaponProfiles would have been the flattering read - a hammer would load like
-            // a hammer - but every swing in the game still compiles from _unarmed (200/160/200 ms)
-            // until the per-weapon footprint swap lands as its own flagged change, because that swap
-            // is a balance change wearing a rendering change's clothes. Deriving the anticipation
-            // count from a profile the carrier is not running would draw three converging gather
-            // strokes over a 200 ms windup: a promise of danger the timing does not keep, which is the
-            // exact class of lie this channel exists to prevent. Reading the swing's own numbers is
-            // also self-correcting - the day the swap lands, this site needs no edit at all.
-            //
-            // _unarmed.WindupMs is by construction the PRE-RESPLIT number: ResplitForSweep below
-            // returns a NEW definition and never mutates this one. That is the player-path half of the
-            // ordering rule BeginEnemySweep states for the enemy path.
+            // The timings are the class attack's OWN numbers (D14), the ones the player now actually
+            // swings, so the band, edge speed, front width and fade describe the swing that runs: a
+            // hammer reads as a heave because it is one. They are the PRE-RESPLIT numbers by construction:
+            // ResplitForSweep below returns a NEW definition and never mutates strike.Attack (the loader's
+            // shared instance), which is the player-path half of the ordering rule BeginEnemySweep states
+            // for the enemy path.
             spec.Strike = new StrikeIdentity(
-                Key: strikeKey,
-                Family: "player",
+                Key: PlayerStrikes.RigKey(resolved, weapon?.ItemType, weapon?.Subtype), Family: "player",
                 IdentitySalt: weapon?.ItemId ?? WeaponClass.Unarmed,
-                BodyRadius: PlayerHurtboxRadius,
-                VisualSize: 1.0,
-                Tier: weapon is null ? 1L : (long)weapon.Tier,
-                Weight: PlayerStrikeWeight,
-                DamageMult: _unarmed.DamageMultiplier,
-                ShippedWindupMs: _unarmed.WindupMs,
-                ActiveMs: _unarmed.ActiveMs,
-                RecoveryMs: _unarmed.RecoveryMs,
-                Claimed: claimed);
+                BodyRadius: PlayerHurtboxRadius, VisualSize: 1.0,
+                Tier: weapon is null ? 1L : (long)weapon.Tier, Weight: PlayerStrikeWeight,
+                DamageMult: strike.Attack.DamageMultiplier,          // D14: the class attack's own numbers,
+                ShippedWindupMs: strike.Attack.WindupMs,             // PRE-resplit (ResplitForSweep copies)
+                ActiveMs: strike.Attack.ActiveMs,
+                RecoveryMs: strike.Attack.RecoveryMs,
+                Claimed: strike.Claimed);
 
             // Pay for the blade's travel time OUT of the windup. Skipping this would add however long
             // the blade takes to reach the target on TOP of the existing anticipation, so every
-            // weapon in the game would silently get slower — a balance change wearing a rendering
-            // change's clothes. The contact parameter is derived at the real engagement distance;
-            // the plausible-looking constant 0.5 would have cut 60-100ms off instead.
-            var engage = hitEnemy is not null ? hitEnemy.Runtime.DistanceTo(playerSim) : MeleeReach;
-            swing = SweepCompiler.ResplitForSweep(
-                _unarmed, spec, engage, hitEnemy?.Runtime.HurtboxRadius ?? 0.4);
+            // weapon in the game would silently get slower - a balance change wearing a rendering
+            // change's clothes. The contact parameter is derived at the real engagement distance (an
+            // air swing engages at the strike's own reach); the plausible-looking constant 0.5 would have
+            // cut 60-100ms off instead. The re-split stays linear while the swing is eased, so an eased
+            // item lands off its shipped windup by the amount spec 2.2 announces per item (D32, fact 47).
+            var engage = hitEnemy is not null ? hitEnemy.Runtime.DistanceTo(playerSim) : strike.Reach;
+            swing = SweepCompiler.ResplitForSweep(strike.Attack, spec, engage,
+                                                  hitEnemy?.Runtime.HurtboxRadius ?? 0.4);
             compiled = spec;
         }
 
@@ -1868,30 +1899,32 @@ public partial class CombatWorld : Node3D
         //
         // Arming before asking was wrong in a way that only shows up under fast clicking: a click
         // during an existing windup is refused, and the refusal path then cleared _pendingPlayerSweep
-        // — discarding the carrier belonging to the swing already in flight. That swing reached its
+        // - discarding the carrier belonging to the swing already in flight. That swing reached its
         // active frame with nothing armed and silently fell back to the static hitbox, so mashing
         // attack quietly turned the feature off mid-fight.
-        if (_playerAttack.StartAttack(swing, new Dictionary<string, object?>()))
-        {
-            _lastEvent = "swing!";
-            // The hands move on the swing's own timing (D20): wind up over the windup, strike over the
-            // active window, settle over the recovery. `swing` is the definition the machine accepted -
-            // post-resplit on the swept path - so the hands strike when the blade does; the old fixed
-            // 0.12 s + 0.22 s tween finished before a long windup had even released. Presentation only.
-            _hands?.PlayAttack(swing.WindupMs, swing.ActiveMs, swing.RecoveryMs);
-            _swingParity = -_swingParity;
-            _pendingPlayerSweep = compiled;
+        if (!_playerAttack.StartAttack(swing, new Dictionary<string, object?>())) return false;
+        _lastEvent = strike.Projectile is null ? "swing!" : "loose!";
+        // The hands move on the swing's own timing (D20): wind up over the windup, strike over the
+        // active window, settle over the recovery. `swing` is the definition the machine accepted -
+        // post-resplit on the swept path - so the hands strike when the blade does; the old fixed
+        // 0.12 s + 0.22 s tween finished before a long windup had even released. Presentation only.
+        _hands?.PlayAttack(swing.WindupMs, swing.ActiveMs, swing.RecoveryMs);
+        _swingParity = -_swingParity;
+        _pendingPlayerSweep = compiled;
 
-            // No instant arc on the swept path. The flash that used to fire HERE fired at click time
-            // — before the windup had even elapsed — so what the player saw was never the attack, it
-            // was a decoration that happened to point the right way. The swing now draws itself from
-            // its own carrier, during the window that carrier is live.
-            if (!SweptAttacksEnabled)
-                _skillVfx?.Wedge(_player.GlobalPosition, -(float)_playerFacingDeg,
-                    0.5f, 2.0f, VisualTheme.ColorFor(MeleeTags()));
-            return true;
-        }
-        return false;
+        // No instant arc on the swept path. The flash that used to fire HERE fired at click time
+        // - before the windup had even elapsed - so what the player saw was never the attack, it
+        // was a decoration that happened to point the right way. The swing now draws itself from
+        // its own carrier, during the window that carrier is live. The static (F10) path still has
+        // nothing else to show, so it keeps a wedge - now the class's own footprint (its subtended arc
+        // and outer reach) rather than a fixed 2-tile fan, so the A/B shows the reach it tests. A bow
+        // draws none: its arrow flies in both modes.
+        if (!SweptAttacksEnabled && strike.Projectile is null)
+            _skillVfx?.Wedge(_player.GlobalPosition, -(float)_playerFacingDeg,
+                Mathf.DegToRad((float)(SweepCompiler.SubtendedArcDegrees(
+                    PlayerStrikes.SwingOffsetForward, strike.Reach, strike.Attack.HitboxArcDegrees) / 2.0)),
+                (float)strike.OuterReach, VisualTheme.ColorFor(tags));
+        return true;
     }
 
 
@@ -2084,6 +2117,12 @@ public partial class CombatWorld : Node3D
         // remaining health, so take whichever is larger to show the full force of the blow.
         var dealt = Math.Max(0.0, hpBefore - Math.Max(0.0, target.Runtime.CurrentHealth));
         var shown = Math.Max(dealt, res.TotalDamage);
+        // WEAPON_SELFTEST's one measure of "damaged" (weapon spec D29, 4.5 item 15): the health delta this
+        // certified call produced, recorded HERE, per target id, because the self-test re-pins its targets'
+        // health every tick and a health read after the pin could never see the blow. Written only when the
+        // variable is set; nothing else reads it.
+        if (AskedWeaponSelfTest)
+            _weaponProbeDealt[targetId] = _weaponProbeDealt.GetValueOrDefault(targetId) + dealt;
 
         // Impact feedback: white flash + punch + damage number
         target.FlashUntil = _now + 0.13;
@@ -2608,31 +2647,26 @@ public partial class CombatWorld : Node3D
         GD.Print($"[attackfx] unpublishedPrefs={SweptAttack.Stats.UnpublishedPrefs} " +
                  "(attacks whose body published none of the rig's preferred sockets; must be 0)");
 
-        var unarmed = _unarmed;
-        if (unarmed is null)
-        {
-            // Not a score of zero, and it must never be readable as one: a half that did not run is a
-            // different fact from a half that ran and failed.
-            GD.Print("[attackfx] WEAPON HALF SKIPPED: no unarmed attack definition is bound, so the ten " +
-                     "classes were not measured at all. This is not a result.");
-            return;
-        }
-
-        // EVERY WEAPON CLASS IS MEASURED ON THE SAME CARRIER AND THE SAME TIMINGS, because that is
-        // what the game actually swings: StartMeleeSwing compiles every swing from _unarmed
-        // (200/160/200 ms on one 34.7 degree arc) until the per-weapon footprint swap lands as its own
-        // flagged change. The element is held at physical for all ten for the same reason the enemy
-        // threshold uses the element-blind count. So band count, fade, front width and hue are
-        // identical across all ten, and the only thing left that can separate them is the gesture's own
-        // silhouette. That is the hardest honest measurement available today, and it is the one that
-        // describes what a player currently sees.
+        // EVERY WEAPON CLASS IS MEASURED ON ITS OWN CARRIER AND ITS OWN TIMINGS, because that is what the
+        // game now swings (weapon spec W2a-ii): each class's strike comes from PlayerStrikes.ForClass, the
+        // one source the swing, the click gate and the identity read, so these lines print spec 2.1's
+        // numbers - arc, reach and W/A/R per class - and the band each class's own timing earns (D14).
+        // The dump measures the class rows whatever WEAPON_PROFILES says (D31): it is a catalogue, not
+        // play. The element is held at physical for all ten for the same reason the enemy threshold uses
+        // the element-blind count: the claim being tested is that the ten limbs are BUILT differently, so
+        // the palette must not be able to break a structural tie.
         var weaponStructures = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var weaponDrawn = 0;
         var ease = SweepCompiler.EaseForArchetype(VisualTheme.ArchetypeFor(ProbeElement));
 
         foreach (var cls in CombatGen.WeaponProfiles.Keys)
         {
-            var spec = SweepCompiler.FromAttack(unarmed, "attackfx_probe", 0.0, 0.0, 0.0, 0.0, ease);
+            var strike = PlayerStrikes.ForClass(cls, _combatData);
+            var atk = strike.Attack;
+            // The bow is measured on its own release stub (GenerateWeaponAttack's 0.5-tile, 30 degree arc,
+            // outer 1.30), which is what its rig gesture is authored against; in play the arrow is a Point
+            // carrier that builds no identity and draws no rig (D6, D25), stated on its own line below.
+            var spec = SweepCompiler.FromAttack(atk, "attackfx_probe", 0.0, 0.0, 0.0, 0.0, ease);
             var id = new StrikeIdentity(
                 Key: AttackRig.WeaponKey(cls),
                 Family: "player",
@@ -2643,20 +2677,27 @@ public partial class CombatWorld : Node3D
                 VisualSize: 1.0,
                 Tier: 1,
                 Weight: PlayerStrikeWeight,
-                DamageMult: unarmed.DamageMultiplier,
-                ShippedWindupMs: unarmed.WindupMs,
-                ActiveMs: unarmed.ActiveMs,
-                RecoveryMs: unarmed.RecoveryMs,
+                DamageMult: atk.DamageMultiplier,
+                ShippedWindupMs: atk.WindupMs,
+                ActiveMs: atk.ActiveMs,
+                RecoveryMs: atk.RecoveryMs,
                 Claimed: true);
             spec.Strike = id;
 
+            var force = ForceProfile.From(id, spec, AttackRig.Tuning);
             var plan = ProbeRig(id, spec, ProbeElement);
             var label = AttackRig.WeaponKey(cls);
-            GD.Print($"[attackfx] {label,-24} {unarmed.HitboxShape,-6} " +
-                     $"arc {spec.ArcDegrees,5:0} reach {spec.Radius:0.00} " +
-                     $"{unarmed.WindupMs:0}/{unarmed.ActiveMs:0}/{unarmed.RecoveryMs:0}ms " +
-                     $"root {RootClass(plan)}" +
+            GD.Print($"[attackfx] {label,-24} {atk.HitboxShape,-6} " +
+                     $"arc {spec.ArcDegrees:0.00} reach {spec.Radius:0.00} " +
+                     $"{atk.WindupMs:0}/{atk.ActiveMs:0}/{atk.RecoveryMs:0}ms " +
+                     $"band {force.Band} root {RootClass(plan)}" +
                      $"\n           {ProbeSentence(plan)}");
+            if (strike.Projectile is { } proj)
+                GD.Print($"[attackfx]   bow: in play the arrow is a Point carrier (travel {proj.MaxRange:0.00}, " +
+                         $"speed {proj.Speed:0.0}, radius {proj.HitboxRadius:0.00}, " +
+                         $"flight {1000.0 * proj.MaxRange / Math.Max(1e-6, proj.Speed):0} ms, " +
+                         $"MaxTargets {(proj.Piercing ? 0 : 1)}); this rig is its release stub and is not " +
+                         "drawn in play (spec D25)");
             if (plan.IsMiss) GD.Print("[attackfx]   MISS: " + plan.MissReason);
             if (plan.IsNone) GD.Print("[attackfx]   NO RIG: " + plan.AbsenceReason);
             if (plan.Notice is not null) GD.Print("[attackfx]   NOTICE: " + plan.Notice);
@@ -2909,22 +2950,33 @@ public partial class CombatWorld : Node3D
     private void QuitWhenDiagnosticsSettle()
     {
         // Nothing asked of THIS scene: another scene's self-test (PG_SELFTEST) owns the quit.
-        if (!AskedCombatSelfTest && !AskedSkillDump && !AskedAttackDump && !AskedBodyDump) return;
+        // WEAPON_SELFTEST is one of this scene's (weapon spec 4.5 item 16): without it here a weapon
+        // self-test run alone never quit, and beside COMBAT_SELFTEST it was cut short ten seconds after
+        // the combat verdict, long before its last arm had swung (fact 41).
+        if (!AskedCombatSelfTest && !AskedSkillDump && !AskedAttackDump && !AskedBodyDump && !AskedWeaponSelfTest) return;
         var settled = (!AskedCombatSelfTest || _selfTestDone)
                       && (!AskedSkillDump || (_skillDumpDone && _skillCastQueue is null))
                       && (!AskedAttackDump || _attackDumpDone)
-                      && (!AskedBodyDump || _bodyDumpDone);
+                      && (!AskedBodyDump || _bodyDumpDone)
+                      && (!AskedWeaponSelfTest || _weaponSelfTestDone);
         if (!settled) return;
         if (_diagSettledAt < 0) { _diagSettledAt = _now; return; }
         if (_now - _diagSettledAt < DiagnosticGraceSeconds) return;
         // The socket lock's tally for the whole run (9.4); a failure already printed its own FAIL line
         // and cleared _selfTestHealthy when it happened.
         if (AskedCombatSelfTest) PrintSelfTestSocketLock();
-        // The exit code carries the combat verdict, so a script need not grep for it. The dumps have
-        // no verdict of their own; an error inside them is pushed to the log as it happens.
-        var failed = AskedCombatSelfTest && !(_selfTestCompared && _selfTestHealthy);
+        // The exit code carries every verdict this run asked for - the combat self-test's and the weapon
+        // self-test's - so a script need not grep for them. The dumps have no verdict of their own; an
+        // error inside them is pushed to the log as it happens. The quit line names which verdict failed,
+        // so an exit 1 is never ambiguous about where to look.
+        var combatFailed = AskedCombatSelfTest && !(_selfTestCompared && _selfTestHealthy);
+        var weaponFailed = AskedWeaponSelfTest && !_weaponSelfTestPassed;
+        var failed = combatFailed || weaponFailed;
+        var why = combatFailed && weaponFailed ? "the combat self-test and the weapon self-test did not pass"
+                : combatFailed ? "the combat self-test did not pass"
+                : "the weapon self-test did not pass";
         GD.Print("[selftest] every requested diagnostic has settled - quitting (SELFTEST_QUIT=1, " +
-                 (failed ? "exit 1: the combat self-test did not pass)" : "exit 0)"));
+                 (failed ? $"exit 1: {why})" : "exit 0)"));
         GetTree().Quit(failed ? 1 : 0);
     }
 
@@ -2969,6 +3021,10 @@ public partial class CombatWorld : Node3D
         SkillMgr?.UpdateCooldowns(delta);
         _pc?.TickManaAndBuffs(delta);
         if (_sandbox) SandboxUpkeep(delta);
+        // WEAPON_SELFTEST's hook (weapon spec 4.7 item 4): here, before the pose pass, so a probe target it
+        // pins reaches its hurtbox this same tick, and before the attack-phase loop, so the hold check
+        // reads the phase the previous tick left. Inert unless the variable is set.
+        if (AskedWeaponSelfTest) WeaponSelfTestHook(delta, playerSim);
         UpdateResourceNameplate(playerSim);
 
         // ONE pose pass, before any contact test. Enemy hurtboxes used to be refreshed later in the
@@ -2990,26 +3046,46 @@ public partial class CombatWorld : Node3D
             if (ev.Data.TryGetValue("phase", out var ph) && ph is "active"
                 && _playerAttack.CurrentAttack is { } atk)
             {
-                if (SweptAttacksEnabled && _pendingPlayerSweep is { } pending)
+                // An arrow (a Point carrier) fires in BOTH F10 modes (D6): the static path has no
+                // projectile of its own, so without the second arm a bow under F10 would fall through to
+                // the static branch below. Every melee swing still takes the swept path only when it is on.
+                if (_pendingPlayerSweep is { } pending && (SweptAttacksEnabled || pending.Kind == SweepKind.Point))
                 {
                     // Re-seat on the pose the swing actually starts from: the player may have moved
                     // during the windup, and an attack that launches from where they were STANDING
-                    // when they clicked is the same dishonesty in a different direction.
+                    // when they clicked is the same dishonesty in a different direction. For a swing the
+                    // facing written here is the one it now HOLDS (D8); for an arrow it is the line it flies.
                     pending.OriginX = playerSim.X;
                     pending.OriginY = playerSim.Y;
                     pending.OriginZ = _player.Position.Y;
                     pending.FacingDeg = _playerFacingDeg;
-                    SpawnSweep(pending, MeleeTags(),
-                               VfxBudget.Priority.PlayerTell, _player.Position.Y + 0.45f);
+                    // The look rides the spec (StartMeleeSwing set it); an arrow is drawn at the configured
+                    // flight height above the release point, a swing at the old chest height.
+                    SpawnSweep(pending, pending.VisualTags.Count > 0 ? pending.VisualTags : MeleeTags(),
+                               VfxBudget.Priority.PlayerTell,
+                               pending.Kind == SweepKind.Point
+                                   ? _player.Position.Y + (float)WeaponFxConfig.Current.PlayerArrowDrawHeight
+                                   : _player.Position.Y + 0.45f);
                     _pendingPlayerSweep = null;
                 }
                 else
                 {
-                    var hbDef = CombatDataLoader.HitboxDefFromAttack(atk);
-                    var world = hbDef.ComputeWorldPosition(playerSim.X, playerSim.Y,
-                                                           _playerFacingDeg);
-                    _hitboxes.SpawnHitbox(hbDef, world, _playerFacingDeg, "player",
-                                          atk.ActiveMs, new Dictionary<string, object?>());
+                    // The static path builds the class's own footprint: `atk` is the class attack now, so
+                    // HitboxDefFromAttack gives the class arc and reach the swept path compiles from.
+                    //
+                    // Except a projectile attack: a bow whose arrow was cleared mid-windup (F10 calls
+                    // ClearSweeps, which nulls the pending sweep) fires nothing - as any F10 mid-windup loses
+                    // its carrier - never the 0.5-tile/30 degree projectile stub, which would be a 1.3-tile
+                    // melee poke. (RunCombatSelfTest flips SweptAttacksEnabled without clearing; an arrow is
+                    // unaffected by that, because the Point arm of the condition above fires it regardless.)
+                    if (atk.ProjectileId is null)
+                    {
+                        var hbDef = CombatDataLoader.HitboxDefFromAttack(atk);
+                        var world = hbDef.ComputeWorldPosition(playerSim.X, playerSim.Y,
+                                                               _playerFacingDeg);
+                        _hitboxes.SpawnHitbox(hbDef, world, _playerFacingDeg, "player",
+                                              atk.ActiveMs, new Dictionary<string, object?>());
+                    }
                 }
             }
         }

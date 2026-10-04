@@ -86,10 +86,12 @@ public partial class CombatWorld
             // and a trace baseline is only worth its header. Mode is the arm InitBodies actually chose
             // (fallbacks included). ModeName says SPRITE/PORTRAIT/MESH, so it is lower-cased here: every gate
             // and every Appendix B cell requires the literal "mode=mesh". Both runs of a comparison must also
-            // share the world seed, so it is printed where the comparison will see it.
+            // share the world seed, so it is printed where the comparison will see it. The profiles= suffix
+            // (weapon spec D31, W2a-ii) names whether the weapon swap was on: a WEAPON_PROFILES=0 baseline is
+            // only valid from a log that says profiles=off, so the header has to be able to say it.
             var requested = BodyModeAsked.Length > 0 ? BodyModeAsked : "unset";
             var weapon = TraceWeapon.Length > 0 ? TraceWeapon : "none";
-            GD.Print($"[trace] seed={_worldSeed} mode={ModeName(Mode).ToLowerInvariant()} requested={requested} weapon={weapon}");
+            GD.Print($"[trace] seed={_worldSeed} mode={ModeName(Mode).ToLowerInvariant()} requested={requested} weapon={weapon} profiles={(WeaponProfilesEnabled ? "on" : "off")}");
         }
 
         if (!_sandbox)
