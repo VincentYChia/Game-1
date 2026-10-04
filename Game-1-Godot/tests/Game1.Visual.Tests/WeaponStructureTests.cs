@@ -14,7 +14,7 @@ namespace Game1.Visual.Tests;
 /// </summary>
 public static class WeaponStructureGate
 {
-    public const string? ScanSkip = "red until W2a-ii and W2b land (spec section 9, W2c)";
+    public const string? ScanSkip = null;
 }
 
 /// <summary>
