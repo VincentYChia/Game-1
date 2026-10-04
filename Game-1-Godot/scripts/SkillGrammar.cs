@@ -215,10 +215,12 @@ public static class SkillGrammar
         return (DeliveryKind.Bolt, motion == "out" ? 20f : 15f);
     }
 
-    private static int RarityRank(string rarity) => rarity switch
-    {
-        "uncommon" => 1, "rare" => 2, "epic" => 3, "legendary" => 4, "mythic" => 5, _ => 0,
-    };
+    // The rarity vocabulary lives in Core now (WEAPON_INTEGRATION_SPEC D18): weapon grades rank the same
+    // words, and a second private switch here is how "is mythic a rarity?" would get two answers. Rank is
+    // this method's old body moved verbatim (exact, case-sensitive, uncommon 1 ... mythic 5, else 0), so
+    // every skill ranks as before and SKILLFX_DUMP is byte-identical. Skills still spend the rank on
+    // STRUCTURE (the bind layer below); weapons spend it on amplitude only - one vocabulary, two channels.
+    private static int RarityRank(string rarity) => Game1.Core.Vfx.Rarity.Rank(rarity);
 
     // ---- the ten gestures ------------------------------------------------------------------------
 

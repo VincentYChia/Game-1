@@ -787,8 +787,12 @@ public static class AttackRig
     public static RigMaterial? MaterialFor(string? family)
         => family is not null && Config.Materials.TryGetValue(family, out var m) ? m : null;
 
-    /// <summary>The weapon-class lookup key for a resolved <see cref="WeaponClass"/> word.</summary>
-    public static string WeaponKey(string weaponClass) => "weapon:" + weaponClass;
+    /// <summary>The weapon-class lookup key for a resolved <see cref="WeaponClass"/> word. The prefix is
+    /// Core's <see cref="PlayerStrikes.WeaponKeyPrefix"/> (WEAPON_INTEGRATION_SPEC D30), not a literal
+    /// of its own: CombatWorld's strike key and ProvingGround's alarm probes are built by
+    /// PlayerStrikes.RigKey from the same constant, so the key a swing carries and the key this table
+    /// is indexed by cannot drift apart by one spelling. Same string as before ("weapon:" + class).</summary>
+    public static string WeaponKey(string weaponClass) => PlayerStrikes.WeaponKeyPrefix + weaponClass;
 
     // ---- the derivation ------------------------------------------------------------------------
 
@@ -1608,6 +1612,16 @@ public static class AttackRig
             var count = (int)Math.Round(rate * _cfg.OrnamentMax, MidpointRounding.AwayFromZero);
             if (rate > 0f) count = Math.Max(1, count);
             if (count <= 0) return RigOrnament.None;
+
+            // Grade as amplitude (WEAPON_INTEGRATION_SPEC D18): a better weapon sheds MORE of the
+            // ornament its material already sheds, never a new one. That is why the bonus lands after
+            // the early return above and not before it: a material with no ornament (or a NoOrnament()
+            // row - dagger, bare hands) stays bare at any grade, so grade cannot invent a family. The
+            // StructureKey carries the ornament family and not its count, so the "ten classes look
+            // distinct" gate still measures classes, not grades. A negative bonus is clamped to zero
+            // rather than trusted, so a bad grade can never quietly thin a shipped rig; the cap below
+            // (OrnamentMax) is unchanged and bounds the sum.
+            count += Math.Max(0, _id.OrnamentBonus);
 
             // The ornament rides the primary stroke's free end - the point the eye is already
             // tracking - falling back to the carrier's own live edge when a row declared no primary.

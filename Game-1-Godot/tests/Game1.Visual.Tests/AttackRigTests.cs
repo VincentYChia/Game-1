@@ -434,6 +434,95 @@ public class AttackRigTests
         Assert.True(plan.Any, "the marked failure must actually draw something");
     }
 
+    /// <summary>
+    /// GRADE IS AMPLITUDE, NEVER STRUCTURE (WEAPON_INTEGRATION_SPEC D18, section 4.4 item 8).
+    ///
+    /// A weapon's rarity and craft quality reach the rig as StrikeIdentity.OrnamentBonus: more of the
+    /// ornament the material already sheds, capped at the config's OrnamentMax. Three ways that can go
+    /// wrong, each a plausible default that would still render:
+    ///
+    ///   The bonus is ignored (the line in BuildOrnament deleted): the sword stays at its material's
+    ///   2 at every grade, and the 4 asserted below goes red.
+    ///
+    ///   The bonus is applied outside BuildOrnament's "sheds nothing" gates - for example added to the
+    ///   built plan's ornament count after BuildOrnament returns: a dagger, whose row calls
+    ///   NoOrnament(), then carries a non-zero count at a high grade, so grade has begun to manufacture
+    ///   ornament where none is shed. The dagger assertions (count 0, no word) go red.
+    ///
+    ///   The cap is dropped or applied before the add: bonus 9 gives 11 instead of OrnamentMax, red.
+    ///
+    ///   The zero clamp is dropped: bonus -3 thins the sword to -1, red.
+    ///
+    /// The structure-key assertion is the reason the bonus is a COUNT and not a family: the key carries
+    /// the ornament family and not its count, so "ten classes look distinct" (the ATTACKFX gate) keeps
+    /// measuring classes rather than grades. A future key that took the count in would go red here.
+    /// The expected numbers are not re-derived from the material table: physical's sibling is "dust",
+    /// the player material's ornamentRate is 0.4 and OrnamentMax is 4, so the base is round(1.6) = 2,
+    /// and the base assertion pins that, so a re-tuned material shows up as a named failure rather than
+    /// as a silently re-meaning test.
+    /// </summary>
+    [Fact]
+    public void OrnamentBonusAddsOnlyToAShedOrnament()
+    {
+        var max = AttackRig.Config.OrnamentMax;
+        Assert.Equal(4, max);   // the cap the spec's numbers are written against
+
+        var plain = GradedWeapon("sword_1h", 0);
+        Assert.True(plain.Ornament.Any, "sword_1h on physical must shed an ornament for this test to mean anything");
+        Assert.Equal("dust", plain.Ornament.Word);
+        Assert.Equal(2, plain.Ornament.Count);
+
+        var graded = GradedWeapon("sword_1h", 2);
+        Assert.Equal(4, graded.Ornament.Count);
+        Assert.Equal(plain.Ornament.Word, graded.Ornament.Word);
+
+        var capped = GradedWeapon("sword_1h", 9);
+        Assert.Equal(max, capped.Ornament.Count);
+
+        // A negative bonus is clamped to zero (Math.Max in BuildOrnament), so a bad grade can never
+        // thin a shipped rig below what its material sheds.
+        Assert.Equal(2, GradedWeapon("sword_1h", -3).Ornament.Count);
+
+        // NoOrnament() rows stay bare at any grade: the bonus never creates an ornament.
+        var dagger = GradedWeapon("dagger", 2);
+        Assert.False(dagger.Ornament.Any, $"a graded dagger grew an ornament: {dagger.Ornament.Word} x{dagger.Ornament.Count}");
+        Assert.Equal(0, dagger.Ornament.Count);
+        Assert.Equal("", dagger.Ornament.Word);
+
+        Assert.Equal(plain.StructureKey, graded.StructureKey);
+        Assert.Equal(plain.StructureKey, capped.StructureKey);
+        Assert.Equal(GradedWeapon("dagger", 0).StructureKey, dagger.StructureKey);
+    }
+
+    /// <summary>
+    /// The rig table's weapon key is built from Core's prefix (D30), the same constant
+    /// PlayerStrikes.RigKey uses for the key a swing carries. Mutation: any other spelling in
+    /// AttackRig.WeaponKey (for example "weapon_" + class) turns this red. Restoring the literal
+    /// "weapon:" would still pass - it is the same string, and equal strings are all a key lookup can
+    /// see - so the second assertion pins the string both sides must keep producing; that the prefix has
+    /// one home is a review item (spec section 4.9, second table), which no assertion on a returned
+    /// string can see.
+    /// </summary>
+    [Fact]
+    public void WeaponKeyIsTheCorePrefix()
+    {
+        Assert.Equal(PlayerStrikes.WeaponKeyPrefix + "sword_1h", AttackRig.WeaponKey("sword_1h"));
+        Assert.Equal("weapon:sword_1h", AttackRig.WeaponKey("sword_1h"));
+    }
+
+    /// <summary>The sword_1h/dagger rig on today's player carrier with a given grade bonus. Built from
+    /// BuildWeapon's own case so the identity is the one every other weapon assertion here uses, with
+    /// only OrnamentBonus changed; the force profile is re-derived from the graded identity exactly as
+    /// production would derive it, even though the bonus does not enter it.</summary>
+    private static RigPlan GradedWeapon(string weaponClass, int bonus)
+    {
+        var c = BuildWeapon(weaponClass, "grade_probe");
+        var id = c.Id with { OrnamentBonus = bonus };
+        var row = Env.Rows.Resolve(new[] { "physical" });
+        return AttackRig.For(id, c.Carrier, ForceProfile.From(id, c.Carrier, AttackRig.Tuning),
+                             row, Env.Rows.ShapeFor(row.Shape));
+    }
+
     // ---- the band arrives as a count -------------------------------------------------------------
 
     /// <summary>
