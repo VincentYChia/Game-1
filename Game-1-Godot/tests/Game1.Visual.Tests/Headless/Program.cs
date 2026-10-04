@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Game1.Core.Combat;
 using Game1.Core.Content;
 using Game1.Core.Data;
@@ -29,6 +30,25 @@ public static class Program
     // JIT's call-counting delay and background tier-1 compile of the mesher's hot loops to finish before the
     // timed builds, whatever one build costs. It only delays the first body; it never changes a hash.
     private const double WarmMs = 1500;
+
+    // The bodies mode's per-species warm-up (see WarmUntilSteady). The process-wide warm-up above warms the code
+    // every body shares, on the first species only; a species whose build reaches code no earlier species reached
+    // (inferno_drake's membranes and flame surface, review fg-drake-build-time) still paid its own cold build on
+    // its first TIMED run, so its three timed runs fell (first 489-612 ms, third 170-259 ms at the fold-in gate)
+    // and its median straddled the 400 ms hard stop (spec 12.3 #8, AD-100). Each species therefore builds untimed
+    // until two consecutive passes agree, then is timed. "Agree" is within SteadyFrac of the faster pass or
+    // SteadyMs, whichever is larger: wide enough for the 166-245 ms scatter the drake's warm builds show on 8
+    // threads, narrow enough that a cold pass (about twice a warm one) never agrees with the warm pass after it.
+    // The cap bounds a species that never settles; the [bodywarm] line says which way each species stopped.
+    private const double SteadyFrac = 0.20;
+    private const double SteadyMs = 5;
+    private const int MinWarmPasses = 2;
+    private const int MaxWarmPasses = 10;
+
+    // The [bodywarm] line's verdict on the TIMED runs: a first timed run slower than ColdFactor x the median is the
+    // signature of a species timed before it was warm (the old probe's drake read 1.4-1.7x). 1.5 sits above the
+    // warm scatter (the drake's worst warm ratio, 245 / 166 ms, is 1.48), so a warm species does not read cold.
+    private const double ColdFactor = 1.5;
 
     public static int Main(string[] args)
     {
@@ -123,7 +143,8 @@ public static class Program
     /// <c>[bodyhash] &lt;id&gt; &lt;recipeHash&gt; &lt;meshHash&gt;</c> line each (spec 9.1 BodyDeterminismTests: two
     /// processes must print equal lines, equal to the in-process values), then a <c>[body]</c> build line with
     /// the timing the wave-1 gate reads against spec 8's budget (build of all 3 LODs, 8 threads: target 150 ms,
-    /// gate 200 ms, hard stop 400 ms). The mesh hash is LOD0's (spec 4.4). Hashes are 16 hex digits.
+    /// gate 200 ms, hard stop 400 ms) and a <c>[bodywarm]</c> line saying how that species' warm-up ended. One
+    /// <c>[bodyqos]</c> line comes first. The mesh hash is LOD0's (spec 4.4). Hashes are 16 hex digits.
     ///
     /// Out of process because the hash claim is about PROCESSES: a static left over from a first build, or an
     /// order that depends on the process's own string-hash seed, would agree with itself in one host and differ
@@ -143,6 +164,14 @@ public static class Program
             Console.Out.WriteLine($"[bodyerror] config {e.GetType().Name}: {e.Message}");
             return ExitBodyFailure;
         }
+
+        // First, before any build is timed: the build budget is the cost of the build on the cores a foreground
+        // game gets, and the probe is a background console process, which Windows 11 demotes to its efficiency
+        // tier (EcoQoS) a few seconds into the run. On the owner's hybrid i9-13900H that roughly doubled every
+        // species timed after the demotion (golem_stone 80-90 ms -> 140-160 ms in one process, the same build), so
+        // which species a demotion caught decided which medians read over a line. The opt-out asks for the
+        // performance tier for this process only; it changes when the builds run, never what they produce.
+        Console.Out.WriteLine($"[bodyqos] power-throttling {OptOutOfPowerThrottling()}");
 
         var db = new EnemyDatabase();
         db.LoadFromFiles(root);
@@ -173,9 +202,11 @@ public static class Program
                 // passes: at least two passes and at least WarmMs of building. A pass count was right only while a
                 // build took ~300 ms; after the calib-W1 grid calibration a pass takes ~95 ms, two passes ended
                 // before tier-up, and 2 of 7 probe runs timed 220-264 ms tier-0 builds against an 85-100 ms steady
-                // state (confirmed with DOTNET_TieredCompilation=0: 85 ms every run). Then the median of three
-                // timed builds, with all three printed: the budget of spec 8 is the build's cost, and one sample on
-                // a shared machine is noise in either direction.
+                // state (confirmed with DOTNET_TieredCompilation=0: 85 ms every run). That process-wide stage runs
+                // once, on the first species. Every species, the first included, then warms until its own builds
+                // agree (WarmUntilSteady), because the process-wide stage warms only the code the first species
+                // reaches. Then the median of three timed builds, with all three printed: the budget of spec 8 is
+                // the build's cost, and one sample on a shared machine is noise in either direction.
                 if (!warmed)
                 {
                     var warm = Stopwatch.StartNew();
@@ -183,6 +214,7 @@ public static class Program
                         for (var lod = 0; lod < 3; lod++) BodyMesher.Build(recipe, cfg, lod, par);
                     warmed = true;
                 }
+                var (passes, steady) = WarmUntilSteady(recipe, cfg, par);
                 var lods = new BodyArrays[3];
                 var runs = new double[3];
                 for (var run = 0; run < runs.Length; run++)
@@ -195,6 +227,7 @@ public static class Program
 
                 Console.Out.WriteLine($"[bodyhash] {id} {recipe.Hash:x16} {lods[0].ComputeHash():x16}");
                 Console.Out.WriteLine(BuildLine(id, recipe, cfg, lods, ms, runs));
+                Console.Out.WriteLine(WarmLine(id, passes, steady, runs, ms));
                 // Every LOD's notices, once each in LOD order: LOD1 and LOD2 have no budget loop, so their
                 // over-budget notice (spec 8) exists only on their own build.
                 foreach (var n in lods.SelectMany(l => l.Stats.Notices).Distinct(StringComparer.Ordinal))
@@ -209,6 +242,77 @@ public static class Program
         Console.Out.WriteLine($"bodies={ids.Count} failed={failed}");
         return failed == 0 ? ExitOk : ExitBodyFailure;
     }
+
+    /// <summary>
+    /// Untimed 3-LOD builds of one species until the last two agree (Agree): at least MinWarmPasses, at most
+    /// MaxWarmPasses. Returns every pass's milliseconds and whether it stopped on agreement (true) or on the cap.
+    /// The rule is fixed, so the probe always does the same thing; how many passes it takes depends on the
+    /// machine, which is why the passes are printed. A build is pure (spec 4.4), so warming never moves a hash.
+    /// </summary>
+    private static (List<double> Passes, bool Steady) WarmUntilSteady(BodyRecipe recipe, BodyConfig cfg, ParallelOptions par)
+    {
+        var passes = new List<double>(MaxWarmPasses);
+        while (passes.Count < MaxWarmPasses)
+        {
+            var sw = Stopwatch.StartNew();
+            for (var lod = 0; lod < 3; lod++) BodyMesher.Build(recipe, cfg, lod, par);
+            passes.Add(sw.Elapsed.TotalMilliseconds);
+            if (passes.Count >= MinWarmPasses && Agree(passes[^1], passes[^2])) return (passes, true);
+        }
+        return (passes, false);
+    }
+
+    private static bool Agree(double a, double b) => Math.Abs(a - b) <= Math.Max(SteadyFrac * Math.Min(a, b), SteadyMs);
+
+    /// <summary>
+    /// <c>[bodywarm] &lt;id&gt; passes N (ms/ms/...) steady|CAP timed=warm|FIRST-SLOW</c>: how the species' warm-up
+    /// stopped, and whether its timed runs still show a cold first build. Like budget=, it is printed and never
+    /// fails the run: the exit code is about the bodies, and a timing on a shared machine is evidence to read.
+    /// </summary>
+    private static string WarmLine(string id, List<double> passes, bool steady, double[] runs, double median)
+    {
+        var p = string.Join("/", passes.Select(x => x.ToString("0.0", CultureInfo.InvariantCulture)));
+        var timed = runs[0] > ColdFactor * median ? "FIRST-SLOW" : "warm";
+        return $"[bodywarm] {id} passes {passes.Count} ({p}) {(steady ? "steady" : "CAP")} timed={timed}";
+    }
+
+    /// <summary>
+    /// Asks Windows not to throttle this process's execution speed (EcoQoS), so the timed builds run on the tier
+    /// a foreground game gets for the whole run. Returns what the [bodyqos] line prints: "off"; "unchanged
+    /// (error N)" when the call failed, so the readings are exposed to the demotion and the line says so; or "n/a"
+    /// off Windows, where there is no such policy to opt out of.
+    /// </summary>
+    private static string OptOutOfPowerThrottling()
+    {
+        if (!OperatingSystem.IsWindows()) return "n/a";
+        var state = new PowerThrottlingState
+        {
+            Version = PowerThrottlingCurrentVersion,
+            ControlMask = PowerThrottlingExecutionSpeed,   // this process decides its execution-speed policy...
+            StateMask = 0,                                  // ...and the decision is: not throttled
+        };
+        using var self = Process.GetCurrentProcess();
+        return SetProcessInformation(self.Handle, ProcessPowerThrottling, ref state, (uint)Marshal.SizeOf<PowerThrottlingState>())
+            ? "off"
+            : $"unchanged (error {Marshal.GetLastWin32Error()})";
+    }
+
+    // processthreadsapi.h: PROCESS_INFORMATION_CLASS.ProcessPowerThrottling, PROCESS_POWER_THROTTLING_STATE and its
+    // two constants. Windows 10 1709 and later; on an older Windows the call fails and [bodyqos] says so.
+    private const int ProcessPowerThrottling = 4;
+    private const uint PowerThrottlingCurrentVersion = 1;
+    private const uint PowerThrottlingExecutionSpeed = 0x1;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PowerThrottlingState
+    {
+        public uint Version;
+        public uint ControlMask;
+        public uint StateMask;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetProcessInformation(IntPtr process, int informationClass, ref PowerThrottlingState information, uint size);
 
     /// <summary>Spec 8's build line, less the rig's crouch and stance when the rig cannot be built here.</summary>
     private static string BuildLine(string id, BodyRecipe r, BodyConfig cfg, BodyArrays[] lods, double ms, double[] runs)
