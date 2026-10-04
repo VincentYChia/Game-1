@@ -32,6 +32,11 @@ public partial class CombatWorld
         global::System.Environment.GetEnvironmentVariable("COMBAT_TRACE") == "1";
     private static readonly bool TraceQuits =
         global::System.Environment.GetEnvironmentVariable("COMBAT_TRACE_QUIT") == "1";
+    /// <summary>COMBAT_TRACE_WEAPON=&lt;loadout spec&gt; (weapon spec 4.7 item 3): the trace arm's hands, in the
+    /// grammar of CombatWorld.Weapons.cs. Trimmed; blank is UNSET, so a harness that exports the variable
+    /// empty still runs the bare A0 arm untouched rather than a "cleared hands" arm.</summary>
+    private static readonly string TraceWeapon =
+        (global::System.Environment.GetEnvironmentVariable("COMBAT_TRACE_WEAPON") ?? "").Trim();
 
     private const double TraceSandboxAtSeconds = 3.0;
     private const int TraceSettleTicks = 30;
@@ -75,11 +80,16 @@ public partial class CombatWorld
         if (!_traceAnnounced)
         {
             _traceAnnounced = true;
-            // The mode as the environment requested it. Both runs of a comparison must also share
-            // the world seed, so it is printed where the comparison will see it.
-            var mode = (global::System.Environment.GetEnvironmentVariable("BODY_MODE") ?? "")
-                .Trim().ToLowerInvariant();
-            GD.Print($"[trace] seed={_worldSeed} mode={(mode.Length > 0 ? mode : "sprite")}");
+            // The arm that RAN, then what was asked, then the hands (weapon spec fact 40, 4.7 item 3). This
+            // printed the request alone, and "sprite" for an unset one, which was true while the default arm
+            // was Sprite; since the default became Mesh a default run drew meshes under a "mode=sprite" header,
+            // and a trace baseline is only worth its header. Mode is the arm InitBodies actually chose
+            // (fallbacks included). ModeName says SPRITE/PORTRAIT/MESH, so it is lower-cased here: every gate
+            // and every Appendix B cell requires the literal "mode=mesh". Both runs of a comparison must also
+            // share the world seed, so it is printed where the comparison will see it.
+            var requested = BodyModeAsked.Length > 0 ? BodyModeAsked : "unset";
+            var weapon = TraceWeapon.Length > 0 ? TraceWeapon : "none";
+            GD.Print($"[trace] seed={_worldSeed} mode={ModeName(Mode).ToLowerInvariant()} requested={requested} weapon={weapon}");
         }
 
         if (!_sandbox)
@@ -157,6 +167,17 @@ public partial class CombatWorld
         if (_playerAttack.Phase != AttackPhase.Idle)
         {
             TraceFail($"the player's attack state machine is {_playerAttack.Phase} at the reset, not Idle");
+            return false;
+        }
+
+        // The arm's hands (weapon spec 4.7 item 3), inside the reset so they are part of tick 0's state and
+        // land identically however the frames were paced before it. Only when an arm was asked: with
+        // COMBAT_TRACE_WEAPON unset no slot is touched, which is what keeps the bare A0 arm the same trace it
+        // has always been. A refused spec fails the trace by name rather than hashing a bare-handed run
+        // under a weapon arm's header.
+        if (TraceWeapon.Length > 0 && !ApplyLoadout(TraceWeapon, out var loadoutError))
+        {
+            TraceFail($"loadout: {loadoutError}");
             return false;
         }
 

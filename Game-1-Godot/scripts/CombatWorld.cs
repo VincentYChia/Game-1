@@ -608,6 +608,7 @@ public partial class CombatWorld : Node3D
         // Last, after the rows above: the body resolver reads them, and no enemy has spawned yet, so every
         // body is created after BodyLibrary.Init (build spec 7.1, Build row).
         InitBodies(contentRoot, enemyDb);
+        ApplyLoadoutFromEnv();
     }
 
     /// <summary>Build the F5/F6 tour by sampling the ACTUAL elevation field so
