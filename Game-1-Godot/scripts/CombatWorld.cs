@@ -965,12 +965,32 @@ public partial class CombatWorld : Node3D
     /// <summary>Despawn every streamed enemy (before the window recenters): free the
     /// visual nodes, unregister their hurtboxes, and clear the runtime lists IN
     /// PLACE so the orchestrator's ActiveEnemies and the skill manager's live-enemy
-    /// view (both alias _runtimes) stay valid.</summary>
+    /// view (both alias _runtimes) stay valid.
+    ///
+    /// Every attack object an enemy owns is retired here too, exactly as a kill retires it (ApplyPlayerHit's
+    /// death branch), because none of them is a child of the enemy's node and so none of them goes with it.
+    /// The telegraph is a SweptAttack parented to this CombatWorld: freeing the enemy left it alive and
+    /// never finished, holding its Critical slot and its rig's EnemyTell slot for the rest of the session -
+    /// one pair per enemy that happened to be winding up when the window recentred or F11 handed the world
+    /// back. Critical is never refused, so nothing broke visibly; the leak only ratcheted the readout and
+    /// the tell pool. The strike in flight is the same story one step later, and worse: its carrier keeps
+    /// being tested, and the roster respawned straight after this reuses entity ids
+    /// (enemy_{index}_{def}), so a stale blade could resolve through ApplyEnemyHit as the NEW enemy of the
+    /// same id and land a hit nothing on screen threw. Cancelled here by owner id, which is safe at this
+    /// one point - every enemy carrying that id is being cleared, so any carrier wearing it is stale.
+    /// The aura, body, portrait and label are children of e.Node and are freed with it.
+    /// </summary>
     public void ClearStreamedEnemies()
     {
         foreach (var e in _enemies)
         {
             _hitboxes.UnregisterHurtbox(e.EntityId);
+            e.Telegraph?.Finish();
+            e.Telegraph = null;
+            e.PendingSweep = null;
+            CancelSweepsOwnedBy(e.EntityId);
+            e.StrikeInst = null;
+            e.StrikeVis = null;
             e.Node.QueueFree();
         }
         _enemies.Clear();
@@ -2991,6 +3011,169 @@ public partial class CombatWorld : Node3D
             { ["duration"] = 8.0, ["damage_per_second"] = 2.0 });
         GD.Print($"[selftest] applied 3 statuses to {t.Runtime.Definition.Name} " +
                  $"- the enemy aura path now has headless exercise");
+        // Not done yet: the telegraph-leak check runs last, and only it may say so (see below).
+        _leakCheck = TelegraphLeakCheck();
+    }
+
+    /// <summary>The leak check's script while it runs; pumped once per physics tick beside the self-test.</summary>
+    private IEnumerator<int>? _leakCheck;
+
+    /// <summary>How long the leak check lets the world go quiet, before the baseline and again after the
+    /// clear. A finished SweptAttack fades over its force profile's FadeSeconds, clamped to at most 0.75 s,
+    /// and only gives its slots back when the fade ends; two seconds covers that with room for an impact
+    /// burst or a floating number the fight left behind, so a CLEAN verdict never rests on a fade that
+    /// simply had not finished, and a LEAK verdict never rests on one either.</summary>
+    private const double LeakSettleSeconds = 2.0;
+
+    /// <summary>How long a round waits for a restocked enemy to be caught winding up (or striking) before
+    /// calling the check INVALID. The arena's ring is 6.5 tiles out, so a hostile reaches the player and
+    /// commits in a few seconds; thirty is a generous ceiling, not an expectation.</summary>
+    private const double LeakWindupTimeoutSeconds = 30.0;
+
+    /// <summary>
+    /// COMBAT_SELFTEST's last stage: the telegraph-leak budget check (weapon spec Appendix A.4 item 8).
+    ///
+    /// ClearStreamedEnemies used to free each enemy's node without finishing its telegraph, which is
+    /// parented to this CombatWorld rather than to the enemy, so every enemy caught winding up kept one
+    /// Critical slot and one EnemyTell slot after a plain sandbox exit (F11) or a window recentre. Critical
+    /// is never refused, so nothing failed to draw - the leak only showed as a VfxBudget readout that never
+    /// came back to zero, which is exactly the kind of quiet drift no other check here would ever notice.
+    /// This pins it: a real fight, a real windup, the plain clear, and the arbiter's own counters compared
+    /// before and after.
+    ///
+    /// The sequence, one physics tick per yield:
+    ///   1. Wait out the aura probe above (8 s of statuses on the target; clearing the roster sooner would
+    ///      cut that exercise short, and it is the only headless run the enemy aura gets).
+    ///   2. Enter the sandbox through the F11 path, with the restock held off, and wait for a still world:
+    ///      player on the floor, streaming idle, no swing, no carrier, LeakSettleSeconds gone by. The
+    ///      VfxBudget live and Critical counts THEN are the pre-fight baseline. Measured, not assumed zero,
+    ///      because the check is about what the clear gives back, not about what else happens to be alive.
+    ///   3. Two rounds, "windup" then "strike". Each lets the arena restock and waits for the first enemy
+    ///      caught holding its object - a telegraph, then a strike carrier still in flight. A check that
+    ///      cleared a roster holding neither would pass with or without the fix, so nothing caught within
+    ///      LeakWindupTimeoutSeconds is INVALID and fails the self-test, not a silent pass.
+    ///   4. On that tick, hold the restock again and clear the roster with ClearStreamedEnemies - the one
+    ///      function every plain clear runs (F11's exit reaches it through StreamEnemies, a recentre
+    ///      directly). The arena is kept rather than left, so no world roster streams in afterwards to
+    ///      telegraph into the measurement. Straight after the clear, no live carrier may still wear a
+    ///      cleared enemy's id.
+    ///   5. Settle again, read the counters, and require both to equal the baseline. After both rounds,
+    ///      leave the sandbox through F11 as a player would, which hands the world its roster back for
+    ///      anything that runs after this (WEAPON_SELFTEST waits on _selfTestDone, so enters a fresh arena).
+    /// </summary>
+    private IEnumerator<int> TelegraphLeakCheck()
+    {
+        var auraUntil = _now + 8.5;
+        while (_now < auraUntil) yield return 0;
+
+        // The arbiter is an autoload; without it every count reads 0 and the comparison would agree with
+        // anything. That is a broken harness, and it says so.
+        var budget = GetNodeOrNull<VfxBudget>("/root/VfxBudget");
+        if (budget is null)
+        {
+            LeakCheckVerdict("INVALID no VfxBudget autoload - the counts would read 0 whatever leaked");
+            yield break;
+        }
+
+        if (!_sandbox) ToggleCombatSandbox();
+        if (!_sandbox)
+        {
+            LeakCheckVerdict("INVALID the combat sandbox did not come up");
+            yield break;
+        }
+        // SandboxUpkeep has already run this tick, so the restock ToggleCombatSandbox armed (0) cannot fire
+        // before this line holds it off. Positive means "not yet" to SandboxUpkeep; infinity means never.
+        _sandboxRestockIn = double.PositiveInfinity;
+
+        var enteredAt = _now;
+        var floorRun = 0;
+        while (true)
+        {
+            floorRun = _player is not null && _player.IsOnFloor() ? floorRun + 1 : 0;
+            if (floorRun >= TraceSettleTicks && TraceStreamingIdle() && _playerAttack.Phase == AttackPhase.Idle
+                && _sweptVisuals.Count == 0 && _now - enteredAt >= LeakSettleSeconds)
+                break;
+            if (_now - enteredAt > LeakWindupTimeoutSeconds)
+            {
+                LeakCheckVerdict("INVALID the arena never went still enough to take a baseline");
+                yield break;
+            }
+            yield return 0;
+        }
+        var liveBefore = budget.LiveInstances;
+        var critBefore = budget.CriticalInstances;
+
+        // Two rounds, one per kind of object a cleared enemy can leave behind. A round restocks the arena,
+        // waits for the tick an enemy is caught in its state, clears the roster there, and measures. One
+        // round could not cover both: a strike starts by retiring the telegraph that promised it, so an
+        // enemy never holds both at once, and a clear timed for either one leaves the other unexercised.
+        var rounds = new (string Name, string Holds, Func<LiveEnemy, bool> Caught)[]
+        {
+            // The telegraph, the leak the owner saw: one Critical and one EnemyTell slot held forever.
+            ("windup", "a telegraph", e => e.Telegraph is not null),
+            // The strike in flight: its carrier still being tested under an id the next roster reuses.
+            ("strike", "a strike in flight", e => e.StrikeInst is { Finished: false }),
+        };
+        var allClean = true;
+        var summary = new List<string>();
+        foreach (var (name, holds, caught) in rounds)
+        {
+            _sandboxRestockIn = 0;
+            var waitFrom = _now;
+            var held = new List<LiveEnemy>();
+            while (true)
+            {
+                held.Clear();
+                foreach (var e in _enemies)
+                    if (e.Runtime.IsAlive && caught(e)) held.Add(e);
+                if (held.Count > 0) break;
+                if (_now - waitFrom > LeakWindupTimeoutSeconds)
+                {
+                    LeakCheckVerdict($"INVALID round {name}: no enemy held {holds} within " +
+                                     $"{LeakWindupTimeoutSeconds:F0} s (roster {_enemies.Count}) - " +
+                                     "the clear would have had nothing to retire");
+                    yield break;
+                }
+                yield return 0;
+            }
+
+            _sandboxRestockIn = double.PositiveInfinity;
+            var clearedIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var e in _enemies) clearedIds.Add(e.EntityId);
+            var rosterAtClear = _enemies.Count;
+            ClearStreamedEnemies();
+            var staleCarriers = 0;
+            foreach (var (inst, _) in _sweptVisuals)
+                if (clearedIds.Contains(inst.Spec.OwnerId)) staleCarriers++;
+
+            var clearedAt = _now;
+            while (_now - clearedAt < LeakSettleSeconds) yield return 0;
+            var liveAfter = budget.LiveInstances;
+            var critAfter = budget.CriticalInstances;
+
+            var clean = staleCarriers == 0 && liveAfter == liveBefore && critAfter == critBefore;
+            allClean &= clean;
+            summary.Add($"{name} {(clean ? "CLEAN" : "LEAK")}");
+            GD.Print($"[selftest] telegraph-leak round {name}: {(clean ? "CLEAN" : "LEAK")} cleared " +
+                     $"{rosterAtClear} enemies, {held.Count} holding {holds} " +
+                     $"({string.Join(", ", held.Select(e => e.Runtime.Definition.EnemyId))}); " +
+                     $"carriers left wearing a cleared id={staleCarriers}; " +
+                     $"budget live {liveBefore}->{liveAfter} crit {critBefore}->{critAfter} " +
+                     $"(both must return to the pre-fight baseline {LeakSettleSeconds:F1} s after the clear)");
+        }
+        LeakCheckVerdict($"{(allClean ? "CLEAN" : "LEAK")} ({string.Join(", ", summary)})", failed: !allClean);
+
+        if (_sandbox) ToggleCombatSandbox();
+    }
+
+    /// <summary>Print the leak check's one line, fold it into the self-test's exit code, and end the
+    /// self-test: this is its last stage, so this is the only place _selfTestDone becomes true on a run
+    /// that reached the comparison. An INVALID run is a failure for the same reason a comparison that
+    /// never ran is one - it proved nothing.</summary>
+    private void LeakCheckVerdict(string what, bool failed = true)
+    {
+        GD.Print($"[selftest] telegraph-leak {what}");
+        if (failed) _selfTestHealthy = false;
         _selfTestDone = true;
     }
 
@@ -3189,6 +3372,10 @@ public partial class CombatWorld : Node3D
                                     : _selfTestNextAt > 0 && _now >= _selfTestNextAt))
             RunCombatSelfTest();
         if (_selfTestReportAt > 0 && _now >= _selfTestReportAt) ReportCombatSelfTest();
+        // The telegraph-leak stage (TelegraphLeakCheck), after the report that starts it and before the
+        // quit check that waits for it. Here, beside the rest of the self-test, which is after SandboxUpkeep:
+        // the restock it holds off cannot fire between its toggling the sandbox and its holding it.
+        if (_leakCheck is not null && !_leakCheck.MoveNext()) _leakCheck = null;
         if (QuitOnSettle) QuitWhenDiagnosticsSettle();
 
         // Hitbox collisions → certified enemy damage path
