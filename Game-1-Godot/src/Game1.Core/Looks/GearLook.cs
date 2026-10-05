@@ -1,0 +1,289 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Game1.Core.Data;
+
+namespace Game1.Core.Looks;
+
+/// <summary>What one worn item becomes (people spec 4.2). <see cref="Pieces"/> carry Param "" here: placement
+/// depends on the whole outfit, which only PlayerLook and NpcLook see (spec 5.4).</summary>
+public sealed record GearLookResult(IReadOnlyList<LookPiece> Pieces, string Family, string Weight, int Step,
+                                    int Variant, string Material, float ArmSplayDeg,
+                                    IReadOnlyList<FlairItem> Flair, IReadOnlyList<string> Notices);
+
+/// <summary>
+/// An armor or accessory item to look entries (people spec 4.2, D56-D58, D66). Pure: the item and the context
+/// in, the result out, notices returned and never logged (spec 4.6). Shape comes from the family, the tier step
+/// and the variant; colour from the material only (D18); flair from enchantments and grade, players only (D51).
+/// Durability is read nowhere (D13: it shows nothing in v1).
+/// </summary>
+public static class GearLook
+{
+    /// <summary>The armor slots families are keyed by (spec 3.1.7), in PlayerLook's slot order.</summary>
+    public static readonly IReadOnlyList<string> ArmorSlots = new[] { "helmet", "chestplate", "gauntlets", "leggings", "boots" };
+
+    /// <summary>The "placeholder.&lt;slot&gt;" band an armor item with no family draws (D21, spec 5.2), and
+    /// "placeholder.wrist" for an accessory with no piece. The piece builder makes it; the kit holds no such id.</summary>
+    public static string PlaceholderId(string equipSlot) => equipSlot == "accessory" ? "placeholder.wrist" : "placeholder." + equipSlot;
+
+    public static GearLookResult For(EquipmentItem item, string equipSlot, LookContext ctx)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        var notices = new List<string>();
+        if (!ctx.Gear.SlotMap.ContainsKey(equipSlot))
+        {
+            notices.Add($"[looks] {item.ItemId} is equipped in '{equipSlot}', which gear-looks.json slotMap does not list; it draws nothing");
+            return Empty(notices);
+        }
+        if (equipSlot == "accessory") return Accessory(item, ctx, notices);
+        if (!ArmorSlots.Contains(equipSlot))
+        {
+            notices.Add($"[looks] {item.ItemId} in '{equipSlot}' is a held slot; GearLook draws armor and accessories only");
+            return Empty(notices);
+        }
+
+        string weight;
+        string familyName;
+        int step;
+        int variant;
+        string material;
+        KitFamily? family;
+
+        if (TryPreview(item.ItemId, out _, out var pFamily, out var pTier, out var pMaterial))
+        {
+            // Step 0 (D66): a preview names its family, tier and material outright. Read before every other rule,
+            // because a preview item's tags and subtype are only what the loadout wrote, and a two-family weight
+            // read through them could draw padded for "@mail" (COR-12).
+            var w = ctx.Gear.FamilyFor.TryGetValue(equipSlot, out var byWeight)
+                ? byWeight.Where(kv => kv.Value.Contains(pFamily)).Select(kv => kv.Key).FirstOrDefault()
+                : null;
+            if (w is null || !TryFamily(ctx, equipSlot, pFamily, out family))
+            {
+                notices.Add($"[looks] preview {item.ItemId}: '{pFamily}' is not a {equipSlot} family; drawn as the placeholder");
+                return Placeholder(equipSlot, w ?? "", notices);
+            }
+            weight = w;
+            familyName = pFamily;
+            step = StepOf(pTier, item.ItemId, notices);
+            // Steps 1-5 are skipped for a preview, the variant among them: a preview shows the family's plain form.
+            variant = -1;
+            material = PaletteKey(pMaterial, item.ItemId, ctx, notices);
+        }
+        else
+        {
+            // Step 1: the weight is the item's own armor_type tag; else its subtype's default, logged (D57).
+            var tagged = item.Tags.FirstOrDefault(t => ctx.Gear.WeightTags.Contains(t));
+            if (tagged is not null) weight = tagged;
+            else if (ctx.Gear.SubtypeWeight.TryGetValue(item.Subtype, out var byDefault))
+            {
+                weight = byDefault;
+                notices.Add($"[looks] {item.ItemId} has no armor-weight tag; using the {item.Subtype} default {weight}");
+            }
+            else
+            {
+                notices.Add($"[looks] {item.ItemId} has no armor-weight tag and its subtype '{item.Subtype}' has no default weight; drawn as the placeholder");
+                return Placeholder(equipSlot, "", notices);
+            }
+
+            // Step 2: the family.
+            if (!ctx.Gear.FamilyFor.TryGetValue(equipSlot, out var weights) || !weights.TryGetValue(weight, out var list) || list.Count == 0)
+            {
+                notices.Add($"[looks] {item.ItemId}: no {equipSlot} family has weight '{weight}'; drawn as the placeholder");
+                return Placeholder(equipSlot, weight, notices);
+            }
+            familyName = FamilyOf(list, ctx.Gear.SubtypeFamily.TryGetValue(item.Subtype, out var named) ? named : null,
+                                  item.ItemId + ":family");
+            if (!TryFamily(ctx, equipSlot, familyName, out family))
+            {
+                notices.Add($"[looks] {item.ItemId}: the {equipSlot} family '{familyName}' is missing or invalid in humanoid-kit.json; drawn as the placeholder");
+                return Placeholder(equipSlot, weight, notices);
+            }
+
+            // Steps 3-5: the tier step, the variant, the material.
+            step = StepOf(item.Tier, item.ItemId, notices);
+            variant = LookHash.Pick(item.ItemId + ":" + equipSlot + ":variant", family!.VariantsAt(step).Count);
+            material = MaterialOf(item, ctx, notices);
+        }
+
+        var pieces = Expand(family!, step, variant, material, equipSlot, ctx, notices);
+        var splay = equipSlot == "chestplate" ? (float)family!.ArmSplayDeg : 0f;
+        var flair = ctx.IsPlayer ? ItemFlair(item, equipSlot, "armor", ctx, notices) : new List<FlairItem>();
+        return new GearLookResult(pieces, familyName, weight, step, variant, material, splay, flair, notices);
+    }
+
+    /// <summary>D56: a preview's own material, then the override map, then the itemId's first token, then the
+    /// recipe hint, then "unknown" (marked, D21) plus a notice. A word that is not a palette key is "unknown" too.</summary>
+    public static string MaterialOf(EquipmentItem item, LookContext ctx, ICollection<string>? notices = null)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        var id = item.ItemId;
+        string? material;
+        if (TryPreview(id, out _, out _, out _, out var pm)) material = pm;
+        else if (ctx.Gear.MaterialOverrides.TryGetValue(id, out var over)) material = over;
+        else
+        {
+            var cut = id.IndexOf('_');
+            var token = cut < 0 ? id : id[..cut];
+            material = ctx.Gear.MaterialTokens.TryGetValue(token, out var byToken) ? byToken
+                     : ctx.MaterialHints.TryGetValue(id, out var hint) ? hint
+                     : null;
+        }
+        if (material is null)
+        {
+            notices?.Add($"[looks] {id} names no material (no override, token or recipe hint); drawn as 'unknown'");
+            return "unknown";
+        }
+        return PaletteKey(material, id, ctx, notices);
+    }
+
+    /// <summary>
+    /// D66's preview id, "preview:&lt;slot&gt;:&lt;family&gt;:&lt;tier&gt;:&lt;material&gt;", taken apart. False for any other id,
+    /// and for a preview id that does not have exactly those five fields with a whole tier (it is then an ordinary
+    /// item whose id no route names, so it draws the marked placeholder, never a guess).
+    /// </summary>
+    public static bool TryPreview(string itemId, out string slot, out string family, out int tier, out string material)
+    {
+        slot = family = material = "";
+        tier = 0;
+        if (itemId is null || !itemId.StartsWith("preview:", StringComparison.Ordinal)) return false;
+        var f = itemId.Split(':');
+        if (f.Length != 5 || !int.TryParse(f[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out tier)) return false;
+        (slot, family, material) = (f[1], f[2], f[4]);
+        return true;
+    }
+
+    /// <summary>
+    /// Section 4.2 step 6, the ONE expansion of a family into pieces, shared by GearLook and NpcLook: the kit's
+    /// steps, replacements and variant (KitCatalog.PiecesFor), each piece's material being its fixed material when
+    /// it has one, else the item's material on a trim or hum surface, else the family's base material (the item's
+    /// when the base is "item"). Material never changes a piece's id or shape (D18): it is only the colour key.
+    /// </summary>
+    internal static List<LookPiece> Expand(KitFamily family, int step, int variant, string itemMaterial, string equipSlot,
+                                           LookContext ctx, List<string> notices)
+    {
+        var pieces = new List<LookPiece>();
+        foreach (var id in ctx.Kit.PiecesFor(family, step, variant))
+        {
+            if (!ctx.Kit.Pieces.TryGetValue(id, out var kp))
+            {
+                notices.Add($"[looks] {equipSlot} family '{family.Name}' names piece '{id}', which humanoid-kit.json does not define");
+                continue;
+            }
+            if (kp.InvalidReason is not null)
+                notices.Add($"[looks] piece '{id}' is invalid ({kp.InvalidReason}); it draws the marked placeholder");
+            var material = kp.Material
+                           ?? (kp.Surface is "trim" or "hum" ? itemMaterial
+                               : family.BaseMaterial == "item" ? itemMaterial : family.BaseMaterial);
+            pieces.Add(new LookPiece(id, material, kp.Layer, kp.Slot, kp.Surface, equipSlot, ""));
+        }
+        return pieces;
+    }
+
+    /// <summary>Spec 4.2 step 2's choice within a weight: the subtype's named family when it is in the list, else
+    /// the only member, else the member the hash of <paramref name="hashKey"/> picks.</summary>
+    internal static string FamilyOf(IReadOnlyList<string> list, string? named, string hashKey)
+    {
+        if (named is not null && list.Contains(named)) return named;
+        if (list.Count == 1) return list[0];
+        return list[LookHash.Pick(hashKey, list.Count)];
+    }
+
+    /// <summary>Spec 4.2 step 3: a whole tier 1..4 is its step; anything else is clamp(floor(tier), 1, 4) plus a
+    /// notice (a fractional or out-of-range tier is drawn at the nearest real step, never scaled, D17).</summary>
+    internal static int StepOf(double tier, string itemId, List<string> notices)
+    {
+        if (double.IsFinite(tier) && tier == Math.Floor(tier) && tier >= 1 && tier <= 4) return (int)tier;
+        var step = double.IsFinite(tier) ? (int)Math.Clamp(Math.Floor(tier), 1, 4) : 1;
+        notices.Add($"[looks] {itemId} has tier {tier.ToString(CultureInfo.InvariantCulture)}, not a whole tier 1..4; drawn at step {step}");
+        return step;
+    }
+
+    /// <summary>
+    /// The per-item flair of D51, anchored at <paramref name="anchor"/>: a glyph per enchantment (its effect type's
+    /// DecorGlyphs silhouette, the miss glyph plus a notice for a type with no row; its level as notches, the
+    /// integer after the enchantment id's last "_", else 1), at most glyphCaps.perItem; then the grade glint when
+    /// the rung reaches glint.minRung, its Level the equipment slot's glint code (0 for a slot with none).
+    /// </summary>
+    internal static List<FlairItem> ItemFlair(EquipmentItem item, string equipSlot, string anchor, LookContext ctx, List<string> notices)
+    {
+        var flair = new List<FlairItem>();
+        foreach (var ench in item.Enchantments.Take(Math.Max(0, ctx.Gear.GlyphCaps.PerItem)))
+        {
+            var effect = ench.TryGetPropertyValue("effect", out var en) && en is JsonObject eo ? eo : null;
+            var type = Str(effect, "type");
+            var id = Str(ench, "enchantment_id");
+            if (!ctx.Gear.Glyphs.TryGetValue(type, out var glyph))
+            {
+                glyph = ctx.Gear.GlyphMiss;
+                notices.Add($"[looks] {item.ItemId}: enchantment '{id}' has effect type '{type}', which has no glyph; drawn as the miss glyph {glyph}");
+            }
+            flair.Add(new FlairItem(anchor, "glyph", glyph, LevelOf(id)));
+        }
+        var (rung, _) = GradeRung.For(item, ctx.Gear, notices);
+        if (rung >= ctx.Gear.Glint.MinRung)
+            flair.Add(new FlairItem(anchor, "glint", rung.ToString(CultureInfo.InvariantCulture),
+                                    ctx.Gear.SlotCodes.TryGetValue(equipSlot, out var code) ? code : 0));
+        return flair;
+    }
+
+    /// <summary>A glyph's notches: the integer after the enchantment id's last "_" when it is all digits, else 1.</summary>
+    internal static int LevelOf(string enchantmentId)
+    {
+        var cut = enchantmentId.LastIndexOf('_');
+        if (cut < 0 || cut == enchantmentId.Length - 1) return 1;
+        var tail = enchantmentId[(cut + 1)..];
+        return tail.All(char.IsAsciiDigit) && int.TryParse(tail, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 1;
+    }
+
+    private static GearLookResult Accessory(EquipmentItem item, LookContext ctx, List<string> notices)
+    {
+        var material = MaterialOf(item, ctx, notices);
+        LookPiece piece;
+        if (ctx.Gear.AccessorySubtypes.TryGetValue(item.Subtype, out var pieceId) && ctx.Kit.Pieces.TryGetValue(pieceId, out var kp))
+            piece = new LookPiece(pieceId, kp.Material ?? material, kp.Layer, kp.Slot, kp.Surface, "accessory", "");
+        else
+        {
+            notices.Add($"[looks] {item.ItemId}: accessory subtype '{item.Subtype}' has no piece; drawn as the placeholder");
+            piece = PlaceholderPiece("accessory");
+        }
+
+        var flair = new List<FlairItem>();
+        if (ctx.IsPlayer)
+        {
+            var row = ctx.Rows.Resolve(item.Tags);
+            if (!row.IsMiss && row.Rank >= ctx.Gear.Hum.MinRank) flair.Add(new FlairItem("accessory", "hum", row.Key, 0));
+            flair.AddRange(ItemFlair(item, "accessory", "accessory", ctx, notices));
+        }
+        return new GearLookResult(new[] { piece }, "", "", 0, -1, material, 0f, flair, notices);
+    }
+
+    private static GearLookResult Empty(List<string> notices)
+        => new(Array.Empty<LookPiece>(), "", "", 0, -1, "", 0f, Array.Empty<FlairItem>(), notices);
+
+    private static GearLookResult Placeholder(string equipSlot, string weight, List<string> notices)
+        => new(new[] { PlaceholderPiece(equipSlot) }, "placeholder", weight, 0, -1, "unknown", 0f, Array.Empty<FlairItem>(), notices);
+
+    /// <summary>The marked band (spec 5.2): layer 3 like any band, on the slot's default visual slot (WRIST for
+    /// the accessory placeholder), in the marked material.</summary>
+    internal static LookPiece PlaceholderPiece(string equipSlot)
+        => new(PlaceholderId(equipSlot), "unknown", 3,
+               equipSlot == "accessory" ? "WRIST" : KitCatalog.DefaultSlot.TryGetValue(equipSlot, out var s) ? s : "TORSO",
+               "body", equipSlot, "");
+
+    private static bool TryFamily(LookContext ctx, string equipSlot, string name, out KitFamily? family)
+    {
+        family = ctx.Kit.Families.TryGetValue(equipSlot, out var fams) && fams.TryGetValue(name, out var f) && f.InvalidReason is null ? f : null;
+        return family is not null;
+    }
+
+    private static string PaletteKey(string material, string itemId, LookContext ctx, ICollection<string>? notices)
+    {
+        if (ctx.Palette.Materials.ContainsKey(material)) return material;
+        notices?.Add($"[looks] {itemId}: material '{material}' is not a material-palette.json key; drawn as 'unknown'");
+        return "unknown";
+    }
+
+    private static string Str(JsonObject? o, string key)
+        => o is not null && o.TryGetPropertyValue(key, out var n) && n is JsonValue v && v.GetValueKind() == JsonValueKind.String
+            ? v.GetValue<string>() : "";
+}

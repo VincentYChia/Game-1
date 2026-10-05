@@ -88,10 +88,13 @@ public partial class CombatWorld
             // and every Appendix B cell requires the literal "mode=mesh". Both runs of a comparison must also
             // share the world seed, so it is printed where the comparison will see it. The profiles= suffix
             // (weapon spec D31, W2a-ii) names whether the weapon swap was on: a WEAPON_PROFILES=0 baseline is
-            // only valid from a log that says profiles=off, so the header has to be able to say it.
+            // only valid from a log that says profiles=off, so the header has to be able to say it. The people=
+            // suffix (people spec D61, 10.2) is PeopleMode.Name: the people mode that RESOLVED, capsule or mesh,
+            // never the PEOPLE_MODE that was asked for, for the reason above. From W4 every gate runs each arm in
+            // both people modes, and a mesh cell is only worth a log whose header says people=mesh.
             var requested = BodyModeAsked.Length > 0 ? BodyModeAsked : "unset";
             var weapon = TraceWeapon.Length > 0 ? TraceWeapon : "none";
-            GD.Print($"[trace] seed={_worldSeed} mode={ModeName(Mode).ToLowerInvariant()} requested={requested} weapon={weapon} profiles={(WeaponProfilesEnabled ? "on" : "off")}");
+            GD.Print($"[trace] seed={_worldSeed} mode={ModeName(Mode).ToLowerInvariant()} requested={requested} weapon={weapon} profiles={(WeaponProfilesEnabled ? "on" : "off")} people={PeopleMode.Name}");
         }
 
         if (!_sandbox)

@@ -1,0 +1,450 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "created": "2026-10-04",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The held models: the item frame, the length ladder, the part grammar of the ten weapon classes (nine modelled; unarmed draws no model), three shields, four tools, the arrow, the villager props, the placeholder and the staff focus by element shape word; grip frames, two-hand modes, holsters and holds. Units are TILES (a held item is the same size on every build). See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md section 3.3.",
+    "degrade": "STRICT (CBS D20): there is no built-in copy. If this file is missing, will not parse or has a block of the wrong type, ONE warning is pushed, PeopleConfigs.Available is false and the game runs capsule mode (D61). A family or part missing a required key is marked invalid (one notice) and draws the marked placeholder; a part id defined twice in one family is an error (one notice, both definitions invalid). Keys named metadata or why, and any key starting with _, are prose at every level and are never read; any other unknown key is one notice naming its path.",
+    "frame": "The origin is the main grip point (the centre of the closed hand). +X points along the item to its business end (a blade's tip, a head, a focus; for a shield, out of its face; for a bow, along the arrow's flight). +Y is the blade's flat normal (up along a bow's limbs). +Z is the leading edge. A slab's local Y is its taper axis, so a blade slab is rot (0,0,-90); a facet's axis is its local Y, so a point along +X is rot (0,0,-90) too.",
+    "families": "weapons, shields and tools hold one object per family: parts (CBS species parts, every one with an id; swatch is the surface: body|hum|grip|haft|trim|void, and a part may name a fixed material), steps (step 1 lists the parts of the plain model; steps 2-4 list the parts each step ADDS), replaces (per step, the part each new part takes the place of: old -> new or [new, ...]; the new parts are named there, not in the step's list, exactly as in humanoid-kit.json) and signature (the step-4 parts no other family may use). Components may be written as expressions (+ - * / ( ) sin cos, degrees) in strings.",
+    "tuning": "W3a tunes the numbers here with captures (T6, the ladder, the carrier cap, T4's distance half), inside the rules WeaponModelsCatalogTests lints."
+  },
+
+  "ladder": {
+    "lengths": { "dagger": 0.43, "sword_1h": 0.95, "axe": 0.80, "mace": 0.75, "sword_2h": 1.50, "hammer_2h": 1.35, "staff": 1.75, "spear": 2.10, "bow": 1.30 },
+    "axis": { "bow": "y" },
+    "tolerance": 0.03,
+    "main": ["dagger", "sword_1h", "sword_2h", "spear"],
+    "minStepRatio": 1.30
+  },
+
+  "weapons": {
+    "sword_1h": {
+      "parts": [
+        { "id": "pommel", "kind": "blob", "center": [-0.135, 0, 0], "radii": [0.030, 0.030, 0.030], "swatch": "trim" },
+        { "id": "grip", "kind": "loft", "ctrl": [[-0.11, 0, 0], [0.055, 0, 0]], "prof": [[0, 0.017, 0.017], [1, 0.017, 0.017]], "swatch": "grip" },
+        { "id": "guard", "kind": "slab", "center": [0.068, 0, 0], "half": [0.012, 0.014, 0.120], "bevel": 0.004, "swatch": "trim" },
+        { "id": "blade", "kind": "slab", "center": [0.44, 0, 0], "rot": [0, 0, -90], "half": [0.0055, 0.36, 0.02625], "taper": -0.771, "bevel": 0.003, "swatch": "body",
+          "regions": [ { "kind": "set", "swatch": "hum", "when": { "ly": [0.70, 1.0] } } ] },
+        { "id": "quillon.R", "kind": "slab", "center": [0.075, 0, 0.07], "half": [0.011, 0.013, 0.070], "rot": [12, 0, 0], "swatch": "trim" },
+        { "id": "quillon.L", "kind": "slab", "center": [0.075, 0, -0.07], "half": [0.011, 0.013, 0.070], "rot": [-12, 0, 0], "swatch": "trim" },
+        { "id": "pommel.disc", "kind": "blob", "center": [-0.135, 0, 0], "radii": [0.040, 0.040, 0.014], "swatch": "trim" },
+        { "id": "ricasso.R", "kind": "blob", "center": [0.12, 0, 0.072], "radii": [0.030, 0.008, 0.026], "swatch": "body" },
+        { "id": "ricasso.L", "kind": "blob", "center": [0.12, 0, -0.072], "radii": [0.030, 0.008, 0.026], "swatch": "body" },
+        { "id": "spine", "kind": "facet", "center": [0.44, 0.006, 0], "rot": [0, 0, -90], "sides": 3, "radius": 0.008, "halfDepth": 0.30, "swatch": "body" },
+        { "id": "crescent", "kind": "loft", "ctrl": [[0.12, 0, -0.15], [0.07, 0, -0.07], [0.065, 0, 0], [0.07, 0, 0.07], [0.12, 0, 0.15]], "prof": [[0, 0.014, 0.014], [1, 0.014, 0.014]], "swatch": "trim" }
+      ],
+      "steps": { "1": ["pommel", "grip", "guard", "blade"], "2": [], "3": ["ricasso.R", "ricasso.L", "spine"], "4": [] },
+      "replaces": { "2": { "guard": ["quillon.R", "quillon.L"], "pommel": "pommel.disc" },
+                    "4": { "quillon.R": "crescent", "quillon.L": "crescent" } },
+      "signature": ["crescent"]
+    },
+    "sword_2h": {
+      "parts": [
+        { "id": "pommel", "kind": "blob", "center": [-0.31, 0, 0], "radii": [0.036, 0.036, 0.036], "swatch": "trim" },
+        { "id": "grip", "kind": "loft", "ctrl": [[-0.28, 0, 0], [0.055, 0, 0]], "prof": [[0, 0.019, 0.019], [1, 0.019, 0.019]], "swatch": "grip" },
+        { "id": "guard", "kind": "slab", "center": [0.07, 0, 0], "half": [0.014, 0.016, 0.170], "swatch": "trim" },
+        { "id": "blade", "kind": "slab", "center": [0.61, 0, 0], "rot": [0, 0, -90], "half": [0.008, 0.54, 0.034], "taper": -0.765, "swatch": "body",
+          "regions": [ { "kind": "set", "swatch": "hum", "when": { "ly": [0.70, 1.0] } } ] },
+        { "id": "quillon.R", "kind": "slab", "center": [0.077, 0, 0.10], "half": [0.013, 0.015, 0.100], "rot": [12, 0, 0], "swatch": "trim" },
+        { "id": "quillon.L", "kind": "slab", "center": [0.077, 0, -0.10], "half": [0.013, 0.015, 0.100], "rot": [-12, 0, 0], "swatch": "trim" },
+        { "id": "lug.R", "kind": "blob", "center": [0.30, 0, 0.092], "radii": [0.030, 0.008, 0.036], "swatch": "body" },
+        { "id": "lug.L", "kind": "blob", "center": [0.30, 0, -0.092], "radii": [0.030, 0.008, 0.036], "swatch": "body" },
+        { "id": "flamberge", "kind": "loft", "swatch": "body",
+          "ctrl": [[0.08, 0, 0], [0.1989, 0, 0.014], [0.3178, 0, -0.014], [0.4367, 0, 0.014], [0.5556, 0, -0.014], [0.6744, 0, 0.014], [0.7933, 0, -0.014], [0.9122, 0, 0.014], [1.0311, 0, -0.014], [1.15, 0, 0]],
+          "prof": [[0, 0.008, 0.060], [1, 0.008, 0.008]],
+          "regions": [ { "kind": "set", "swatch": "hum", "when": { "s": [0.85, 1.0] } } ],
+          "_note": "The wave alternates +-0.014 in z at 8 stations: written into ctrl, because a loft's sag moves along its frame's N, which is +Y (the flat normal) for a loft along +X." }
+      ],
+      "steps": { "1": ["pommel", "grip", "guard", "blade"], "2": [], "3": ["lug.R", "lug.L"], "4": [] },
+      "replaces": { "2": { "guard": ["quillon.R", "quillon.L"] },
+                    "4": { "blade": "flamberge" } },
+      "signature": ["flamberge"]
+    },
+    "dagger": {
+      "parts": [
+        { "id": "pommel", "kind": "blob", "center": [-0.085, 0, 0], "radii": [0.022, 0.022, 0.022], "swatch": "trim" },
+        { "id": "grip", "kind": "loft", "ctrl": [[-0.07, 0, 0], [0.025, 0, 0]], "prof": [[0, 0.014, 0.014], [1, 0.014, 0.014]], "swatch": "grip" },
+        { "id": "guard", "kind": "slab", "center": [0.035, 0, 0], "half": [0.008, 0.010, 0.050], "swatch": "trim" },
+        { "id": "blade", "kind": "slab", "center": [0.18, 0, 0], "rot": [0, 0, -90], "half": [0.005, 0.145, 0.020], "taper": -0.75, "swatch": "body",
+          "regions": [ { "kind": "set", "swatch": "hum", "when": { "ly": [0.70, 1.0] } } ] },
+        { "id": "tip.R", "kind": "blob", "center": [0.035, 0, 0.052], "radii": [0.010, 0.010, 0.010], "swatch": "trim" },
+        { "id": "tip.L", "kind": "blob", "center": [0.035, 0, -0.052], "radii": [0.010, 0.010, 0.010], "swatch": "trim" },
+        { "id": "backspike", "kind": "facet", "center": [0.085, 0, -0.028], "rot": [-90, -19, 0], "sides": 4, "radius": 0.028, "tip": [0.072, 0], "swatch": "body" },
+        { "id": "kukri", "kind": "loft", "ctrl": [[0.04, 0, 0], [0.185, 0, 0.03], [0.33, 0, 0]], "prof": [[0, 0.005, 0.035], [1, 0.005, 0.005]], "swatch": "body",
+          "regions": [ { "kind": "set", "swatch": "hum", "when": { "s": [0.85, 1.0] } } ] }
+      ],
+      "steps": { "1": ["pommel", "grip", "guard", "blade"], "2": ["tip.R", "tip.L"], "3": ["backspike"], "4": [] },
+      "replaces": { "4": { "blade": "kukri" } },
+      "signature": ["kukri"]
+    },
+    "axe": {
+      "parts": [
+        { "id": "haft", "kind": "loft", "ctrl": [[-0.18, 0, 0], [0.62, 0, 0]], "prof": [[0, 0.019, 0.019], [1, 0.016, 0.016]], "swatch": "haft" },
+        { "id": "bit", "kind": "slab", "center": [0.56, 0, 0.075], "rot": [90, 0, 0], "half": [0.055, 0.075, 0.009], "taper": 0.45, "swatch": "hum" },
+        { "id": "poll", "kind": "blob", "center": [0.56, 0, -0.025], "radii": [0.030, 0.022, 0.025], "swatch": "body" },
+        { "id": "beak", "kind": "facet", "center": [0.56, 0, -0.06], "rot": [-90, 0, 0], "sides": 4, "radius": 0.014, "tip": [0.04, 0], "swatch": "body" },
+        { "id": "bit2", "kind": "slab", "center": [0.56, 0, -0.075], "rot": [-90, 0, 0], "half": [0.055, 0.075, 0.009], "taper": 0.45, "swatch": "hum" },
+        { "id": "beard", "kind": "slab", "center": [0.50, 0, 0.14], "half": [0.08, 0.012, 0.008], "swatch": "body" }
+      ],
+      "steps": { "1": ["haft", "bit", "poll"], "2": ["beak"], "3": [], "4": ["beard"] },
+      "replaces": { "3": { "poll": "bit2" } },
+      "signature": ["beard"]
+    },
+    "mace": {
+      "parts": [
+        { "id": "haft", "kind": "loft", "ctrl": [[-0.08, 0, 0], [0.55, 0, 0]], "prof": [[0, 0.020, 0.020], [1, 0.020, 0.020]], "swatch": "haft" },
+        { "id": "head", "kind": "blob", "center": [0.60, 0, 0], "radii": [0.075, 0.075, 0.075], "swatch": "hum" },
+        { "id": "flange.0", "kind": "slab", "center": [0.60, "0.075*sin(0)", "0.075*cos(0)"], "rot": [0, 0, 0], "half": [0.050, 0.010, 0.030], "swatch": "body" },
+        { "id": "flange.1", "kind": "slab", "center": [0.60, "0.075*sin(60)", "0.075*cos(60)"], "rot": [-60, 0, 0], "half": [0.050, 0.010, 0.030], "swatch": "body" },
+        { "id": "flange.2", "kind": "slab", "center": [0.60, "0.075*sin(120)", "0.075*cos(120)"], "rot": [-120, 0, 0], "half": [0.050, 0.010, 0.030], "swatch": "body" },
+        { "id": "flange.3", "kind": "slab", "center": [0.60, "0.075*sin(180)", "0.075*cos(180)"], "rot": [-180, 0, 0], "half": [0.050, 0.010, 0.030], "swatch": "body" },
+        { "id": "flange.4", "kind": "slab", "center": [0.60, "0.075*sin(240)", "0.075*cos(240)"], "rot": [-240, 0, 0], "half": [0.050, 0.010, 0.030], "swatch": "body" },
+        { "id": "flange.5", "kind": "slab", "center": [0.60, "0.075*sin(300)", "0.075*cos(300)"], "rot": [-300, 0, 0], "half": [0.050, 0.010, 0.030], "swatch": "body" },
+        { "id": "topspike", "kind": "facet", "center": [0.68, 0, 0], "rot": [0, 0, -90], "sides": 4, "radius": 0.016, "tip": [0.05, 0], "swatch": "body" },
+        { "id": "flange.great.0", "kind": "slab", "center": [0.60, "0.090*sin(0)", "0.090*cos(0)"], "rot": [0, 0, 0], "half": [0.050, 0.010, 0.045], "swatch": "body" },
+        { "id": "flange.great.1", "kind": "slab", "center": [0.60, "0.090*sin(60)", "0.090*cos(60)"], "rot": [-60, 0, 0], "half": [0.050, 0.010, 0.045], "swatch": "body" },
+        { "id": "flange.great.2", "kind": "slab", "center": [0.60, "0.090*sin(120)", "0.090*cos(120)"], "rot": [-120, 0, 0], "half": [0.050, 0.010, 0.045], "swatch": "body" },
+        { "id": "flange.great.3", "kind": "slab", "center": [0.60, "0.090*sin(180)", "0.090*cos(180)"], "rot": [-180, 0, 0], "half": [0.050, 0.010, 0.045], "swatch": "body" },
+        { "id": "flange.great.4", "kind": "slab", "center": [0.60, "0.090*sin(240)", "0.090*cos(240)"], "rot": [-240, 0, 0], "half": [0.050, 0.010, 0.045], "swatch": "body" },
+        { "id": "flange.great.5", "kind": "slab", "center": [0.60, "0.090*sin(300)", "0.090*cos(300)"], "rot": [-300, 0, 0], "half": [0.050, 0.010, 0.045], "swatch": "body" },
+        { "id": "crown.0", "kind": "facet", "center": [0.665, "0.045*sin(0)", "0.045*cos(0)"], "rot": [0, 0, -90], "sides": 4, "radius": 0.010, "tip": [0.03, 0], "swatch": "body" },
+        { "id": "crown.1", "kind": "facet", "center": [0.665, "0.045*sin(60)", "0.045*cos(60)"], "rot": [0, 0, -90], "sides": 4, "radius": 0.010, "tip": [0.03, 0], "swatch": "body" },
+        { "id": "crown.2", "kind": "facet", "center": [0.665, "0.045*sin(120)", "0.045*cos(120)"], "rot": [0, 0, -90], "sides": 4, "radius": 0.010, "tip": [0.03, 0], "swatch": "body" },
+        { "id": "crown.3", "kind": "facet", "center": [0.665, "0.045*sin(180)", "0.045*cos(180)"], "rot": [0, 0, -90], "sides": 4, "radius": 0.010, "tip": [0.03, 0], "swatch": "body" },
+        { "id": "crown.4", "kind": "facet", "center": [0.665, "0.045*sin(240)", "0.045*cos(240)"], "rot": [0, 0, -90], "sides": 4, "radius": 0.010, "tip": [0.03, 0], "swatch": "body" },
+        { "id": "crown.5", "kind": "facet", "center": [0.665, "0.045*sin(300)", "0.045*cos(300)"], "rot": [0, 0, -90], "sides": 4, "radius": 0.010, "tip": [0.03, 0], "swatch": "body" }
+      ],
+      "steps": { "1": ["haft", "head"], "2": ["flange.0", "flange.1", "flange.2", "flange.3", "flange.4", "flange.5"], "3": ["topspike"],
+                 "4": ["crown.0", "crown.1", "crown.2", "crown.3", "crown.4", "crown.5"] },
+      "replaces": { "3": { "flange.0": "flange.great.0", "flange.1": "flange.great.1", "flange.2": "flange.great.2",
+                           "flange.3": "flange.great.3", "flange.4": "flange.great.4", "flange.5": "flange.great.5" } },
+      "signature": ["crown.0", "crown.1", "crown.2", "crown.3", "crown.4", "crown.5"]
+    },
+    "hammer_2h": {
+      "parts": [
+        { "id": "haft", "kind": "loft", "ctrl": [[-0.30, 0, 0], [1.0, 0, 0]], "prof": [[0, 0.025, 0.025], [1, 0.025, 0.025]], "swatch": "haft" },
+        { "id": "head", "kind": "slab", "center": [1.00, 0, 0], "half": [0.070, 0.070, 0.200], "bevel": 0.010, "swatch": "hum" },
+        { "id": "band.0", "kind": "slab", "center": [0.90, 0, 0], "half": [0.012, 0.074, 0.204], "swatch": "trim" },
+        { "id": "band.1", "kind": "slab", "center": [1.10, 0, 0], "half": [0.012, 0.074, 0.204], "swatch": "trim" },
+        { "id": "backspike", "kind": "facet", "center": [1.0, 0, -0.21], "rot": [-90, 0, 0], "sides": 4, "radius": 0.035, "tip": [0.125, 0], "swatch": "body" },
+        { "id": "anvil", "kind": "slab", "center": [1.08, 0, 0], "half": [0.020, 0.040, 0.24], "swatch": "body" }
+      ],
+      "steps": { "1": ["haft", "head"], "2": ["band.0", "band.1"], "3": ["backspike"], "4": ["anvil"] },
+      "replaces": {},
+      "signature": ["anvil"]
+    },
+    "spear": {
+      "parts": [
+        { "id": "haft", "kind": "loft", "ctrl": [[-0.70, 0, 0], [1.25, 0, 0]], "prof": [[0, 0.016, 0.016], [1, 0.016, 0.016]], "swatch": "haft" },
+        { "id": "point", "kind": "facet", "center": [1.31, 0, 0], "rot": [0, 0, -90], "sides": 4, "radius": 0.050, "halfDepth": 0.004, "tip": [0.10, 0], "swatch": "hum" },
+        { "id": "socket", "kind": "blob", "center": [1.24, 0, 0], "radii": [0.025, 0.022, 0.022], "swatch": "body" },
+        { "id": "wings", "kind": "slab", "center": [1.18, 0, 0], "half": [0.032, 0.012, 0.130], "swatch": "body" },
+        { "id": "glaive", "kind": "loft", "ctrl": [[1.30, 0, 0.02], [1.38, 0, 0.055], [1.46, 0, 0.045]], "prof": [[0, 0.004, 0.020], [1, 0.004, 0.004]], "swatch": "body" }
+      ],
+      "steps": { "1": ["haft", "point"], "2": ["socket"], "3": ["wings"], "4": ["glaive"] },
+      "replaces": {},
+      "signature": ["glaive"]
+    },
+    "staff": {
+      "parts": [
+        { "id": "shaft", "kind": "loft", "ctrl": [[-0.70, 0, 0], [0.90, 0, 0]], "prof": [[0, 0.020, 0.020], [1, 0.020, 0.020]], "swatch": "body" },
+        { "id": "collar", "kind": "blob", "center": [0.88, 0, 0], "radii": [0.03, 0.03, 0.03], "swatch": "trim" },
+        { "id": "prong.0", "kind": "loft", "ctrl": [[0.84, "0.020*cos(90)", "0.020*sin(90)"], [1.06, "0.11*cos(90)", "0.11*sin(90)"]], "prof": [[0, 0.020, 0.020], [1, 0.012, 0.012]], "swatch": "trim" },
+        { "id": "prong.1", "kind": "loft", "ctrl": [[0.84, "0.020*cos(210)", "0.020*sin(210)"], [1.06, "0.11*cos(210)", "0.11*sin(210)"]], "prof": [[0, 0.020, 0.020], [1, 0.012, 0.012]], "swatch": "trim" },
+        { "id": "prong.2", "kind": "loft", "ctrl": [[0.84, "0.020*cos(330)", "0.020*sin(330)"], [1.06, "0.11*cos(330)", "0.11*sin(330)"]], "prof": [[0, 0.020, 0.020], [1, 0.012, 0.012]], "swatch": "trim" },
+        { "id": "crescent", "kind": "loft", "swatch": "trim",
+          "ctrl": [["0.97+0.11*cos(50)", 0, "0.11*sin(50)"], ["0.97+0.11*cos(120)", 0, "0.11*sin(120)"], ["0.97+0.11*cos(180)", 0, "0.11*sin(180)"],
+                   ["0.97+0.11*cos(240)", 0, "0.11*sin(240)"], ["0.97+0.11*cos(310)", 0, "0.11*sin(310)"]],
+          "prof": [[0, 0.006, 0.006], [0.5, 0.016, 0.016], [1, 0.006, 0.006]] }
+      ],
+      "steps": { "1": ["shaft"], "2": ["collar"], "3": ["prong.0", "prong.1", "prong.2"], "4": ["crescent"] },
+      "replaces": {},
+      "signature": ["crescent"],
+      "focus": true
+    },
+    "bow": {
+      "parts": [
+        { "id": "limbs", "kind": "loft", "ctrl": [[-0.06, 0.65, 0], [0, 0.30, 0], [0.02, 0, 0], [0, -0.30, 0], [-0.06, -0.65, 0]], "prof": [[0, 0.012, 0.012], [0.5, 0.018, 0.018], [1, 0.012, 0.012]], "swatch": "body" },
+        { "id": "grip", "kind": "loft", "ctrl": [[0.02, -0.06, 0], [0.02, 0.06, 0]], "prof": [[0, 0.022, 0.022], [1, 0.022, 0.022]], "swatch": "hum" },
+        { "id": "tip.U", "kind": "loft", "ctrl": [[-0.06, 0.65, 0], [-0.03, 0.70, 0], [0.01, 0.71, 0]], "prof": [[0, 0.012, 0.012], [1, 0.008, 0.008]], "swatch": "body" },
+        { "id": "tip.D", "kind": "loft", "ctrl": [[-0.06, -0.65, 0], [-0.03, -0.70, 0], [0.01, -0.71, 0]], "prof": [[0, 0.012, 0.012], [1, 0.008, 0.008]], "swatch": "body" },
+        { "id": "riser.F", "kind": "slab", "center": [0.048, 0, 0], "half": [0.006, 0.10, 0.024], "swatch": "trim" },
+        { "id": "riser.B", "kind": "slab", "center": [-0.008, 0, 0], "half": [0.006, 0.10, 0.024], "swatch": "trim" },
+        { "id": "riser.spur", "kind": "slab", "center": [0.075, 0, 0], "half": [0.030, 0.10, 0.024], "swatch": "trim" },
+        { "id": "wing.U", "kind": "slab", "center": [-0.035, 0.45, 0], "half": [0.030, 0.060, 0.004], "swatch": "trim" },
+        { "id": "wing.D", "kind": "slab", "center": [-0.035, -0.45, 0], "half": [0.030, 0.060, 0.004], "swatch": "trim" }
+      ],
+      "steps": { "1": ["limbs", "grip"], "2": ["tip.U", "tip.D"], "3": ["riser.F", "riser.B", "riser.spur"], "4": ["wing.U", "wing.D"] },
+      "replaces": {},
+      "signature": ["wing.U", "wing.D"]
+    }
+  },
+
+  "focus": {
+    "center": [0.97, 0, 0],
+    "_note": "Every shape word of every visual-rows.json row with rank >= gear-looks.json hum.minRank has a focus (WeaponModelsCatalogTests.EveryElementShapeHasAFocus). Parts are written relative to center; the focus is the hummed part.",
+    "shapes": {
+      "faceted": [ { "id": "focus", "kind": "facet", "center": [0, 0, 0], "rot": [0, 0, -90], "sides": 6, "radius": 0.065, "halfDepth": 0.05, "tip": [0.04, 0.04], "swatch": "hum" } ],
+      "jagged": [ { "id": "focus", "kind": "facet", "center": [0, 0, 0], "rot": [0, 0, -90], "sides": 5, "radius": 0.06, "jitter": 0.35, "tip": [0.06, 0], "swatch": "hum" } ],
+      "forked": [ { "id": "focus.0", "kind": "facet", "center": [0, 0.02, 0], "rot": [0, 0, -75], "sides": 4, "radius": 0.03, "tip": [0.08, 0], "swatch": "hum" },
+                  { "id": "focus.1", "kind": "facet", "center": [0, -0.02, 0], "rot": [0, 0, -105], "sides": 4, "radius": 0.03, "tip": [0.08, 0], "swatch": "hum" } ],
+      "bubbled": [ { "id": "focus.0", "kind": "blob", "center": [0, 0.03, 0], "radii": [0.04, 0.04, 0.04], "swatch": "hum" },
+                   { "id": "focus.1", "kind": "blob", "center": [0, -0.015, 0.026], "radii": [0.04, 0.04, 0.04], "swatch": "hum" },
+                   { "id": "focus.2", "kind": "blob", "center": [0, -0.015, -0.026], "radii": [0.04, 0.04, 0.04], "swatch": "hum" } ],
+      "wave": [ { "id": "focus", "kind": "loft", "swatch": "hum",
+                  "ctrl": [[0, "0.06*cos(0)", "0.06*sin(0)"], [0, "0.06*cos(30)", "0.06*sin(30)"], [0, "0.06*cos(60)", "0.06*sin(60)"], [0, "0.06*cos(90)", "0.06*sin(90)"],
+                           [0, "0.06*cos(120)", "0.06*sin(120)"], [0, "0.06*cos(150)", "0.06*sin(150)"], [0, "0.06*cos(180)", "0.06*sin(180)"], [0, "0.06*cos(210)", "0.06*sin(210)"],
+                           [0, "0.06*cos(240)", "0.06*sin(240)"], [0, "0.06*cos(270)", "0.06*sin(270)"], [0, "0.06*cos(300)", "0.06*sin(300)"], [0, "0.06*cos(330)", "0.06*sin(330)"],
+                           [0, "0.06*cos(360)", "0.06*sin(360)"]],
+                  "prof": [[0, 0.015, 0.015], [1, 0.015, 0.015]],
+                  "sag": [[0, 0], [0.125, 0.015], [0.25, 0], [0.375, -0.015], [0.5, 0], [0.625, 0.015], [0.75, 0], [0.875, -0.015], [1, 0]] } ],
+      "hollow": [ { "id": "focus", "kind": "loft", "swatch": "hum",
+                    "ctrl": [[0, "0.065*cos(0)", "0.065*sin(0)"], [0, "0.065*cos(30)", "0.065*sin(30)"], [0, "0.065*cos(60)", "0.065*sin(60)"], [0, "0.065*cos(90)", "0.065*sin(90)"],
+                             [0, "0.065*cos(120)", "0.065*sin(120)"], [0, "0.065*cos(150)", "0.065*sin(150)"], [0, "0.065*cos(180)", "0.065*sin(180)"], [0, "0.065*cos(210)", "0.065*sin(210)"],
+                             [0, "0.065*cos(240)", "0.065*sin(240)"], [0, "0.065*cos(270)", "0.065*sin(270)"], [0, "0.065*cos(300)", "0.065*sin(300)"], [0, "0.065*cos(330)", "0.065*sin(330)"],
+                             [0, "0.065*cos(360)", "0.065*sin(360)"]],
+                    "prof": [[0, 0.012, 0.012], [1, 0.012, 0.012]] } ],
+      "wisp": [ { "id": "focus", "kind": "blob", "center": [0, 0, 0], "radii": [0.05, 0.05, 0.05], "swatch": "hum" },
+                { "id": "focus.trail", "kind": "slab", "center": [-0.06, 0, 0], "half": [0.06, 0.008, 0.02], "swatch": "hum" } ],
+      "chunked": [ { "id": "focus", "kind": "slab", "center": [0, 0, 0], "half": [0.05, 0.05, 0.05], "bevel": 0.01, "swatch": "hum" } ],
+      "radiant": [ { "id": "focus", "kind": "facet", "center": [0, 0, 0], "rot": [0, 0, -90], "sides": 8, "radius": 0.06, "tip": [0.05, 0.05], "swatch": "hum" } ],
+      "runic": [ { "id": "focus", "kind": "slab", "center": [0, 0, 0], "half": [0.010, 0.07, 0.05], "swatch": "hum" },
+                 { "id": "focus.notch.0", "kind": "slab", "center": [0.012, -0.035, 0], "half": [0.004, 0.012, 0.004], "swatch": "trim" },
+                 { "id": "focus.notch.1", "kind": "slab", "center": [0.012, 0, 0], "half": [0.004, 0.012, 0.004], "swatch": "trim" },
+                 { "id": "focus.notch.2", "kind": "slab", "center": [0.012, 0.035, 0], "half": [0.004, 0.012, 0.004], "swatch": "trim" },
+                 { "id": "focus.notch.3", "kind": "slab", "center": [-0.012, -0.035, 0], "half": [0.004, 0.012, 0.004], "swatch": "trim" },
+                 { "id": "focus.notch.4", "kind": "slab", "center": [-0.012, 0, 0], "half": [0.004, 0.012, 0.004], "swatch": "trim" },
+                 { "id": "focus.notch.5", "kind": "slab", "center": [-0.012, 0.035, 0], "half": [0.004, 0.012, 0.004], "swatch": "trim" } ],
+      "shattered": [ { "id": "focus.0", "kind": "facet", "center": [0, 0.04, 0], "rot": [0, 0, -60], "sides": 3, "radius": 0.03, "tip": [0.05, 0], "swatch": "hum" },
+                     { "id": "focus.1", "kind": "facet", "center": [0, 0, 0.04], "rot": [90, 60, 0], "sides": 3, "radius": 0.03, "tip": [0.05, 0], "swatch": "hum" },
+                     { "id": "focus.2", "kind": "facet", "center": [0, -0.04, 0], "rot": [180, 0, 60], "sides": 3, "radius": 0.03, "tip": [0.05, 0], "swatch": "hum" },
+                     { "id": "focus.3", "kind": "facet", "center": [0, 0, -0.04], "rot": [-90, -60, 0], "sides": 3, "radius": 0.03, "tip": [0.05, 0], "swatch": "hum" } ],
+      "beam": [ { "id": "focus", "kind": "loft", "ctrl": [[-0.07, 0, 0], [0.13, 0, 0]], "prof": [[0, 0.018, 0.018], [1, 0.018, 0.018]], "swatch": "hum" },
+                { "id": "focus.cap", "kind": "blob", "center": [0.13, 0, 0], "radii": [0.03, 0.03, 0.03], "swatch": "hum" } ],
+      "streaked": [ { "id": "focus.0", "kind": "slab", "center": [-0.02, "-0.045*sin(0)", "0.045*cos(0)"], "rot": [0, 0, 0], "half": [0.07, 0.006, 0.015], "swatch": "hum" },
+                    { "id": "focus.1", "kind": "slab", "center": [-0.02, "-0.045*sin(120)", "0.045*cos(120)"], "rot": [120, 0, 0], "half": [0.07, 0.006, 0.015], "swatch": "hum" },
+                    { "id": "focus.2", "kind": "slab", "center": [-0.02, "-0.045*sin(240)", "0.045*cos(240)"], "rot": [240, 0, 0], "half": [0.07, 0.006, 0.015], "swatch": "hum" } ],
+      "rounded": [ { "id": "focus", "kind": "blob", "center": [0, 0, 0], "radii": [0.07, 0.07, 0.07], "e": 2.0, "swatch": "hum" },
+                   { "id": "focus.ring", "kind": "loft", "swatch": "hum",
+                     "ctrl": [[0, "0.08*cos(0)", "0.08*sin(0)"], [0, "0.08*cos(30)", "0.08*sin(30)"], [0, "0.08*cos(60)", "0.08*sin(60)"], [0, "0.08*cos(90)", "0.08*sin(90)"],
+                              [0, "0.08*cos(120)", "0.08*sin(120)"], [0, "0.08*cos(150)", "0.08*sin(150)"], [0, "0.08*cos(180)", "0.08*sin(180)"], [0, "0.08*cos(210)", "0.08*sin(210)"],
+                              [0, "0.08*cos(240)", "0.08*sin(240)"], [0, "0.08*cos(270)", "0.08*sin(270)"], [0, "0.08*cos(300)", "0.08*sin(300)"], [0, "0.08*cos(330)", "0.08*sin(330)"],
+                              [0, "0.08*cos(360)", "0.08*sin(360)"]],
+                     "prof": [[0, 0.008, 0.008], [1, 0.008, 0.008]] } ],
+      "hex": [ { "id": "focus", "kind": "facet", "center": [0, 0, 0], "rot": [0, 0, -90], "sides": 6, "radius": 0.07, "halfDepth": 0.012, "swatch": "hum" } ],
+      "droplet": [ { "id": "focus", "kind": "blob", "center": [0, 0, 0], "radii": [0.06, 0.04, 0.04], "swatch": "hum" },
+                   { "id": "focus.tip", "kind": "facet", "center": [0.06, 0, 0], "rot": [0, 0, -90], "sides": 6, "radius": 0.03, "tip": [0.05, 0], "swatch": "hum" } ],
+      "drag": [ { "id": "focus", "kind": "blob", "center": [0, 0, 0], "radii": [0.05, 0.05, 0.05], "swatch": "hum" },
+                { "id": "focus.trail.0", "kind": "slab", "center": [-0.07, 0, 0.025], "half": [0.07, 0.008, 0.012], "swatch": "hum" },
+                { "id": "focus.trail.1", "kind": "slab", "center": [-0.07, 0, -0.025], "half": [0.07, 0.008, 0.012], "swatch": "hum" } ],
+      "starburst": [ { "id": "focus", "kind": "blob", "center": [0, 0, 0], "radii": [0.035, 0.035, 0.035], "swatch": "hum" },
+                     { "id": "focus.spike.0", "kind": "facet", "center": [0, "0.035*cos(0)", "0.035*sin(0)"], "rot": [0, 0, 0], "sides": 3, "radius": 0.012, "tip": [0.05, 0], "swatch": "hum" },
+                     { "id": "focus.spike.1", "kind": "facet", "center": [0, "0.035*cos(45)", "0.035*sin(45)"], "rot": [45, 0, 0], "sides": 3, "radius": 0.012, "tip": [0.05, 0], "swatch": "hum" },
+                     { "id": "focus.spike.2", "kind": "facet", "center": [0, "0.035*cos(90)", "0.035*sin(90)"], "rot": [90, 0, 0], "sides": 3, "radius": 0.012, "tip": [0.05, 0], "swatch": "hum" },
+                     { "id": "focus.spike.3", "kind": "facet", "center": [0, "0.035*cos(135)", "0.035*sin(135)"], "rot": [135, 0, 0], "sides": 3, "radius": 0.012, "tip": [0.05, 0], "swatch": "hum" },
+                     { "id": "focus.spike.4", "kind": "facet", "center": [0, "0.035*cos(180)", "0.035*sin(180)"], "rot": [180, 0, 0], "sides": 3, "radius": 0.012, "tip": [0.05, 0], "swatch": "hum" },
+                     { "id": "focus.spike.5", "kind": "facet", "center": [0, "0.035*cos(225)", "0.035*sin(225)"], "rot": [225, 0, 0], "sides": 3, "radius": 0.012, "tip": [0.05, 0], "swatch": "hum" },
+                     { "id": "focus.spike.6", "kind": "facet", "center": [0, "0.035*cos(270)", "0.035*sin(270)"], "rot": [270, 0, 0], "sides": 3, "radius": 0.012, "tip": [0.05, 0], "swatch": "hum" },
+                     { "id": "focus.spike.7", "kind": "facet", "center": [0, "0.035*cos(315)", "0.035*sin(315)"], "rot": [315, 0, 0], "sides": 3, "radius": 0.012, "tip": [0.05, 0], "swatch": "hum" } ],
+      "tendril": [ { "id": "focus.0", "kind": "loft", "ctrl": [[-0.09, "0.02*cos(0)", "0.02*sin(0)"], [-0.02, "0.06*cos(45)", "0.06*sin(45)"], [0.05, "0.05*cos(90)", "0.05*sin(90)"]], "prof": [[0, 0.010, 0.010], [1, 0.006, 0.006]], "swatch": "hum" },
+                   { "id": "focus.1", "kind": "loft", "ctrl": [[-0.09, "0.02*cos(120)", "0.02*sin(120)"], [-0.02, "0.06*cos(165)", "0.06*sin(165)"], [0.05, "0.05*cos(210)", "0.05*sin(210)"]], "prof": [[0, 0.010, 0.010], [1, 0.006, 0.006]], "swatch": "hum" },
+                   { "id": "focus.2", "kind": "loft", "ctrl": [[-0.09, "0.02*cos(240)", "0.02*sin(240)"], [-0.02, "0.06*cos(285)", "0.06*sin(285)"], [0.05, "0.05*cos(330)", "0.05*sin(330)"]], "prof": [[0, 0.010, 0.010], [1, 0.006, 0.006]], "swatch": "hum" } ],
+      "drooped": [ { "id": "focus", "kind": "blob", "center": [0, 0, 0], "radii": [0.05, 0.05, 0.05], "swatch": "hum" },
+                   { "id": "focus.drop.0", "kind": "slab", "center": [0, -0.06, -0.03], "half": [0.008, 0.05, 0.012], "swatch": "hum" },
+                   { "id": "focus.drop.1", "kind": "slab", "center": [0, -0.06, 0], "half": [0.008, 0.05, 0.012], "swatch": "hum" },
+                   { "id": "focus.drop.2", "kind": "slab", "center": [0, -0.06, 0.03], "half": [0.008, 0.05, 0.012], "swatch": "hum" } ],
+      "cracked": [ { "id": "focus", "kind": "blob", "center": [0, 0, 0], "radii": [0.06, 0.06, 0.06], "swatch": "hum" },
+                   { "id": "focus.crack.0", "kind": "slab", "center": [0.058, 0, 0], "rot": [35, 0, 0], "half": [0.004, 0.07, 0.010], "swatch": "void" },
+                   { "id": "focus.crack.1", "kind": "slab", "center": [0.058, 0, 0], "rot": [-35, 0, 0], "half": [0.004, 0.07, 0.010], "swatch": "void" } ]
+    },
+    "miss": [ { "id": "focus", "kind": "blob", "center": [0, 0, 0], "radii": [0.07, 0.07, 0.07], "swatch": "miss",
+                "regions": [ { "kind": "band", "axis": "ly", "count": 4, "swatch": "missDark" } ] } ]
+  },
+
+  "shields": {
+    "buckler": {
+      "parts": [
+        { "id": "face", "kind": "loft", "ctrl": [[0, 0, 0], [0.02, 0, 0]], "prof": [[0, 0.28, 0.28], [1, 0.26, 0.26]], "caps": ["flat", "flat"], "swatch": "body" },
+        { "id": "boss", "kind": "blob", "center": [0.04, 0, 0], "radii": [0.03, 0.07, 0.07], "swatch": "trim" },
+        { "id": "rim", "kind": "loft", "swatch": "trim",
+          "ctrl": [[0.01, "0.28*cos(0)", "0.28*sin(0)"], [0.01, "0.28*cos(30)", "0.28*sin(30)"], [0.01, "0.28*cos(60)", "0.28*sin(60)"], [0.01, "0.28*cos(90)", "0.28*sin(90)"],
+                   [0.01, "0.28*cos(120)", "0.28*sin(120)"], [0.01, "0.28*cos(150)", "0.28*sin(150)"], [0.01, "0.28*cos(180)", "0.28*sin(180)"], [0.01, "0.28*cos(210)", "0.28*sin(210)"],
+                   [0.01, "0.28*cos(240)", "0.28*sin(240)"], [0.01, "0.28*cos(270)", "0.28*sin(270)"], [0.01, "0.28*cos(300)", "0.28*sin(300)"], [0.01, "0.28*cos(330)", "0.28*sin(330)"],
+                   [0.01, "0.28*cos(360)", "0.28*sin(360)"]],
+          "prof": [[0, 0.012, 0.012], [1, 0.012, 0.012]] },
+        { "id": "stud.0", "kind": "facet", "center": [0.025, "0.20*cos(0)", "0.20*sin(0)"], "rot": [0, 0, -90], "sides": 6, "radius": 0.012, "halfDepth": 0.006, "swatch": "trim" },
+        { "id": "stud.1", "kind": "facet", "center": [0.025, "0.20*cos(60)", "0.20*sin(60)"], "rot": [0, 0, -90], "sides": 6, "radius": 0.012, "halfDepth": 0.006, "swatch": "trim" },
+        { "id": "stud.2", "kind": "facet", "center": [0.025, "0.20*cos(120)", "0.20*sin(120)"], "rot": [0, 0, -90], "sides": 6, "radius": 0.012, "halfDepth": 0.006, "swatch": "trim" },
+        { "id": "stud.3", "kind": "facet", "center": [0.025, "0.20*cos(180)", "0.20*sin(180)"], "rot": [0, 0, -90], "sides": 6, "radius": 0.012, "halfDepth": 0.006, "swatch": "trim" },
+        { "id": "stud.4", "kind": "facet", "center": [0.025, "0.20*cos(240)", "0.20*sin(240)"], "rot": [0, 0, -90], "sides": 6, "radius": 0.012, "halfDepth": 0.006, "swatch": "trim" },
+        { "id": "stud.5", "kind": "facet", "center": [0.025, "0.20*cos(300)", "0.20*sin(300)"], "rot": [0, 0, -90], "sides": 6, "radius": 0.012, "halfDepth": 0.006, "swatch": "trim" },
+        { "id": "teeth.0", "kind": "facet", "center": [0.01, "0.29*cos(22.5)", "0.29*sin(22.5)"], "rot": [22.5, 0, 0], "sides": 4, "radius": 0.030, "halfDepth": 0.004, "tip": [0.05, 0], "swatch": "body" },
+        { "id": "teeth.1", "kind": "facet", "center": [0.01, "0.29*cos(67.5)", "0.29*sin(67.5)"], "rot": [67.5, 0, 0], "sides": 4, "radius": 0.030, "halfDepth": 0.004, "tip": [0.05, 0], "swatch": "body" },
+        { "id": "teeth.2", "kind": "facet", "center": [0.01, "0.29*cos(112.5)", "0.29*sin(112.5)"], "rot": [112.5, 0, 0], "sides": 4, "radius": 0.030, "halfDepth": 0.004, "tip": [0.05, 0], "swatch": "body" },
+        { "id": "teeth.3", "kind": "facet", "center": [0.01, "0.29*cos(157.5)", "0.29*sin(157.5)"], "rot": [157.5, 0, 0], "sides": 4, "radius": 0.030, "halfDepth": 0.004, "tip": [0.05, 0], "swatch": "body" },
+        { "id": "teeth.4", "kind": "facet", "center": [0.01, "0.29*cos(202.5)", "0.29*sin(202.5)"], "rot": [202.5, 0, 0], "sides": 4, "radius": 0.030, "halfDepth": 0.004, "tip": [0.05, 0], "swatch": "body" },
+        { "id": "teeth.5", "kind": "facet", "center": [0.01, "0.29*cos(247.5)", "0.29*sin(247.5)"], "rot": [247.5, 0, 0], "sides": 4, "radius": 0.030, "halfDepth": 0.004, "tip": [0.05, 0], "swatch": "body" },
+        { "id": "teeth.6", "kind": "facet", "center": [0.01, "0.29*cos(292.5)", "0.29*sin(292.5)"], "rot": [292.5, 0, 0], "sides": 4, "radius": 0.030, "halfDepth": 0.004, "tip": [0.05, 0], "swatch": "body" },
+        { "id": "teeth.7", "kind": "facet", "center": [0.01, "0.29*cos(337.5)", "0.29*sin(337.5)"], "rot": [337.5, 0, 0], "sides": 4, "radius": 0.030, "halfDepth": 0.004, "tip": [0.05, 0], "swatch": "body" },
+        { "id": "boss.spike", "kind": "facet", "center": [0.07, 0, 0], "rot": [0, 0, -90], "sides": 4, "radius": 0.03, "tip": [0.08, 0], "swatch": "trim" }
+      ],
+      "steps": { "1": ["face", "boss"], "2": ["rim"],
+                 "3": ["stud.0", "stud.1", "stud.2", "stud.3", "stud.4", "stud.5", "teeth.0", "teeth.1", "teeth.2", "teeth.3", "teeth.4", "teeth.5", "teeth.6", "teeth.7"],
+                 "4": ["boss.spike"] },
+      "replaces": {},
+      "signature": ["boss.spike"]
+    },
+    "kite": {
+      "parts": [
+        { "id": "face", "kind": "loft", "ctrl": [[0, 0.40, 0], [0, -0.55, 0]], "prof": [[0, 0.0125, 0.28], [1, 0.0125, 0.02]], "caps": ["flat", "flat"], "swatch": "body" },
+        { "id": "rim", "kind": "loft", "swatch": "trim",
+          "ctrl": [[0.012, 0.40, -0.28], [0.012, 0.40, 0.28], [0.012, -0.10, 0.143], [0.012, -0.55, 0], [0.012, -0.10, -0.143], [0.012, 0.40, -0.28]],
+          "prof": [[0, 0.010, 0.010], [1, 0.010, 0.010]] },
+        { "id": "boss", "kind": "blob", "center": [0.035, 0.10, 0], "radii": [0.025, 0.06, 0.06], "swatch": "trim" },
+        { "id": "crossband", "kind": "slab", "center": [0.016, 0.10, 0], "half": [0.004, 0.025, 0.24], "swatch": "trim" },
+        { "id": "horn.R", "kind": "facet", "center": [0, 0.40, 0.28], "rot": [45, 0, 0], "sides": 4, "radius": 0.050, "halfDepth": 0.004, "tip": [0.09, 0], "swatch": "body" },
+        { "id": "horn.L", "kind": "facet", "center": [0, 0.40, -0.28], "rot": [-45, 0, 0], "sides": 4, "radius": 0.050, "halfDepth": 0.004, "tip": [0.09, 0], "swatch": "body" },
+        { "id": "crest", "kind": "slab", "center": [0, 0.43, 0], "half": [0.010, 0.025, 0.20], "swatch": "trim" }
+      ],
+      "steps": { "1": ["face"], "2": ["rim"], "3": ["boss", "crossband", "horn.R", "horn.L"], "4": ["crest"] },
+      "replaces": {},
+      "signature": ["crest"]
+    },
+    "tower": {
+      "parts": [
+        { "id": "face", "kind": "slab", "center": [0, 0, 0], "half": [0.025, 0.65, 0.35], "bevel": 0.02, "swatch": "body" },
+        { "id": "rim.T", "kind": "slab", "center": [0.02, 0.63, 0], "half": [0.010, 0.025, 0.35], "swatch": "trim" },
+        { "id": "rim.B", "kind": "slab", "center": [0.02, -0.63, 0], "half": [0.010, 0.025, 0.35], "swatch": "trim" },
+        { "id": "rim.R", "kind": "slab", "center": [0.02, 0, 0.33], "half": [0.010, 0.65, 0.025], "swatch": "trim" },
+        { "id": "rim.L", "kind": "slab", "center": [0.02, 0, -0.33], "half": [0.010, 0.65, 0.025], "swatch": "trim" },
+        { "id": "rivet.R.0", "kind": "facet", "center": [0.03, -0.5, 0.25], "rot": [0, 0, -90], "sides": 6, "radius": 0.012, "halfDepth": 0.006, "swatch": "trim" },
+        { "id": "rivet.R.1", "kind": "facet", "center": [0.03, -0.25, 0.25], "rot": [0, 0, -90], "sides": 6, "radius": 0.012, "halfDepth": 0.006, "swatch": "trim" },
+        { "id": "rivet.R.2", "kind": "facet", "center": [0.03, 0, 0.25], "rot": [0, 0, -90], "sides": 6, "radius": 0.012, "halfDepth": 0.006, "swatch": "trim" },
+        { "id": "rivet.R.3", "kind": "facet", "center": [0.03, 0.25, 0.25], "rot": [0, 0, -90], "sides": 6, "radius": 0.012, "halfDepth": 0.006, "swatch": "trim" },
+        { "id": "rivet.R.4", "kind": "facet", "center": [0.03, 0.5, 0.25], "rot": [0, 0, -90], "sides": 6, "radius": 0.012, "halfDepth": 0.006, "swatch": "trim" },
+        { "id": "rivet.L.0", "kind": "facet", "center": [0.03, -0.5, -0.25], "rot": [0, 0, -90], "sides": 6, "radius": 0.012, "halfDepth": 0.006, "swatch": "trim" },
+        { "id": "rivet.L.1", "kind": "facet", "center": [0.03, -0.25, -0.25], "rot": [0, 0, -90], "sides": 6, "radius": 0.012, "halfDepth": 0.006, "swatch": "trim" },
+        { "id": "rivet.L.2", "kind": "facet", "center": [0.03, 0, -0.25], "rot": [0, 0, -90], "sides": 6, "radius": 0.012, "halfDepth": 0.006, "swatch": "trim" },
+        { "id": "rivet.L.3", "kind": "facet", "center": [0.03, 0.25, -0.25], "rot": [0, 0, -90], "sides": 6, "radius": 0.012, "halfDepth": 0.006, "swatch": "trim" },
+        { "id": "rivet.L.4", "kind": "facet", "center": [0.03, 0.5, -0.25], "rot": [0, 0, -90], "sides": 6, "radius": 0.012, "halfDepth": 0.006, "swatch": "trim" },
+        { "id": "merlon.0", "kind": "slab", "center": [0, 0.69, -0.24], "half": [0.025, 0.04, 0.05], "swatch": "body" },
+        { "id": "merlon.1", "kind": "slab", "center": [0, 0.69, 0], "half": [0.025, 0.04, 0.05], "swatch": "body" },
+        { "id": "merlon.2", "kind": "slab", "center": [0, 0.69, 0.24], "half": [0.025, 0.04, 0.05], "swatch": "body" },
+        { "id": "slit", "kind": "slab", "center": [0.026, 0.35, 0], "half": [0.004, 0.015, 0.12], "swatch": "void" },
+        { "id": "crest", "kind": "slab", "center": [0.04, 0, 0], "half": [0.015, 0.45, 0.020], "swatch": "trim" }
+      ],
+      "steps": { "1": ["face"], "2": ["rim.T", "rim.B", "rim.R", "rim.L"], "3": ["rivet.R.0", "rivet.R.1", "rivet.R.2", "rivet.R.3", "rivet.R.4", "rivet.L.0", "rivet.L.1", "rivet.L.2", "rivet.L.3", "rivet.L.4", "merlon.0", "merlon.1", "merlon.2"], "4": ["slit", "crest"] },
+      "replaces": {},
+      "signature": ["slit", "crest"]
+    }
+  },
+
+  "tools": {
+    "pickaxe": {
+      "parts": [
+        { "id": "haft", "kind": "loft", "ctrl": [[-0.15, 0, 0], [0.60, 0, 0]], "prof": [[0, 0.018, 0.018], [1, 0.018, 0.018]], "swatch": "haft" },
+        { "id": "head", "kind": "loft", "ctrl": [[0.60, 0, -0.22], [0.62, 0, 0], [0.60, 0, 0.22]], "prof": [[0, 0.008, 0.008], [0.5, 0.028, 0.028], [1, 0.008, 0.008]], "swatch": "body" },
+        { "id": "band.0", "kind": "loft", "ctrl": [[0.50, 0, 0], [0.53, 0, 0]], "prof": [[0, 0.024, 0.024], [1, 0.024, 0.024]], "swatch": "trim" },
+        { "id": "band.1", "kind": "loft", "ctrl": [[0.42, 0, 0], [0.45, 0, 0]], "prof": [[0, 0.024, 0.024], [1, 0.024, 0.024]], "swatch": "trim" },
+        { "id": "cheeks", "kind": "slab", "center": [0.56, 0, 0], "half": [0.080, 0.020, 0.100], "swatch": "body" },
+        { "id": "flute.U", "kind": "slab", "center": [0.62, 0.028, 0], "half": [0.006, 0.006, 0.17], "swatch": "trim" },
+        { "id": "flute.D", "kind": "slab", "center": [0.62, -0.028, 0], "half": [0.006, 0.006, 0.17], "swatch": "trim" }
+      ],
+      "steps": { "1": ["haft", "head"], "2": ["band.0", "band.1"], "3": ["cheeks"], "4": ["flute.U", "flute.D"] },
+      "replaces": {},
+      "signature": ["flute.U", "flute.D"]
+    },
+    "axe_tool": {
+      "parts": [
+        { "id": "haft", "kind": "loft", "ctrl": [[-0.15, 0, 0], [0.55, 0, 0]], "prof": [[0, 0.018, 0.018], [1, 0.018, 0.018]], "swatch": "haft" },
+        { "id": "bit", "kind": "slab", "center": [0.52, 0, 0.05], "rot": [90, 0, 0], "half": [0.04, 0.05, 0.008], "taper": 0.4, "swatch": "body" },
+        { "id": "band.0", "kind": "loft", "ctrl": [[0.44, 0, 0], [0.47, 0, 0]], "prof": [[0, 0.024, 0.024], [1, 0.024, 0.024]], "swatch": "trim" },
+        { "id": "band.1", "kind": "loft", "ctrl": [[0.36, 0, 0], [0.39, 0, 0]], "prof": [[0, 0.024, 0.024], [1, 0.024, 0.024]], "swatch": "trim" },
+        { "id": "poll", "kind": "slab", "center": [0.52, 0, -0.065], "half": [0.055, 0.020, 0.060], "swatch": "body" },
+        { "id": "beard", "kind": "slab", "center": [0.46, 0, 0.09], "half": [0.05, 0.008, 0.012], "swatch": "body" },
+        { "id": "beard.hook", "kind": "facet", "center": [0.42, 0, 0.10], "rot": [90, 0, 0], "sides": 3, "radius": 0.012, "tip": [0.03, 0], "swatch": "body" }
+      ],
+      "steps": { "1": ["haft", "bit"], "2": ["band.0", "band.1"], "3": ["poll"], "4": ["beard", "beard.hook"] },
+      "replaces": {},
+      "signature": ["beard", "beard.hook"]
+    },
+    "sickle": {
+      "parts": [
+        { "id": "handle", "kind": "loft", "ctrl": [[-0.10, 0, 0], [0.12, 0, 0]], "prof": [[0, 0.016, 0.016], [1, 0.016, 0.016]], "swatch": "grip" },
+        { "id": "blade", "kind": "loft", "ctrl": [[0.12, 0, 0], [0.25, 0, 0.06], [0.30, 0, 0.18], [0.22, 0, 0.28]], "prof": [[0, 0.012, 0.003], [1, 0.004, 0.002]], "swatch": "body" },
+        { "id": "ferrule", "kind": "loft", "ctrl": [[0.10, 0, 0], [0.13, 0, 0]], "prof": [[0, 0.020, 0.020], [1, 0.020, 0.020]], "swatch": "trim" },
+        { "id": "rib", "kind": "loft", "ctrl": [[0.13, 0, -0.008], [0.26, 0, 0.048], [0.312, 0, 0.18]], "prof": [[0, 0.006, 0.004], [1, 0.003, 0.002]], "swatch": "trim" },
+        { "id": "guard", "kind": "blob", "center": [0.115, 0, 0], "radii": [0.024, 0.010, 0.060], "swatch": "trim" },
+        { "id": "tooth.0", "kind": "facet", "center": [0.24, 0, 0.09], "rot": [-90, 0, 0], "sides": 3, "radius": 0.006, "tip": [0.012, 0], "swatch": "body" },
+        { "id": "tooth.1", "kind": "facet", "center": [0.27, 0, 0.14], "rot": [-90, 0, 0], "sides": 3, "radius": 0.006, "tip": [0.012, 0], "swatch": "body" },
+        { "id": "tooth.2", "kind": "facet", "center": [0.26, 0, 0.20], "rot": [-90, 0, 0], "sides": 3, "radius": 0.006, "tip": [0.012, 0], "swatch": "body" },
+        { "id": "tooth.3", "kind": "facet", "center": [0.21, 0, 0.25], "rot": [-90, 0, 0], "sides": 3, "radius": 0.006, "tip": [0.012, 0], "swatch": "body" }
+      ],
+      "steps": { "1": ["handle", "blade"], "2": ["ferrule"], "3": ["rib", "guard"], "4": ["tooth.0", "tooth.1", "tooth.2", "tooth.3"] },
+      "replaces": {},
+      "signature": ["tooth.0", "tooth.1", "tooth.2", "tooth.3"]
+    },
+    "fishing_rod": {
+      "parts": [
+        { "id": "rod", "kind": "loft", "ctrl": [[-0.25, 0, 0], [1.35, 0, 0]], "prof": [[0, 0.012, 0.012], [1, 0.004, 0.004]], "swatch": "body" },
+        { "id": "reel", "kind": "blob", "center": [0.10, -0.03, 0], "radii": [0.025, 0.025, 0.012], "swatch": "body" },
+        { "id": "guide.0", "kind": "blob", "center": [0.45, -0.012, 0], "radii": [0.006, 0.006, 0.006], "swatch": "trim" },
+        { "id": "guide.1", "kind": "blob", "center": [0.85, -0.010, 0], "radii": [0.006, 0.006, 0.006], "swatch": "trim" },
+        { "id": "guide.2", "kind": "blob", "center": [1.20, -0.008, 0], "radii": [0.005, 0.005, 0.005], "swatch": "trim" },
+        { "id": "cork", "kind": "loft", "ctrl": [[-0.20, 0, 0], [0.05, 0, 0]], "prof": [[0, 0.028, 0.028], [1, 0.028, 0.028]], "swatch": "grip" },
+        { "id": "butt", "kind": "blob", "center": [-0.27, 0, 0], "radii": [0.035, 0.030, 0.030], "swatch": "trim" }
+      ],
+      "steps": { "1": ["rod", "reel"], "2": ["guide.0", "guide.1", "guide.2"], "3": ["cork"], "4": ["butt"] },
+      "replaces": {},
+      "signature": ["butt"]
+    }
+  },
+
+  "arrow": {
+    "material": "iron",
+    "parts": [
+      { "id": "shaft", "kind": "loft", "ctrl": [[-0.70, 0, 0], [0.05, 0, 0]], "prof": [[0, 0.006, 0.006], [1, 0.006, 0.006]], "swatch": "haft" },
+      { "id": "head", "kind": "facet", "center": [0.08, 0, 0], "rot": [0, 0, -90], "sides": 4, "radius": 0.015, "halfDepth": 0.002, "tip": [0.04, 0], "swatch": "body" },
+      { "id": "fletch.0", "kind": "membrane", "spars": [[[-0.68, 0, 0], [-0.56, 0, 0]], [[-0.68, "0.02*cos(0)", "0.02*sin(0)"], [-0.58, "0.02*cos(0)", "0.02*sin(0)"]]], "thickness": 0.002, "swatch": "body", "material": "cloth" },
+      { "id": "fletch.1", "kind": "membrane", "spars": [[[-0.68, 0, 0], [-0.56, 0, 0]], [[-0.68, "0.02*cos(120)", "0.02*sin(120)"], [-0.58, "0.02*cos(120)", "0.02*sin(120)"]]], "thickness": 0.002, "swatch": "body", "material": "cloth" },
+      { "id": "fletch.2", "kind": "membrane", "spars": [[[-0.68, 0, 0], [-0.56, 0, 0]], [[-0.68, "0.02*cos(240)", "0.02*sin(240)"], [-0.58, "0.02*cos(240)", "0.02*sin(240)"]]], "thickness": 0.002, "swatch": "body", "material": "cloth" }
+    ]
+  },
+
+  "props": {
+    "prop.pitchfork": { "hand": "main", "material": "wood_light", "parts": [
+      { "id": "haft", "kind": "loft", "ctrl": [[-0.60, 0, 0], [0.90, 0, 0]], "prof": [[0, 0.016, 0.016], [1, 0.016, 0.016]], "swatch": "body" },
+      { "id": "crossbar", "kind": "slab", "center": [0.90, 0, 0], "half": [0.010, 0.010, 0.058], "swatch": "body", "material": "iron" },
+      { "id": "tine.0", "kind": "loft", "ctrl": [[0.90, 0, -0.05], [1.10, 0, -0.05]], "prof": [[0, 0.008, 0.008], [1, 0.004, 0.004]], "swatch": "body", "material": "iron" },
+      { "id": "tine.1", "kind": "loft", "ctrl": [[0.90, 0, 0], [1.10, 0, 0]], "prof": [[0, 0.008, 0.008], [1, 0.004, 0.004]], "swatch": "body", "material": "iron" },
+      { "id": "tine.2", "kind": "loft", "ctrl": [[0.90, 0, 0.05], [1.10, 0, 0.05]], "prof": [[0, 0.008, 0.008], [1, 0.004, 0.004]], "swatch": "body", "material": "iron" } ] },
+    "prop.ledger": { "hand": "off", "material": "leather", "parts": [
+      { "id": "book", "kind": "slab", "center": [0, 0, 0], "half": [0.020, 0.11, 0.08], "swatch": "body" } ] },
+    "prop.book": { "hand": "off", "material": "leather", "parts": [
+      { "id": "book", "kind": "slab", "center": [0, 0, 0], "half": [0.022, 0.09, 0.065], "swatch": "body" },
+      { "id": "strap", "kind": "slab", "center": [0, 0, 0], "half": [0.024, 0.012, 0.067], "swatch": "trim" } ] },
+    "prop.broom": { "hand": "main", "material": "wood_light", "parts": [
+      { "id": "haft", "kind": "loft", "ctrl": [[-0.60, 0, 0], [0.70, 0, 0]], "prof": [[0, 0.016, 0.016], [1, 0.016, 0.016]], "swatch": "body" },
+      { "id": "bristles", "gen": "clump", "count": 30, "anchor": [[0.70, 0, -0.04], [0.70, 0, 0.04]], "dir": [1, 0, 0], "len": 0.20, "radius": 0.006, "swatch": "body", "material": "bamboo" } ] }
+  },
+
+  "placeholder": {
+    "parts": [
+      { "id": "stick", "kind": "loft", "ctrl": [[-0.15, 0, 0], [0.45, 0, 0]], "prof": [[0, 0.02, 0.02], [1, 0.02, 0.02]], "swatch": "miss",
+        "regions": [ { "kind": "band", "axis": "s", "count": 6, "swatch": "missDark" } ] }
+    ]
+  },
+
+  "grip": { "offset": [0.02, -0.01, 0.0], "pitchDeg": -70 },
+  "twoHand": { "sword_1h": "hilt:-0.12", "axe": "hilt:-0.18", "mace": "hilt:-0.14", "sword_2h": "hilt:-0.14",
+               "hammer_2h": "spaced:-0.20", "spear": "spaced:-0.45", "staff": "spaced:-0.40", "bow": "bow" },
+  "defaultHands": { "sword_2h": 2, "hammer_2h": 2, "spear": 2, "staff": 2, "bow": 2, "*": 1 },
+  "holster": { "hip": ["sword_1h", "dagger", "axe", "mace"], "back": ["sword_2h", "hammer_2h", "spear", "staff", "bow"],
+               "hipAt": "spine.0+(-0.02,-0.02,-0.11) rot=(0,0,-110)", "backAt": "spine.2+(-0.10,0.02,0) rot=(0,0,-150)" },
+  "hold": { "sword_1h": { "pitch": 28, "yaw": 8 }, "sword_2h": { "pitch": 62, "yaw": 18 }, "dagger": { "pitch": 10, "yaw": 5 },
+            "axe": { "pitch": 35, "yaw": 5 }, "mace": { "pitch": 40, "yaw": 5 }, "hammer_2h": { "pitch": 70, "yaw": 20 },
+            "spear": { "pitch": 78, "yaw": 8 }, "staff": { "pitch": 75, "yaw": 10 }, "bow": { "pitch": -60, "yaw": 0 },
+            "shield": { "pitch": 0, "yaw": 0 }, "tool": { "pitch": 30, "yaw": 5 }, "prop": { "pitch": 60, "yaw": 0 } },
+  "holdVillager": { "spear": { "pitch": 88, "yaw": 0 } },
+  "cells": [0.010, 0.025, 0.050]
+}

@@ -70,13 +70,14 @@ public static class Program
             "unbound" => Bind("NO-SUCH-ANCHOR"),
             "skills" => Skills(root),
             "bodies" => Bodies(root, probe),
+            "bodies-all" => BodiesAll(root, probe),
             _ => Usage(),
         };
     }
 
     private static int Usage()
     {
-        Console.Error.WriteLine("usage: <bound|unbound|skills|bodies>");
+        Console.Error.WriteLine("usage: <bound|unbound|skills|bodies|bodies-all>");
         return ExitBadUsage;
     }
 
@@ -240,6 +241,97 @@ public static class Program
             }
         }
         Console.Out.WriteLine($"bodies={ids.Count} failed={failed}");
+        return failed == 0 ? ExitOk : ExitBodyFailure;
+    }
+
+    /// <summary>
+    /// <c>bodies-all</c> (people spec 10.3): every enemy the game can spawn, and every <see cref="BodyFixtures"/>
+    /// fixture, resolved, meshed at all three LODs and hashed, so a gate can prove that a change to the body system
+    /// left every ENEMY byte-identical, not only the species rows the <c>bodies</c> mode walks.
+    ///
+    /// WHY A SECOND MODE. <c>bodies</c> iterates the species rows only (7 files, 16 rows) and prints LOD0, while
+    /// most of the ~49 hostiles resolve by template, category or noun routes it never reaches, and LOD1 and LOD2
+    /// have their own grids (fact 23). It is also the build-timing probe, so it warms and times, and its build
+    /// lines carry milliseconds (fact 77). This mode is the byte-identity probe: nothing timed, nothing printed
+    /// but the count and one hash line per body, so its WHOLE output is the thing a gate diffs.
+    ///
+    /// LOADED AS THE GAME LOADS THEM (fact 85): <c>LoadFromFiles</c>, then <c>UpdateLoader.LoadEnemyUpdates</c>, as
+    /// CombatWorld does; <c>bodies</c> calls only the first. Then the 18 numbered fixtures and the unnumbered
+    /// <c>hoard_keeper</c> - every definition BodyFixtures holds - under the id <c>fixture.&lt;EnemyId&gt;</c>, so a
+    /// fixture can never collide with a loaded enemy, today or after a content update. The enemy pose golden
+    /// (W0b) enumerates the same set by the same rule, and every gate checks that its count equals this one.
+    ///
+    /// EACH BODY IS WHAT THE GAME WOULD DRAW (BodyLibrary.BuildProduct): a resolved recipe is meshed at LOD0-2 and
+    /// its rig built from LOD0's rest geometry; a MISS recipe, or a build or rig that throws, is the MISS body
+    /// (BodyMissMesh at the recipe's visual size, in all three LOD slots) under the MISS recipe the library would
+    /// hold. So the route column reads <c>miss</c> exactly where the game would draw the marker, and a body that
+    /// starts failing changes its route and its hashes, which the diff sees. The reason goes to stderr: the
+    /// compared stream stays count and hash lines only, and the exit code is 67 when any body failed to build.
+    ///
+    /// Line format: <c>[bodyhash-all] count=&lt;N&gt;</c> first (so a run that stops early is short by lines a gate
+    /// can count), then <c>[bodyhash-all] &lt;id&gt; &lt;route&gt; &lt;recipeHash&gt; &lt;lod0&gt; &lt;lod1&gt; &lt;lod2&gt;</c>, sorted by
+    /// id (ordinal), 16 hex digits each. Eight threads, as <c>bodies</c>: a build is independent of the thread
+    /// count (creature spec 4.4), so the number changes when the work runs, never what it produces.
+    /// </summary>
+    private static int BodiesAll(string root, VisualRows rows)
+    {
+        BodyConfig? cfg;
+        try
+        {
+            (cfg, var warning, _) = BodyConfig.Load(root);
+            if (cfg is null) { Console.Error.WriteLine($"[bodyerror] config {warning}"); return ExitBodyFailure; }
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine($"[bodyerror] config {e.GetType().Name}: {e.Message}");
+            return ExitBodyFailure;
+        }
+
+        var db = new EnemyDatabase();
+        db.LoadFromFiles(root);
+        UpdateLoader.LoadEnemyUpdates(root, db);
+        var fixtures = BodyFixtures.Fixtures.Append(BodyFixtures.HoardKeeper)
+                                   .Select(d => (Id: "fixture." + d.EnemyId, Def: d));
+        var entries = db.Enemies.Select(kv => (Id: kv.Key, Def: kv.Value))
+                                .Concat(fixtures)
+                                .OrderBy(e => e.Id, StringComparer.Ordinal)
+                                .ToList();
+        // A duplicate id would print two lines a sorted diff could pair either way; refuse rather than print.
+        var dup = entries.GroupBy(e => e.Id, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1);
+        if (dup is not null) { Console.Error.WriteLine($"[bodyerror] duplicate id {dup.Key}"); return ExitBodyFailure; }
+
+        var par = new ParallelOptions { MaxDegreeOfParallelism = 8 };
+        var failed = 0;
+        Console.Out.WriteLine($"[bodyhash-all] count={entries.Count}");
+        foreach (var (id, def) in entries)
+        {
+            BodyRecipe recipe;
+            try { recipe = BodyResolver.Resolve(def, cfg, rows); }
+            catch (Exception e) { recipe = BodyResolver.Miss($"resolver: {e.GetType().Name}: {e.Message}", def); }
+
+            if (!recipe.IsMiss)
+            {
+                try
+                {
+                    var lods = new BodyArrays[3];
+                    for (var lod = 0; lod < 3; lod++) lods[lod] = BodyMesher.Build(recipe, cfg, lod, par);
+                    BodyRig.Build(recipe, lods[0].Rest, cfg);
+                    Console.Out.WriteLine($"[bodyhash-all] {id} {recipe.Route} {recipe.Hash:x16} " +
+                                          $"{lods[0].ComputeHash():x16} {lods[1].ComputeHash():x16} {lods[2].ComputeHash():x16}");
+                    continue;
+                }
+                catch (Exception e)
+                {
+                    Console.Error.WriteLine($"[bodyerror] {id} build: {e.GetType().Name}: {e.Message}");
+                    failed++;
+                    recipe = BodyResolver.Miss($"build: {e.GetType().Name}: {e.Message}", def);
+                }
+            }
+            else Console.Error.WriteLine($"[bodymiss] {id} {recipe.MissReason}");
+
+            var miss = BodyMissMesh.Build(recipe.VisualSize).ComputeHash();
+            Console.Out.WriteLine($"[bodyhash-all] {id} {recipe.Route} {recipe.Hash:x16} {miss:x16} {miss:x16} {miss:x16}");
+        }
         return failed == 0 ? ExitOk : ExitBodyFailure;
     }
 
