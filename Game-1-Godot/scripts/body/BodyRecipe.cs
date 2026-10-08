@@ -210,6 +210,34 @@ public sealed class BodyRecipe
     /// </summary>
     public IReadOnlyDictionary<string, BodyGenKind> GeneratorKinds = new Dictionary<string, BodyGenKind>(StringComparer.Ordinal);
 
+    /// <summary>
+    /// ADDED BY THE PEOPLE BUILD (PEOPLE_AND_GEAR_BUILD_SPEC 5.2 item 1, D27): piece mode. Null, the default, is
+    /// every enemy: the mesher then picks its cell from the recipe's own extent and its budget loop, exactly as
+    /// before. Set, it holds the cell (plan units) the mesher must use at LOD0, LOD1 and LOD2, one attempt each,
+    /// no budget loop. A people piece (a shell, a pauldron, a helm) is a recipe far smaller than the body it sits
+    /// on, so left to itself it would mesh at a finer cell on an unrelated lattice, and two surfaces a few
+    /// hundredths apart tessellated on unrelated lattices interpenetrate (spec D27, COR-3). Hashed only when set
+    /// (see CanonicalText), so no enemy's text, hash or disk-cache key moves (T16).
+    ///
+    /// A property where the spec writes a field, and the one departure in this pair: BodyRecipeTests' field census
+    /// (EveryRecipeFieldIsEitherHashedOrADeclaredDiagnostic) fails on any new public field until that test file
+    /// classifies it, and the people build may not edit the creature-body tests (W1a: "every existing body test
+    /// green and unedited"). The census proves "every field reaches the hash, or is declared a diagnostic"; for
+    /// these two the same proof is PieceModeTests.EachTokenIsAppendedOnlyWhenSet, which also proves the stronger
+    /// half the census cannot state: that leaving them null reaches nothing.
+    /// </summary>
+    public float[]? PieceCells { get; set; }
+
+    /// <summary>
+    /// ADDED BY THE PEOPLE BUILD (spec 5.2 item 2): the lattice origin (plan units) per LOD, read only when
+    /// <see cref="PieceCells"/> is also set. The mesher's grid then starts on the lattice point at or below the
+    /// padded bounds' minimum, so the recipe is sampled at exactly the points of the lattice that starts here,
+    /// wherever its own bounds lie: one build's base bodies (every head) and every piece of that build share one
+    /// grid (spec 5.2 item 5). Null with PieceCells set is a held item, which has no body to share a lattice with.
+    /// A property for the reason <see cref="PieceCells"/> gives.
+    /// </summary>
+    public Vector3[]? PieceOrigins { get; set; }
+
     // Shared by every default GaitSpec, so it is a ReadOnlyDictionary: a caller that cast a plain Dictionary
     // back out and wrote to it would otherwise change the phases of every recipe at once.
     private static readonly IReadOnlyDictionary<string, float> EmptyPhases =
@@ -263,6 +291,16 @@ public sealed class BodyRecipe
             ("Units", Canon.Str(Units)),
             ("VisualSize", Canon.Num(VisualSize))));
         sb.Append("|MesherVersion=").Append(mesherVersion.ToString(CultureInfo.InvariantCulture));
+        // Piece mode (spec 5.2 item 1) changes the mesh, so a recipe that sets it must hash differently from the
+        // same recipe meshed on its own lattice: that is what keeps a piece's disk-cache entry from answering for
+        // another lattice. Each token is appended ONLY when its field is set, never as an empty or "null" token,
+        // because every enemy leaves both null and its canonical text must stay byte-identical (T16, the
+        // bodies-all diff). Numbers go through Canon.Num like every other float here.
+        if (PieceCells is { } cells)
+            sb.Append("|PieceCells=").Append(string.Join(",", cells.Select(c => Canon.Num(c))));
+        if (PieceOrigins is { } origins)
+            sb.Append("|PieceOrigins=").Append(string.Join(";", origins.Select(o =>
+                Canon.Num(o.X) + "," + Canon.Num(o.Y) + "," + Canon.Num(o.Z))));
         return sb.ToString();
     }
 

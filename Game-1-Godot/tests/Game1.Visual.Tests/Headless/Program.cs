@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using Game1.Core.Combat;
 using Game1.Core.Content;
 using Game1.Core.Data;
+using Game1.Core.Looks;
 using Game1.Godot;
 using Godot;
 
@@ -71,13 +72,14 @@ public static class Program
             "skills" => Skills(root),
             "bodies" => Bodies(root, probe),
             "bodies-all" => BodiesAll(root, probe),
+            "people" => People(root, probe, args.Skip(1).ToArray()),
             _ => Usage(),
         };
     }
 
     private static int Usage()
     {
-        Console.Error.WriteLine("usage: <bound|unbound|skills|bodies|bodies-all>");
+        Console.Error.WriteLine("usage: <bound|unbound|skills|bodies|bodies-all|people [--threads <n>]>");
         return ExitBadUsage;
     }
 
@@ -333,6 +335,150 @@ public static class Program
             Console.Out.WriteLine($"[bodyhash-all] {id} {recipe.Route} {recipe.Hash:x16} {miss:x16} {miss:x16} {miss:x16}");
         }
         return failed == 0 ? ExitOk : ExitBodyFailure;
+    }
+
+    // people (spec 13): the base body's build budget, 3 LODs, warm median of 3 - target 120 ms, gate 200 ms.
+    private const double PeopleBuildTargetMs = 120;
+    private const double PeopleBuildGateMs = 200;
+
+    /// <summary>
+    /// <c>people [--threads &lt;n&gt;]</c> (people spec 10.1, 13, task W1d): the people base bodies - 3 builds x 3 heads,
+    /// <c>PeopleKit.BaseRecipe</c> exactly as the game and PeopleLab build them - each resolved, meshed at all three
+    /// LODs, hashed and timed. Waves 2 and 3 append their looks and held items to the same fixed list (spec 10.1).
+    ///
+    /// Output: <c>[peoplehash] count=&lt;N&gt;</c> first (N is the length of the fixed list, so a run that prints nothing
+    /// or stops early is short by lines a gate can count, T18), then per body
+    /// <c>[peoplehash] &lt;name&gt; &lt;key:x16&gt; &lt;lod0MeshHash:x16&gt;</c>, a <c>[peoplebuild]</c> line (vertices per LOD
+    /// against <c>budgets.lookVerts</c>, the warm median of three 3-LOD builds against spec 13's 120 / 200 ms, the
+    /// LOD0 grid count and whether the body meshed on its build's lattice) and a
+    /// <c>[peoplewarm] &lt;name&gt; passes=&lt;n&gt; steady=&lt;true|false&gt;</c> line. Only the hash
+    /// lines are a determinism claim; the build and warm lines carry wall-clock times (fact 77), so a gate compares
+    /// <c>grep '^\[peoplehash\] '</c> and reads the rest as measurements.
+    ///
+    /// THE KEY COLUMN of a base body is its recipe hash. A base body is not a look: it has no LookRecipe and so no
+    /// MeshKey (spec 4.1) until LookAssembler (W2a) puts a look on it, and its recipe hash is the identity of exactly
+    /// what was meshed - the build's row, the head, and for the long and square heads the build's lattice (spec 5.2
+    /// item 5), which the canonical text carries. The look lines W2c appends print LookRecipe.MeshKey there.
+    ///
+    /// <c>--threads &lt;n&gt;</c> sets the mesher's MaxDegreeOfParallelism, here and for the lattice the long and square
+    /// heads are meshed on (the <c>bodies</c> mode hard-codes 8, fact 85). The mesher is thread-count independent
+    /// (CBS D34), so <c>--threads 1</c> and <c>--threads 8</c> must print identical hash lines (T18); that is the claim
+    /// this argument exists to test, not a tuning knob. Default 8, the count spec 13's budget row names.
+    ///
+    /// THE TIMING DISCIPLINE is the <c>bodies</c> mode's, reused rather than restated (spec 13): the power-throttling
+    /// opt-out first, the process-wide warm-up on the first body (tier-up of the mesher's hot loops), then every body
+    /// warmed until two passes agree (<see cref="WarmUntilSteady"/>), then the median of three timed builds with all
+    /// three printed. The lattice is measured once per build by the first base body that needs it and cached by the
+    /// kit, so it is never inside a timed build: what is timed is the body's own three LODs, the cost spec 13 budgets.
+    /// </summary>
+    private static int People(string root, VisualRows rows, string[] args)
+    {
+        var threads = 8;
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--threads" && i + 1 < args.Length
+                && int.TryParse(args[i + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n >= 1)
+            {
+                threads = n;
+                i++;
+                continue;
+            }
+            // A mistyped argument must not quietly run the default: a "--thread 1" run that printed 8-thread hashes
+            // would make the 1-against-8 comparison compare 8 with 8 and pass for the wrong reason.
+            Console.Error.WriteLine($"[peopleerror] argument '{args[i]}' is not --threads <n> with n >= 1");
+            return Usage();
+        }
+
+        BodyConfig? cfg;
+        KitCatalog? catalog;
+        try
+        {
+            (cfg, var warning, _) = BodyConfig.Load(root);
+            if (cfg is null) { Console.Out.WriteLine($"[peopleerror] creature-bodies config {warning}"); return ExitBodyFailure; }
+            (catalog, var kitWarning, _) = KitCatalog.Load(root);
+            if (catalog is null) { Console.Out.WriteLine($"[peopleerror] {KitCatalog.FileName} {kitWarning}"); return ExitBodyFailure; }
+        }
+        catch (Exception e)
+        {
+            Console.Out.WriteLine($"[peopleerror] config {e.GetType().Name}: {e.Message}");
+            return ExitBodyFailure;
+        }
+
+        Console.Out.WriteLine($"[peopleqos] power-throttling {OptOutOfPowerThrottling()} threads={threads}");
+
+        var par = new ParallelOptions { MaxDegreeOfParallelism = threads };
+        var kit = new PeopleKit(catalog, cfg, rows, par);
+        var budget = catalog.Budgets.LookVerts;
+        // The fixed list, in the kit's canonical build and head order (spec 3.1.2), never a dictionary's order: the
+        // order of the lines is part of what two processes must agree on.
+        var list = PeopleKit.Builds.SelectMany(b => PeopleKit.Heads.Select(h => (Build: b, Head: h))).ToList();
+        Console.Out.WriteLine($"[peoplehash] count={list.Count}");
+        var failed = 0;
+        var warmed = false;
+        foreach (var (build, head) in list)
+        {
+            var name = PeopleKit.BaseId(build, head);
+            try
+            {
+                var recipe = kit.BaseRecipe(build, head, out var parseNotices);
+                if (recipe.IsMiss)
+                {
+                    Console.Out.WriteLine($"[peopleerror] {name} MISS {recipe.MissReason}");
+                    failed++;
+                    continue;
+                }
+                if (!warmed)
+                {
+                    var warm = Stopwatch.StartNew();
+                    for (var pass = 0; pass < 2 || warm.Elapsed.TotalMilliseconds < WarmMs; pass++)
+                        for (var lod = 0; lod < 3; lod++) BodyMesher.Build(recipe, cfg, lod, par);
+                    warmed = true;
+                }
+                var (passes, steady) = WarmUntilSteady(recipe, cfg, par);
+                var lods = new BodyArrays[3];
+                var runs = new double[3];
+                for (var run = 0; run < runs.Length; run++)
+                {
+                    var sw = Stopwatch.StartNew();
+                    for (var lod = 0; lod < 3; lod++) lods[lod] = BodyMesher.Build(recipe, cfg, lod, par);
+                    runs[run] = sw.Elapsed.TotalMilliseconds;
+                }
+                var ms = runs.OrderBy(x => x).ElementAt(runs.Length / 2);
+
+                Console.Out.WriteLine($"[peoplehash] {name} {recipe.Hash:x16} {lods[0].ComputeHash():x16}");
+                Console.Out.WriteLine(PeopleBuildLine(name, recipe, lods, budget, ms, runs, threads));
+                var p = string.Join("/", passes.Select(x => x.ToString("0.0", CultureInfo.InvariantCulture)));
+                var timed = runs[0] > ColdFactor * ms ? "FIRST-SLOW" : "warm";
+                Console.Out.WriteLine($"[peoplewarm] {name} passes={passes.Count} steady={(steady ? "true" : "false")} ({p}) timed={timed}");
+                foreach (var n in parseNotices.Concat(lods.SelectMany(l => l.Stats.Notices)).Distinct(StringComparer.Ordinal))
+                    Console.Out.WriteLine($"[peoplenotice] {name} {n}");
+            }
+            catch (Exception e)
+            {
+                Console.Out.WriteLine($"[peopleerror] {name} {e.GetType().Name}: {e.Message}");
+                failed++;
+            }
+        }
+        Console.Out.WriteLine($"people={list.Count} failed={failed}");
+        return failed == 0 ? ExitOk : ExitBodyFailure;
+    }
+
+    /// <summary>
+    /// <c>[peoplebuild] &lt;name&gt; route=... lod0 &lt;v&gt;/&lt;budget&gt; lod1 ... lod2 ... verts=ok|OVER build &lt;ms&gt;ms
+    /// (runs a/b/c) budget=ok|OVER-TARGET|OVER-GATE threads=&lt;n&gt; grid0=&lt;n&gt; piece-mode=&lt;yes|no&gt;</c>. Every
+    /// verdict is printed and none fails the run: the exit code is about the bodies, and a timing on a shared machine
+    /// is evidence the gate reads against spec 13 (the <c>bodies</c> mode's posture).
+    /// </summary>
+    private static string PeopleBuildLine(string name, BodyRecipe r, BodyArrays[] lods, IReadOnlyList<int> budget,
+                                          double ms, double[] runs, int threads)
+    {
+        static string N(double v, string f) => v.ToString(f, CultureInfo.InvariantCulture);
+        var verts = string.Join(" ", lods.Select((l, i) => $"lod{i} {l.Stats.Verts}/{(i < budget.Count ? budget[i] : 0)}"));
+        var over = lods.Select((l, i) => i < budget.Count && l.Stats.Verts > budget[i]).Any(x => x);
+        var timing = ms <= PeopleBuildTargetMs ? "ok" : ms <= PeopleBuildGateMs ? "OVER-TARGET" : "OVER-GATE";
+        return $"[peoplebuild] {name} route={r.Route} {verts} verts={(over ? "OVER" : "ok")} " +
+               $"build {N(ms, "0.0")}ms (runs {string.Join("/", runs.Select(x => N(x, "0.0")))}) budget={timing} " +
+               $"threads={threads} grid0={lods[0].Stats.Grid} piece-mode={(r.PieceCells is null ? "no" : "yes")}";
     }
 
     /// <summary>

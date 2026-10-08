@@ -69,8 +69,11 @@
     <Compile Include="..\..\..\scripts\body\BodyMesher.cs"   Link="linked\body\BodyMesher.cs" />
     <Compile Include="..\..\..\scripts\body\BodyRig.cs"      Link="linked\body\BodyRig.cs" />
     <Compile Include="..\..\..\scripts\body\BodyPose.cs"     Link="linked\body\BodyPose.cs" />
+    <Compile Include="..\..\..\scripts\body\BodyPose.People.cs" Link="linked\body\BodyPose.People.cs" />
     <Compile Include="..\..\..\scripts\body\BodyResolver.cs" Link="linked\body\BodyResolver.cs" />
     <Compile Include="..\..\..\scripts\body\BodyFixtures.cs" Link="linked\body\BodyFixtures.cs" />
+    <!-- The engine-free people code: the same one top-level wildcard as Game1.Visual.Tests (spec section 14). -->
+    <Compile Include="..\..\..\scripts\people\*.cs" Link="linked\people\%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

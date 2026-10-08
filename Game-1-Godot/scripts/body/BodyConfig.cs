@@ -115,6 +115,46 @@ public sealed class BodyConfig
         return new Loader().PatchPart(target, patch, path ?? "", notices);
     }
 
+    /// <summary>
+    /// ADDED BY THE PEOPLE BUILD (PEOPLE_AND_GEAR_BUILD_SPEC 5.1, D26): parses ONE species row against THIS loaded
+    /// config, with exactly the loader's strictness - the same field parser, the same per-row validation, and an
+    /// invalid row marked as a whole-file load would mark it (InvalidReason holds every problem; one
+    /// "[body] invalid species &lt;id&gt;: ..." notice). The people base body is a species row that lives in
+    /// humanoid-kit.json, not in a creature-species-*.json, and it is injected into the resolver rather than
+    /// added here, so <see cref="Species"/>, every other block, every species count and every config hash stay
+    /// exactly as loaded (fact 21). It is an instance method because validation reads the loaded plans: a static
+    /// parser could not tell a plan that exists from one that does not, so it could not set InvalidReason.
+    /// Never throws for bad data: a malformed row comes back invalid, and the resolver turns that into a MISS.
+    /// </summary>
+    public SpeciesRow ParseSpeciesRow(JsonObject row, string id, string sourceFile, List<string> notices)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        ArgumentNullException.ThrowIfNull(id);
+        ArgumentNullException.ThrowIfNull(notices);
+        var loader = new Loader(this);
+        var parsed = loader.ParseOneSpecies(row, id, sourceFile ?? "");
+        notices.AddRange(loader.Notices);
+        return parsed;
+    }
+
+    /// <summary>
+    /// ADDED BY THE PEOPLE BUILD (spec 5.1, 5.2 "A piece recipe"): parses one part as a species row's part list
+    /// parses it (no module "@anchor" default, not inside a generator), against THIS loaded config. A people
+    /// piece is a recipe of kit forms that never sat in a species file, and they must meet the loader's rules -
+    /// a subtract part names the part it carves (fact 71), a join carries its k - or the mesher would draw what
+    /// the loader would have refused. A part with any problem throws <see cref="FormatException"/> naming every
+    /// problem, as <see cref="PatchPart"/> does: a part has no InvalidReason slot, and a silently skipped part
+    /// would draw a piece with a hole where the form should be. Unknown keys are notices in
+    /// <paramref name="notices"/>.
+    /// </summary>
+    public PartSpec ParsePart(JsonObject part, string path, List<string> notices)
+    {
+        ArgumentNullException.ThrowIfNull(part);
+        ArgumentNullException.ThrowIfNull(notices);
+        var loader = new Loader(this);
+        return loader.ParseOnePart(part, path ?? "", notices);
+    }
+
     // ---- metadata --------------------------------------------------------------------------------------
 
     /// <summary>The "metadata" object every body file carries (spec 2.3). Documentation, parsed so it is
@@ -1130,7 +1170,7 @@ public sealed class BodyConfig
         private static readonly MethodInfo CloneMethod =
             typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
-        private readonly BodyConfig _cfg = new();
+        private readonly BodyConfig _cfg;
         private readonly List<string> _notices = new();
         private readonly HashSet<string> _noticeSet = new(StringComparer.Ordinal);
         private readonly Entry _global = new();
@@ -1140,6 +1180,19 @@ public sealed class BodyConfig
         private readonly Dictionary<string, Entry> _categories = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Entry> _families = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Entry> _species = new(StringComparer.Ordinal);
+
+        /// <summary>A whole-file load (Load, PatchBone, PatchPart): the loader builds the config it returns.</summary>
+        public Loader() => _cfg = new BodyConfig();
+
+        /// <summary>
+        /// ADDED BY THE PEOPLE BUILD (spec 5.1, fact 74): a loader around an ALREADY LOADED config, for the
+        /// one-row entry points (ParseOneSpecies, ParseOnePart). Validation reads the global blocks through
+        /// _cfg - ValidateSpecies the plans, the gait tables and the palette - so they must be the loaded ones,
+        /// not the empty config a fresh loader starts from. The entry dictionaries (_plans, _species, ...) stay
+        /// empty: nothing a one-row parse runs reads them, and nothing here ever writes to _cfg's blocks or calls
+        /// Seal, which would re-mark every entry of the loaded config.
+        /// </summary>
+        public Loader(BodyConfig loaded) => _cfg = loaded;
 
         public IReadOnlyList<string> Notices => _notices;
 
@@ -2658,6 +2711,54 @@ public sealed class BodyConfig
                 _cfg.Species[id] = row;
                 _species[id] = e;
             }
+        }
+
+        /// <summary>
+        /// ADDED BY THE PEOPLE BUILD (spec 5.1): one row, parsed and validated exactly as ParseSpeciesMap and
+        /// Validate treat a row of a species file - a fresh Entry, ParseSpecies, ValidateSpecies - then marked as
+        /// Seal's Mark marks it (every distinct problem joined with "; ", one notice). Nothing is written to
+        /// _cfg.Species or _species: the row belongs to its caller, which injects it into the resolver (D26).
+        ///
+        /// One check is added that a whole-file load leaves to the resolver: a plan this config does not define.
+        /// From a species file such a row still loads valid and MISSes later in BodyResolver.PlanOf; here the
+        /// caller (the people kit) is promised the row's verdict in InvalidReason (spec 5.1, ResolveRowTests), and
+        /// a valid-looking row naming a plan that does not exist is exactly the silent plausible default this
+        /// loader exists to refuse. It is checked first because it is the cause of anything ValidateSpecies then
+        /// finds (an unknown plan leaves the gait kind unknown, so every leg bone needs a foot).
+        /// </summary>
+        public SpeciesRow ParseOneSpecies(JsonObject jo, string id, string sourceFile)
+        {
+            var e = new Entry();
+            var row = new SpeciesRow { SourceFile = sourceFile };
+            ParseSpecies(new Obj(this, jo, $"species {id}", e), row);
+            if (row.Plan is { } plan && !_cfg.Plans.ContainsKey(plan))
+                e.Fail($"species {id}.plan names '{plan}', which no plan defines");
+            ValidateSpecies(id, row, e);
+            if (e.Errors.Count > 0)
+            {
+                // Mark's own wording and join, so a people row's notice reads like every other invalid row's.
+                var reason = string.Join("; ", e.Errors.Distinct(StringComparer.Ordinal));
+                row.InvalidReason = reason;
+                Notice($"[body] invalid species {id}: {reason}");
+            }
+            return row;
+        }
+
+        /// <summary>
+        /// ADDED BY THE PEOPLE BUILD (spec 5.1, 5.2): one part, parsed as a species row's part list parses one
+        /// (PartCtx: not a module, not a template), including CheckPart. Throws FormatException naming every
+        /// problem, as PatchPart does; the notices go to the caller either way.
+        /// </summary>
+        public PartSpec ParseOnePart(JsonObject jo, string path, List<string> notices)
+        {
+            var e = new Entry();
+            var spec = ParsePart(jo, path, new PartCtx(false, false), e);
+            notices.AddRange(_notices);
+            // ParsePart returns null only for a part with no readable kind, and records why; the fallback reason
+            // exists so a null can never escape as a part that silently is not there.
+            if (spec is null && e.Errors.Count == 0) e.Fail($"{path} has no part kind (kind or gen)");
+            if (e.Errors.Count > 0 || spec is null) throw new FormatException(string.Join("; ", e.Errors.Distinct(StringComparer.Ordinal)));
+            return spec;
         }
 
         private void ParseSpecies(Obj o, SpeciesRow r)

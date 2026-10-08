@@ -46,6 +46,57 @@ public static class BodyResolver
     }
 
     /// <summary>
+    /// ADDED BY THE PEOPLE BUILD (PEOPLE_AND_GEAR_BUILD_SPEC 5.1, D26): the non-enemy entry. A player's or a
+    /// villager's base body is a species row (humanoid-kit.json base, parsed by BodyConfig.ParseSpeciesRow) that
+    /// no enemy owns, so it is resolved by INJECTING the row into the species route instead of adding it to
+    /// cfg.Species: every enemy lookup, species count and config hash stays exactly as loaded, and the row still
+    /// gets the species route's whole validation of bones, palette roles and sockets. The definition the route
+    /// reads is <see cref="StandIn"/>: humanoid, tier 1 (visual size 1.0, hurtbox 0.4), no tags, no narrative,
+    /// no abilities, so no tag, colour word or tier can lean a person's palette or add a module. Never throws:
+    /// any failure is a MISS with its reason, exactly as <see cref="Resolve"/>.
+    /// </summary>
+    public static BodyRecipe ResolveRow(string bodyId, SpeciesRow row, BodyConfig cfg, VisualRows rows)
+    {
+        ArgumentNullException.ThrowIfNull(bodyId);
+        ArgumentNullException.ThrowIfNull(row);
+        var def = StandIn(bodyId);
+        // The same gate as Resolve: a stand-in always passes it unless the config itself is missing, and saying so
+        // through the gate keeps "config unavailable" the one MISS reason for that case on both entries.
+        var gate = GateReason(def, cfg);
+        if (gate is not null) return Miss(gate, def);
+        var run = new Run(def, cfg, rows, injected: row);
+        try
+        {
+            return run.Execute();
+        }
+        catch (MissException m)
+        {
+            return Miss(m.Message, def);
+        }
+        catch (Exception e)
+        {
+            return Miss($"{run.Layer}: {e.Message}", def);
+        }
+    }
+
+    /// <summary>
+    /// The definition <see cref="ResolveRow"/> resolves a people row as (spec 5.1): EnemyId = the body id, an
+    /// empty name, category humanoid, tier 1, behaviour "people", a default (inert) AI pattern and nothing else.
+    /// The empty name and the bare lists are deliberate: the resolver scans name, id, tags and narrative for
+    /// colour words, element rows and ability modules, and a person's look must come from the kit alone.
+    /// Internal so a test can resolve the very same definition through <see cref="Resolve"/> and compare.
+    /// </summary>
+    internal static EnemyDefinition StandIn(string bodyId) => new()
+    {
+        EnemyId = bodyId,
+        Name = "",
+        Tier = 1,
+        Category = "humanoid",
+        Behavior = "people",
+        Ai = new AiPattern("idle", false, false, 0.0, 0.0, false, new List<string>()),
+    };
+
+    /// <summary>
     /// The MISS recipe (spec 3.8, D19): IsMiss, no bones and no parts, idle Wobble, death Shrink, sockets MAW
     /// and CORE at (0, 0.55, 0) and BASE at the origin in VS units; its mesh is BodyMissMesh, not the mesher.
     /// Needs no config, so it survives a missing creature-bodies.json (D20).
@@ -459,11 +510,16 @@ public static class BodyResolver
         private (string Word, Color Hex, string Src)? _colour;
         private readonly Dictionary<string, Vector3> _shift = new(StringComparer.Ordinal);
 
-        public Run(EnemyDefinition def, BodyConfig cfg, VisualRows rows)
+        /// <summary>A row injected by <see cref="ResolveRow"/> (spec 5.1), consulted before cfg.Species; null on
+        /// every enemy path, where the species lookup is exactly today's.</summary>
+        private readonly SpeciesRow? _injected;
+
+        public Run(EnemyDefinition def, BodyConfig cfg, VisualRows rows, SpeciesRow? injected = null)
         {
             _def = def;
             _cfg = cfg;
             _rows = rows;
+            _injected = injected;
         }
 
         private void Notice(string text)
@@ -496,7 +552,10 @@ public static class BodyResolver
             _narrative = Tokenize(_def.Narrative);
 
             Layer = "species row";
-            if (_cfg.Species.TryGetValue(_def.EnemyId, out var row))
+            // An injected row (ResolveRow, spec 5.1) takes route 1 exactly as a row found in cfg.Species would;
+            // with none injected the statement is the plain lookup it always was.
+            var row = _injected;
+            if (row is not null || _cfg.Species.TryGetValue(_def.EnemyId, out row))
             {
                 _route = 1;
                 _r.Route = D.Route = "species";

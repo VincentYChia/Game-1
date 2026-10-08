@@ -40,7 +40,8 @@ namespace Game1.Visual.Tests;
 /// HOW IT FAILS: TheGoldenSeesAConfigEdit scales every gait table's stride by 1.01 in a test-only copy of the
 /// loaded config and asserts the hash of every body whose stride moved moves, and the file's hash with them.
 /// Any edit to the solver that changes an enemy joint (a constant in BodyPose.cs, the order of a layer) turns
-/// EveryEnemyPosesAsRecorded red.
+/// EveryEnemyPosesAsRecorded red. TheGoldenSeesAPeopleLayer (W1b, section 10.4) runs the same script with a
+/// PoseInput.People set, so a people layer that leaked into the enemy path is shown to be a thing the golden sees.
 /// </summary>
 public class EnemyPoseGoldenTests
 {
@@ -130,8 +131,9 @@ public class EnemyPoseGoldenTests
         return (recipe, BodyRig.Build(recipe, miss.Rest, cfg));
     }
 
-    /// <summary>One body through the 300-tick script; the FNV-1a 64 of every tick's JointGlobals and BodyLocal.</summary>
-    private static ulong Pose(EnemyDefinition def, BodyRecipe recipe, BodyRig rig, BodyConfig cfg)
+    /// <summary>One body through the 300-tick script; the FNV-1a 64 of every tick's JointGlobals and BodyLocal.
+    /// <paramref name="people"/> (W1b) rides every tick's input; null, the default, is the recorded script.</summary>
+    private static ulong Pose(EnemyDefinition def, BodyRecipe recipe, BodyRig rig, BodyConfig cfg, PeopleInput? people = null)
     {
         var s = new BodyPoseSolver(rig, recipe, cfg, PhaseSeed, SpawnReason.Streamed);
         var speed = (float)(def.Speed * 2.0);
@@ -139,6 +141,7 @@ public class EnemyPoseGoldenTests
         {
             Dt = Dt, CameraDistance = CameraDistance, SpeedNominal = speed, HpFrac = 1f, Alive = true,
             Ai = BodyAiState.Idle, Phase = BodyAttackPhase.Idle, StrikeU = float.NaN, StatusHue = Colors.White,
+            People = people,
         };
         var h = new Fnv1a64();
         var tick = 0;
@@ -346,5 +349,47 @@ public class EnemyPoseGoldenTests
         var still = reached.Where(p => p.First.Hash == p.Second.Hash).Select(p => p.First.Id).ToList();
         Assert.True(still.Count == 0, "a body's stride moved and its pose hash did not: " + string.Join(", ", still));
         Assert.NotEqual(FileText(before), FileText(after));
+    }
+
+    /// <summary>
+    /// Section 10.4, W1b: the golden can see a people layer. The same script with PoseInput.People set, as
+    /// FacingOverrideDeg 90, ArmSplayDeg 5 and BindSplayDeg 0 with the shipped kit's motion (spec 10.4's input),
+    /// moves EVERY body's hash (the Face layer's override reaches every plan, a root-only MISS rig included); the
+    /// hash moves again between ArmSplayDeg 5 and 15 for every body whose rig has the joint arm.R.0 (the rest
+    /// layer names arm.R.0 and arm.L.0); and the file's text moves. Together with PeopleLayersAreGated (no people
+    /// path without a gate) and EveryEnemyPosesAsRecorded (People null: the recorded bytes), it shows that an
+    /// enemy pose is untouched because the gate is closed, not because the golden is blind.
+    /// </summary>
+    [Fact]
+    public void TheGoldenSeesAPeopleLayer()
+    {
+        var cfg = LoadConfig();
+        var (kit, warning, _) = Game1.Core.Looks.KitCatalog.Load(Env.Root);
+        Assert.True(kit is not null, $"humanoid-kit.json did not load: {warning}");
+        var motion = PeopleMotion.From(kit!.Motion);
+        PeopleInput People(float splay) => new() { FacingOverrideDeg = 90f, ArmSplayDeg = splay, BindSplayDeg = 0f, Motion = motion };
+
+        var before = Shipped.Value;
+        var five = new List<Line>();
+        var fifteen = new List<Line>();
+        var armed = new List<string>();
+        foreach (var (id, def) in Bodies())
+        {
+            var (recipe, rig) = Build(def, cfg);
+            five.Add(new Line(id, recipe.Route, recipe.Gait.Stride, Pose(def, recipe, rig, cfg, People(5f))));
+            if (rig.IndexOf("arm.R.0") < 0) continue;
+            armed.Add(id);
+            fifteen.Add(new Line(id, recipe.Route, recipe.Gait.Stride, Pose(def, recipe, rig, cfg, People(15f))));
+        }
+        Assert.Equal(before.Select(l => l.Id), five.Select(l => l.Id));
+        var still = before.Zip(five).Where(p => p.First.Hash == p.Second.Hash).Select(p => p.First.Id).ToList();
+        Assert.True(still.Count == 0, "a people layer did not move these bodies' hashes: " + string.Join(", ", still));
+        Assert.True(armed.Count > 0, "no body has arm.R.0: the splay half of this case would prove nothing");
+        var splayStill = five.Where(l => armed.Contains(l.Id)).Zip(fifteen).Where(p => p.First.Hash == p.Second.Hash)
+                             .Select(p => p.First.Id).ToList();
+        Assert.True(splayStill.Count == 0, "ArmSplayDeg 5 against 15 did not move: " + string.Join(", ", splayStill));
+        Assert.NotEqual(FileText(before), FileText(five));
+        _out.WriteLine($"People set: {before.Zip(five).Count(p => p.First.Hash != p.Second.Hash)} of {before.Count} hashes moved; " +
+                       $"the splay moved all {armed.Count} bodies with arm.R.0 ({string.Join(", ", armed)})");
     }
 }

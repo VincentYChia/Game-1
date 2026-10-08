@@ -102,7 +102,7 @@ public static class BodyMesher
         if (!(r.Unit > 0f))
             throw new ArgumentException($"recipe '{r.EnemyId}' has Unit {r.Unit}; the field is reported in tiles (spec 2.1)", nameof(r));
         var job = new Job(r, cfg, baker, new ParallelOptions());
-        var field = job.BuildField(job.Cell(job.KeptLod0Grid()), excludeTail);
+        var field = job.BuildField(job.KeptLod0Cell(), excludeTail);
         var unit = r.Unit;
         return pTiles =>
         {
@@ -163,6 +163,16 @@ public static class BodyMesher
         public float[] VertexD1 = [], VertexD2 = [];
         public float Cell;
         public int Grid;
+        /// <summary>
+        /// ADDED BY THE PEOPLE BUILD (PEOPLE_AND_GEAR_BUILD_SPEC 5.2 item 3), plan units: the lattice point the
+        /// sampled grid is counted from, so (GridOrigin + k * Cell) are exactly the points the field was sampled
+        /// at. In piece mode with a lattice origin it is that origin (BodyRecipe.PieceOrigins[lod]); otherwise it
+        /// is the grid's own first point, the padded MASS bounds' minimum in x and y and, in z, the bottom of the
+        /// grid the mesher centres on z = 0 (Fill) - the same thing, read where the grid really starts, because
+        /// that z is what a piece must reuse to land on this body's lattice. A recipe with no MASS samples no grid
+        /// and reports NaN, so nobody can copy a lattice that does not exist. Reported, never hashed.
+        /// </summary>
+        public Vector3 GridOrigin;
         public string DominantSwatch = "";
         /// <summary>The declared MASS joins that entered the field (spec 3.3), as part-index pairs (low, high).</summary>
         public (int A, int B)[] Joins = [];
@@ -438,6 +448,8 @@ public static class BodyMesher
     {
         public int Grid;
         public float Cell;
+        /// <summary>The lattice origin MeshReport.GridOrigin reports (see there); NaN until a grid is sampled.</summary>
+        public Vector3 GridOrigin = new(float.NaN, float.NaN, float.NaN);
         public float Kmax;
         public required FusedField Field;
         public required FusedField AoField;
@@ -489,8 +501,29 @@ public static class BodyMesher
             var order = BodyRules.JointOrder(r);
             for (var i = 0; i < order.Count; i++) _joint[order[i]] = i;
             _jointCount = order.Count;
+            CheckPieceMode(r);
 
             (_class, _flame, _probe, _extent) = Classify();
+        }
+
+        /// <summary>
+        /// Piece mode's inputs (spec 5.2 items 1-2) are refused loudly when malformed rather than meshed at a
+        /// plausible guess: a cell of 0 or NaN would divide the extent into an infinite grid, and a missing LOD's
+        /// cell would mesh that LOD at whatever index happened to be there. Origins without cells mean nothing to
+        /// the mesher (the origin positions a lattice whose spacing is the cell), so that pairing is refused too.
+        /// </summary>
+        private static void CheckPieceMode(BodyRecipe r)
+        {
+            if (r.PieceCells is null)
+            {
+                if (r.PieceOrigins is not null)
+                    throw new InvalidOperationException($"recipe '{r.EnemyId}' sets PieceOrigins without PieceCells: a lattice origin needs its cell (spec 5.2)");
+                return;
+            }
+            if (r.PieceCells.Length != 3 || r.PieceCells.Any(c => !(c > 0f) || !float.IsFinite(c)))
+                throw new InvalidOperationException($"recipe '{r.EnemyId}' PieceCells must be three positive finite cells, LOD0 to LOD2 (spec 5.2)");
+            if (r.PieceOrigins is { } o && (o.Length != 3 || o.Any(v => !float.IsFinite(v.X) || !float.IsFinite(v.Y) || !float.IsFinite(v.Z))))
+                throw new InvalidOperationException($"recipe '{r.EnemyId}' PieceOrigins must be three finite lattice origins, LOD0 to LOD2 (spec 5.2)");
         }
 
         private string Tag => $"[body] {_r.EnemyId}";
@@ -544,7 +577,10 @@ public static class BodyMesher
             // meant to mesh at. That is why gridLod[0] is tuned to be accepted first time (see Grids): a body that
             // falls back is meshed coarser than it was classified, and a part just over 2 cells thick at cell0 is
             // under 2 cells where it is actually meshed (the old ladder meshed wolf_grey's tail at 1.9 cells).
-            var cell0 = extent / _cfg.Mesher.GridLod[0];
+            // Piece mode (spec 5.2 item 2) classifies at the cell it will actually mesh at: the build's LOD0 cell, not
+            // this small recipe's own extent over gridLod[0], which would be several times finer and would keep a
+            // thin shell MASS that the body's lattice can only resolve as DETAIL.
+            var cell0 = _r.PieceCells is { } pieceCells ? pieceCells[0] : extent / _cfg.Mesher.GridLod[0];
             for (var i = 0; i < n; i++)
             {
                 if (cls[i] == PartClass.Dropped) continue;
@@ -573,6 +609,22 @@ public static class BodyMesher
 
         /// <summary>Cell size for a grid of N: the classification extent over N, so LOD0's cell IS cell0.</summary>
         public float Cell(int grid) => _extent / grid;
+
+        /// <summary>
+        /// The cell a LOD meshes at. Outside piece mode it is <see cref="Cell"/> of the grid, exactly as before.
+        /// In piece mode it is the recipe's own PieceCells[lod] (spec 5.2 item 2), carried by LOD rather than
+        /// recovered from the grid count: max(4, round(extent / cell)) maps a small piece's three cells to the
+        /// same grid count, so the count cannot say which cell it stood for.
+        /// </summary>
+        private float CellAt(int lod, int grid) => _r.PieceCells is { } pc ? pc[lod] : Cell(grid);
+
+        /// <summary>Piece mode's one grid per LOD (spec 5.2 item 2): the cell spread over this recipe's own extent,
+        /// never under 4, which is only the count the report and the stats print; the cell itself is exact.</summary>
+        private int PieceGrid(int lod) => Math.Max(4, (int)Math.Round(_extent / _r.PieceCells![lod]));
+
+        /// <summary>The cell of the grid the LOD0 budget loop keeps (MassField's field): Cell(KeptLod0Grid()) as
+        /// before, or PieceCells[0] in piece mode, so a test's "is this point inside" asks the surface LOD0 drew.</summary>
+        public float KeptLod0Cell() => CellAt(0, KeptLod0Grid());
 
         /// <summary>
         /// The DETAIL parts a LOD draws (spec 3.1): all of them at LOD0; at LOD1 and LOD2 each Clump
@@ -720,7 +772,9 @@ public static class BodyMesher
             var detailOn = DetailAt(lod);
             var ringScale = lod == 0 ? 1f : _cfg.Mesher.Lod1RingScale;
             var budget = Budget(lod);
-            var grids = Grids(lod);
+            // Piece mode (spec 5.2 item 2) skips the budget loop: one attempt at the given cell, kept whatever its
+            // count, because a piece meshed at any other cell would leave the lattice it shares with its body.
+            var grids = _r.PieceCells is null ? Grids(lod) : new[] { PieceGrid(lod) };
 
             // Spec 3.1's loop - build, and while over budget rebuild at the next fallback - needs only each
             // attempt's vertex COUNT to choose, and the count is known exactly before the expensive half of a
@@ -731,11 +785,13 @@ public static class BodyMesher
             Geo? geo = null;
             for (var i = 0; i < grids.Length; i++)
             {
-                geo = Geometry(grids[i], detailOn, ringScale, budget, finish: i == grids.Length - 1);
+                geo = Geometry(grids[i], CellAt(lod, grids[i]), lod, detailOn, ringScale, budget, finish: i == grids.Length - 1);
                 if (!geo.Aborted) break;
             }
             if (geo!.P.Count > budget)
-                geo.Notices.Add(lod == 0
+                geo.Notices.Add(_r.PieceCells is not null
+                    ? $"{Tag}: LOD{lod} has {geo.P.Count} vertices in piece mode at cell {F(geo.Cell)}, over its budget {budget} (no fallback in piece mode, spec 5.2)"
+                    : lod == 0
                     ? $"{Tag}: LOD0 has {geo.P.Count} vertices at grid {geo.Grid}, over its budget {budget} after every fallback (spec 3.1)"
                     : $"{Tag}: LOD{lod} has {geo.P.Count} vertices, over its budget {budget} (spec 8)");
             return Assemble(geo, out report);
@@ -745,11 +801,13 @@ public static class BodyMesher
         /// meshed), so MassField reads the field of exactly the surface LOD0 drew.</summary>
         public int KeptLod0Grid()
         {
+            // Piece mode keeps its one grid by construction (spec 5.2 item 2); there is no loop to replay.
+            if (_r.PieceCells is not null) return PieceGrid(0);
             var grids = Grids(0);
             var detailOn = DetailAt(0);
             var budget = Budget(0);
             for (var i = 0; i < grids.Length - 1; i++)
-                if (!Geometry(grids[i], detailOn, 1f, budget, finish: false, countOnly: true).Aborted)
+                if (!Geometry(grids[i], Cell(grids[i]), 0, detailOn, 1f, budget, finish: false, countOnly: true).Aborted)
                     return grids[i];
             return grids[^1];
         }
@@ -762,12 +820,17 @@ public static class BodyMesher
         /// when the count is within <paramref name="budget"/> or <paramref name="finish"/> says this attempt is
         /// kept whatever its count. An attempt that stops early is marked Aborted and never reaches the output.
         /// <paramref name="countOnly"/> stops after the count whatever it is (the grid choice of MassField).
+        /// <paramref name="cell"/> is the caller's (Cell(grid), or PieceCells[lod] in piece mode, CellAt);
+        /// <paramref name="lod"/> picks the piece-mode lattice origin, and nothing else reads it here.
         /// </summary>
-        private Geo Geometry(int grid, bool[] detailOn, float ringScale, int budget, bool finish, bool countOnly = false)
+        private Geo Geometry(int grid, float cell, int lod, bool[] detailOn, float ringScale, int budget, bool finish, bool countOnly = false)
         {
-            var cell = Cell(grid);
             var field = BuildField(cell, false, out var shapes, out var unionParts, out var joinK, out var kmax, out var aoField);
             var geo = new Geo { Grid = grid, Cell = cell, Field = field, AoField = aoField, Shapes = shapes, JoinK = joinK, Kmax = kmax };
+            // A lattice origin is reported even when no MASS part samples a grid: it is the lattice this recipe was
+            // asked to sit on, which is what a caller comparing lattices (OneLatticePerBuild) asks about.
+            Vector3? lattice = _r.PieceCells is not null && _r.PieceOrigins is { } origins ? origins[lod] : null;
+            if (lattice is { } latticeOrigin) geo.GridOrigin = latticeOrigin;
             geo.MassParts = Enumerable.Range(0, _r.Parts.Length).Where(i => _class[i] == PartClass.Mass).ToList();
             foreach (var i in geo.MassParts)
                 if (shapes[i] is { } s) geo.Notices.AddRange(s.Notices);
@@ -775,7 +838,7 @@ public static class BodyMesher
             // DETAIL only adds vertices, so a MASS count already over budget decides a non-final attempt by
             // itself: the fill stops as soon as its running count passes the budget, and the DETAIL emit is
             // skipped. Neither can change which grid the loop keeps.
-            var gridState = unionParts.Count > 0 ? Fill(geo, unionParts, cell, finish ? int.MaxValue : budget) : null;
+            var gridState = unionParts.Count > 0 ? Fill(geo, unionParts, cell, lattice, finish ? int.MaxValue : budget) : null;
             var massCount = gridState?.Mixed ?? 0;
             if (!finish && massCount > budget)
             {
@@ -823,6 +886,11 @@ public static class BodyMesher
         {
             public Vector3 Lo;
             public float Z0;
+            /// <summary>Piece mode's lattice index of grid point 0 per axis (spec 5.2 item 2): point x sits at
+            /// Lo.X + (x + Ox) * cell, so its position is computed exactly as the body's own lattice computes
+            /// lattice point (x + Ox) from the same origin, bit for bit. Zero outside piece mode, where the
+            /// expressions reduce to today's term for term.</summary>
+            public int Ox, Oy, Oz;
             public int Nx, Ny, Nz;
             public required float[] Vals;
             /// <summary>Sign-changing cells counted; a lower bound when the fill stopped early (Fill).</summary>
@@ -838,20 +906,48 @@ public static class BodyMesher
         /// sign-changing +x/+y/+z grid edge in the same order. Newton refine and gradient normals are per
         /// vertex and independent; every triangle is then flipped to agree with its summed vertex normals.
         /// </summary>
-        private GridState Fill(Geo geo, List<int> unionParts, float cell, int stopAbove)
+        private GridState Fill(Geo geo, List<int> unionParts, float cell, Vector3? lattice, int stopAbove)
         {
             var field = geo.Field;
             var pad = 3f * cell + geo.Kmax;
             var mb = BoundsOf(unionParts.SelectMany(i => Corners(geo.Shapes[i]!.Bounds)));
             var lo = mb.Position - new Vector3(pad, pad, pad);
             var hi = mb.End + new Vector3(pad, pad, pad);
-            var nx = (int)Math.Ceiling((hi.X - lo.X) / cell) + 1;
-            var ny = (int)Math.Ceiling((hi.Y - lo.Y) / cell) + 1;
-            var zAbs = Math.Max(Math.Abs(lo.Z), Math.Abs(hi.Z));
-            var nzHalf = (int)Math.Ceiling(zAbs / cell);
-            var nz = 2 * nzHalf + 1;
-            var z0 = -nzHalf * cell;
-            Vector3 Pt(int x, int y, int z) => new(lo.X + x * cell, lo.Y + y * cell, z0 + z * cell);
+            int nx, ny, nz, ox = 0, oy = 0, oz = 0;
+            float z0;
+            if (lattice is { } o)
+            {
+                // Piece mode with a lattice origin (spec 5.2 item 2): the padded bounds snapped OUTWARD onto the
+                // lattice O + k * cell, so this recipe is sampled at exactly the body's lattice points wherever its
+                // own bounds lie (a pauldron or a crest outside the body's bounds included), never on a grid of its
+                // own. Lo and Z0 become the origin itself and the integer offsets carry the snap, so a point's
+                // position is O + (k) * cell computed exactly as the body computes it. The z-symmetric centring of
+                // the path below is not needed here: a body's lattice origin is its own grid's bottom, -n * cell,
+                // so the lattice's z points are whole multiples of the cell and already symmetric about z = 0.
+                ox = LatticeFloor(lo.X - o.X, cell);
+                oy = LatticeFloor(lo.Y - o.Y, cell);
+                oz = LatticeFloor(lo.Z - o.Z, cell);
+                nx = LatticeCeil(hi.X - o.X, cell) - ox + 1;
+                ny = LatticeCeil(hi.Y - o.Y, cell) - oy + 1;
+                nz = LatticeCeil(hi.Z - o.Z, cell) - oz + 1;
+                lo = new Vector3(o.X, o.Y, o.Z);
+                z0 = o.Z;
+                geo.GridOrigin = o;
+            }
+            else
+            {
+                nx = (int)Math.Ceiling((hi.X - lo.X) / cell) + 1;
+                ny = (int)Math.Ceiling((hi.Y - lo.Y) / cell) + 1;
+                var zAbs = Math.Max(Math.Abs(lo.Z), Math.Abs(hi.Z));
+                var nzHalf = (int)Math.Ceiling(zAbs / cell);
+                nz = 2 * nzHalf + 1;
+                z0 = -nzHalf * cell;
+                // MeshReport.GridOrigin: this grid's point (0, 0, 0), which is where a piece of this body must
+                // anchor its lattice (spec 5.2 items 3 and 5). Reading lo.Z here would be off the lattice by the
+                // z-centring's snap.
+                geo.GridOrigin = new Vector3(lo.X, lo.Y, z0);
+            }
+            Vector3 Pt(int x, int y, int z) => new(lo.X + (x + ox) * cell, lo.Y + (y + oy) * cell, z0 + (z + oz) * cell);
 
             var vals = new float[(long)nx * ny * nz];
             int Ix(int x, int y, int z) => x + nx * (y + ny * z);
@@ -883,8 +979,8 @@ public static class BodyMesher
                     for (var kx = 0; kx < bx; kx++)
                     {
                         var xA = kx * 4; var xB = Math.Min(xA + 4, nx);
-                        var centre = new Vector3(lo.X + (xA + xB - 1) * 0.5f * cell, lo.Y + (yA + yB - 1) * 0.5f * cell,
-                                                 z0 + (zA + zB - 1) * 0.5f * cell);
+                        var centre = new Vector3(lo.X + (xA + xB - 1 + 2 * ox) * 0.5f * cell, lo.Y + (yA + yB - 1 + 2 * oy) * 0.5f * cell,
+                                                 z0 + (zA + zB - 1 + 2 * oz) * 0.5f * cell);
                         var fc = field.Eval(centre, d);
                         var fine = Math.Abs(fc) < band;
                         for (var z = zA; z < zB; z++)
@@ -911,8 +1007,17 @@ public static class BodyMesher
                 });
                 running += shared.Sum();
             }
-            return new GridState { Lo = lo, Z0 = z0, Nx = nx, Ny = ny, Nz = nz, Vals = vals, Mixed = running };
+            return new GridState { Lo = lo, Z0 = z0, Ox = ox, Oy = oy, Oz = oz, Nx = nx, Ny = ny, Nz = nz, Vals = vals, Mixed = running };
         }
+
+        /// <summary>The lattice index at or below <paramref name="offset"/> / <paramref name="cell"/> (spec 5.2 item
+        /// 2's floor). In double, so a value a rounding error under a whole index still floors to the index below
+        /// and the grid only grows by a cell; it never starts inside the padded bounds.</summary>
+        private static int LatticeFloor(float offset, float cell) => (int)Math.Floor((double)offset / cell);
+
+        /// <summary>The lattice index at or above <paramref name="offset"/> / <paramref name="cell"/>: the padded
+        /// maximum snapped outward the same way.</summary>
+        private static int LatticeCeil(float offset, float cell) => (int)Math.Ceiling((double)offset / cell);
 
         /// <summary>The sign-changing cells between point layers z and z + 1 (spec 3.4: one vertex each).</summary>
         private static int MixedInLayer(float[] vals, int nx, int ny, int z)
@@ -933,10 +1038,12 @@ public static class BodyMesher
         {
             var field = geo.Field;
             var lo = g.Lo; var z0 = g.Z0;
+            int ox = g.Ox, oy = g.Oy, oz = g.Oz;
             int nx = g.Nx, ny = g.Ny, nz = g.Nz;
             var vals = g.Vals;
             var count = field.UnionCount;
-            Vector3 Pt(int x, int y, int z) => new(lo.X + x * cell, lo.Y + y * cell, z0 + z * cell);
+            // The same lattice expression as Fill's (see GridState.Ox): with zero offsets it is today's term for term.
+            Vector3 Pt(int x, int y, int z) => new(lo.X + (x + ox) * cell, lo.Y + (y + oy) * cell, z0 + (z + oz) * cell);
             int Ix(int x, int y, int z) => x + nx * (y + ny * z);
 
             // Vertices: positions per z-slab in parallel, numbered sequentially after, in z, y, x order.
@@ -1705,6 +1812,7 @@ public static class BodyMesher
                 VertexD2 = d2,
                 Cell = cell,
                 Grid = geo.Grid,
+                GridOrigin = geo.GridOrigin,
                 DominantSwatch = dominant,
                 Joins = geo.JoinK.Keys.OrderBy(k => k.Item1).ThenBy(k => k.Item2).ToArray(),
             };

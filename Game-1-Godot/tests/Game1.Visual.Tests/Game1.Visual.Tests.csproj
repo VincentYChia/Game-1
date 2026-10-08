@@ -86,12 +86,18 @@
     <Compile Include="..\..\scripts\body\BodyMesher.cs" Link="linked\body\BodyMesher.cs" />
     <Compile Include="..\..\scripts\body\BodyRig.cs" Link="linked\body\BodyRig.cs" />
     <Compile Include="..\..\scripts\body\BodyPose.cs" Link="linked\body\BodyPose.cs" />
+    <Compile Include="..\..\scripts\body\BodyPose.People.cs" Link="linked\body\BodyPose.People.cs" />
     <Compile Include="..\..\scripts\body\BodyResolver.cs" Link="linked\body\BodyResolver.cs" />
     <Compile Include="..\..\scripts\body\BodyFixtures.cs" Link="linked\body\BodyFixtures.cs" />
     <!-- The two engine-free declarations that live inside engine-bound files, shared with the probe
          rather than copied - one shim, two projects, and ShimFidelityTests holds it to the real
          sources. It is inside the excluded Headless\ subtree, so it is named explicitly. -->
     <Compile Include="Headless\Shims.cs" Link="linked\Shims.cs" />
+    <!-- The engine-free people code (PEOPLE_AND_GEAR_BUILD_SPEC sections 5 and 14): ONE wildcard, top level
+         only, so a people file added under scripts/people/ is under test the moment it exists, while the engine
+         half in scripts/people/godot/ (nodes, shaders, the scene-tree library) can never be linked here by
+         accident: *.cs does not recurse. The Headless probe carries the same wildcard. -->
+    <Compile Include="..\..\scripts\people\*.cs" Link="linked\people\%(Filename)%(Extension)" />
   </ItemGroup>
 
   <!--

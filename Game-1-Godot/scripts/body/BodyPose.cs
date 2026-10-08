@@ -37,6 +37,7 @@ public struct PoseInput
     public Color StatusHue; public float StatusStrength; // strongest active status row hue (linear), its Remaining01
     public float SpeedNominal;                         // Definition.Speed * 2
     public float HpFrac;
+    public PeopleInput? People;                        // people-layer: the player's and villagers' pose layers (people spec 5.7, D33); null for every enemy
 }
 
 /// <summary>
@@ -44,7 +45,7 @@ public struct PoseInput
 /// and death layers, the body transform and the tint ledger. SocketWorld is computed from the solver's own
 /// arrays and never read back from a Skeleton3D, which Godot updates one tick late.
 /// </summary>
-public sealed class BodyPoseSolver
+public sealed partial class BodyPoseSolver
 {
     // ---- construction-time facts -------------------------------------------------------------------------
     private readonly BodyRig _rig;
@@ -885,6 +886,7 @@ public sealed class BodyPoseSolver
             }
             else target = t.In.AttackAngleDeg;
         }
+        else if (t.In.People is { } p && float.IsFinite(p.FacingOverrideDeg)) target = p.FacingOverrideDeg;   // people-layer: D34, the camera's yaw outside an attack
         else if (_vS > _a.Heading.MoveFrac * t.In.SpeedNominal) target = _h;
         else if (t.In.Ai is BodyAiState.Chase or BodyAiState.Attack) target = t.In.FacingDeg;
         else target = _psi;
@@ -996,7 +998,9 @@ public sealed class BodyPoseSolver
     {
         var h = _latDuty * _latStride * _unit * 0.5f;
         var n = t.M < 1e-6f ? 0f : h / t.M;
-        var centre = t.In.RootWorld + BodyOffsetWorld() + new Vector3(t.DLoco.X * n, 0f, t.DLoco.Y * n);
+        var lead = new Vector3(t.DLoco.X * n, 0f, t.DLoco.Y * n);
+        if (t.In.People is { } pp) lead = PeopleLead(pp, lead);   // people-layer: the lead along the controller's velocity
+        var centre = t.In.RootWorld + BodyOffsetWorld() + lead;
         var p = centre + Rot(YawQ(_psi + _dPsi * n), leg.Leg.FootRest);
         p.Y = t.GroundAt(p.X, p.Z, t.In.RootWorld.Y + t.In.GroundOffset) + leg.Leg.FootRest.Y;
         return p;
@@ -1036,6 +1040,7 @@ public sealed class BodyPoseSolver
             var trot = _gait == GaitKind.Quad ? _selTrot : _latTrot;
             var ns = trot ? _r.Gait.TrotStride : _r.Gait.Stride;
             var nd = trot ? _r.Gait.TrotDuty : _r.Gait.Duty;
+            if (t.In.People is { } p) PeopleLatch(p, ref ns, ref nd);   // people-layer: the run table latches at the wrap
             if (trot != _latTrot || ns != _latStride || nd != _latDuty) _latchedThisTick = true;
             _latTrot = trot; _latStride = ns; _latDuty = nd;
         }
@@ -1169,7 +1174,9 @@ public sealed class BodyPoseSolver
         var q = Math.Clamp((lambda - duty) / (1f - duty), 0f, 1f);
         if (leg.SwingQ0 > 0f) q = Math.Clamp((q - leg.SwingQ0) / (1f - leg.SwingQ0), 0f, 1f);
         var next = NextPlant(t, leg);
-        return leg.LiftOff.Lerp(next, Smooth01(q)) + Vector3.Up * ((_r.Gait.Lift) * _unit * MathF.Sin(MathF.PI * q));
+        var gaitLift = _r.Gait.Lift;
+        if (t.In.People is { } p) gaitLift = PeopleLift(p, gaitLift);   // people-layer: the run's lift
+        return leg.LiftOff.Lerp(next, Smooth01(q)) + Vector3.Up * (gaitLift * _unit * MathF.Sin(MathF.PI * q));
     }
 
     /// <summary>
@@ -1185,6 +1192,7 @@ public sealed class BodyPoseSolver
     private void LiftDueSwings(in Tick t, float duty)
     {
         var maxAir = (int)Math.Ceiling(_legs.Length / 2.0);
+        if (t.In.People is { } p) maxAir = PeopleMaxAir(maxAir);   // people-layer: a run's flight phase
         var airborne = 0;
         var anyDue = false;
         foreach (var leg in _legs)
@@ -1284,6 +1292,8 @@ public sealed class BodyPoseSolver
         // 5.6 A1: body-space targets only - no world plants, no catch-up queue, no pelvis adjust.
         _plantsInit = false;
         var duty = Math.Clamp(_latDuty, 0.01f, 0.99f);
+        var gaitLift = _r.Gait.Lift;
+        if (t.In.People is { } p) gaitLift = PeopleLift(p, gaitLift);   // people-layer: the run's lift
         foreach (var leg in _legs)
         {
             leg.U = newPhi + PhaseOf(leg, _latTrot) + _phaseSeed;
@@ -1304,7 +1314,7 @@ public sealed class BodyPoseSolver
                 var q = (lambda - duty) / (1f - duty);
                 var lift = leg.Leg.FootRest - new Vector3(_latStride * _unit * duty * 0.5f, 0f, 0f);
                 var next = leg.Leg.FootRest + new Vector3(_latStride * _unit * duty * 0.5f, 0f, 0f);
-                leg.Target = lift.Lerp(next, Smooth01(q)) + Vector3.Up * (_r.Gait.Lift * _unit * MathF.Sin(MathF.PI * q));
+                leg.Target = lift.Lerp(next, Smooth01(q)) + Vector3.Up * (gaitLift * _unit * MathF.Sin(MathF.PI * q));
             }
         }
     }
@@ -1456,6 +1466,7 @@ public sealed class BodyPoseSolver
                 break;
             }
         }
+        if (t.In.People is { } p) ch.Pitch -= PeopleLeanDeg(p);   // people-layer: the run's forward lean (a negative pitch tips the front down)
         // Pelvis (A0): the mean plant height difference over planted feet, clamped, times the gain.
         if (_legged && _lod == BodyLod.A0 && _plantsInit)
         {
@@ -1843,6 +1854,7 @@ public sealed class BodyPoseSolver
 
         // rest -> gait (non-leg) -> idle, on every joint; legs are solved after, from these parents.
         Array.Copy(_rest, _base, _n);
+        if (t.In.People is { } p) PeopleRestSplay(p);   // people-layer: the A-pose lowered to the family's splay (D78), before the swing
         GaitJoints(t);
         IdleJoints();
         Array.Copy(_base, _local, _n);
@@ -1857,6 +1869,7 @@ public sealed class BodyPoseSolver
         if (_legged) SolveLegs(ref t);
         for (var j = 1; j < _n; j++) _local[j] = Clamp(_local[j], _rig.Limits[j], _rig.TwistAxis(j));
         _rig.Fk(_local, _global);
+        if (t.In.People is { } pp) PeoplePost(t, pp);   // people-layer: look, airborne, arms (grip, bow, gestures), after the final clamp
     }
 
     private bool IsLegJoint(int j)
@@ -1885,7 +1898,9 @@ public sealed class BodyPoseSolver
                 // 5.6: arms counter-swing armSwingDeg·sin(2π(φ + 0.5)) about body Z at the shoulder, φ read in the
                 // legs' phase frame like the pelvis roll (φ + instancePhase): arms counter-swing the legs they
                 // belong to, so the instance phase that offsets the legs offsets the arms too.
-                var sw = (_table.ArmSwingDeg ?? 0f) * MathF.Sin(2f * MathF.PI * (float)(_phi + _phaseSeed + 0.5));
+                var amp = _table.ArmSwingDeg ?? 0f;
+                if (t.In.People is { } p) amp = PeopleArmSwing(p, amp);   // people-layer: the walk's swing or the run's pump
+                var sw = amp * MathF.Sin(2f * MathF.PI * (float)(_phi + _phaseSeed + 0.5));
                 foreach (var c in _armChains)
                 {
                     var ch = _rig.Chains[c];
