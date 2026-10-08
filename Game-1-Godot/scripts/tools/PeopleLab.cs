@@ -113,6 +113,17 @@ public partial class PeopleLab : Node3D
     public override void _Ready()
     {
         var env = (string name) => global::System.Environment.GetEnvironmentVariable(name);
+        // PEOPLE_CACHE_SELFTEST=1 (spec 5.5 "The engine check", W2b): the people disk cache's corrupt-reported-deleted-
+        // rebuilt round trip and its config key, run through PeopleLibrary's own load path in a real engine (user:// and
+        // BodyLibrary.ConfigHash exist only here), then quit with the verdict. Before everything else, so no set, shot or
+        // viewer runs around it.
+        if (env("PEOPLE_CACHE_SELFTEST") == "1")
+        {
+            var verdict = PeopleLibrary.CacheSelfTest();
+            GD.Print(verdict);
+            GetTree().Quit(verdict.EndsWith("RESULT PASS", StringComparison.Ordinal) ? 0 : 1);
+            return;
+        }
         var shot = env("PEOPLE_SHOT");
         // Refused BEFORE anything is loaded or drawn (BodyLab's rule, spec 12): a PNG written inside the project is
         // imported by the editor on its next scan and ends up in the game's resource set.

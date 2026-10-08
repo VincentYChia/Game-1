@@ -51,9 +51,9 @@ public static class PeopleMode
     }
 
     /// <summary>
-    /// Whether the people configs loaded. True while there are none to load: no people config exists before
-    /// wave 2, so nothing can fail. Task W2b replaces the body with PeopleConfigs.Available, which loads the six
-    /// files once and is false when a strict one (humanoid-kit.json, weapon-models.json) fails (D54).
+    /// Whether the people configs loaded: PeopleConfigs.Available, which loads the six files once (W2b) and is
+    /// false when a strict one (humanoid-kit.json, weapon-models.json) fails (D54). PeopleConfigs prints that
+    /// failure's one warning itself.
     /// </summary>
-    private static bool ConfigsAvailable() => true;
+    private static bool ConfigsAvailable() => PeopleConfigs.Available;
 }

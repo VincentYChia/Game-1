@@ -130,6 +130,21 @@ public static class BodyLibrary
             if (n is not null && seen.Add(n)) GD.PushWarning(n);
     }
 
+    /// <summary>
+    /// The body disk cache's config hash of <paramref name="cfg"/> (fact 55): every config block but Species and Plans,
+    /// plus the identity of the compiled code. The people disk cache keys its files by it too (people spec 5.5, W2b),
+    /// because a people piece is meshed by the same mesher under the same config, so an edit that must miss the body
+    /// cache must miss the people cache as well. A forwarder, because the hash lives in the private DiskCache and one
+    /// copy of it is the point: a second hash could forget a block the first one covers. It takes the resolver's gate,
+    /// as DiskCache.Open does: the hash walks the raw JsonObject patches a body resolve on a pump thread may be reading
+    /// for the first time (see ResolveGate), and two readers of a fresh JsonObject can throw.
+    /// </summary>
+    internal static ulong ConfigHash(BodyConfig cfg)
+    {
+        ArgumentNullException.ThrowIfNull(cfg);
+        lock (ResolveGate) return DiskCache.ConfigHash(cfg);
+    }
+
     /// <summary>The config loaded (7.0). False forces the Sprite arm and gives art-less enemies the MISS body (7.3, D20).
     /// False before the first Init.</summary>
     public static bool Available => _state.Cfg is not null;
@@ -1069,7 +1084,7 @@ public static class BodyLibrary
         /// other's. Every other block is hashed, not just the three the mesher reads today (Mesher, Shading,
         /// Animation). A block the mesher starts reading tomorrow is then already in the key.
         /// </summary>
-        private static ulong ConfigHash(BodyConfig cfg)
+        internal static ulong ConfigHash(BodyConfig cfg)
         {
             var f = new Fnv();
             foreach (var field in typeof(BodyConfig).GetFields(BindingFlags.Public | BindingFlags.Instance).OrderBy(x => x.Name, StringComparer.Ordinal))

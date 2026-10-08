@@ -1,0 +1,700 @@
+using Game1.Core.Looks;
+using Godot;
+
+namespace Game1.Godot;
+
+// Engine-bound (PEOPLE_AND_GEAR_BUILD_SPEC 5.8, task W2b): a Node3D script (the Godot source generators need the partial
+// class), so it lives in scripts/people/godot/ and is linked into no test project. Like CreatureBody it applies what the
+// pose solver produced - it never computes a pose (CBS D2) - and it reads the simulation only through the PoseInput and
+// PersonFrame it is handed (PeoplePass, W5a; NpcBody, W4f; PeopleLab). It names no sim system: nothing under
+// scripts/people/ references CombatWorld (spec 5).
+//
+// What later tasks add to this file, so its seams are left where they will land: W3c the attach nodes (main, off,
+// holster), the armor-glyph node, the bow string and the hold rows; W5c the mark, mark_light and flair uniforms through
+// SetFlair (with their VfxBudget reservations). W2b builds the body itself: the skeleton, the one mesh, the LOD ladder, the
+// first-person cells, the instance uniforms' storage and re-application, the sockets, the hand frame, the head point, the
+// hit, the nameplate and the dev marker.
+
+/// <summary>Who a person is (spec 5.8): the local player, a villager, or a preview clone (the inventory turntable, another
+/// player in a review capture, D65, T10).</summary>
+public enum PersonKind { Player, Villager, Preview }
+
+/// <summary>How a body is drawn in first person (D43, spec 6.8): drawn, drawn only into shadows (the local player's body
+/// while the camera is in its head), or not at all.</summary>
+public enum FirstPersonCell { Show, ShadowOnly, Hide }
+
+/// <summary>
+/// What a person's tick needs besides the sim (spec 5.8): the camera's world position (null: none, the LOD reads
+/// PoseInput.CameraDistance), the first-person cell, the view switch's dither (0 drawn, 1 dithered away, D43) and the physics
+/// rate the tick runs at (the villager A2 write rate is a number of hertz, D64).
+/// </summary>
+public readonly record struct PersonFrame(Vector3? CameraPos, FirstPersonCell Cell, float Dither01, int TickHz);
+
+/// <summary>
+/// One person's body (spec 5.8, D30): a Skeleton3D and ONE MeshInstance3D whose mesh is the assembled look at the current LOD
+/// (fact 25: the body keeps the one-mesh contract, so it costs about two draws whatever is worn), the per-instance solver
+/// running on the BASE body's rig (spec 5.5 step 6: a helm never moves a joint), the instance uniforms, the socket source the
+/// renderer is handed, the nameplate and the dev marker. Created by <see cref="Create"/> and added under the person's root
+/// node at an identity transform; this node then carries the solver's BodyLocal, exactly as a CreatureBody does.
+/// <para>
+/// THE LOOK SWAP (D30, CBS D43). <see cref="SetLook"/> queues the new look; the old one stays drawn until the new one is
+/// assembled and uploaded, so a gear change never flashes a capsule. A body with no look yet is not <see cref="Ready"/>, and
+/// its caller keeps the capsule it replaces.
+/// </para>
+/// <para>
+/// Before Ready nothing here throws (probes walk bodies in every state): <see cref="Publishes"/> is false,
+/// <see cref="SocketWorld"/> null, <see cref="Tick"/> and <see cref="Hit"/> do nothing but try to attach, <see cref="Apex"/>
+/// is 0 and <see cref="HeadWorld"/> the node's own position.
+/// </para>
+/// </summary>
+public partial class PersonBody : Node3D, IBodySocketSource
+{
+    // CBS 5.12: a uniform is rewritten only when a component moved by more than 1/512, below one 8-bit step.
+    private const float UniformEpsilon = 1f / 512f;
+    private const int DefaultTickHz = 60;
+
+    // The instance uniforms in declaration order (PeopleShaders: Common's five, then the people three; span apart).
+    private static readonly StringName[] UniformNames =
+    {
+        BodyShaders.PLean, BodyShaders.PFlash, BodyShaders.PRim, BodyShaders.PState, BodyShaders.PFx,
+        PeopleShaders.PMark, PeopleShaders.PHum, PeopleShaders.PGlint,
+    };
+
+    private readonly bool _inert;
+    private readonly PersonKind _kind;
+    private readonly float _phaseSeed;
+    private LookRecipe? _look;       // the look drawn now
+    private LookRecipe? _pending;    // the look asked for, until it is drawn
+    private bool _ready;
+    private bool _attachFailed;
+    private bool _pinned;
+
+    private LookAsset? _asset;
+    private BodyPoseSolver? _solver;
+    private Skeleton3D? _skeleton;
+    private MeshInstance3D? _mesh;
+    private Label3D? _nameplate;
+    private MeshInstance3D? _devMarker;
+    private string? _nameplateText;
+
+    // What the engine holds, so every write is a change (CBS 5.12, 5.13) and a mesh swap can re-apply the uniforms.
+    private Quaternion[] _bones = [];
+    private Transform3D _nodeWritten = Transform3D.Identity;
+    private readonly Vector4[] _uniforms = new Vector4[8];
+    private readonly Vector4[] _wanted = new Vector4[8];
+    private float _span = -1f;
+    private bool _uniformsWritten;
+    private int _meshLod;
+    private bool _ditherOn;
+    private bool _meshShown = true;
+    private GeometryInstance3D.ShadowCastingSetting _shadow = GeometryInstance3D.ShadowCastingSetting.On;
+    private FirstPersonCell _cell = FirstPersonCell.Show;
+
+    // The person's own LOD ladder (spec 5.8, 3.1.8, D64) and the villager A2 write rate.
+    private BodyLod _lod = BodyLod.A0;
+    private bool _lodInit;
+    private int _ticksSinceWrite;
+    private Vector3 _root;
+    private float _distance;
+
+    private Func<double, double, float>? _groundAt;
+
+    /// <summary>Godot re-creates script instances through a parameterless constructor (on assembly reload), so one must
+    /// exist. It builds an inert body that never becomes Ready.</summary>
+    public PersonBody()
+    {
+        _inert = true;
+    }
+
+    private PersonBody(LookRecipe look, PersonKind kind, float phaseSeed)
+    {
+        _kind = kind;
+        _phaseSeed = phaseSeed;
+        _pending = look;
+        Name = "PersonBody";
+    }
+
+    /// <summary>
+    /// A new body, never null, not yet Ready (spec 5.8): its look is queued on the people pump now, and the body attaches on
+    /// the first <see cref="Tick"/> after it is built (D30: the caller keeps the capsule it replaces until then).
+    /// <paramref name="phaseSeed"/> is the solver's per-instance phase (CBS 4.2), so two villagers never step in time.
+    /// </summary>
+    public static PersonBody Create(LookRecipe look, PersonKind kind, float phaseSeed)
+    {
+        ArgumentNullException.ThrowIfNull(look);
+        PeopleLibrary.Request(look);
+        return new PersonBody(look, kind, phaseSeed);
+    }
+
+    /// <summary>A look is attached and drawn. Hides Node.Ready (the engine's signal event), as CreatureBody does.</summary>
+    public new bool Ready => _ready;
+
+    public PersonKind Kind => _kind;
+
+    /// <summary>The look drawn now (null before Ready).</summary>
+    public LookRecipe? Look => _look;
+
+    /// <summary>
+    /// Asks for another look (D30): queued at once, drawn when built; the old look stays until then. A look with the same
+    /// MeshKey as the one drawn changes no mesh (only its flair, splay or held items differ: D55) and replaces the recipe
+    /// at once.
+    /// </summary>
+    public void SetLook(LookRecipe look)
+    {
+        ArgumentNullException.ThrowIfNull(look);
+        if (_inert) return;
+        if (_look is not null && look.MeshKey == _look.MeshKey)
+        {
+            _look = look;
+            _pending = null;
+            return;
+        }
+        _pending = look;
+        PeopleLibrary.Request(look);
+    }
+
+    /// <summary>The text of the nameplate (D68): "Player" for a player body (humanoid-kit.json player.nameplate.text); a
+    /// villager's label text as it is today, set by whoever builds the villager. Null or empty hides a villager's plate.</summary>
+    public string? NameplateText
+    {
+        get => _nameplateText;
+        set
+        {
+            _nameplateText = value;
+            if (_nameplate is not null) _nameplate.Text = value ?? "";
+        }
+    }
+
+    /// <summary>The ground sampler the solver plants feet on (HMesh's signature, CBS 5.2); null is flat ground.</summary>
+    public Func<double, double, float>? GroundAt
+    {
+        get => _groundAt;
+        set => _groundAt = value;
+    }
+
+    /// <summary>The first-person cell last applied (D43). Held items attached under this body (W3c) take the same shadow
+    /// mode, so in first person the body's held items still cast the ground shadow (D76).</summary>
+    public FirstPersonCell Cell => _cell;
+
+    /// <summary>The person's LOD (spec 5.8): A0 before Ready.</summary>
+    public BodyLod Lod => _lod;
+
+    public LookAsset? Asset => _asset;
+    public BodyPoseSolver? Solver => _solver;
+    public Skeleton3D? Skeleton => _skeleton;
+    public MeshInstance3D? MeshInstance => _mesh;
+
+    // =================================================================================================================
+    // Attach and the look swap
+    // =================================================================================================================
+
+    private bool TryFinishAttach()
+    {
+        if (_ready) return true;
+        if (_inert || _attachFailed || _pending is not { } want) return false;
+        if (!PeopleLibrary.TryGetLook(want, out var asset)) return false;
+        try
+        {
+            Attach(want, asset);
+        }
+        catch (Exception ex)
+        {
+            _attachFailed = true;
+            GD.PushError($"[people] attach failed for look {want.MeshKey:x16}; the person keeps its capsule (D30): {ex.Message}");
+            return false;
+        }
+        return _ready;
+    }
+
+    private void Attach(LookRecipe look, LookAsset asset)
+    {
+        var rig = asset.Rig;
+        // The solver first: it is pure and the likeliest to reject its inputs, and nothing is parented until every piece
+        // exists, so a throw leaves no half-attached node. Streamed: a person is simply there (no summon materialise).
+        var solver = new BodyPoseSolver(rig, asset.BaseRecipe, asset.Config, _phaseSeed, SpawnReason.Streamed);
+        var skeleton = new Skeleton3D { Name = "Skeleton" };
+        MeshInstance3D? mesh = null;
+        try
+        {
+            // CBS 5.1: joint j is bone j (the Skin binds by index), rest orientation identity, rest translation pivot -
+            // parentPivot; then every bone posed once with the solver's rest, because a fresh Skeleton3D's poses are identity.
+            var n = rig.JointCount;
+            for (var j = 0; j < n; j++)
+                if (skeleton.AddBone(rig.JointIds[j]) != j)
+                    throw new InvalidOperationException($"Skeleton3D.AddBone('{rig.JointIds[j]}') did not return {j}");
+            for (var j = 0; j < n; j++)
+            {
+                if (rig.Parents[j] >= 0) skeleton.SetBoneParent(j, rig.Parents[j]);
+                skeleton.SetBoneRest(j, RestOf(rig, j));
+            }
+            var locals = solver.LocalRotations;
+            _bones = new Quaternion[n];
+            for (var j = 0; j < n; j++)
+            {
+                _bones[j] = locals[j];
+                skeleton.SetBonePose(j, PoseOf(rig, j, locals[j]));
+            }
+            mesh = new MeshInstance3D
+            {
+                Name = "Mesh",
+                Mesh = asset.Lods[0],
+                Skin = asset.Skin,
+                Skeleton = new NodePath(".."),
+                // CBS 8: a fixed box, so Godot never recomputes a skinned AABB per frame and the body never pops at a frustum
+                // edge; grown from the ASSEMBLED rest, so a plume or a great pauldron is inside it.
+                CustomAabb = CullBox(asset.Rest.Bounds),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+            };
+            skeleton.AddChild(mesh);
+        }
+        catch
+        {
+            if (mesh is not null && mesh.GetParent() is null) mesh.Free();
+            skeleton.Free();
+            throw;
+        }
+        AddChild(skeleton);
+        BuildMarkers(look);
+
+        _asset = asset;
+        _solver = solver;
+        _skeleton = skeleton;
+        _mesh = mesh;
+        _look = look;
+        _pending = null;
+        _meshLod = 0;
+        _ditherOn = false;
+        _shadow = GeometryInstance3D.ShadowCastingSetting.On;
+        _meshShown = true;
+        _uniformsWritten = false;
+        _span = -1f;
+        _ready = true;
+        Pin(asset.MeshKey);
+    }
+
+    /// <summary>
+    /// The pending look, once built, replaces the drawn one (D30). A look on the same base body (the same build and head, so
+    /// the same rig) swaps only the meshes and keeps the solver and skeleton, so the stride, the facing and the attack in
+    /// flight carry on; a look on another base body re-attaches, because its joints sit elsewhere.
+    /// </summary>
+    private void TrySwapPending()
+    {
+        if (_pending is not { } want || _asset is not { } old) return;
+        if (!PeopleLibrary.TryGetLook(want, out var asset)) return;
+        if (asset.BaseRecipe.Hash == old.BaseRecipe.Hash)
+        {
+            Unpin();
+            _asset = asset;
+            _look = want;
+            _pending = null;
+            _mesh!.Skin = asset.Skin;
+            _mesh.Mesh = asset.Lods[Math.Clamp(_meshLod, 0, 2)];
+            _mesh.CustomAabb = CullBox(asset.Rest.Bounds);
+            if (_ditherOn) _mesh.SetSurfaceOverrideMaterial(0, PeopleShaders.Dither);
+            _uniformsWritten = false;
+            _span = -1f;
+            BuildMarkers(want);
+            Pin(asset.MeshKey);
+            return;
+        }
+        Unpin();
+        _skeleton?.QueueFree();
+        _skeleton = null;
+        _mesh = null;
+        _solver = null;
+        _asset = null;
+        _ready = false;
+        _bones = [];
+        Attach(want, asset);
+    }
+
+    private void Pin(ulong key)
+    {
+        if (_pinned) return;
+        PeopleLibrary.Pin(key);
+        _pinned = true;
+    }
+
+    private void Unpin()
+    {
+        if (!_pinned || _asset is null) return;
+        PeopleLibrary.Unpin(_asset.MeshKey);
+        _pinned = false;
+    }
+
+    public override void _EnterTree()
+    {
+        // A body that leaves the tree and comes back (a re-parent) wears its look again.
+        if (_ready && _asset is not null) Pin(_asset.MeshKey);
+    }
+
+    public override void _ExitTree()
+    {
+        // Spec 5.5: a look used by a live body is pinned; a body out of the tree is not live.
+        Unpin();
+    }
+
+    // =================================================================================================================
+    // The tick
+    // =================================================================================================================
+
+    /// <summary>
+    /// One tick (spec 5.8): attach or swap when a look is ready, then the person's own LOD (by camera distance, with the
+    /// ladder's hysteresis, never during an attack), one solver step, and the engine writes - node, bones, mesh, uniforms,
+    /// shadow, visibility, dither and the markers - each only when its value changed.
+    /// </summary>
+    public void Tick(in PoseInput input, in PersonFrame frame)
+    {
+        if (_inert || !IsInstanceValid(this)) return;
+        if (!_ready)
+        {
+            if (!TryFinishAttach()) return;
+        }
+        else
+        {
+            TrySwapPending();
+        }
+        if (!_ready) return;
+        var solver = _solver!;
+        var asset = _asset!;
+        _root = input.RootWorld;
+
+        var attacking = input.Phase != BodyAttackPhase.Idle;
+        var distance = frame.CameraPos is { } cam ? cam.DistanceTo(input.RootWorld) : input.CameraDistance;
+        _distance = distance;
+        UpdateLod(distance, attacking);
+
+        // The solver keeps its own ladder (creature-bodies.json animation.lod), which is the enemies'. A person's ladder is
+        // humanoid-kit.json's (D64: villagers drop to A1 at 20 and to A2 at 40), so the solver is handed a distance that
+        // lands inside the band of the person's own LOD on the solver's ladder; with the person's hysteresis applied here,
+        // the two ladders always name the same LOD, and the solver's posed-tick schedule follows it.
+        var solverInput = input;
+        solverInput.CameraDistance = SolverDistance(asset.Config, _lod);
+        var before = solver.PosedTicks;
+        solver.Solve(solverInput, _groundAt);
+        var posed = solver.PosedTicks != before;
+
+        // D64: a villager at A2 is posed at a2Hz. The solver's A2 schedule is the enemies'; what costs at a crowd's scale is
+        // the engine writes (CBS 8), so a villager's A2 writes are limited to a2Hz here, and the pose they write is the
+        // solver's latest, so nothing is lost but the in-between frames nobody 40 tiles away can see.
+        _ticksSinceWrite++;
+        var writeNow = posed;
+        if (writeNow && _kind == PersonKind.Villager && _lod == BodyLod.A2)
+        {
+            var ladder = Ladder();
+            var hz = frame.TickHz > 0 ? frame.TickHz : DefaultTickHz;
+            var every = ladder.A2Hz > 0 ? Math.Max(1, (int)Math.Round(hz / ladder.A2Hz)) : 1;
+            writeNow = _ticksSinceWrite >= every;
+        }
+        if (writeNow)
+        {
+            WriteNode(solver.BodyLocal);
+            WriteBones(solver);
+            _ticksSinceWrite = 0;
+        }
+
+        var swapped = SwapLod();
+        ApplyCell(frame);
+        var tint = solver.Tint;
+        _wanted[0] = tint.Lean;
+        _wanted[1] = tint.Flash;
+        _wanted[2] = tint.Rim;
+        // D43: the view switch's ghost dither rides state.w with the solver's own ghost (an invisible status); the larger of
+        // the two wins, so a status never makes a fading body more visible.
+        var dither = frame.Cell == FirstPersonCell.Show ? Math.Clamp(frame.Dither01, 0f, 1f) : 0f;
+        _wanted[3] = new Vector4(tint.State.X, tint.State.Y, tint.State.Z, Math.Max(tint.State.W, dither));
+        _wanted[4] = tint.Fx;
+        WriteUniforms(force: swapped || !_uniformsWritten);
+        if (_span != asset.Rest.ApexY)
+        {
+            _mesh!.SetInstanceShaderParameter(PeopleShaders.PSpan, asset.Rest.ApexY);
+            _span = asset.Rest.ApexY;
+        }
+
+        var useDither = solver.UseDither || dither > 0f;
+        if (useDither != _ditherOn)
+        {
+            _mesh!.SetSurfaceOverrideMaterial(0, useDither ? PeopleShaders.Dither : null);
+            _ditherOn = useDither;
+        }
+        PlaceMarkers();
+    }
+
+    /// <summary>
+    /// The flair and mark instance uniforms (spec 5.8, 7.2-7.4): mark (rgb linear, strength), hum (rgb linear, strength) and
+    /// glint (phase, echo flag, strength, slot code). Stored here and written with the tint on the next tick, re-applied on
+    /// every mesh swap. Their driver is W5c's flair layer (with the VfxBudget reservations of spec 7.5); until it runs every
+    /// value is zero, so a body draws no mark and no flair rather than a guessed one.
+    /// </summary>
+    internal void SetFlair(Vector4 mark, Vector4 hum, Vector4 glint)
+    {
+        _wanted[5] = mark;
+        _wanted[6] = hum;
+        _wanted[7] = glint;
+    }
+
+    private KitLodLadder Ladder()
+    {
+        var kit = PeopleLibrary.Context?.Kit;
+        return _kind == PersonKind.Villager ? kit!.Lod.Villager : kit!.Lod.Player;
+    }
+
+    private void UpdateLod(float d, bool attacking)
+    {
+        var l = Ladder();
+        var t = new[] { (float)l.A0, (float)l.A1, (float)l.A2 };
+        BodyLod Raw(float x) => !float.IsFinite(x) ? (float.IsNaN(x) ? BodyLod.A0 : BodyLod.Hidden)
+                                : x <= t[0] ? BodyLod.A0 : x <= t[1] ? BodyLod.A1 : x <= t[2] ? BodyLod.A2 : BodyLod.Hidden;
+        if (!_lodInit) { _lod = Raw(d); _lodInit = true; return; }
+        // CBS D28: never inside windup, active or recovery; +-hysteresis around each threshold.
+        if (attacking || float.IsNaN(d)) return;
+        var h = (float)l.Hysteresis;
+        var cur = (int)_lod;
+        while (cur < 3 && d > t[cur] * (1f + h)) cur++;
+        while (cur > 0 && d < t[cur - 1] * (1f - h)) cur--;
+        _lod = (BodyLod)cur;
+    }
+
+    /// <summary>A camera distance that the solver's own ladder reads as <paramref name="lod"/>: the middle of that LOD's band,
+    /// far from both thresholds and their hysteresis.</summary>
+    private static float SolverDistance(BodyConfig cfg, BodyLod lod)
+    {
+        var l = cfg.Animation.Lod;
+        return lod switch
+        {
+            BodyLod.A0 => 0f,
+            BodyLod.A1 => 0.5f * (l.A0Tiles + l.A1Tiles),
+            BodyLod.A2 => 0.5f * (l.A1Tiles + l.A2Tiles),
+            _ => float.PositiveInfinity,
+        };
+    }
+
+    private bool SwapLod()
+    {
+        // Hidden keeps the mesh it had: nothing is drawn, so no swap is spent on a mesh nobody sees.
+        if (_lod == BodyLod.Hidden) return false;
+        var index = (int)_lod;
+        if (index == _meshLod) return false;
+        _mesh!.Mesh = _asset!.Lods[index];
+        _meshLod = index;
+        if (_ditherOn) _mesh.SetSurfaceOverrideMaterial(0, PeopleShaders.Dither);
+        return true;
+    }
+
+    private void ApplyCell(in PersonFrame frame)
+    {
+        _cell = frame.Cell;
+        // CBS 8: A0 and A1 cast shadows, A2 does not. D43/D76: the shadow-only body (the local player in first person)
+        // casts the ground shadow and draws nothing.
+        var shadow = frame.Cell == FirstPersonCell.ShadowOnly
+            ? GeometryInstance3D.ShadowCastingSetting.ShadowsOnly
+            : _lod is BodyLod.A0 or BodyLod.A1 ? GeometryInstance3D.ShadowCastingSetting.On : GeometryInstance3D.ShadowCastingSetting.Off;
+        if (shadow != _shadow)
+        {
+            _mesh!.CastShadow = shadow;
+            _shadow = shadow;
+        }
+        var show = frame.Cell != FirstPersonCell.Hide && _lod != BodyLod.Hidden;
+        if (show != _meshShown)
+        {
+            _mesh!.Visible = show;
+            _meshShown = show;
+        }
+    }
+
+    private void WriteUniforms(bool force)
+    {
+        for (var i = 0; i < UniformNames.Length; i++)
+        {
+            if (!force && !Differs(_wanted[i], _uniforms[i])) continue;
+            _mesh!.SetInstanceShaderParameter(UniformNames[i], _wanted[i]);
+            _uniforms[i] = _wanted[i];
+        }
+        _uniformsWritten = true;
+    }
+
+    private void WriteNode(Transform3D bodyLocal)
+    {
+        if (SameBits(bodyLocal, _nodeWritten)) return;
+        Transform = bodyLocal;
+        _nodeWritten = bodyLocal;
+    }
+
+    private void WriteBones(BodyPoseSolver solver)
+    {
+        // CBS 5.13: only changed joints go to SetBonePose; joint 0 is pinned to identity by the rig and never rewritten.
+        if (solver.JointsChangedThisTick == 0) return;
+        var rig = _asset!.Rig;
+        var locals = solver.LocalRotations;
+        for (var j = 1; j < _bones.Length; j++)
+        {
+            var q = locals[j];
+            if (SameBits(q, _bones[j])) continue;
+            _skeleton!.SetBonePose(j, PoseOf(rig, j, q));
+            _bones[j] = q;
+        }
+    }
+
+    // =================================================================================================================
+    // The nameplate and the dev marker (D68, D59)
+    // =================================================================================================================
+
+    private void BuildMarkers(LookRecipe look)
+    {
+        var plate = PeopleLibrary.Context?.Kit.Player.Nameplate;
+        if (_nameplate is null)
+        {
+            // Today's village label, kept (D68: villagers keep today's label text, now riding APEX). Top level, so the plate
+            // stands upright over the head instead of leaning and bobbing with the body node's BodyLocal.
+            _nameplate = new Label3D
+            {
+                Name = "Nameplate", TopLevel = true, FontSize = 38, OutlineSize = 10,
+                Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Modulate = new Color(1f, 0.95f, 0.7f),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            AddChild(_nameplate);
+        }
+        if (_kind != PersonKind.Villager && string.IsNullOrEmpty(_nameplateText)) _nameplateText = plate?.Text ?? "Player";
+        _nameplate.Text = _nameplateText ?? "";
+
+        // D59: the dev marker shows a role fallthrough to the team (review captures, PEOPLE_DEV_MARKERS=1), never to players:
+        // a look carries it only when the markers were on. A small magenta box over the plate, unshaded so it reads at night.
+        if (look.DevMarker && _devMarker is null)
+        {
+            _devMarker = new MeshInstance3D
+            {
+                Name = "DevMarker", TopLevel = true,
+                Mesh = new BoxMesh { Size = new Vector3(0.08f, 0.08f, 0.08f) },
+                MaterialOverride = new StandardMaterial3D
+                {
+                    AlbedoColor = new Color(1f, 0f, 1f), ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                },
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            AddChild(_devMarker);
+        }
+        else if (!look.DevMarker && _devMarker is not null)
+        {
+            _devMarker.QueueFree();
+            _devMarker = null;
+        }
+    }
+
+    private void PlaceMarkers()
+    {
+        var plate = PeopleLibrary.Context?.Kit.Player.Nameplate;
+        var lift = (float)(plate?.Lift ?? 0.35);
+        var top = _root + new Vector3(0f, Apex + lift, 0f);
+        if (_nameplate is not null)
+        {
+            _nameplate.GlobalPosition = top;
+            // D68: the local player's own plate is hidden (player.nameplate.own false); another player's (a Preview clone
+            // stands in) is shown, and stays as the far marker to farTiles after the body hides (D64). A villager's plate
+            // shows while its body does.
+            var far = (float)(plate?.FarTiles ?? 160);
+            var visible = _kind switch
+            {
+                PersonKind.Player => plate?.Own ?? false,
+                PersonKind.Preview => _distance <= far,
+                _ => _lod != BodyLod.Hidden && !string.IsNullOrEmpty(_nameplateText),
+            };
+            if (_nameplate.Visible != visible) _nameplate.Visible = visible;
+        }
+        if (_devMarker is not null) _devMarker.GlobalPosition = top + new Vector3(0f, 0.25f, 0f);
+    }
+
+    // =================================================================================================================
+    // Sockets, the hand frame, the head, the hit (spec 5.6, 5.8, D43, D49)
+    // =================================================================================================================
+
+    /// <summary>The solver's plan-level answer (CBS 6.6); false before Ready.</summary>
+    public bool Publishes(BodySocket s) => _ready && _solver!.Publishes(s);
+
+    /// <summary>This tick's world point, from the solver's own arrays (fact 24), never read back from the Skeleton3D, whose
+    /// poses the engine applies deferred. Null before Ready, for a freed body, or for a socket the body does not publish.</summary>
+    public Vector3? SocketWorld(BodySocket s)
+    {
+        if (!IsInstanceValid(this) || !_ready) return null;
+        return _solver!.Publishes(s) ? _solver.SocketWorld(s) : null;
+    }
+
+    /// <summary>
+    /// The hand frame (spec 5.6): the HAND.R (or HAND.L) socket point and the wrist joint's global rotation from the solver's
+    /// own arrays, turned by weapon-models.json <c>grip.pitchDeg</c> about the hand's lateral axis (the wrist frame's z: at
+    /// rest every joint frame is the body's own axes, x forward, y up, z lateral). GripMath (W3c) adds the grip offset in
+    /// this frame. Before Ready: the node's position and the identity.
+    /// </summary>
+    public (Vector3 Point, Basis Frame) HandFrame(bool right)
+    {
+        if (!_ready || _solver is not { } solver || _asset is not { } asset) return (GlobalPosition, Basis.Identity);
+        var point = solver.SocketWorld(right ? BodySocket.HandR : BodySocket.HandL) ?? GlobalPosition;
+        var wrist = IndexOf(asset.Rig, right ? "arm.R.2" : "arm.L.2");
+        var basis = solver.BodyLocal.Basis * (wrist >= 0 ? solver.JointGlobals[wrist].Basis : Basis.Identity);
+        var pitch = PeopleLibrary.Context?.Weapons.Grip.PitchDeg ?? 0.0;
+        return (point, basis * new Basis(new Vector3(0f, 0f, 1f), Mathf.DegToRad((float)pitch)));
+    }
+
+    /// <summary>APEX above the root, tiles: the ASSEMBLED rest's apex less the rig's crouch (spec 5.5 step 6), so a plume
+    /// lifts the nameplate. 0 before Ready.</summary>
+    public float Apex => _ready ? _asset!.Rest.ApexY - _asset.Rig.Crouch : 0f;
+
+    /// <summary>
+    /// The head blob's centre in world space (D43: the view switch measures the camera's distance to it): the base body's
+    /// rest head centre carried by the head joint exactly as skinning carries a vertex (global x bind), under BodyLocal, at
+    /// this tick's root. The node's position before Ready.
+    /// </summary>
+    public Vector3 HeadWorld
+    {
+        get
+        {
+            if (!_ready || _solver is not { } solver || _asset is not { } asset) return GlobalPosition;
+            var j = asset.HeadJoint;
+            var bodySpace = solver.JointGlobals[j] * (asset.Rig.Binds[j] * asset.HeadRest);
+            return _root + solver.BodyLocal * bodySpace;
+        }
+    }
+
+    /// <summary>
+    /// A hit taken (spec 5.8, 5.9 item 5): the solver's existing hit layer (flash, flinch, CBS 5.8). The flash is white
+    /// light: the player's damage carries no element hue the body should show. <paramref name="dmgFrac"/> is the damage over
+    /// the maximum health. The player has no death verb (D67).
+    /// </summary>
+    public void Hit(Vector3 dirWorld, float dmgFrac)
+    {
+        if (_ready) _solver!.Hit(dirWorld, dmgFrac, false, new Color(1f, 1f, 1f));
+    }
+
+    private static int IndexOf(BodyRig rig, string joint)
+    {
+        var ids = rig.JointIds;
+        for (var i = 0; i < ids.Count; i++) if (ids[i] == joint) return i;
+        return -1;
+    }
+
+    /// <summary>CBS 5.1: rest orientation identity, rest translation pivot - parentPivot; the root at identity.</summary>
+    private static Transform3D RestOf(BodyRig rig, int joint)
+        => joint == 0 ? Transform3D.Identity : new Transform3D(Basis.Identity, rig.RestLocal[joint]);
+
+    /// <summary>The bone pose composed exactly as BodyRig.Fk does, so the skeleton's globals are the solver's.</summary>
+    private static Transform3D PoseOf(BodyRig rig, int joint, Quaternion local)
+        => joint == 0 ? Transform3D.Identity : new Transform3D(new Basis(BodyPoseMath.Norm(local)), rig.RestLocal[joint]);
+
+    /// <summary>CBS 8's cull box: the rest bounds grown by 0.6 x the half-diagonal on every side (the posed limbs, the lean,
+    /// a held item's swing reaches past it but is its own node).</summary>
+    private static Aabb CullBox(Aabb rest) => rest.Grow(0.6f * 0.5f * rest.Size.Length());
+
+    private static bool Differs(Vector4 a, Vector4 b)
+        => !(MathF.Abs(a.X - b.X) <= UniformEpsilon) || !(MathF.Abs(a.Y - b.Y) <= UniformEpsilon)
+        || !(MathF.Abs(a.Z - b.Z) <= UniformEpsilon) || !(MathF.Abs(a.W - b.W) <= UniformEpsilon);
+
+    private static bool SameBits(float a, float b) => BitConverter.SingleToInt32Bits(a) == BitConverter.SingleToInt32Bits(b);
+
+    private static bool SameBits(Vector3 a, Vector3 b) => SameBits(a.X, b.X) && SameBits(a.Y, b.Y) && SameBits(a.Z, b.Z);
+
+    private static bool SameBits(Quaternion a, Quaternion b)
+        => SameBits(a.X, b.X) && SameBits(a.Y, b.Y) && SameBits(a.Z, b.Z) && SameBits(a.W, b.W);
+
+    private static bool SameBits(Transform3D a, Transform3D b)
+        => SameBits(a.Basis.X, b.Basis.X) && SameBits(a.Basis.Y, b.Basis.Y) && SameBits(a.Basis.Z, b.Basis.Z)
+        && SameBits(a.Origin, b.Origin);
+}

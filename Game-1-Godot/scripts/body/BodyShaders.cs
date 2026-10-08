@@ -104,7 +104,10 @@ void fragment() {
     // numbers 3.8 prints; rim_tint is the one addition: 3.8 hard-codes RIM_TINT = 0.5 while shading.rimTint
     // (0.50) has no other reader, so the shader reads the config's value instead of a second copy of it.
     // srgb2lin is the exact piecewise sRGB curve, the same one BodyMesher.LinearLuma uses for darkLuma.
-    private const string Common = @"
+    // Common, VertexBody, VertexPlain, LitHeader and LitFragmentBody are internal (people spec 5.11, W2b) because
+    // PeopleShaders composes the people materials from them instead of copying them, so a fix here reaches both;
+    // their text is held to W0 by ShaderSourceUnchanged, which ignores the access modifier.
+    internal const string Common = @"
 instance uniform vec4 lean = vec4(0.0);
 instance uniform vec4 flash = vec4(0.0);
 instance uniform vec4 rim = vec4(0.0);
@@ -135,7 +138,7 @@ vec3 srgb2lin(vec3 c) { return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.9
     // orthographic, and dividing by its light-space depth still inflated the post's shadow into a slab. The
     // clip-space w is the view depth under perspective (identical to 3.8 in the camera passes) and 1 under an
     // orthographic projection, so the shadow of a thin part is floored in shadow texels instead of exploding.
-    private const string VertexBody = @"
+    internal const string VertexBody = @"
     v_m0 = CUSTOM0; v_m1 = CUSTOM1;
     if (v_m1.g > 0.0) {
         float ph = fx.y * 1.7 + v_m1.b * 6.2831;
@@ -149,7 +152,7 @@ vec3 srgb2lin(vec3 c) { return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.9
     }
 ";
 
-    private const string VertexPlain = @"
+    internal const string VertexPlain = @"
 void vertex() {" + VertexBody + @"}
 ";
 
@@ -157,12 +160,12 @@ void vertex() {" + VertexBody + @"}
     // mix(1, ao, ao_strength) (3.7); desaturate (state.x) happens before the ledger lean so a recovering body
     // leans toward the tint rather than toward grey; emission is the part's own glow (CUSTOM0.r of emit_max,
     // scaled by the per-body gain fx.x) plus the flash and the fresnel status rim, all additive light terms.
-    private const string LitHeader = @"
+    internal const string LitHeader = @"
 shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx, cull_back, depth_draw_opaque;
 ";
 
-    private const string LitFragmentBody = @"
+    internal const string LitFragmentBody = @"
     vec3 base = srgb2lin(COLOR.rgb);
     vec3 a = base * mix(1.0, COLOR.a, ao_strength);
     float l = dot(a, vec3(0.2126, 0.7152, 0.0722));
