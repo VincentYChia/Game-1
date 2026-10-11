@@ -14,6 +14,14 @@ namespace Game1.Godot;
 // SetFlair (with their VfxBudget reservations). W2b builds the body itself: the skeleton, the one mesh, the LOD ladder, the
 // first-person cells, the instance uniforms' storage and re-application, the sockets, the hand frame, the head point, the
 // hit, the nameplate and the dev marker.
+//
+// Revision 3 (spec 5.8, D94, D92; task S5): a body is of its look's race. Its skeleton and solver are built from the race's
+// base body (PeopleLibrary builds the look on BaseRecipe(look.Race, look.Build, look.Head), so a Solteria's rig carries
+// its six wing joints and every other race's none); its pose numbers are the race's (PeopleLibrary.MotionFor) and its
+// wings the race's spread table with the look's rest yield (PeopleLibrary.WingsFor), both handed to the solver on every
+// tick with this body's own WingSpread01; its Apex leaves the wings out (LookAssembler's assembled rest, D68), so a
+// Solteria's nameplate stands over her head, not over her arches. A body of a race other than Planoman is created only
+// for a preview (PeopleLab, PEOPLE_RACE); the player's look is always Planoman (D92), and nothing here can change that.
 
 /// <summary>Who a person is (spec 5.8): the local player, a villager, or a preview clone (the inventory turntable, another
 /// player in a review capture, D65, T10).</summary>
@@ -99,6 +107,12 @@ public partial class PersonBody : Node3D, IBodySocketSource
 
     private Func<double, double, float>? _groundAt;
 
+    // Revision 3 (spec 5.8): the drawn look's race pose numbers, shared instances from PeopleLibrary (so the solver resolves
+    // the wings once, not once per tick), refreshed whenever the drawn look changes; and the unfurl this body asks for.
+    private PeopleMotion? _raceMotion;
+    private PeopleWings _raceWings = PeopleWings.None;
+    private float _wingSpread01;
+
     /// <summary>Godot re-creates script instances through a parameterless constructor (on assembly reload), so one must
     /// exist. It builds an inert body that never becomes Ready.</summary>
     public PersonBody()
@@ -147,6 +161,7 @@ public partial class PersonBody : Node3D, IBodySocketSource
         {
             _look = look;
             _pending = null;
+            TakeRacePose(look);
             return;
         }
         _pending = look;
@@ -163,6 +178,19 @@ public partial class PersonBody : Node3D, IBodySocketSource
             _nameplateText = value;
             if (_nameplate is not null) _nameplate.Text = value ?? "";
         }
+    }
+
+    /// <summary>
+    /// How far this body's wings are unfurled (spec 5.8 revision 3, D94): 0 the rest arch, the default and every villager's
+    /// (villagers never fight: NpcBody passes 0), 1 the combat spread; PeopleLab sets it to draw both. It is the body's own
+    /// state, so it is what reaches the solver: every tick, <c>PeopleInput.WingSpread01</c> is this value, whatever the
+    /// caller's PeopleInput held (the caller's own value is put back after the solve). A wingless race has no wing joint to
+    /// turn, so on it this number moves nothing.
+    /// </summary>
+    public float WingSpread01
+    {
+        get => _wingSpread01;
+        set => _wingSpread01 = value;
     }
 
     /// <summary>The ground sampler the solver plants feet on (HMesh's signature, CBS 5.2); null is flat ground.</summary>
@@ -262,6 +290,7 @@ public partial class PersonBody : Node3D, IBodySocketSource
         _mesh = mesh;
         _look = look;
         _pending = null;
+        TakeRacePose(look);
         _meshLod = 0;
         _ditherOn = false;
         _shadow = GeometryInstance3D.ShadowCastingSetting.On;
@@ -287,6 +316,7 @@ public partial class PersonBody : Node3D, IBodySocketSource
             _asset = asset;
             _look = want;
             _pending = null;
+            TakeRacePose(want);
             _mesh!.Skin = asset.Skin;
             _mesh.Mesh = asset.Lods[Math.Clamp(_meshLod, 0, 2)];
             _mesh.CustomAabb = CullBox(asset.Rest.Bounds);
@@ -306,6 +336,18 @@ public partial class PersonBody : Node3D, IBodySocketSource
         _ready = false;
         _bones = [];
         Attach(want, asset);
+    }
+
+    /// <summary>
+    /// The drawn look's race pose numbers (spec 5.8 revision 3): its race's motion and its wings (the race's spread table,
+    /// the look's rest yield on each blade's root), as PeopleLibrary's shared instances. A look on another base body
+    /// re-attaches with a new solver, which resolves the new wings on its first tick; a look on the same base keeps its
+    /// solver, which re-resolves only if the wings' reference changed (a pauldron put on beside a blade).
+    /// </summary>
+    private void TakeRacePose(LookRecipe look)
+    {
+        _raceMotion = PeopleLibrary.MotionFor(look.Race);
+        _raceWings = PeopleLibrary.WingsFor(look);
     }
 
     private void Pin(ulong key)
@@ -371,7 +413,38 @@ public partial class PersonBody : Node3D, IBodySocketSource
         var solverInput = input;
         solverInput.CameraDistance = SolverDistance(asset.Config, _lod);
         var before = solver.PosedTicks;
-        solver.Solve(solverInput, _groundAt);
+        // Spec 5.8 revision 3: the unfurl, the wings and the motion are this body's, not the caller's - a PoseInput is built
+        // by a driver that knows the sim (PeoplePass, NpcBody, PeopleLab), the race is known only here. They are lent to the
+        // caller's PeopleInput for the solve and the caller's own values put back after it, so a driver that reuses one
+        // PeopleInput for several bodies, of several races, never sees one body's numbers leak into the next. An enemy
+        // never reaches this class, and a caller with People null gets no people layer at all (spec 5.7), as before.
+        var p = solverInput.People;
+        var heldSpread = 0f;
+        var heldWings = PeopleWings.None;
+        PeopleMotion? heldMotion = null;
+        if (p is not null)
+        {
+            heldSpread = p.WingSpread01;
+            heldWings = p.Wings;
+            heldMotion = p.Motion;
+            p.WingSpread01 = _wingSpread01;
+            p.Wings = _raceWings;
+            // Null only while the people are unavailable, when no look can be Ready either; the caller's then stands.
+            if (_raceMotion is not null) p.Motion = _raceMotion;
+        }
+        try
+        {
+            solver.Solve(solverInput, _groundAt);
+        }
+        finally
+        {
+            if (p is not null)
+            {
+                p.WingSpread01 = heldSpread;
+                p.Wings = heldWings;
+                p.Motion = heldMotion!;
+            }
+        }
         var posed = solver.PosedTicks != before;
 
         // D64: a villager at A2 is posed at a2Hz. The solver's A2 schedule is the enemies'; what costs at a crowd's scale is
@@ -635,7 +708,10 @@ public partial class PersonBody : Node3D, IBodySocketSource
     }
 
     /// <summary>APEX above the root, tiles: the ASSEMBLED rest's apex less the rig's crouch (spec 5.5 step 6), so a plume
-    /// lifts the nameplate. 0 before Ready.</summary>
+    /// lifts the nameplate. Revision 3 (spec 5.5, 5.8, D68): the wingless apex - the assembled rest's ApexY already leaves
+    /// out every vertex weighted most to a Wing joint (LookAssembler), so a Solteria's arches, 0.30 tiles over her crown
+    /// at rest and higher unfurled, never lift her name off her head; the cull box, by contrast, is grown from the whole
+    /// rest bounds, wings included, so the arches are never culled at a frustum edge. 0 before Ready.</summary>
     public float Apex => _ready ? _asset!.Rest.ApexY - _asset.Rig.Crouch : 0f;
 
     /// <summary>

@@ -27,6 +27,9 @@ namespace Game1.Core.Tests;
 ///   grades.quality alone: red; the fixture adds "mythical" and must be seen).
 /// - viewmodel.json mirror: true is one notice and reads false (drop the refusal in ViewmodelConfig.Parse: red).
 /// - Each rule a well-typed value can break is one notice (<see cref="ARuleBrokenIsOneNotice"/>).
+/// - Revision 3 (S3): npc-looks.json's race block is in both copies (the comparer row "race.default") and its
+///   source is the word race and nothing else (the row "race-source"); every worn prop is decided on every race of
+///   the fixture kit (<see cref="RolePropsFitEveryRaceOnTheFixtureKit"/>: drop one from the toy's asBuilt, red).
 /// </summary>
 public class LookConfigTests
 {
@@ -84,7 +87,8 @@ public class LookConfigTests
     /// named difference. A comparer that skipped nested records or dictionaries would pass a wrong default.</summary>
     [Theory]
     [InlineData("gear", "flairTiming.humHz", "FlairTiming.HumHz")]
-    [InlineData("gear", "channels[8].partner", "Channels[8].Partner")]
+    [InlineData("gear", "channels[10].partner", "Channels[10].Partner")]
+    [InlineData("npc", "race.default", "Race.Default")]
     [InlineData("npc", "presets.guard.slots.chestplate.step", "Presets[guard].Slots[chestplate].Step")]
     [InlineData("npc", "tint.value", "Tint.Value")]
     [InlineData("palette", "materials.steel.hex", "Materials[steel].Hex")]
@@ -316,6 +320,7 @@ public class LookConfigTests
     [InlineData("npc", "variation", "variation.head: \"weighted\" is not uniform")]
     [InlineData("npc", "muted", "muted.maxSaturation: 1.5 is outside [0, 1]")]
     [InlineData("npc", "variants", "presets.farmer.variants: 0 is below 1, using 1")]
+    [InlineData("npc", "race-source", "race.source: \"nickname\" is not race, the one field a villager's race may come from")]
     [InlineData("palette", "unknown", "materials.unknown: missing")]
     [InlineData("palette", "trim", "trimValue: 1.2 is outside (0, 1]")]
     [InlineData("palette", "band", "valueBands.FEET: 0 is not > 0")]
@@ -349,6 +354,7 @@ public class LookConfigTests
             case "npc/variation": j["variation"]!["head"] = "weighted"; break;
             case "npc/muted": j["muted"]!["maxSaturation"] = 1.5; break;
             case "npc/variants": j["presets"]!["farmer"]!["variants"] = 0; break;
+            case "npc/race-source": j["race"]!["source"] = "nickname"; break;
             case "palette/unknown": j["materials"]!.AsObject().Remove("unknown"); break;
             case "palette/trim": j["trimValue"] = 1.2; break;
             case "palette/band": j["valueBands"]!["FEET"] = 0; break;
@@ -362,6 +368,34 @@ public class LookConfigTests
             default: throw new InvalidOperationException(kind + "/" + rule);
         }
         Assert.StartsWith(expected, Assert.Single(k.Notices(k.Parse(j.ToJsonString()))));
+    }
+
+    /// <summary>The worn props of npc-looks.json: every prop a role preset wears on a visual slot (BACK, HEAD,
+    /// TORSO), never a held one (main, off), which is a separate node in tiles and the same on every race (O17).</summary>
+    internal static IReadOnlyList<string> WornProps(NpcLooksConfig npc)
+        => npc.Presets.Values.SelectMany(p => p.Props).Where(kv => kv.Key is not ("main" or "off")).Select(kv => kv.Value)
+              .Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+
+    /// <summary>
+    /// Revision 3 (spec 3.1.12, RV3R-2), RolePropsFitEveryRace's fixture half: every worn prop npc-looks.json ships
+    /// is, on every race of S1a's fixture kit but Planoman, either a fit.replace key or listed in fit.asBuilt, so the
+    /// next role prop is decided per race before it ships, never discovered on a crest. The worn props are read from
+    /// the shipped file (a prop added to a preset turns this red until each race decides it); the fixture with one
+    /// prop dropped from the toy's asBuilt must be red, naming the race and the prop. The shipped races' half is
+    /// RaceBaseTests' (S4, once S7c writes them).
+    /// </summary>
+    [Fact]
+    public void RolePropsFitEveryRaceOnTheFixtureKit()
+    {
+        var props = WornProps(NpcLooksConfig.Load(Root).Config);
+        Assert.Equal(new[] { "prop.apron", "prop.pack", "prop.softcap", "prop.strawhat" }, props);
+        var json = JsonNode.Parse(File.ReadAllText(KitCatalogTests.FixturePath("humanoid-kit-races.json")))!.AsObject();
+        Assert.Empty(KitLints.RolePropsFitEveryRace(KitCatalog.Parse(json.ToJsonString()), props));
+
+        var asBuilt = json["races"]!["toy"]!["fit"]!["asBuilt"]!.AsArray();
+        asBuilt.Remove(asBuilt.Single(n => n!.GetValue<string>() == "prop.apron"));
+        var missing = KitLints.RolePropsFitEveryRace(KitCatalog.Parse(json.ToJsonString()), props);
+        Assert.Contains(Assert.Single(missing), new[] { "races.toy.fit: worn prop 'prop.apron' is neither replaced nor asBuilt; decide it on this race before it ships (spec 3.1.12)" });
     }
 
     /// <summary>The copy rule of npc-looks.json presets: crowd is resident's preset with Same set, so the look

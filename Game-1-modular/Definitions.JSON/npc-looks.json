@@ -54,5 +54,6 @@
   "gestures": { "work": { "farmer": "hoe", "keeper": "stand", "merchant": "ledger", "guard": "stand", "scholar": "read",
                           "resident": "stand", "crowd": "stand" },
                 "words": ["wave", "point", "nod", "hoe", "hammer", "ledger", "read", "salute", "stand"] },
-  "devMarker": { "env": "PEOPLE_DEV_MARKERS", "color": "#FF00FF" }
+  "devMarker": { "env": "PEOPLE_DEV_MARKERS", "color": "#FF00FF" },
+  "race": { "source": "race", "default": "planoman" }
 }

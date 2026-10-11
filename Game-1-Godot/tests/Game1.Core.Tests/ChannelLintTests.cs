@@ -8,8 +8,14 @@ namespace Game1.Core.Tests;
 /// equals what gear-looks.json ships in "channels", and the lint holds on it. The signature half (no family borrows
 /// another's signature) is KitCatalogTests.NoBorrowing (W0d).
 ///
+/// Revision 3 (S3, D99, D103): the race joins the facts geometry carries (typed in Section23). Section 2.3 also
+/// gained two identity surfaces a race brings, "accent" (the race's accent tone) and "fixed" (its anatomy colours).
+/// S3 typed them and held them back, because no code baked either and PieceBuilderTests.SurfacesBakeTheirSource
+/// refuses an albedo row nobody bakes; S4 taught the builder and the assembler both, and FX-2S ships them, in section
+/// 2.3's order (after hair), in Section23, in gear-looks.json and in the built-in copy, with that test's lists.
+///
 /// The mutation that turns each red: edit any shipped channel row (a fact, a partner, a source) and
-/// TheShippedTableIsSection23 goes red; drop a ChannelLint rule and its fixture below passes when it must not
+/// TheShippedTableIsSection23 goes red (so does dropping "race" from geometry in the file or the built-in copy); drop a ChannelLint rule and its fixture below passes when it must not
 /// (a duplicate (trim, albedo) row; a hue row carrying faction with no partner; a partner that is itself a hue;
 /// a partner that is not a row; two facts on one non-shape row).
 /// </summary>
@@ -24,6 +30,8 @@ public class ChannelLintTests
     {
         R("skin", "albedo", new[] { "identity" }, null, "skinTone"),
         R("hair", "albedo", new[] { "identity" }, null, "hairTone"),
+        R("accent", "albedo", new[] { "identity" }, null, "accentTone"),
+        R("fixed", "albedo", new[] { "identity" }, null, "racePalette"),
         R("eye", "albedo", Array.Empty<string>(), null, "baseRow"),
         R("under", "albedo", new[] { "role" }, "geometry.shape", "roleTint"),
         R("shoe", "albedo", Array.Empty<string>(), null, "palette.leather"),
@@ -42,7 +50,7 @@ public class ChannelLintTests
         R("mark", "rimPresence", new[] { "player" }, null, "player"),
         R("mark", "rimHue", new[] { "team" }, null, "team", reserved: true),
         R("nameplate", "text", new[] { "who" }, null, "name"),
-        R("geometry", "shape", new[] { "weight", "class", "tier", "coverage", "role", "build", "identity" }, null, "kit"),
+        R("geometry", "shape", new[] { "weight", "class", "tier", "coverage", "role", "build", "identity", "race" }, null, "kit"),
     };
 
     private static IReadOnlyList<ChannelRow> Shipped => GearLooksConfig.Load(LookConfigTests.Root).Config.Channels;
@@ -59,6 +67,25 @@ public class ChannelLintTests
     }
 
     private static IReadOnlyList<string> With(Func<List<ChannelRow>, List<ChannelRow>> edit) => ChannelLint.Check(edit(Section23.ToList()));
+
+    /// <summary>
+    /// The two revision-3 rows are what section 2.3 says - identity (no fact a viewer must read, so no partner), one
+    /// fact each, shipped right after hair - and the lint holds them like every row: a race colour that took a second
+    /// fact (a faction riding the accent) or a fact needing a partner is caught. The race is one of geometry's facts in
+    /// the shipped table.
+    /// </summary>
+    [Fact]
+    public void TheRaceSurfacesAreIdentityRows()
+    {
+        Assert.Contains("race", Shipped.Single(r => r.Surface == "geometry").Facts);
+        Assert.Equal(new[] { "skin", "hair", "accent", "fixed", "eye" }, Shipped.Take(5).Select(r => r.Surface));
+        Assert.All(Shipped.Where(r => r.Surface is "accent" or "fixed"),
+                   r => Assert.Equal(("albedo", "identity", (string?)null), (r.Channel, string.Join("+", r.Facts), r.Partner)));
+        var two = With(rows => rows.Select(r => r.Surface == "accent" ? r with { Facts = new[] { "identity", "faction" } } : r).ToList());
+        Assert.Contains(two, e => e.Contains("(accent, albedo)") && e.Contains("2 facts"));
+        var hue = With(rows => rows.Select(r => r.Surface == "fixed" ? r with { Facts = new[] { "faction" } } : r).ToList());
+        Assert.Contains(hue, e => e.Contains("(fixed, albedo)") && e.Contains("no non-hue partner"));
+    }
 
     [Fact]
     public void ADuplicateSurfaceChannelIsSeen()

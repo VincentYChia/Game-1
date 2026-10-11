@@ -23,6 +23,11 @@ public enum PeopleVertexKind : byte
     Other = 0,
     Torso = 1, Neck = 2, Head = 3, Eye = 4, Arm = 5, Hand = 6, Leg = 7, Foot = 8,
     Body = 16, Trim = 17, Hum = 18, Void = 19, Hair = 20, Tabard = 21, Emblem = 22, Miss = 23,
+    /// <summary>Revision 3 (spec 5.2, 5.5, D103): a race feature piece's two key surfaces, decoded between
+    /// PieceBuilder.SkinKeyHex and AccentKeyHex and given the look's skin and accent tones, and its fixed surface, a
+    /// race palette colour baked as it is and never substituted. New values only: every revision-2 byte keeps its value,
+    /// so a cached mesh's kind bytes still read as they were written.</summary>
+    Skin = 24, Accent = 25, Fixed = 26,
 }
 
 /// <summary>
@@ -90,17 +95,27 @@ public abstract class PeopleMesh
             : throw new ArgumentException($"{Recipe.EnemyId} has no LOD{lod} meshed; mesh it before assembling at that LOD", nameof(lod));
 }
 
-/// <summary>A base body (spec 5.1): one build and one head, the innermost layer (0) of every look.</summary>
+/// <summary>A base body (spec 5.1): one race, build and head, the innermost layer (0) of every look.</summary>
 public sealed class BaseMesh : PeopleMesh
 {
+    /// <summary>A Planoman base body (the form every caller before revision 3 builds).</summary>
     public BaseMesh(string build, string head, BodyRecipe recipe, BodyConfig cfg, BodyArrays?[] lods, byte[]?[] kinds,
+                    byte[]?[] bands, float[] epsilon)
+        : this(KitCatalog.Planoman, build, head, recipe, cfg, lods, kinds, bands, epsilon)
+    {
+    }
+
+    /// <summary>Revision 3 (spec 5.5): a race's base body; the look's <c>Race</c> selects it.</summary>
+    public BaseMesh(string race, string build, string head, BodyRecipe recipe, BodyConfig cfg, BodyArrays?[] lods, byte[]?[] kinds,
                     byte[]?[] bands, float[] epsilon)
         : base(recipe, cfg, lods, kinds, bands, epsilon)
     {
+        Race = race ?? throw new ArgumentNullException(nameof(race));
         Build = build ?? throw new ArgumentNullException(nameof(build));
         Head = head ?? throw new ArgumentNullException(nameof(head));
     }
 
+    public string Race { get; }
     public string Build { get; }
     public string Head { get; }
 }
@@ -160,6 +175,13 @@ public sealed record AssemblySources(int[] Mesh, int[] Vertex);
 /// </list>
 /// <see cref="ArmSubset"/> is the first-person arms (D37): the same assembly over the pieces whose first-person cell is
 /// show, with the masks recomputed among those pieces only, cut to the triangles weighted to the arm chains.
+///
+/// REVISION 3 (task S4, spec 5.5's revision 3): the look's race selects its base body (and every piece must have been
+/// built for that race, build and head); a base vertex's region comes from its part's joint when the part is not one
+/// of the 8 region parts, and only key-swatch parts are substituted (<see cref="BaseKindOf"/>); a feature piece's skin
+/// and accent vertices are decoded between their two keys and given the look's skin and accent tones (the race's own
+/// ramps); and the apex leaves the wings out. A Planoman look (every look the game builds until NPC data carries a
+/// race) meets none of these on revision 2's body and assembles byte for byte as before.
 /// </summary>
 public sealed class LookAssembler
 {
@@ -205,17 +227,27 @@ public sealed class LookAssembler
     /// piece P (or a base body) is meshed at LOD l, eps is recorded").
     /// </summary>
     public BaseMesh MeshBase(PeopleKit kit, string build, string head, IReadOnlyList<int>? lods = null)
+        => MeshBase(kit, KitCatalog.Planoman, build, head, lods);
+
+    /// <summary>
+    /// A race's base body (spec 5.5 revision 3), meshed as above, each vertex's kind byte read from its base part by
+    /// <see cref="BaseKindOf"/>: the region of a key-swatch part (by its id for the 8 region parts, else by the joint it
+    /// rides), so G's jaw, trapezius and deltoid and a race's muzzle, cranium and toes take the substituted skin or
+    /// underlayer and their value band; and no substitution for a part baked in any other swatch (the eyes, claws, nails,
+    /// the Solteria armature keep their colour).
+    /// </summary>
+    public BaseMesh MeshBase(PeopleKit kit, string race, string build, string head, IReadOnlyList<int>? lods = null)
     {
         ArgumentNullException.ThrowIfNull(kit);
-        var recipe = kit.BaseRecipe(build, head);
+        var recipe = kit.BaseRecipe(race, build, head);
         if (recipe.IsMiss)
-            throw new InvalidOperationException($"{PeopleKit.BaseId(build, head)} resolved to MISS ({recipe.MissReason}); a look needs its base body");
+            throw new InvalidOperationException($"{PeopleKit.BaseId(race, build, head)} resolved to MISS ({recipe.MissReason}); a look needs its base body");
         var (arrays, kinds, bands, eps) = MeshAll(recipe, lods, report => (v, part) =>
         {
-            var region = RegionOf(part.Id);
-            return ((byte)region, BandIndex(BandOfRegion(region)));
+            var kind = BaseKindOf(part);
+            return ((byte)kind, BandIndex(BandOfRegion(kind)));
         });
-        return new BaseMesh(build, head, recipe, Config, arrays, kinds, bands, eps);
+        return new BaseMesh(race, build, head, recipe, Config, arrays, kinds, bands, eps);
     }
 
     /// <summary>
@@ -228,10 +260,16 @@ public sealed class LookAssembler
     /// </summary>
     public PieceMesh MeshPiece(PieceBuilder builder, string build, string head, LookPiece piece, bool muted,
                                IReadOnlyList<int>? lods = null)
+        => MeshPiece(builder, KitCatalog.Planoman, build, head, piece, muted, lods);
+
+    /// <summary>As above, the piece built for a race (spec 5.2 revision 3): on the race's body and lattice, with its own
+    /// recipe id, so it can only be assembled into a look of that race.</summary>
+    public PieceMesh MeshPiece(PieceBuilder builder, string race, string build, string head, LookPiece piece, bool muted,
+                               IReadOnlyList<int>? lods = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(piece);
-        var built = builder.Build(build, head, piece, muted);
+        var built = builder.Build(race, build, head, piece, muted);
         Kit.Pieces.TryGetValue(piece.PieceId, out var kp);
         var masks = built.InvalidReason is null && kp is { InvalidReason: null, Forms.Count: > 0 }
                     && kp.Forms.All(f => f.Kind is KitFormKind.Shell or KitFormKind.Band);
@@ -423,8 +461,11 @@ public sealed class LookAssembler
         ArgumentNullException.ThrowIfNull(look);
         ArgumentNullException.ThrowIfNull(baseMesh);
         ArgumentNullException.ThrowIfNull(pieces);
-        if (baseMesh.Build != look.Build || baseMesh.Head != look.Head)
-            throw new ArgumentException($"the look is {look.Build}.{look.Head} but the base body is {baseMesh.Build}.{baseMesh.Head}", nameof(baseMesh));
+        if (baseMesh.Race != look.Race || baseMesh.Build != look.Build || baseMesh.Head != look.Head)
+            throw new ArgumentException($"the look is {look.Race}.{look.Build}.{look.Head} but the base body is {baseMesh.Race}.{baseMesh.Build}.{baseMesh.Head}", nameof(baseMesh));
+        // Revision 3: a piece's recipe id names its race (for the four non-Planoman races), build and head, so a piece of
+        // another race - built on another body and lattice - can never be concatenated here either.
+        var prefix = PieceBuilder.RecipePrefix(look.Race, look.Build);
         static string Key(LookPiece p) => $"{p.PieceId}@{p.Material}#{p.Param}";
         var byKey = new Dictionary<string, PieceMesh>(StringComparer.Ordinal);
         foreach (var m in pieces) byKey.TryAdd(Key(m.Piece), m);
@@ -435,9 +476,9 @@ public sealed class LookAssembler
                 throw new ArgumentException($"no mesh was handed in for the look's piece {Key(p)}", nameof(pieces));
             // A piece is meshed on its build's lattice and, when it reads the head, for one head (spec 5.2): its recipe id
             // names both (PieceBuilder.RecipeId), so a piece of another build or head can never be concatenated here.
-            if (!m.Recipe.EnemyId.StartsWith($"people.piece.{look.Build}.{look.Head}.", StringComparison.Ordinal) &&
-                !m.Recipe.EnemyId.StartsWith($"people.piece.{look.Build}.-.", StringComparison.Ordinal))
-                throw new ArgumentException($"piece {Key(p)} was built as {m.Recipe.EnemyId}, not for the look's {look.Build}.{look.Head}", nameof(pieces));
+            if (!m.Recipe.EnemyId.StartsWith($"{prefix}{look.Head}.", StringComparison.Ordinal) &&
+                !m.Recipe.EnemyId.StartsWith($"{prefix}-.", StringComparison.Ordinal))
+                throw new ArgumentException($"piece {Key(p)} was built as {m.Recipe.EnemyId}, not for the look's {look.Race}.{look.Build}.{look.Head}", nameof(pieces));
             if (m.Muted != look.Muted)
                 throw new ArgumentException($"piece {Key(p)} was baked {(m.Muted ? "muted" : "unmuted")} but the look is {(look.Muted ? "muted" : "unmuted")} (D20, D29)", nameof(pieces));
             ordered.Add(m);
@@ -518,6 +559,7 @@ public sealed class LookAssembler
                 var kind = (PeopleVertexKind)kinds[v];
                 if (piece is null) c = sub.Base(kind, bandIx[v], c);
                 else if (kind == PeopleVertexKind.Hair) c = sub.HairAt(c.A);
+                else if (kind is PeopleVertexKind.Skin or PeopleVertexKind.Accent) c = sub.Feature(bandIx[v], c);
                 col[o] = c;
                 Array.Copy(a.Custom0, v * 4, c0, o * 4, 4);
                 Array.Copy(a.Custom1, v * 4, c1, o * 4, 4);
@@ -541,8 +583,17 @@ public sealed class LookAssembler
 
         // Step 6: the rest over the assembled vertices exactly as the mesher computes it for one recipe. People have no
         // tail and every piece is skinned to the body, so MassBounds and NonTailMassBounds are over every vertex too.
+        // Revision 3 (D68, RV3R-24): the apex the nameplate and the dev marker stand on leaves out every vertex weighted
+        // most to a Wing joint, so a Solteria's arches (0.30 tiles over her crown) never lift her name off her head. A
+        // wingless body has no such vertex, so its apex is every vertex's, computed exactly as before.
         var bounds = BodyMesher.BoundsOf(pos);
+        var wingJoints = WingJointIndices(baseMesh.Recipe);
         var apexY = total > 0 ? pos.Max(p => p.Y) : 0f;
+        if (wingJoints.Count > 0)
+        {
+            var body = Enumerable.Range(0, total).Where(v => !wingJoints.Contains(DominantOf(bones, weights, v))).ToArray();
+            if (body.Length > 0) apexY = body.Max(v => pos[v].Y);
+        }
         var reach = total > 0 ? pos.Max(p => MathF.Sqrt(p.X * p.X + p.Z * p.Z)) : 0f;
         var support = total > 0
             ? BodyMesher.SupportSet(pos, bones, weights, v => !flameVerts.Contains(v), Config.Animation.Death.SupportSamples)
@@ -611,12 +662,27 @@ public sealed class LookAssembler
     }
 
     /// <summary>The joint a vertex is weighted most to (ties: the first of its four slots, as the mesher sorts them).</summary>
-    private static int Dominant(BodyArrays a, int v)
+    private static int Dominant(BodyArrays a, int v) => DominantOf(a.Bones, a.Weights, v);
+
+    private static int DominantOf(int[] bones, float[] weights, int v)
     {
         var best = 0;
         for (var j = 1; j < 4; j++)
-            if (a.Weights[v * 4 + j] > a.Weights[v * 4 + best]) best = j;
-        return a.Bones[v * 4 + best];
+            if (weights[v * 4 + j] > weights[v * 4 + best]) best = j;
+        return bones[v * 4 + best];
+    }
+
+    /// <summary>The joints of the base body's Wing bones (a Solteria's blades and tails, D94), by their index in its
+    /// joint order, the index every skin weight refers to: what the apex leaves out. Empty on every wingless body.</summary>
+    private static HashSet<int> WingJointIndices(BodyRecipe baseRecipe)
+    {
+        var set = new HashSet<int>();
+        var wing = baseRecipe.Bones.Where(b => b.Role == BoneRole.Wing).Select(b => b.Id).ToHashSet(StringComparer.Ordinal);
+        if (wing.Count == 0) return set;
+        var order = BodyRules.JointOrder(baseRecipe);
+        for (var i = 0; i < order.Count; i++)
+            if (BodyRules.TryParseJoint(order[i], out var bone, out _) && wing.Contains(bone)) set.Add(i);
+        return set;
     }
 
     /// <summary>D37: the arm chain joints (arm.R.0-2 and arm.L.0-2) by their index in the base body's joint order, the
@@ -663,6 +729,39 @@ public sealed class LookAssembler
         };
     }
 
+    /// <summary>
+    /// Revision 3 (spec 5.5, fact 92): a base vertex's kind from its owning part. Only a part baked in one of the three
+    /// key swatches is substituted, because only a key can be decoded (fact 92: three keys solved in RGB); its region is
+    /// its id's when the part is one of the 8 region parts, else the region of the joint it rides (or its bone's first
+    /// joint) - spine, wing and wingtail torso; neck, head and jaw head; the upper arm and forearm arm; the wrist hand;
+    /// the thigh and shin leg; the ankle foot - so G's jaw, ears, trapezius and deltoids and a race's muzzle, cranium
+    /// and toes take the look's skin or underlayer at their band instead of showing the raw key. A part in any other
+    /// swatch keeps its baked colour: the eyes as Eye (as ever), every fixed anatomy colour (claws, nails, the Solteria
+    /// armature) as Other. Revision 2's base has only the 8 region parts, in key swatches but for the eyes, so every one
+    /// of its vertices reads exactly as before.
+    /// </summary>
+    internal static PeopleVertexKind BaseKindOf(PartDef part)
+    {
+        var byId = RegionOf(part.Id);
+        if (!KitCatalog.KeySwatches.Contains(part.Swatch, StringComparer.Ordinal))
+            return byId == PeopleVertexKind.Eye ? PeopleVertexKind.Eye : PeopleVertexKind.Other;
+        if (byId != PeopleVertexKind.Other) return byId;
+        var joint = part.Rides ?? (part.Bone is { } bone ? BodyRules.JointId(bone, 0) : null);
+        return joint is null ? PeopleVertexKind.Other : RegionOfJoint(joint);
+    }
+
+    /// <summary>The region a joint's riders belong to (spec 5.5 revision 3's table).</summary>
+    internal static PeopleVertexKind RegionOfJoint(string joint)
+    {
+        if (!BodyRules.TryParseJoint(joint, out var bone, out var k)) return PeopleVertexKind.Other;
+        if (bone is "spine" || bone.StartsWith("wing.", StringComparison.Ordinal) || bone.StartsWith("wingtail.", StringComparison.Ordinal))
+            return PeopleVertexKind.Torso;
+        if (bone is "neck" or "head" or "jaw") return PeopleVertexKind.Head;
+        if (bone.StartsWith("arm.", StringComparison.Ordinal)) return k >= 2 ? PeopleVertexKind.Hand : PeopleVertexKind.Arm;
+        if (bone.StartsWith("leg.", StringComparison.Ordinal)) return k >= 2 ? PeopleVertexKind.Foot : PeopleVertexKind.Leg;
+        return PeopleVertexKind.Other;
+    }
+
     /// <summary>Spec 5.5 step 2's bands: head and neck HEAD, torso TORSO, arm UPPER_ARMS, hand HANDS, leg LEGS, foot
     /// FEET. The eye keeps its colour and has no band.</summary>
     internal static string? BandOfRegion(PeopleVertexKind region) => region switch
@@ -681,6 +780,7 @@ public sealed class LookAssembler
         "body" => PeopleVertexKind.Body, "trim" => PeopleVertexKind.Trim, "hum" => PeopleVertexKind.Hum,
         "void" => PeopleVertexKind.Void, "hair" => PeopleVertexKind.Hair, "tabard" => PeopleVertexKind.Tabard,
         "emblem" => PeopleVertexKind.Emblem, PieceBuilder.MissSwatch or PieceBuilder.MissDarkSwatch => PeopleVertexKind.Miss,
+        "skin" => PeopleVertexKind.Skin, "accent" => PeopleVertexKind.Accent, "fixed" => PeopleVertexKind.Fixed,
         _ => PeopleVertexKind.Other,
     };
 
@@ -702,8 +802,17 @@ public sealed class LookAssembler
             notices.Add($"[people] {what} tone {i} is not in {KitCatalog.FileName} (it has {tones.Count}); drawn in the miss colour (D21)");
             return Palette.Flair.Miss;
         }
-        var skin = Tone(Kit.SkinTones, look.SkinTone, "skin");
+        // Revision 3 (D103): a race's look indexes the race's own skin ramp and accent ramp; Planoman's block restates no
+        // tones, so it reads the root ramp exactly as before. An unknown race is drawn with Planoman's ramps (the look
+        // functions have already reported it; assembly never throws for data). Hair is Planoman's alone (every other race
+        // is hairless), so it always reads the root's.
+        var tones = Kit.Races.TryGetValue(look.Race, out var race) && race.InvalidReason is null ? race.Tones : null;
+        var skin = Tone(tones?.Skin ?? Kit.SkinTones, look.SkinTone, "skin");
         var hair = Tone(Kit.HairTones, look.HairTone, "hair");
+        // The accent is optional: a race without one (the Solteria, Planoman) has AccentTone -1, and a feature vertex
+        // keyed accent on such a body takes the skin tone - an absence, not a miss (D21). An index out of the ramp is a
+        // miss, shown and noticed like a bad skin index.
+        var accent = look.AccentTone >= 0 ? Tone(tones?.Accent ?? Array.Empty<string>(), look.AccentTone, "accent") : skin;
         string shoe;
         if (Palette.Materials.TryGetValue("leather", out var leather)) shoe = leather.Hex;
         else
@@ -715,18 +824,28 @@ public sealed class LookAssembler
         // tint arrives already muted (NpcLook step 6); the skin and hair tones are identity and are never muted (they are
         // authored at saturation 0.43 or less, TonesAreQuiet, so a villager still stays under 0.45 everywhere).
         if (look.Muted) shoe = RoleTints.Mute(shoe, Muted);
-        return new Substitutes(this, baseRecipe, skin, look.UnderlayerTint, shoe, hair);
+        return new Substitutes(this, baseRecipe, skin, look.UnderlayerTint, shoe, hair, accent);
     }
 
     private sealed class Substitutes
     {
         // Rows of the inverse of the key matrix whose columns are the skin, under and shoe keys (sRGB, as baked).
         private readonly double[,] _inv;
-        private readonly Color[] _skin, _under, _shoe;
+        private readonly Color[] _skin, _under, _shoe, _accent;
         private readonly Color _hair;
         private readonly int _bands;
 
+        // Revision 3 (D103): a feature piece's two keys exactly as PieceBuilder bakes them (byte / 255), and the line
+        // between them, which every blend the mesher lerps lies on.
+        private static readonly Color FeatureSkinKey = KeyHex(PieceBuilder.SkinKeyHex);
+        private static readonly Color FeatureAccentKey = KeyHex(PieceBuilder.AccentKeyHex);
+
         public Substitutes(LookAssembler a, BodyRecipe baseRecipe, string skin, string under, string shoe, string hair)
+            : this(a, baseRecipe, skin, under, shoe, hair, skin)
+        {
+        }
+
+        public Substitutes(LookAssembler a, BodyRecipe baseRecipe, string skin, string under, string shoe, string hair, string accent)
         {
             var keys = new[] { "skin", "under", "shoe" };
             var m = new double[3, 3];
@@ -740,6 +859,7 @@ public sealed class LookAssembler
             _skin = new Color[_bands + 1];
             _under = new Color[_bands + 1];
             _shoe = new Color[_bands + 1];
+            _accent = new Color[_bands + 1];
             for (var b = 0; b <= _bands; b++)
             {
                 // D19: each substitute is multiplied in HSV value by the band of the vertex's region; index _bands is
@@ -748,6 +868,7 @@ public sealed class LookAssembler
                 _skin[b] = ToColor(LookColor.FromHex(skin).ScaleValue(k));
                 _under[b] = ToColor(LookColor.FromHex(under).ScaleValue(k));
                 _shoe[b] = ToColor(LookColor.FromHex(shoe).ScaleValue(k));
+                _accent[b] = ToColor(LookColor.FromHex(accent).ScaleValue(k));
             }
             var hb = a.Palette.ValueBands.TryGetValue("HEAD", out var hk) ? hk : 1.0;
             _hair = ToColor(LookColor.FromHex(hair).ScaleValue(hb));
@@ -774,6 +895,40 @@ public sealed class LookAssembler
         }
 
         public Color HairAt(float ao) => new(_hair.R, _hair.G, _hair.B, ao);
+
+        /// <summary>
+        /// A feature piece's vertex (spec 5.5 revision 3, D103): its colour lies on the line between the skin key and the
+        /// accent key (the mesher only lerps swatch colours, so a gradient from the crest's root to its fire tips is a
+        /// blend of the two), so the skin key's weight is the projection of (colour - accent key) onto (skin key -
+        /// accent key), clamped to [0, 1]; the vertex becomes that blend of the look's skin and accent tones at the
+        /// piece's slot band. Alpha, the baked AO, is never touched.
+        /// </summary>
+        public Color Feature(byte band, Color c)
+        {
+            var w = FeatureSkinWeight(c);
+            var b = band < _bands ? band : _bands;
+            var s = _skin[b];
+            var t = _accent[b];
+            return new Color((float)(w * s.R + (1 - w) * t.R), (float)(w * s.G + (1 - w) * t.G), (float)(w * s.B + (1 - w) * t.B), c.A);
+        }
+
+        /// <summary>The skin key's weight in a feature vertex's colour (raw: not clamped), the solve <see cref="Feature"/>
+        /// uses; the test reads it to show the two keys decode exactly.</summary>
+        public static double FeatureSkinWeightRaw(Color c)
+        {
+            double dr = FeatureSkinKey.R - FeatureAccentKey.R, dg = FeatureSkinKey.G - FeatureAccentKey.G, db = FeatureSkinKey.B - FeatureAccentKey.B;
+            double er = c.R - FeatureAccentKey.R, eg = c.G - FeatureAccentKey.G, eb = c.B - FeatureAccentKey.B;
+            return (er * dr + eg * dg + eb * db) / (dr * dr + dg * dg + db * db);
+        }
+
+        private static double FeatureSkinWeight(Color c) => Math.Clamp(FeatureSkinWeightRaw(c), 0, 1);
+
+        private static Color KeyHex(string hex)
+        {
+            var c = LookColor.FromHex(hex);
+            static float B(double v) => (float)Math.Round(v * 255.0) / 255f;
+            return new Color(B(c.R), B(c.G), B(c.B), 1f);
+        }
 
         /// <summary>The blend weights of the three keys in a meshed colour: the 3x3 key system solved, each weight clamped
         /// to [0, 1] and the three renormalised (spec 5.5 step 2). The mesher only ever lerps key colours (region soft
@@ -823,4 +978,8 @@ public sealed class LookAssembler
         var s = new Substitutes(this, baseMesh.Recipe, "#000000", "#000000", "#000000", "#000000");
         return raw ? s.RawWeights(meshed) : s.Weights(meshed);
     }
+
+    /// <summary>The skin key's weight recovered from one meshed feature-piece colour (revision 3's two-key decode, raw:
+    /// unclamped), read through the very solve the assembly uses; the accent's is one minus it.</summary>
+    public static double FeatureKeyWeight(Color meshed) => Substitutes.FeatureSkinWeightRaw(meshed);
 }

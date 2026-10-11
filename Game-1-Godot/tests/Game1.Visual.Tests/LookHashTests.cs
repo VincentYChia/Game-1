@@ -101,7 +101,9 @@ public class LookHashTests
     /// <summary>Spec 4.1's grammar, typed by hand for a player in the shipped steel helm with the iron shortsword:
     /// the helm's three pieces (its trim and the void slit in the item's steel, hair hidden), sorted; a versatile
     /// sword held on the hilt with the off hand empty; no flair (common and uncommon are below rung 3; physical does
-    /// not hum); the mark on; no chest, so the 6-degree splay.</summary>
+    /// not hum); the mark on; no chest, so the 6-degree splay. kit=2 since S7a (the heroic G and the canonical frame
+    /// changed what a piece's numbers mean, spec 3.1); the rest of the text is revision 2's, as D102 promises for
+    /// Planoman (no race= and no accent= field).</summary>
     [Fact]
     public void OneLooksCanonicalTextIsTyped()
     {
@@ -109,7 +111,7 @@ public class LookHashTests
         eq.Slots["helmet"] = Item("steel_helm");
         eq.Slots["mainHand"] = Item("iron_shortsword");
         var look = PlayerLook.For(eq, new PlayerLookState(null), Ctx.Value);
-        const string mesh = "kit=1|build=standard|head=round|skin=1|hair=1|under=#4E5A6A|muted=0"
+        const string mesh = "kit=2|build=standard|head=round|skin=1|hair=1|under=#4E5A6A|muted=0"
                           + "|pieces=helm.great@steel#helmet#,helm.great.rim@steel#helmet#,helm.great.slit@steel#helmet#";
         Assert.Equal(mesh, look.MeshText());
         Assert.Equal(mesh + "|splay=6|held=main:sword_1h:1:0:iron::hilt:-0.12:0:sword_1h|flair=|mark=1|dev=0", look.FullText());

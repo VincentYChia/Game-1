@@ -27,7 +27,9 @@ namespace Game1.Visual.Tests;
 ///     the rig is built from the base's own rest, so the helm moves no joint;
 ///   * the masking pair (MaskingIsMeasured): a 0.004 shell masks none of the torso skin it lies over (its depth is under
 ///     its own facet error plus the margin; only DETAIL limb roots that start inside the base's own torso go, as they
-///     must) and a 0.014 shell masks the skin under it; the cached mask is the one served again;
+///     must) and a 0.014 shell masks the skin under it; the cached mask is the one served again. Revision 3 (FX-2S): at
+///     LOD1 the pair is measured on the torso shell alone (the kit with the trapezius's shellWith removed), because on G
+///     a torso shell also shells the trapezius (D110) and that companion's LOD1 facets sag past 0.014;
 ///   * T18's assembled half (AssemblyIsAPureFunctionOfItsPieces): the same pieces meshed with 1 and with 8 threads and
 ///     handed in any order assemble to one mesh hash;
 ///   * the flair mask and the hair tone, the budget notice and the first-person arm subset (SlotCodesMarkTheArmorGlint,
@@ -439,6 +441,25 @@ public class LookAssemblerTests
         var kit = KitCatalog.Parse(root.ToJsonString());
         var builder = PeopleShipped.BuilderFor(kit);
         var asm = AssemblerFor(kit);
+
+        // Revision 3 (FX-2S, S7a's flag): on G every torso shell also shells the trapezius (D110's shellWith companion,
+        // traps.X with torso). The trapezius is a 0.026-0.021 loft, which the LOD1 lattice (a 0.049 cell) cannot resolve,
+        // so the companion's LOD1 facets sag 0.037 tiles off its field, and spec 5.3's eps is the largest sag of ANY
+        // triangle of the piece: the 0.014 shell's LOD1 eps is 0.0372 tiles, deeper than the 0.0207 tiles the torso skin
+        // lies under it, so it masks nothing at LOD1 (one limb-root triangle). That is the rule as written (one eps per
+        // piece: a shell thin against its own facet error never cuts a hole), not a fault in the masker; the torso shell
+        // alone sags 0.0147 at LOD1 and masks 332 skin triangles. FX-2S measured what the lost LOD1 torso mask costs T29:
+        // nothing measurable (T29's casts at LOD1 over every chest family alone on G, 2,000 rays each: 157 pokes over 33
+        // looks with the trapezius companion, whose shells mask no torso skin at LOD1, against 183 without it, whose torso
+        // shells do; the first surfaces are the sleeves' arm.X and the torso shells, the torso skin at most 1 per look
+        // with the companion and 3 without), so the LOD1 row is stated where the rule can show it, on the torso shell
+        // alone, and the shipped LOD1 numbers are printed, not asserted. The 0.004 rows run on both bodies.
+        var soloRoot = (JsonObject)root.DeepClone();
+        foreach (var part in soloRoot["base"]!["parts"]!.AsArray().OfType<JsonObject>().Where(q => ((string?)q["id"] ?? "").StartsWith("traps.", StringComparison.Ordinal)))
+            Assert.True(part.Remove("shellWith"), "the shipped trapezius names no shellWith companion: the LOD1 row would test the shipped shell again");
+        var soloKit = KitCatalog.Parse(soloRoot.ToJsonString());
+        var soloBuilder = PeopleShipped.BuilderFor(soloKit);
+        var soloAsm = AssemblerFor(soloKit);
         var bm = BaseOf("standard", "round");
         var unit = bm.Recipe.Unit;
         var baseField = bm.Field;
@@ -455,17 +476,20 @@ public class LookAssemblerTests
             bool AnyTorso(int t) => Enumerable.Range(0, 3).Any(j => (PeopleVertexKind)bm.Kinds[lod]![src.IndicesCcw[3 * t + j]] == PeopleVertexKind.Torso);
             bool InsideBase(int t) => Enumerable.Range(0, 3).All(j => baseField(src.Positions[src.IndicesCcw[3 * t + j]]) < 0f);
             var surface = new Dictionary<string, int>();
-            foreach (var id in new[] { "test.shell.004", "test.shell.014" })
+            foreach (var (id, solo) in new[] { ("test.shell.004", false), ("test.shell.014", false), ("test.shell.004", true), ("test.shell.014", true) })
             {
+                if (solo && lod == 0) continue;   // the companion is resolved at LOD0: the shipped shell is the row there
+                var (a, b) = solo ? (soloAsm, soloBuilder) : (asm, builder);
+                var row = (solo ? "alone " : "") + id;
                 var piece = new LookPiece(id, "cloth", 1, "TORSO", "body", "chestplate", "");
-                var shell = asm.MeshPiece(builder, "standard", "round", piece, false, new[] { lod });
+                var shell = a.MeshPiece(b, "standard", "round", piece, false, new[] { lod });
                 Assert.True(shell.MasksUnder, $"{id} is all shell and must be a masker");
-                var mask = asm.MaskOf(shell, bm, lod);
+                var mask = a.MaskOf(shell, bm, lod);
                 var removed = Enumerable.Range(0, src.IndicesCcw.Length / 3).Where(t => (mask[t >> 6] & (1UL << (t & 63))) != 0).ToArray();
                 var skin = removed.Count(AnyTorso);
-                surface[id] = removed.Count(Torso);
+                surface[row] = removed.Count(Torso);
                 var roots = removed.Where(t => !AnyTorso(t)).ToArray();
-                _out.WriteLine($"LOD{lod} {id}: eps {shell.Epsilon[lod]:F5} tiles (+ margin {LookAssembler.MaskMarginPlan * unit:F5}) -> " +
+                _out.WriteLine($"LOD{lod} {row}: eps {shell.Epsilon[lod]:F5} tiles (+ margin {LookAssembler.MaskMarginPlan * unit:F5}) -> " +
                                $"{removed.Length} base triangles masked: {skin} touch the torso's skin, {roots.Length} are limb roots inside the torso");
                 if (id == "test.shell.004")
                 {
@@ -473,11 +497,13 @@ public class LookAssemblerTests
                     Assert.All(removed, t => Assert.True(InsideBase(t), $"the 0.004 shell masked triangle {t}, which is not inside the bare body"));
                 }
                 // The cached mask is the one served again (spec 5.3: cached with Q under the outer piece's key).
-                Assert.Same(mask, asm.MaskOf(shell, bm, lod));
+                Assert.Same(mask, a.MaskOf(shell, bm, lod));
                 Assert.True(bm.Masks.ContainsKey(PieceBuilder.MaskKey(shell.Recipe.Hash, lod, LookAssembler.MaskVersion)));
             }
             Assert.Equal(0, surface["test.shell.004"]);
-            Assert.True(surface["test.shell.014"] > 100, $"LOD{lod}: a 0.014 shell masked only {surface["test.shell.014"]} triangles of the skin under it");
+            var thick = lod == 0 ? "test.shell.014" : "alone test.shell.014";
+            if (lod == 1) Assert.Equal(0, surface["alone test.shell.004"]);
+            Assert.True(surface[thick] > 100, $"LOD{lod}: a 0.014 shell ({thick}) masked only {surface[thick]} triangles of the skin under it");
         }
     }
 

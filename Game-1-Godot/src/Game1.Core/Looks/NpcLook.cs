@@ -10,6 +10,12 @@ namespace Game1.Core.Looks;
 /// reads either (D8, section 3.5), so no look can be authored per NPC by the back door of a name. <see cref="Id"/>
 /// is used only to say which NPC a notice is about. <see cref="LookSeed"/> is the settlements plan's per-NPC seed
 /// (SP:647-648); until it exists, a canonical NPC's is its npc_id and a village NPC's "{villageName}:{index}".
+///
+/// Revision 3 (S3; D93, D102): <see cref="Race"/> (a races key, or null: no NPC JSON has a race field, gap #22, so
+/// it is null on every game path and the villager composes as npc-looks.json's race default, Planoman; only the
+/// engine's PEOPLE_RACE preview writes it), <see cref="Climate"/> (cold, damp, mild or null) and
+/// <see cref="Place"/> (the settlement's name, the key a place-drawn detail layer uses; null reads as "world"). A
+/// settlement's name is world data, as a nation is, never the NPC's own name.
 /// </summary>
 public sealed class NpcFacts
 {
@@ -22,6 +28,9 @@ public sealed class NpcFacts
     public string? FactionPrimary;
     public string? Nation;
     public required string LookSeed;
+    public string? Race;
+    public string? Climate;
+    public string? Place;
 }
 
 /// <summary>
@@ -29,15 +38,29 @@ public sealed class NpcFacts
 /// muted, without flair and without the mark. The role comes from the NPC's existing fields through npc-looks.json's
 /// ordered rules; within a role, a variation index from the look seed picks among at most `variants` looks, so a
 /// crowd of 45 is varied but bounded, and every look is a pure function of (facts, context, emblem table).
+///
+/// Revision 3 (S3; D93, D102): the race first (step 0), then identity from that race's tables, its detail layers
+/// and its always-worn pieces, its gear through its fit, and the outfit finished on its body. For a race other than
+/// Planoman every variation key gains the race in front ("{race}:{role}:{v}:{field}"), so a guard of one seed is a
+/// different look on each race; Planoman's keys, tables and steps are exactly revision 2's, so every Planoman
+/// villager's look is byte-equal to before (S3's inertness proof).
 /// </summary>
 public static class NpcLook
 {
+    /// <summary>The place a place-drawn detail layer keys on when the NPC is in no settlement (D102, spec 4.5).</summary>
+    public const string NoPlace = "world";
+
     public static LookRecipe For(NpcFacts facts, LookContext ctx, EmblemTable emblems, bool devMarkersOn)
     {
         ArgumentNullException.ThrowIfNull(facts);
         var kit = ctx.Kit;
         var cfg = ctx.Npc;
         var notices = new List<string>();
+
+        // 0. The race (D93): the NPC's, else npc-looks.json's default. An unknown race is the default plus a notice
+        // (spec 4.5), and a default the kit does not hold is Planoman plus a notice: a villager is never undrawn.
+        var race = RaceOf(facts, kit, cfg, notices);
+        var block = LookRace.Block(kit, race);
 
         // 1. The role, by rule; a fallthrough is the fallback role, logged once per distinct set of source values.
         var (role, fallback) = RoleOf(facts, cfg);
@@ -53,24 +76,66 @@ public static class NpcLook
         }
 
         // 2. The variation index (D59): v from the look seed, everything else from (role, v), so a role has at
-        // most `variants` looks per tint and emblem.
+        // most `variants` looks per tint and emblem (per race, revision 3: the race enters every key but v's).
         var v = LookHash.Pick(facts.LookSeed + ":v", Math.Max(1, preset.Variants));
-        string Key(string field) => $"{role}:{v}:{field}";
+        var prefix = block is null ? "" : race + ":";
+        string Key(string field) => $"{prefix}{role}:{v}:{field}";
 
-        // 3. Identity.
-        var build = DrawBuild(Key("build"), cfg.Variation.Build, kit);
-        var head = Uniform(Key("head"), kit.Heads.Keys.ToArray(), kit.Player.Head);
-        var hair = Uniform(Key("hair"), kit.Hair.Keys.ToArray(), "none");
-        var beard = Weighted(Key("beard"), cfg.Variation.Beard, "none");
-        var skin = Math.Max(0, LookHash.Pick(Key("skin"), kit.SkinTones.Count));
+        // 3. Identity, from the race's tables (Planoman's are the root's, read as before).
+        string build, head, hair, beard;
+        int skin, accent;
+        var hairs = block?.Hair ?? kit.Hair;
+        var beards = block?.Beards ?? kit.Beards;
+        if (block is null)
+        {
+            build = DrawBuild(Key("build"), cfg.Variation.Build, kit.Builds, kit.Player.Build);
+            head = Uniform(Key("head"), kit.Heads.Keys.ToArray(), kit.Player.Head);
+            hair = Uniform(Key("hair"), kit.Hair.Keys.ToArray(), "none");
+            beard = Weighted(Key("beard"), cfg.Variation.Beard, "none");
+            skin = Math.Max(0, LookHash.Pick(Key("skin"), kit.SkinTones.Count));
+            accent = -1;
+        }
+        else
+        {
+            var builds = RaceTree.BuildsOf(kit, race);
+            build = DrawBuild(Key("build"), cfg.Variation.Build, builds, builds.Keys.First());
+            head = DrawHead(Key("head"), block, RaceTree.HeadsOf(kit, race));
+            hair = Uniform(Key("hair"), hairs.Keys.ToArray(), "none");
+            // Hair and beards only where the race has them (spec 4.5): the beard table's words this race's table
+            // does not hold are not drawn, so a race whose beards are { none } is always beardless.
+            beard = Weighted(Key("beard"), cfg.Variation.Beard.Where(kv => beards.ContainsKey(kv.Key))
+                                                         .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal), "none");
+            var tones = block.Tones;
+            var ramp = tones?.Skin ?? kit.SkinTones;
+            skin = Math.Max(0, LookHash.Pick(Key("skin"), ramp.Count));
+            accent = AccentOf(tones, skin, Key("accent"));
+        }
         var hairTone = Math.Max(0, LookHash.Pick(Key("hairTone"), kit.HairTones.Count));
 
         var pieces = new List<LookPiece>();
-        pieces.AddRange(PlayerLook.IdentityPieces(kit.Hair, hair, "hair", ctx, notices));
-        pieces.AddRange(PlayerLook.IdentityPieces(kit.Beards, beard, "beard", ctx, notices));
+        pieces.AddRange(PlayerLook.IdentityPieces(hairs, hair, "hair", ctx, notices));
+        pieces.AddRange(PlayerLook.IdentityPieces(beards, beard, "beard", ctx, notices));
+        if (block is not null)
+        {
+            // The detail layers (D102): each layer's option by its weights under the villager's key, except a layer
+            // with a climate map, which is a property of the PLACE (the lore's adaptation, world:134): the climate's
+            // option when the settlement's climate is known, else one draw per place, so every Versyn of one village
+            // shares a trailer form whoever they are.
+            foreach (var (name, layer) in block.Features)
+            {
+                var option = FeatureOption(layer, facts, Key("feature:" + name));
+                if (layer.Options.TryGetValue(option, out var ids))
+                    pieces.AddRange(LookRace.Pieces(ids, $"races.{race}.features.{name}.{option}", ctx, notices));
+            }
+            pieces.AddRange(LookRace.Pieces(block.Always, $"races.{race}.always", ctx, notices));
+        }
 
         // 4. Gear: per preset slot a weight from its pick list, a family, a step with the tag bonus, a variant and
-        // the preset's material, expanded by the same function GearLook uses (spec 4.2 step 6).
+        // the preset's material, expanded by the same function GearLook uses (spec 4.2 step 6). Revision 3: the
+        // family passes through the race's fit.family map, the one reading GearLook uses (spec 3.5: "a race's preset
+        // slots pass through its fit"), and each slot's two materials are kept for the race's replacements.
+        var fit = block?.Fit;
+        var slotMaterials = new Dictionary<string, SlotMaterials>(StringComparer.Ordinal);
         var bonus = facts.Tags.Sum(t => cfg.StepBonus.Tags.TryGetValue(t, out var b) ? b : 0);
         float? chestSplay = null;
         foreach (var slot in GearLook.ArmorSlots)
@@ -94,15 +159,26 @@ public static class NpcLook
             }
             var step = Math.Clamp(Math.Min(ps.Step + bonus, cfg.StepBonus.Max), 1, 4);
             var variant = LookHash.Pick(Key("variant:" + slot), family.VariantsAt(step).Count);
+            if (fit is not null)
+            {
+                if (GearLook.MapFamily(fit, slot, family, step, variant, race, ctx, notices, $"role '{role}'") is not { } drawn)
+                {
+                    pieces.Add(GearLook.PlaceholderPiece(slot));
+                    continue;
+                }
+                (family, variant) = drawn;
+            }
             pieces.AddRange(GearLook.Expand(family, step, variant, ps.Material, slot, ctx, notices));
+            slotMaterials[slot] = new SlotMaterials(ps.Material, family.BaseMaterial);
             if (slot == "chestplate") chestSplay = (float)family.ArmSplayDeg;
         }
 
         // 5. Held items and props. A held class goes through WeaponModelLook's family, step and material rules
-        // (there is no item, so the preset names them); a held prop names its own material (DAT-11).
+        // (there is no item, so the preset names them); a held prop names its own material (DAT-11). A worn prop is
+        // listed as built; the race's fit replaces it in LookOutfit.Finish, in the prop's own material (spec 3.1.12).
         var held = new List<HeldLook>();
         foreach (var (hand, h) in preset.Held.OrderBy(kv => kv.Key, StringComparer.Ordinal))
-            held.Add(HeldClass(hand, h, role, v, ctx, notices));
+            held.Add(HeldClass(hand, h, Key("held:" + hand), role, ctx, notices));
         foreach (var (where, propId) in preset.Props.OrderBy(kv => kv.Key, StringComparer.Ordinal))
         {
             if (where is "main" or "off")
@@ -131,24 +207,91 @@ public static class NpcLook
         var tint = ctx.RoleTints.TryGetValue(role, out var t) ? t : cfg.DevMarker.Color;
         var muted = RoleTints.Mute(tint, cfg.Muted);
 
-        // 8. Hide rules, placement parameters and the sort, shared with PlayerLook; muted, no flair, no mark.
+        // 8. The race's replacements, the hide rules and placement parameters on the race's body, and the sort,
+        // shared with PlayerLook; muted, no flair, no mark. The race's splay addition and wing yield as for a player
+        // (both zero for Planoman). A villager never unfurls (spec 5.10): the yield is a rest turn.
+        var finished = LookOutfit.Finish(pieces, race, build, ctx, head, slotMaterials);
+        var (wingOut, wingBack) = LookRace.WingYield(block, finished);
         return new LookRecipe
         {
             KitVersion = kit.KitVersion,
+            Race = race,
             Build = build,
             Head = head,
             SkinTone = skin,
+            AccentTone = accent,
             HairTone = hairTone,
             UnderlayerTint = muted,
             Muted = true,
-            ArmSplayDeg = chestSplay ?? PlayerLook.DefaultSplayDeg,
-            Pieces = LookOutfit.Finish(pieces, build, ctx),
+            ArmSplayDeg = (chestSplay ?? PlayerLook.DefaultSplayDeg) + (float)(block?.RestSplayAddDeg ?? 0),
+            WingOutDeg = wingOut,
+            WingBackDeg = wingBack,
+            Pieces = finished,
             Held = LookOutfit.SortHeld(held),
             Flair = Array.Empty<FlairItem>(),
             Mark = false,
             DevMarker = fallback && devMarkersOn,
             Notices = notices,
         };
+    }
+
+    /// <summary>
+    /// Step 0 (D93): <c>facts.Race ?? race.default</c>. A race the kit does not hold (or refused) is the default
+    /// plus one notice; a default the kit does not hold is Planoman plus one notice. Planoman is valid on every kit
+    /// (G is the Planoman, D90), so the chain always ends on a body that composes.
+    /// </summary>
+    public static string RaceOf(NpcFacts facts, KitCatalog kit, NpcLooksConfig cfg, ICollection<string>? notices = null)
+    {
+        ArgumentNullException.ThrowIfNull(facts);
+        var fallbackRace = cfg.Race.Default;
+        if (!LookRace.IsValid(kit, fallbackRace))
+        {
+            notices?.Add($"[looks] npc-looks.json race.default '{fallbackRace}' is not a loaded race of humanoid-kit.json; villagers are drawn as {KitCatalog.Planoman}");
+            fallbackRace = KitCatalog.Planoman;
+        }
+        if (facts.Race is not { } race) return fallbackRace;
+        if (LookRace.IsValid(kit, race)) return race;
+        notices?.Add($"[looks] race '{race}' is not a loaded race of humanoid-kit.json; drawn as {fallbackRace}");
+        return fallbackRace;
+    }
+
+    /// <summary>
+    /// D102: one detail layer's option. A layer with a climate map is drawn per PLACE: the climate's option when
+    /// <c>facts.Climate</c> is one the map names, else <c>Hash01(place + ":climate")</c> over the layer's weights,
+    /// with <c>place = facts.Place ?? "world"</c>. Any other layer is drawn per villager under its key. An option the
+    /// weights do not reach (an all-zero table) is the layer's default.
+    /// </summary>
+    public static string FeatureOption(KitFeatureLayer layer, NpcFacts facts, string villagerKey)
+    {
+        if (layer.Climate is { } climate)
+        {
+            if (facts.Climate is { } c && climate.TryGetValue(c, out var byClimate)) return byClimate;
+            return LookRace.Weighted(LookHash.Hash01((facts.Place ?? NoPlace) + ":climate"), layer.Weights, layer.Default);
+        }
+        return LookRace.Weighted(LookHash.Hash01(villagerKey), layer.Weights, layer.Default);
+    }
+
+    /// <summary>D103 accentFrom: "seed", one accent per look drawn under its key; "skin", the accent at the skin
+    /// tone's index (the Arval and Nerrus pair them), held to the ramp's last; "none" or an empty ramp, -1.</summary>
+    private static int AccentOf(KitRaceTones? tones, int skin, string key)
+    {
+        if (tones is null || tones.Accent.Count == 0) return -1;
+        return tones.AccentFrom switch
+        {
+            "seed" => Math.Max(0, LookHash.Pick(key, tones.Accent.Count)),
+            "skin" => Math.Min(skin, tones.Accent.Count - 1),
+            _ => -1,
+        };
+    }
+
+    /// <summary>A race's head shape: by its heads' weights when any head writes one (the Versyn muzzle, blunt 0.6
+    /// and long 0.4), cumulative in file order, a head without a weight counting 0; else uniformly.</summary>
+    private static string DrawHead(string key, KitRace race, IReadOnlyList<string> heads)
+    {
+        if (heads.Count == 0) return "";
+        if (race.Heads is { } table && table.Values.Any(h => h.Weight is not null))
+            return LookRace.Weighted(LookHash.Hash01(key), heads.ToDictionary(h => h, h => table[h].Weight ?? 0.0, StringComparer.Ordinal), heads[0]);
+        return heads[LookHash.Pick(key, heads.Count)];
     }
 
     /// <summary>
@@ -233,7 +376,10 @@ public static class NpcLook
            $"tags=[{string.Join(" ", f.Tags)}], title='{f.Title}', services=[{string.Join(" ", f.Services.Where(kv => kv.Value).Select(kv => kv.Key).OrderBy(k => k, StringComparer.Ordinal))}]); " +
            $"drawn as '{role}' with the dev marker";
 
-    private static HeldLook HeldClass(string hand, PresetHeld h, string role, int v, LookContext ctx, List<string> notices)
+    /// <summary>A preset's held class (no item: the preset names family, step and material). Its variant is drawn
+    /// under <paramref name="variantKey"/>, the villager's "{role}:{v}:held:{hand}" (the race in front for a
+    /// non-Planoman race, as every variation key is, revision 3).</summary>
+    private static HeldLook HeldClass(string hand, PresetHeld h, string variantKey, string role, LookContext ctx, List<string> notices)
     {
         var family = h.Class;
         if (!ctx.Weapons.Families.TryGetValue(family, out var hf) || hf.InvalidReason is not null)
@@ -242,7 +388,7 @@ public static class NpcLook
             return new HeldLook(hand, "placeholder", 1, 0, "unknown", "", "one", hand == "off", "unarmed");
         }
         var step = Math.Clamp(h.Step, 1, 4);
-        var variant = LookHash.Pick($"{role}:{v}:held:{hand}", Math.Max(1, ctx.Weapons.VariantCount(family, step)));
+        var variant = LookHash.Pick(variantKey, Math.Max(1, ctx.Weapons.VariantCount(family, step)));
         var material = ctx.Palette.Materials.ContainsKey(h.Material) ? h.Material : "unknown";
         if (material == "unknown" && h.Material != "unknown")
             notices.Add($"[looks] role '{role}': held material '{h.Material}' is not a palette key; drawn as 'unknown'");
@@ -291,18 +437,19 @@ public static class NpcLook
         }
     }
 
-    /// <summary>A build drawn by the kit's builds.*.weight, cumulative in key order (slim, standard, broad), when
-    /// the variation mode is "weighted"; uniform otherwise.</summary>
-    private static string DrawBuild(string key, string mode, KitCatalog kit)
+    /// <summary>A build drawn by the race's builds.*.weight (the root's for Planoman), cumulative in key order
+    /// (slim, standard, broad), when the variation mode is "weighted"; uniform otherwise; <paramref name="fallback"/>
+    /// for a race with no builds.</summary>
+    private static string DrawBuild(string key, string mode, IReadOnlyDictionary<string, KitBuild> builds, string fallback)
     {
-        var names = kit.Builds.Keys.ToArray();
-        if (names.Length == 0) return kit.Player.Build;
+        var names = builds.Keys.ToArray();
+        if (names.Length == 0) return fallback;
         if (mode != "weighted") return names[LookHash.Pick(key, names.Length)];
-        var total = kit.Builds.Values.Sum(b => Math.Max(0, b.Weight));
+        var total = builds.Values.Sum(b => Math.Max(0, b.Weight));
         if (total <= 0) return names[LookHash.Pick(key, names.Length)];
         var u = LookHash.Hash01(key) * total;
         var acc = 0.0;
-        foreach (var (name, b) in kit.Builds)
+        foreach (var (name, b) in builds)
         {
             acc += Math.Max(0, b.Weight);
             if (u < acc) return name;

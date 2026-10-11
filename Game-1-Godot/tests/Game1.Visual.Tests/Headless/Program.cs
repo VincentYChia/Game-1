@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using Game1.Core.Combat;
 using Game1.Core.Content;
 using Game1.Core.Data;
 using Game1.Core.Looks;
+using Game1.Core.Vfx;
 using Game1.Godot;
 using Godot;
 
@@ -360,10 +362,24 @@ public static class Program
     /// what was meshed - the build's row, the head, and for the long and square heads the build's lattice (spec 5.2
     /// item 5), which the canonical text carries. The look lines W2c appends print LookRecipe.MeshKey there.
     ///
+    /// REVISION 3 (task S6, spec 10.1 and 13). The fixed list is, in this order: Planoman's 9 base bodies (their lines
+    /// byte-for-byte what they were, names included, so the S7a capture still compares line for line); the 15 race base
+    /// bodies, races in the kit's key order, each race's builds and heads in file order, named
+    /// <c>base.&lt;race&gt;.&lt;build&gt;.&lt;head&gt;</c> with the recipe hash in the key column, as Planoman's; and, LAST, one
+    /// look per race, <c>race.&lt;race&gt;</c>, with its MeshKey and the assembled LOD0 mesh hash (see <see cref="RaceLook"/>).
+    /// Spec 10.1 puts the race looks "after the looks": W2c's looks are not appended yet, so today they follow the race
+    /// bases directly, and W2c inserts its look lines in front of them. One count line, N = 9 + 15 + 5 = 29. Beside the
+    /// hash lines, spec 13's revision-3 measurement rows, never counted and never part of a determinism claim: the race
+    /// bases' <c>[peoplebuild]</c> lines and their cold total (<c>[peoplebuild] bases cold-total</c>), one
+    /// <c>[peoplepiece]</c> line per race feature piece (its 3-LOD warm build against the piece row's 25 / 60 ms) and three
+    /// <c>[peoplelook]</c> lines, the heaviest race looks spec 13 names, against the 14,000 / 4,000 / 1,400 vertex budget
+    /// with every name-feature part kept at LOD2 (D109; W2e gates them, S6 prints them).
+    ///
     /// <c>--threads &lt;n&gt;</c> sets the mesher's MaxDegreeOfParallelism, here and for the lattice the long and square
-    /// heads are meshed on (the <c>bodies</c> mode hard-codes 8, fact 85). The mesher is thread-count independent
-    /// (CBS D34), so <c>--threads 1</c> and <c>--threads 8</c> must print identical hash lines (T18); that is the claim
-    /// this argument exists to test, not a tuning knob. Default 8, the count spec 13's budget row names.
+    /// heads are meshed on (the <c>bodies</c> mode hard-codes 8, fact 85), and, from S6, for every piece and assembly of
+    /// the race looks. The mesher is thread-count independent (CBS D34), so <c>--threads 1</c> and <c>--threads 8</c> must
+    /// print identical hash lines (T18); that is the claim this argument exists to test, not a tuning knob. Default 8,
+    /// the count spec 13's budget row names.
     ///
     /// THE TIMING DISCIPLINE is the <c>bodies</c> mode's, reused rather than restated (spec 13): the power-throttling
     /// opt-out first, the process-wide warm-up on the first body (tier-up of the mesher's hot loops), then every body
@@ -410,17 +426,27 @@ public static class Program
         var kit = new PeopleKit(catalog, cfg, rows, par);
         var budget = catalog.Budgets.LookVerts;
         // The fixed list, in the kit's canonical build and head order (spec 3.1.2), never a dictionary's order: the
-        // order of the lines is part of what two processes must agree on.
-        var list = PeopleKit.Builds.SelectMany(b => PeopleKit.Heads.Select(h => (Build: b, Head: h))).ToList();
-        Console.Out.WriteLine($"[peoplehash] count={list.Count}");
+        // order of the lines is part of what two processes must agree on. Revision 3 appends the other races' bases in
+        // the races block's key order (a JSON object's order, which the catalog keeps as written) and each race's
+        // builds and heads in file order, then one look per race (Planoman first, as the block lists it).
+        var bases = PeopleKit.Builds.SelectMany(b => PeopleKit.Heads.Select(h => (Race: KitCatalog.Planoman, Build: b, Head: h,
+                                                                                   Name: PeopleKit.BaseId(b, h)))).ToList();
+        var races = catalog.Races.Where(kv => kv.Value.InvalidReason is null).Select(kv => kv.Key).ToList();
+        if (!races.Contains(KitCatalog.Planoman)) races.Insert(0, KitCatalog.Planoman);
+        foreach (var race in races.Where(r => r != KitCatalog.Planoman))
+            foreach (var b in kit.BuildsOf(race))
+                foreach (var h in kit.HeadsOf(race))
+                    bases.Add((race, b, h, $"base.{race}.{b}.{h}"));
+        Console.Out.WriteLine($"[peoplehash] count={bases.Count + races.Count}");
         var failed = 0;
         var warmed = false;
-        foreach (var (build, head) in list)
+        var coldRaceMs = 0.0;
+        var raceBases = 0;
+        foreach (var (race, build, head, name) in bases)
         {
-            var name = PeopleKit.BaseId(build, head);
             try
             {
-                var recipe = kit.BaseRecipe(build, head, out var parseNotices);
+                var recipe = kit.BaseRecipe(race, build, head, out var parseNotices);
                 if (recipe.IsMiss)
                 {
                     Console.Out.WriteLine($"[peopleerror] {name} MISS {recipe.MissReason}");
@@ -435,6 +461,13 @@ public static class Program
                     warmed = true;
                 }
                 var (passes, steady) = WarmUntilSteady(recipe, cfg, par);
+                if (race != KitCatalog.Planoman)
+                {
+                    // Spec 13's "all 24 cold <= 0.5 s once": each race body's FIRST warm pass is its cold build in this
+                    // process (the code is already tiered up by Planoman's bodies, so this is the meshing, not the JIT).
+                    coldRaceMs += passes[0];
+                    raceBases++;
+                }
                 var lods = new BodyArrays[3];
                 var runs = new double[3];
                 for (var run = 0; run < runs.Length; run++)
@@ -459,8 +492,327 @@ public static class Program
                 failed++;
             }
         }
-        Console.Out.WriteLine($"people={list.Count} failed={failed}");
+        if (raceBases > 0)
+            Console.Out.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"[peoplebuild] bases cold-total {coldRaceMs:0.0}ms over {raceBases} race bodies (+ Planoman's 9 above); spec 13 target 500ms once, then disk-cached"));
+
+        // The race looks need the whole look machinery (spec 4, 5.3-5.5): the six configs, the context, the piece
+        // builder and the assembler, built here as PeopleLibrary.Open builds them for the game (the same constructors, the
+        // same muted rule and slot codes), with this run's thread count. A failure is one error per race line, so the
+        // count still names what is missing.
+        PeopleProbe? probe = null;
+        try
+        {
+            probe = PeopleProbe.Open(root, catalog, cfg, rows, kit, par);
+        }
+        catch (Exception e)
+        {
+            Console.Out.WriteLine($"[peopleerror] looks {e.GetType().Name}: {e.Message}");
+        }
+        foreach (var race in races)
+        {
+            var name = $"race.{race}";
+            try
+            {
+                if (probe is null) throw new InvalidOperationException("the look machinery did not open (see the line above)");
+                var look = RaceLook(probe.Ctx, race);
+                var arrays = probe.Assemble(look);
+                Console.Out.WriteLine($"[peoplehash] {name} {look.MeshKey:x16} {arrays[0].ComputeHash():x16}");
+                Console.Out.WriteLine(VertsLine("[peoplebuild]", name, arrays, budget) + $" build={look.Build} head={look.Head} pieces={look.Pieces.Count}");
+                foreach (var n in look.Notices.Concat(arrays.SelectMany(a => a.Stats.Notices)).Distinct(StringComparer.Ordinal))
+                    Console.Out.WriteLine($"[peoplenotice] {name} {n}");
+            }
+            catch (Exception e)
+            {
+                Console.Out.WriteLine($"[peopleerror] {name} {e.GetType().Name}: {e.Message}");
+                failed++;
+            }
+        }
+        if (probe is not null) failed += RaceBudgetLines(probe, races, budget, threads);
+        Console.Out.WriteLine($"people={bases.Count + races.Count} failed={failed}");
         return failed == 0 ? ExitOk : ExitBodyFailure;
+    }
+
+    /// <summary>
+    /// What a look needs besides its recipe (spec 5.5): the context every look function reads, and the builder and
+    /// assembler the people pump uses, opened as <c>PeopleLibrary.Open</c> opens them (PeopleConfigs' one load path for
+    /// the six files, the probe's own BodyConfig and KitCatalog so the base bodies above and the looks below are one
+    /// kit, the recipes for D56's material hints). No disk cache: every mesh here is built in this process, so a stale
+    /// file can never stand in for a hash this mode claims.
+    /// </summary>
+    private sealed class PeopleProbe
+    {
+        public required LookContext Ctx;
+        public required PeopleKit Kit;
+        public required PieceBuilder Builder;
+        public required LookAssembler Assembler;
+        public required BodyConfig Cfg;
+        public required ParallelOptions Par;
+
+        public static PeopleProbe Open(string root, KitCatalog catalog, BodyConfig cfg, VisualRows rows, PeopleKit kit, ParallelOptions par)
+        {
+            var set = PeopleConfigs.Load(root);
+            if (set.Weapons is not { } weapons) throw new InvalidOperationException("weapon-models.json did not load: " + string.Join("; ", set.Warnings));
+            var recipes = new RecipeDatabase();
+            recipes.LoadFromFiles(root);
+            var (ctx, _) = LookContext.Create(set.Gear, catalog, weapons, set.Palette, set.Npc, rows, WeaponFxConfig.Current, recipes, root);
+            return new PeopleProbe
+            {
+                Ctx = ctx, Kit = kit, Cfg = cfg, Par = par,
+                Builder = new PieceBuilder(kit, set.Palette, set.Npc.Muted),
+                Assembler = new LookAssembler(catalog, cfg, set.Palette, set.Npc.Muted, set.Gear.SlotCodes, par),
+            };
+        }
+
+        /// <summary>The look's base body and pieces meshed, then the three LODs assembled (PeopleLibrary.BuildLook's
+        /// steps, without its caches).</summary>
+        public BodyArrays[] Assemble(LookRecipe look)
+        {
+            var b = Assembler.MeshBase(Kit, look.Race, look.Build, look.Head);
+            var pieces = look.Pieces.Select(p => Assembler.MeshPiece(Builder, look.Race, look.Build, look.Head, p, look.Muted)).ToArray();
+            var arrays = new BodyArrays[3];
+            for (var lod = 0; lod < 3; lod++) arrays[lod] = Assembler.Assemble(look, b, pieces, lod);
+            return arrays;
+        }
+    }
+
+    /// <summary>
+    /// The two look steps a race look is finished by, which Core keeps internal (<c>LookOutfit.Finish</c> on a race,
+    /// <c>LookRace.WingYield</c>), reached by name. WHY reflection rather than a copy: spec 4.4's rule is ONE
+    /// implementation of the race's replacements, hide rules, placement parameters and sort, so a look this probe hashes
+    /// is exactly a look the game would compose; a second copy here could drift and still print a stable hash. The
+    /// visual suite reaches the same two methods the same way (EnvelopeTests' CoreLooks); a renamed method is an
+    /// exception naming it, never a silently different look. PeopleLab's races set does the same.
+    /// </summary>
+    private static class CoreLookSteps
+    {
+        private static readonly Assembly Core = typeof(LookContext).Assembly;
+        private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+
+        private static MethodInfo Method(string type, string name, int parameters)
+            => Core.GetType(type, throwOnError: true)!.GetMethods(Any).SingleOrDefault(m => m.Name == name && m.GetParameters().Length == parameters)
+               ?? throw new InvalidOperationException($"{type}.{name} with {parameters} parameters is gone; the race look steps have one implementation (spec 4.4)");
+
+        private static readonly Lazy<MethodInfo> FinishM = new(() => Method("Game1.Core.Looks.LookOutfit", "Finish", 6));
+        private static readonly Lazy<MethodInfo> WingYieldM = new(() => Method("Game1.Core.Looks.LookRace", "WingYield", 2));
+
+        /// <summary>LookOutfit.Finish(candidates, race, build, ctx, head, slotMaterials: null).</summary>
+        public static IReadOnlyList<LookPiece> Finish(IEnumerable<LookPiece> pieces, string race, string build, string head, LookContext ctx)
+            => (IReadOnlyList<LookPiece>)FinishM.Value.Invoke(null, new object?[] { pieces.ToList(), race, build, ctx, head, null })!;
+
+        /// <summary>LookRace.WingYield(block, finished): the wings' rest turn while a listed piece is worn.</summary>
+        public static (float Out, float Back) WingYield(KitRace? block, IReadOnlyList<LookPiece> finished)
+        {
+            var t = (ValueTuple<float, float>)WingYieldM.Value.Invoke(null, new object?[] { block, finished })!;
+            return (t.Item1, t.Item2);
+        }
+    }
+
+    /// <summary>A race's block for the look steps: null for Planoman (G restates nothing, D90), as LookRace.Block reads it.</summary>
+    private static KitRace? BlockOf(KitCatalog kit, string race)
+        => race != KitCatalog.Planoman && kit.Races.TryGetValue(race, out var r) && r.InvalidReason is null ? r : null;
+
+    /// <summary>A race's own piece as a candidate (LookRace.Pieces' rule: its fixed material or "", no slot, no parameter).</summary>
+    private static LookPiece RacePiece(KitCatalog kit, string id)
+    {
+        var kp = kit.Pieces.TryGetValue(id, out var p) ? p : throw new InvalidOperationException($"humanoid-kit.json has no piece '{id}'");
+        return new LookPiece(id, kp.Material ?? "", kp.Layer, kp.Slot, kp.Surface, "", "");
+    }
+
+    /// <summary>Every piece id of every option of every detail layer of a race (".X" expanded).</summary>
+    private static HashSet<string> FeatureIds(KitRace? block)
+        => block is null ? new HashSet<string>(StringComparer.Ordinal)
+            : block.Features.Values.SelectMany(l => l.Options.Values).SelectMany(ids => ids).SelectMany(KitCatalog.Expand).ToHashSet(StringComparer.Ordinal);
+
+    private static IEnumerable<LookPiece> OptionPieces(KitCatalog kit, KitRace? block, IReadOnlyDictionary<string, string>? chosen)
+    {
+        if (block is null) yield break;
+        foreach (var (name, layer) in block.Features)
+        {
+            var option = chosen is not null && chosen.TryGetValue(name, out var c) ? c : layer.Default;
+            if (!layer.Options.TryGetValue(option, out var ids)) throw new InvalidOperationException($"race '{block.Id}' layer '{name}' has no option '{option}'");
+            foreach (var id in ids.SelectMany(KitCatalog.Expand)) yield return RacePiece(kit, id);
+        }
+    }
+
+    /// <summary>The standard build where the race has one, else its first; and its first head (spec 4.4 revision 3).</summary>
+    private static (string Build, string Head) PreviewIdentity(KitCatalog kit, string race)
+    {
+        var builds = RaceTree.BuildsOf(kit, race);
+        return (builds.ContainsKey(PlayerLook.PreviewBuild) ? PlayerLook.PreviewBuild : builds.Keys.First(), RaceTree.HeadsOf(kit, race)[0]);
+    }
+
+    /// <summary>
+    /// <c>race.&lt;race&gt;</c> (spec 10.1 revision 3): "standard build, default head and features, the resident preset,
+    /// variant 0". Read as: the resident villager of variation index 0 on that race, through the preview's one door
+    /// (NpcLook.For with NpcFacts.Race, D93: exactly what PEOPLE_RACE draws in play; Planoman leaves Race null, as every
+    /// game path does), then re-dressed on the race's standard build, its first head and every detail layer's default
+    /// (spec 4.4's preview identity), keeping the villager's gear, tones, hair and mute. The re-dress runs the drawn pieces
+    /// through LookOutfit.Finish once more, which must be the identity on a finished look; that is CHECKED first on the
+    /// villager's own build and head (its pieces' MeshText must come back unchanged), so a fit whose replacement is not
+    /// idempotent stops this line instead of hashing a look the game never composes. The seed is the first
+    /// "resident:&lt;i&gt;" whose variation index is 0 (BootLooks' rule) and the place a fixed word, so every machine draws
+    /// the same villager.
+    /// </summary>
+    private static LookRecipe RaceLook(LookContext ctx, string race)
+    {
+        var kit = ctx.Kit;
+        var npc = ctx.Npc;
+        const string role = "resident";
+        if (!npc.Presets.TryGetValue(role, out var preset)) throw new InvalidOperationException("npc-looks.json has no resident preset");
+        string? WordFor(string source) => npc.RoleRules.FirstOrDefault(r => r.Source == source)?.Map.FirstOrDefault(kv => kv.Value == role).Key;
+        var settlement = WordFor("settlementRole");
+        var template = settlement is null ? WordFor("templateName") : null;
+        var seed = Enumerable.Range(0, 400).Select(i => string.Create(CultureInfo.InvariantCulture, $"{role}:{i}"))
+                       .First(s => LookHash.Pick(s + ":v", Math.Max(1, preset.Variants)) == 0);
+        var other = race != KitCatalog.Planoman;
+        var facts = new NpcFacts
+        {
+            Id = seed, LookSeed = seed, SettlementRole = settlement, TemplateName = template,
+            Race = other ? race : null, Place = other ? "S6 Probe" : null,
+        };
+        var emblems = EmblemTable.Build(Array.Empty<string>(), Array.Empty<string>(), npc);
+        var drawn = NpcLook.For(facts, ctx, emblems, devMarkersOn: false);
+        if (drawn.Race != race) throw new InvalidOperationException($"the {role} preview came back {drawn.Race}: {string.Join("; ", drawn.Notices)}");
+
+        static string Text(IEnumerable<LookPiece> ps) => string.Join(",", ps.Select(p => $"{p.PieceId}@{p.Material}#{p.EquipSlot}#{p.Param}"));
+        var again = CoreLookSteps.Finish(drawn.Pieces.Select(p => p with { Param = "" }), race, drawn.Build, drawn.Head, ctx);
+        if (Text(again) != Text(drawn.Pieces))
+            throw new InvalidOperationException($"re-finishing the {race} {role} is not the identity ({Text(drawn.Pieces)} -> {Text(again)})");
+
+        var block = BlockOf(kit, race);
+        var options = FeatureIds(block);
+        var (build, head) = PreviewIdentity(kit, race);
+        var candidates = drawn.Pieces.Where(p => !options.Contains(p.PieceId)).Select(p => p with { Param = "" })
+                                     .Concat(OptionPieces(kit, block, null));
+        var finished = CoreLookSteps.Finish(candidates, race, build, head, ctx);
+        var (wingOut, wingBack) = CoreLookSteps.WingYield(block, finished);
+        return new LookRecipe
+        {
+            KitVersion = drawn.KitVersion, Race = race, Build = build, Head = head, SkinTone = drawn.SkinTone,
+            AccentTone = drawn.AccentTone, HairTone = drawn.HairTone, UnderlayerTint = drawn.UnderlayerTint, Muted = drawn.Muted,
+            ArmSplayDeg = drawn.ArmSplayDeg, WingOutDeg = wingOut, WingBackDeg = wingBack, Pieces = finished, Held = drawn.Held,
+            Flair = drawn.Flair, Mark = drawn.Mark, DevMarker = drawn.DevMarker, Notices = drawn.Notices,
+        };
+    }
+
+    // Spec 13's piece row: 3 LODs, warm - target 25 ms, gate 60 ms, hard stop 120 ms.
+    private const double PieceBuildTargetMs = 25;
+    private const double PieceBuildGateMs = 60;
+    private const double PieceBuildStopMs = 120;
+
+    /// <summary>
+    /// Spec 13's two revision-3 rows S6 prints and W2e gates. (1) <c>[peoplepiece] &lt;race&gt;:&lt;piece&gt;</c>: every feature
+    /// piece of every race (each layer's every option, and the always-worn pieces) built for the race's standard build
+    /// and first head, alone on the bare body (its placement parameters from LookOutfit.Finish over that one piece, so a
+    /// seated wing mount is seated on the skin), its recipe meshed at 3 LODs under the base bodies' discipline (warm
+    /// until two passes agree, the median of three timed), against the piece row. (2) <c>[peoplelook]</c>: the three
+    /// heaviest race looks spec 13 names - a Solteria with its wings, tails, mount and veil, a Versyn with plumes and
+    /// the spined crest, a Nerrus with the spire crown - each in the robes family at step 3 (the scholar's chest, a
+    /// D66 preview item through GearLook.For on the race, so the race's fit draws it), at the standard build, against
+    /// the look budget, every name-feature part kept at LOD2 (D109). Printed, never failed on: a timing on a shared
+    /// machine and an over-budget look are evidence for W2e; only an exception counts as a failure.
+    /// </summary>
+    private static int RaceBudgetLines(PeopleProbe probe, IReadOnlyList<string> races, IReadOnlyList<int> budget, int threads)
+    {
+        var kit = probe.Ctx.Kit;
+        var failed = 0;
+        foreach (var race in races.Where(r => r != KitCatalog.Planoman))
+        {
+            var block = BlockOf(kit, race)!;
+            var (build, head) = PreviewIdentity(kit, race);
+            var ids = block.Features.Values.SelectMany(l => l.Options.Values).SelectMany(x => x).Concat(block.Always)
+                           .SelectMany(KitCatalog.Expand).Distinct(StringComparer.Ordinal).ToList();
+            foreach (var id in ids)
+            {
+                var name = $"{race}:{id}";
+                try
+                {
+                    var piece = CoreLookSteps.Finish(new[] { RacePiece(kit, id) }, race, build, head, probe.Ctx).Single();
+                    var built = probe.Builder.Build(race, build, head, piece, false);
+                    if (built.InvalidReason is not null) throw new InvalidOperationException($"invalid: {built.InvalidReason}");
+                    var (passes, steady) = WarmUntilSteady(built.Recipe, probe.Cfg, probe.Par);
+                    var lods = new BodyArrays[3];
+                    var runs = new double[3];
+                    for (var run = 0; run < runs.Length; run++)
+                    {
+                        var sw = Stopwatch.StartNew();
+                        for (var lod = 0; lod < 3; lod++) lods[lod] = BodyMesher.Build(built.Recipe, probe.Cfg, lod, probe.Par);
+                        runs[run] = sw.Elapsed.TotalMilliseconds;
+                    }
+                    var ms = runs.OrderBy(x => x).ElementAt(runs.Length / 2);
+                    var verdict = ms <= PieceBuildTargetMs ? "ok" : ms <= PieceBuildGateMs ? "OVER-TARGET" : ms <= PieceBuildStopMs ? "OVER-GATE" : "OVER-HARDSTOP";
+                    Console.Out.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                        $"[peoplepiece] {name} lod0 {lods[0].Stats.Verts} lod1 {lods[1].Stats.Verts} lod2 {lods[2].Stats.Verts} build {ms:0.0}ms (runs {string.Join("/", runs.Select(x => x.ToString("0.0", CultureInfo.InvariantCulture)))}) budget={verdict} passes={passes.Count} steady={(steady ? "true" : "false")} threads={threads} param={(piece.Param.Length == 0 ? "-" : piece.Param)}"));
+                    foreach (var n in lods.SelectMany(l => l.Stats.Notices).Distinct(StringComparer.Ordinal))
+                        Console.Out.WriteLine($"[peoplenotice] {name} {n}");
+                }
+                catch (Exception e)
+                {
+                    Console.Out.WriteLine($"[peopleerror] {name} {e.GetType().Name}: {e.Message}");
+                    failed++;
+                }
+            }
+        }
+
+        // Spec 13's three heaviest race looks, each layer named; a race the kit does not hold is skipped with a line.
+        var heavy = new (string Race, string Label, Dictionary<string, string> Features)[]
+        {
+            ("solteria", "wings+tails+mount+veil", new() { ["veil"] = "veil" }),
+            ("versyn", "plumes+spined", new() { ["trailers"] = "plumes", ["crest"] = "spined" }),
+            ("nerrus", "spire", new() { ["crown"] = "spire" }),
+        };
+        foreach (var (race, label, features) in heavy)
+        {
+            var name = $"look.{race}.{label}.robes3";
+            try
+            {
+                if (BlockOf(kit, race) is not { } block)
+                {
+                    Console.Out.WriteLine($"[peoplelook] {name} skipped: the kit holds no valid race '{race}'");
+                    continue;
+                }
+                var (build, head) = PreviewIdentity(kit, race);
+                var material = kit.Families["chestplate"]["robes"].BaseMaterial is { } m && m != "item" ? m : probe.Ctx.Gear.PreviewDefaults.ItemMaterial;
+                var robes = new EquipmentItem
+                {
+                    ItemId = $"preview:chestplate:robes:3:{material}", Name = "Preview robes (T3)", Tier = 3, Rarity = "common",
+                    Slot = "chestplate", ItemType = "armor", Subtype = "robes", Tags = new List<string> { "robes" },
+                };
+                var gear = GearLook.For(robes, "chestplate", probe.Ctx, race);
+                var candidates = OptionPieces(kit, block, features).Concat(block.Always.SelectMany(KitCatalog.Expand).Select(id => RacePiece(kit, id)))
+                                                                   .Concat(gear.Pieces);
+                var finished = CoreLookSteps.Finish(candidates, race, build, head, probe.Ctx);
+                var (wingOut, wingBack) = CoreLookSteps.WingYield(block, finished);
+                var look = new LookRecipe
+                {
+                    KitVersion = kit.KitVersion, Race = race, Build = build, Head = head, SkinTone = 0,
+                    AccentTone = block.Tones is { AccentFrom: not "none" } t && t.Accent.Count > 0 ? 0 : -1,
+                    HairTone = kit.Player.HairTone, UnderlayerTint = kit.Player.Underlayer, Muted = false,
+                    ArmSplayDeg = gear.ArmSplayDeg + (float)block.RestSplayAddDeg, WingOutDeg = wingOut, WingBackDeg = wingBack,
+                    Pieces = finished, Held = Array.Empty<HeldLook>(), Flair = Array.Empty<FlairItem>(), Mark = false, DevMarker = false,
+                    Notices = gear.Notices,
+                };
+                var arrays = probe.Assemble(look);
+                Console.Out.WriteLine(VertsLine("[peoplelook]", name, arrays, budget) + $" family={gear.Family} step={gear.Step} pieces={finished.Count}");
+                foreach (var n in gear.Notices.Concat(arrays.SelectMany(a => a.Stats.Notices)).Distinct(StringComparer.Ordinal))
+                    Console.Out.WriteLine($"[peoplenotice] {name} {n}");
+            }
+            catch (Exception e)
+            {
+                Console.Out.WriteLine($"[peopleerror] {name} {e.GetType().Name}: {e.Message}");
+                failed++;
+            }
+        }
+        return failed;
+    }
+
+    /// <summary><c>&lt;tag&gt; &lt;name&gt; lod0 &lt;v&gt;/&lt;budget&gt; lod1 ... lod2 ... verts=ok|OVER</c> for an assembled look.</summary>
+    private static string VertsLine(string tag, string name, BodyArrays[] lods, IReadOnlyList<int> budget)
+    {
+        var verts = string.Join(" ", lods.Select((l, i) => $"lod{i} {l.Stats.Verts}/{(i < budget.Count ? budget[i] : 0)}"));
+        var over = lods.Select((l, i) => i < budget.Count && l.Stats.Verts > budget[i]).Any(x => x);
+        return $"{tag} {name} {verts} verts={(over ? "OVER" : "ok")}";
     }
 
     /// <summary>

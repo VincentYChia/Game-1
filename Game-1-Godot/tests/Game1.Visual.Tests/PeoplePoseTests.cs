@@ -508,13 +508,16 @@ public class PeoplePoseTests
     }
 
     /// <summary>
-    /// D78, spec 5.7 Rest composition: the base arms are bound bindSplayDeg (40) out and the rest layer turns
-    /// arm.X.0 by ArmSplayDeg - BindSplayDeg, so standing still the upper arm hangs at the family's splay in the
-    /// body's frontal plane (the angle of shoulder-to-elbow from straight down, outward positive), both sides, for
-    /// the robe, medium and heavy splays (6, 8, 10). Phase seed 0 puts the gait's counter-swing at sin(pi), zero.
-    /// The kit's base row writes the bind at three decimals (elbow (0.01, 0.779, 0.257) from a shoulder at
-    /// (0, 0.925, 0.135)), which is 39.88 degrees out, not 40, so each arm hangs 0.12 under its splay: inside the
-    /// 0.5-degree tolerance, and the reason it is not 1e-3. A sign slip in the rest layer lands at 74 degrees.
+    /// D78, spec 5.7 Rest composition: the base arms are bound bindSplayDeg (45 since FX-2S, which departs from
+    /// D101's 55 for the bow draw; revision 2 bound them at 40) out and the rest layer turns arm.X.0 by
+    /// ArmSplayDeg - BindSplayDeg, so standing still the upper
+    /// arm hangs at the family's splay in the body's frontal plane (the angle of shoulder-to-elbow from straight
+    /// down, outward positive), both sides, for the robe, medium and heavy splays (6, 8, 10). Phase seed 0 puts the
+    /// gait's counter-swing at sin(pi), zero. G's base row writes the bind at four decimals (elbow (0.008, 0.7790,
+    /// 0.2785) from a shoulder at (0, 0.9216, 0.1359)), which is 45 degrees out to 0.001, so each arm hangs at its
+    /// splay to the printed 0.001 (S7a's 55-degree row, typed 55.02, hung 0.02 over; revision 2's 39.88 hung 0.12
+    /// under): a bind rounded to four decimals can miss by that much, which is why the tolerance is 0.5 degrees and
+    /// not 1e-3. A sign slip in the rest layer lands 80-84 degrees out (twice the bind less the splay).
     /// </summary>
     [Fact, Trait(PeopleTestGates.Trait, PeopleTestGates.Gate)]
     public void RestSplayHangsTheArm()

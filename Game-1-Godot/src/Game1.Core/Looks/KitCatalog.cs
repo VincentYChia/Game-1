@@ -14,6 +14,13 @@ namespace Game1.Core.Looks;
 // KitVec and KitExpr live here too because this is the first of W0d's files: weapon-models.json's components
 // may be expressions as well, and one evaluator means the kit, the held models and the builders can never
 // read "0.97+0.11*cos(50)" two ways.
+//
+// Revision 3 (the species tree, spec 3.1.10-3.1.12, task S1a) is ADDITIVE (D90): the root tables stay where they
+// are and ARE the general humanoid G and the Planoman, so every property W0d exposed keeps its meaning; a race is a
+// delta block (races.<id>) read into a KitRace, a piece may name a race owner, a family the races that alone may
+// wear it, and a base part a shellWith companion. Nothing here composes a body (RaceTree does, S1b): the catalog
+// only reads the blocks and lints them, so a race that the composer, the placer or the builder would trip on is a
+// notice at load, naming the key, not a strange body three tasks later.
 
 /// <summary>A double-precision 3-vector for the catalog's lints and the estimate. Engine-free on purpose: Core
 /// never references Godot, and System.Numerics' float vectors would round the plan-unit sums the lints compare
@@ -196,8 +203,28 @@ public static class KitExpr
 // ---- the parsed blocks ------------------------------------------------------------------------------------
 
 /// <summary>A build (spec 3.1.2): height by fit, and only a little shoulder width (armZ, legZ) and limb thickness
-/// (limb). Nothing else changes per build (D23). <see cref="Weight"/> is its share in villager variation.</summary>
-public sealed record KitBuild(double Fit, double ArmZ, double LegZ, double Limb, double Weight);
+/// (limb). Nothing else changes per build (D23). <see cref="Weight"/> is its share in villager variation.
+/// Revision 3 adds two per-build facts that are NOT part of the five positional numbers, so every W0d reader and
+/// every equality over the five stays as it was: <see cref="Hit"/> (D95, spec 9.4: the body's hit numbers, stored,
+/// read by nothing in the sim) and <see cref="RestLeg"/> (D108: the rig's rest crouch, which the rest frame undoes for
+/// the leg panels). Both are null where the file does not write them; the race lints say which must be there.</summary>
+public sealed record KitBuild(double Fit, double ArmZ, double LegZ, double Limb, double Weight)
+{
+    public KitHit? Hit { get; init; }
+    public KitRestLeg? RestLeg { get; init; }
+}
+
+/// <summary>
+/// D95, spec 9.4: a build's hit radius and drawn crown at rest, in TILES. The Planoman player's build is pinned at
+/// 0.40 (the sim's PlayerHurtboxRadius, fact 100); every other row mirrors its own body and is held to the meshes by
+/// T39. <see cref="FeatureApex"/> (the crest's, crown's or wings' top) and <see cref="UnfurledRadius"/> (the
+/// Solteria's reach with the wings spread) are information for the owner's later combat engine, never a hit.
+/// </summary>
+public sealed record KitHit(double Radius, double Height, double? FeatureApex, double? UnfurledRadius);
+
+/// <summary>D108: the hip's and the knee's rest rotations of a build, degrees forward and out, measured from the
+/// rig's rest crouch (fact 109) and undone for the leg panels, so a panel hangs at its flare at rest.</summary>
+public sealed record KitRestLeg(double HipFwdDeg, double HipOutDeg, double KneeFwdDeg, double KneeOutDeg);
 
 /// <summary>A head shape: the head blob's radii and superellipse exponent (D24).</summary>
 public sealed record KitHead(KitVec Radii, double E);
@@ -208,7 +235,12 @@ public sealed record KitNameplate(string Text, double Lift, bool Own, double Far
 
 /// <summary>The player's fixed identity (D13) and mark (D9, D81). Skin and HairTone index Tones.</summary>
 public sealed record KitPlayer(string Build, string Head, string Hair, string Beard, int Skin, int HairTone,
-                               string Underlayer, KitMark Mark, KitNameplate Nameplate);
+                               string Underlayer, KitMark Mark, KitNameplate Nameplate)
+{
+    /// <summary>D92: the player's race (planoman). Null where the file does not write it (a revision-2 kit, which
+    /// S1b composes as its proof); the race lints refuse that on a shipped kit.</summary>
+    public string? Race { get; init; }
+}
 
 public sealed record KitWalk(double ArmSwingDeg, double LeanDeg);
 
@@ -235,7 +267,27 @@ public sealed record KitLayering(double TMin, double BandMin, double VisibleStep
 /// <summary>D10, D84, spec 9: the hit radius is READ here for the check, never a second definition of it.</summary>
 public sealed record KitEnvelope(double HitRadius, double Epsilon, double Significant, double ExemptCap,
                                  IReadOnlyList<string> ExemptVisualSlots, IReadOnlyList<string> ExemptEquipSlots,
-                                 string Scope);
+                                 string Scope)
+{
+    /// <summary>D107: the builds the envelope GATES (the player's, standard); the others are measured and reported.
+    /// Null where the file does not write it (a revision-2 kit); the lints refuse that, and a name that is no build.</summary>
+    public IReadOnlyList<string>? PlayerBuilds { get; init; }
+}
+
+/// <summary>
+/// D100, spec 3.1.5: the canonical body's landmarks, the revision-2 body every piece is authored on. BoneS holds
+/// CtrlS(1) and CtrlS(2) of spine, arm and leg (fact 96); Heights the ground-up ladder ankle, knee, hip, waist, chest,
+/// neckBase, crown; Radii the head, hand and foot blobs. Null until S7a writes the block, which keeps every map the
+/// identity (the frame is inert without its data).
+/// </summary>
+public sealed record KitCanon(IReadOnlyDictionary<string, (double Joint1, double Joint2)> BoneS,
+                              IReadOnlyDictionary<string, double> Heights, IReadOnlyDictionary<string, KitVec> Radii)
+{
+    /// <summary>The keys each block must carry, in the order spec 3.1.5 lists them.</summary>
+    public static readonly IReadOnlyList<string> BoneKeys = new[] { "spine", "arm", "leg" };
+    public static readonly IReadOnlyList<string> HeightKeys = new[] { "ankle", "knee", "hip", "waist", "chest", "neckBase", "crown" };
+    public static readonly IReadOnlyList<string> RadiiKeys = new[] { "head", "hand", "foot" };
+}
 
 /// <summary>Spec 9.2: an owner-recorded family allowed in (0.405, 0.44]. None ship.</summary>
 public sealed record KitEnvelopeException(string Family, double MaxR, string Owner);
@@ -346,6 +398,13 @@ public sealed class KitPiece
     /// <summary>Set when the piece is broken (a missing key, a duplicate id, an unresolved slot): it draws the
     /// marked placeholder (D21). Null on every shipped piece.</summary>
     public string? InvalidReason { get; init; }
+    /// <summary>Revision 3 (D102, spec 3.1.4): the race that owns the piece (a feature piece, an always-worn piece or
+    /// a race garment), which only that race's looks may carry; null for a piece every body may wear. A race-owned
+    /// piece is authored on its own race's body and its forms are read against that race's parts and joints.</summary>
+    public string? Race { get; init; }
+    /// <summary>D103: a <c>fixed</c> piece's colour, a swatch of its race's palette baked as it is (the Solteria
+    /// armature, gilt, veil, nails). Null on every other surface.</summary>
+    public string? Swatch { get; init; }
 
     /// <summary>Spec 3.1.8 scope: villager-only pieces (faction.*, prop.*) are outside the width envelope.</summary>
     public bool VillagerOnly => Id.StartsWith("faction.", StringComparison.Ordinal) || Id.StartsWith("prop.", StringComparison.Ordinal);
@@ -370,10 +429,128 @@ public sealed class KitFamily
     public required IReadOnlyList<KitVariant> Variants { get; init; }
     public required IReadOnlyList<string> Signature { get; init; }
     public string? InvalidReason { get; init; }
+    /// <summary>Revision 3 (spec 3.1.7, 3.1.12): the races that alone may wear this family (a race-only family,
+    /// reached only through a race's fit.family map, outside familyFor and the player envelope). Empty for a family
+    /// every body may wear, which is every family revision 2 wrote.</summary>
+    public IReadOnlyList<string> Races { get; init; } = Array.Empty<string>();
 
     /// <summary>The variants that apply at <paramref name="step"/> (minStep &lt;= step), in file order: GearLook
     /// picks floor(Hash01 x Count), or -1 when there are none (section 4.2 step 4).</summary>
     public IReadOnlyList<KitVariant> VariantsAt(int step) => Variants.Where(v => v.MinStep <= step).ToArray();
+}
+
+// ---- revision 3: the races (spec 3.1.10-3.1.12) ---------------------------------------------------------------
+
+/// <summary>A race palette swatch (merged over base.palette): a key swatch may change its mat, never its hex (the
+/// assembler solves the three keys by hex, fact 92); every other swatch is a colour baked as it is.</summary>
+public sealed record KitSwatch(string Hex, string Mat, double? Emit);
+
+/// <summary>D106: the bind posture. The upper body turns <see cref="UpperDeg"/> forward about the horizontal axis
+/// through (0, PivotY, 0), the neck NeckDeg further about its first control point, the head HeadDeg about its own.</summary>
+public sealed record KitPosture(double PivotY, double UpperDeg, double NeckDeg, double HeadDeg);
+
+/// <summary>One race head shape: blob radii and e where written (else G's head), the villager draw weight (null:
+/// uniform) and head-part overrides by id (the Versyn muzzle), kept as JSON for the composer.</summary>
+public sealed record KitRaceHead(KitVec? Radii, double? E, double? Weight, JsonObject? Parts);
+
+/// <summary>D103: a race's five skin tones, its accent ramp, where a look's accent comes from (seed, skin, none) and
+/// whether the race is <c>rich</c> (its skin and accent may reach saturation 0.50 and must be richer than Planoman's).</summary>
+public sealed record KitRaceTones(IReadOnlyList<string> Skin, IReadOnlyList<string> Accent, string AccentFrom, bool Rich);
+
+/// <summary>
+/// One detail layer (spec 3.1.11, D102): each option names the race's feature pieces it draws (possibly none),
+/// <see cref="Weights"/> draw a villager's option, <see cref="Default"/> is PeopleLab's and every preview's, and a
+/// <see cref="Climate"/> map (cold, damp, mild) makes the layer a property of the PLACE, never of the villager.
+/// </summary>
+public sealed record KitFeatureLayer(IReadOnlyDictionary<string, IReadOnlyList<string>> Options,
+                                     IReadOnlyDictionary<string, double> Weights, string Default,
+                                     IReadOnlyDictionary<string, string>? Climate);
+
+/// <summary>D94: one wing joint's unfurled turn. <see cref="HoldParent"/>: the joint first undoes its parents'
+/// spread turns, so its own angles are in body space (the Solteria tail folds back on its own side).</summary>
+public sealed record KitWingSpread(double OutDeg, double BackDeg, bool HoldParent);
+
+/// <summary>Multipliers on the root motion (stride, the walk's arm swing and the run's pump), a lean added to the
+/// run's, and the unfurled pose of each wing joint ("wing.X.0" names both sides). Presentation only.</summary>
+public sealed record KitRaceMotion(double StrideScale, double ArmSwingScale, double RunLeanAddDeg,
+                                   IReadOnlyDictionary<string, KitWingSpread> Wings)
+{
+    public static readonly KitRaceMotion Identity = new(1, 1, 0, new Dictionary<string, KitWingSpread>(StringComparer.Ordinal));
+}
+
+/// <summary>Spec 3.1.12 wingYield: while any listed piece is worn, the wings rest OutDeg out and BackDeg back.</summary>
+public sealed record KitWingYield(IReadOnlyList<string> Pieces, double OutDeg, double BackDeg);
+
+/// <summary>
+/// What a race wears (spec 3.1.12, D104), as written: <see cref="Family"/> draws one family as another of the same
+/// slot ("&lt;slot&gt;.&lt;family&gt;" both sides); <see cref="Replace"/> wears a piece in place of another (an empty
+/// list is null: nothing); <see cref="Hide"/> are race-only hide rules, evaluated to one fixed point with the kit's;
+/// <see cref="AsBuilt"/> the worn props taken as built; <see cref="Holster"/> moves a holster point; and
+/// <see cref="WingYield"/> turns the wings aside for the listed pieces. The parser checks the grammar; the race
+/// lints check every name, after the pieces are resolved.
+/// </summary>
+public sealed class KitRaceFit
+{
+    public required IReadOnlyDictionary<string, string> Family { get; init; }
+    public required IReadOnlyDictionary<string, IReadOnlyList<string>> Replace { get; init; }
+    public required IReadOnlyList<string> AsBuilt { get; init; }
+    public required IReadOnlyDictionary<string, string> Holster { get; init; }
+    public KitWingYield? WingYield { get; init; }
+    /// <summary>Set after the pieces resolve: a rule naming no piece, or on a cycle with the kit's, is refused.</summary>
+    public IReadOnlyList<KitHideRule> Hide { get; internal set; } = Array.Empty<KitHideRule>();
+}
+
+/// <summary>
+/// One race block (spec 3.1.10, D90): a delta from G holding only what differs. Every table it does not restate is
+/// inherited from the root (null here); Planoman's block restates nothing, so G IS the Planoman and its keys are the
+/// root's. The body edits (set, remove, add, addBones, posture, arms, the head-part overrides) stay JSON, exactly
+/// as written, for RaceTree.Compose (S1b), which applies them in spec 3.1.10's order; the catalog reads them only
+/// as far as its lints need. A block the parser could not read carries <see cref="InvalidReason"/> (one notice).
+/// </summary>
+public sealed class KitRace
+{
+    public required string Id { get; init; }
+    /// <summary>The race's share of the living world (world:116), read only by the mix preview (D93).</summary>
+    public required double Weight { get; init; }
+    public bool Player { get; init; }
+    /// <summary>The drawn crown at the standard build, tiles (D98): builds.standard.fit x 1.152.</summary>
+    public double? Stature { get; init; }
+    /// <summary>D100 rule 4: the factor on the rigid gear this race wears (Planoman 1.00).</summary>
+    public double GearScale { get; init; } = 1.0;
+    /// <summary>Added to every chest family's rest splay on this race (the Arval's stocky arms ride the lats).</summary>
+    public double RestSplayAddDeg { get; init; }
+    /// <summary>D99: any-of sets of "group:&lt;g&gt;" or "part:&lt;id&gt;"; one member of each set shows in every look.</summary>
+    public IReadOnlyList<IReadOnlyList<string>> NameFeature { get; init; } = Array.Empty<IReadOnlyList<string>>();
+    /// <summary>Race-owned pieces every look of the race wears (the Solteria wing mount, D94).</summary>
+    public IReadOnlyList<string> Always { get; init; } = Array.Empty<string>();
+    /// <summary>Merged over base.palette by the composer; here as written.</summary>
+    public IReadOnlyDictionary<string, KitSwatch> Palette { get; init; } = new Dictionary<string, KitSwatch>(StringComparer.Ordinal);
+    /// <summary>{ bones: { id: { field: value } }, parts: { id: { field: value } } }, or null.</summary>
+    public JsonObject? Set { get; init; }
+    public IReadOnlyList<string> Remove { get; init; } = Array.Empty<string>();
+    /// <summary>Species parts appended after G's, as written (absolute arm-chain rows in the hanging frame).</summary>
+    public JsonArray Add { get; init; } = new();
+    /// <summary>Species bones appended after G's 19 joints, as written.</summary>
+    public JsonArray AddBones { get; init; } = new();
+    public KitPosture? Posture { get; init; }
+    /// <summary>The race's arm hanging straight down, turned by the root's bindSplayDeg into its arm.R; null keeps G's.</summary>
+    public IReadOnlyList<KitVec>? HangCtrl { get; init; }
+    /// <summary>The race's builds with their hit and restLeg; null inherits the root builds (Planoman alone).</summary>
+    public IReadOnlyDictionary<string, KitBuild>? Builds { get; init; }
+    public IReadOnlyDictionary<string, KitRaceHead>? Heads { get; init; }
+    public IReadOnlyDictionary<string, IReadOnlyList<string>>? Hair { get; init; }
+    public IReadOnlyDictionary<string, IReadOnlyList<string>>? Beards { get; init; }
+    public KitRaceTones? Tones { get; init; }
+    public IReadOnlyDictionary<string, KitFeatureLayer> Features { get; init; } = new Dictionary<string, KitFeatureLayer>(StringComparer.Ordinal);
+    public KitRaceMotion Motion { get; init; } = KitRaceMotion.Identity;
+    /// <summary>Null: the race wears every family as built (Planoman).</summary>
+    public KitRaceFit? Fit { get; init; }
+    /// <summary>D110: companion part -> the base part whose shell carries it, for this race's body (G's, then the
+    /// race's add and set rows, less its removed parts).</summary>
+    public IReadOnlyDictionary<string, string> ShellWith { get; internal set; } = new Dictionary<string, string>(StringComparer.Ordinal);
+    /// <summary>The block as written (deep copy), for the composer and for tests.</summary>
+    public required JsonObject Json { get; init; }
+    public string? InvalidReason { get; init; }
 }
 
 /// <summary>
@@ -409,6 +586,24 @@ public sealed class KitCatalog
         new KitVec(0.131, 0.057, 0.124),
     };
 
+    /// <summary>
+    /// The 8 region part ids (fact 92, spec 3.1.10): the assembler gives a base vertex its kind by the base part it
+    /// came from, by THESE ids, so a race that removed or renamed one would draw raw key colour where its skin was.
+    /// </summary>
+    public static readonly IReadOnlyList<string> RegionParts = new[] { "torso", "neck", "head", "eye.R", "arm.R", "hand.R", "leg.R", "foot.R" };
+
+    /// <summary>The three key swatches the assembler solves by hex in RGB (fact 92). A fourth is impossible, so a part
+    /// in any other swatch is a colour baked as it is and must never blend into a key (the DETAIL lint).</summary>
+    public static readonly IReadOnlyList<string> KeySwatches = new[] { "skin", "under", "shoe" };
+
+    /// <summary>D98: every race keeps the plan stature (ground to crown in plan units), so a race's fit is its
+    /// stature over this and every plan-unit thickness keeps its meaning on every race.</summary>
+    public const double PlanStature = 1.152;
+
+    /// <summary>The Planoman's race id: G is the Planoman (D90), the one race whose block restates nothing and whose
+    /// builds are the root builds, and the only race a player may be (D92).</summary>
+    public const string Planoman = "planoman";
+
     public required int KitVersion { get; init; }
     /// <summary>The base body as a literal species row, for cfg.ParseSpeciesRow (D26). Each call gets a copy.</summary>
     public required JsonObject Base { get; init; }
@@ -434,6 +629,15 @@ public sealed class KitCatalog
     public required KitClearance Clearance { get; init; }
     public required KitBudgets Budgets { get; init; }
     public required KitLod Lod { get; init; }
+    /// <summary>Revision 3: every race block by id, in file order, Planoman's included (spec 3.1.10). Empty on a
+    /// revision-2 kit, which still loads (S1b composes the saved revision-2 kit to prove Planoman inert), with the
+    /// race lints' notices saying what a shipped kit lacks.</summary>
+    public IReadOnlyDictionary<string, KitRace> Races { get; init; } = new Dictionary<string, KitRace>(StringComparer.Ordinal);
+    /// <summary>D100: the canonical body's landmarks; null until S7a writes them (every map the identity).</summary>
+    public KitCanon? Canon { get; init; }
+    /// <summary>D110: G's companion parts, companion -> the base part whose shells carry it (traps.* -> torso,
+    /// deltoid.* -> arm.X). Empty on a base with no companions (revision 2's).</summary>
+    public IReadOnlyDictionary<string, string> ShellWith { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
     /// <summary>One line per broken entry or broken rule, in file order. Empty for the shipped file (a test).
     /// Set by the parser after the lints, which need the finished catalog to run.</summary>
     public IReadOnlyList<string> Notices { get; internal set; } = Array.Empty<string>();
@@ -583,18 +787,67 @@ internal sealed class KitParser
     private readonly string _json;
 
     // The base body's vocabulary, read from the base row itself so a renamed bone can never leave the lints
-    // checking a name the body no longer has.
-    private readonly HashSet<string> _baseParts = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _bones = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _joints = new(StringComparer.Ordinal) { "root" };
-    private readonly Dictionary<string, string> _partKind = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (string Parent, double K)> _joins = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> _partBone = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, KitVec[]> _boneCtrl = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, KitVec> _blobRadii = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, double> _blobS = new(StringComparer.Ordinal);
+    // checking a name the body no longer has. Revision 3: a race-owned piece is authored on ITS race's body (spec
+    // 3.1.5), whose parts and joints differ from G's (a cranium to shell, a wing joint to ride, an ear removed), so
+    // each race has a vocabulary of its own (G's with the race's remove, add, addBones and set applied) and a
+    // piece's forms are read against its owner's. _v is the vocabulary the piece being read or linted belongs to;
+    // the field names below are kept so every W0d check reads exactly as it did on G.
+    private sealed class Vocab
+    {
+        public readonly HashSet<string> Parts = new(StringComparer.Ordinal);
+        public readonly HashSet<string> Bones = new(StringComparer.Ordinal);
+        public readonly HashSet<string> Joints = new(StringComparer.Ordinal) { "root" };
+        public readonly Dictionary<string, string> PartKind = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, (string Parent, double K)> Joins = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, string> PartBone = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, KitVec[]> BoneCtrl = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, KitVec> BlobRadii = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, double> BlobS = new(StringComparer.Ordinal);
+        /// <summary>Each part as authored (its right side for a mirrored pair, with a race's set fields merged in),
+        /// for the lints that read a part's own keys (swatch, join, fuse, lod2).</summary>
+        public readonly Dictionary<string, JsonObject> PartJson = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, string> ShellWith = new(StringComparer.Ordinal);
 
-    public KitParser(string json) => _json = json;
+        public Vocab Clone()
+        {
+            var v = new Vocab();
+            v.Parts.UnionWith(Parts);
+            v.Bones.UnionWith(Bones);
+            v.Joints.UnionWith(Joints);
+            foreach (var (k, x) in PartKind) v.PartKind[k] = x;
+            foreach (var (k, x) in Joins) v.Joins[k] = x;
+            foreach (var (k, x) in PartBone) v.PartBone[k] = x;
+            foreach (var (k, x) in BoneCtrl) v.BoneCtrl[k] = x;
+            foreach (var (k, x) in BlobRadii) v.BlobRadii[k] = x;
+            foreach (var (k, x) in BlobS) v.BlobS[k] = x;
+            foreach (var (k, x) in PartJson) v.PartJson[k] = x;
+            foreach (var (k, x) in ShellWith) v.ShellWith[k] = x;
+            return v;
+        }
+    }
+
+    private readonly Vocab _g = new();
+    private readonly Dictionary<string, Vocab> _raceVocab = new(StringComparer.Ordinal);
+    private Vocab _v;
+
+    private HashSet<string> _baseParts => _v.Parts;
+    private HashSet<string> _bones => _v.Bones;
+    private HashSet<string> _joints => _v.Joints;
+    private Dictionary<string, string> _partKind => _v.PartKind;
+    private Dictionary<string, (string Parent, double K)> _joins => _v.Joins;
+    private Dictionary<string, string> _partBone => _v.PartBone;
+    private Dictionary<string, KitVec[]> _boneCtrl => _v.BoneCtrl;
+    private Dictionary<string, KitVec> _blobRadii => _v.BlobRadii;
+    private Dictionary<string, double> _blobS => _v.BlobS;
+
+    public KitParser(string json)
+    {
+        _json = json;
+        _v = _g;
+    }
+
+    /// <summary>The vocabulary a piece's forms are read against: its owner race's, else G's.</summary>
+    private Vocab VocabOf(string? race) => race is not null && _raceVocab.TryGetValue(race, out var v) ? v : _g;
 
     private void Notice(string text) => _r.Notice(text);
 
@@ -603,9 +856,13 @@ internal sealed class KitParser
     public KitCatalog Run()
     {
         var root = _r.Root(_json);
+        // races and canon are revision 3's (spec 3.1). They are READ when present but not required by the parse:
+        // S1b proves Planoman inert by composing the saved revision-2 kit, which has neither, through this same
+        // catalog. What a shipped kit must carry (races, player.race, every build's hit, envelope.playerBuilds) the
+        // race lints say, one notice each, and the shipped kit is held to zero notices.
         _r.OnlyKnown(root, "", "base", "arms", "builds", "heads", "hair", "beards", "tones", "player", "motion",
                      "visualSlots", "layering", "pieces", "families", "hideRules", "envelope", "envelopeExceptions",
-                     "clearance", "budgets", "lod");
+                     "clearance", "budgets", "lod", "races", "canon");
         JsonNode Req(string key) => _r.Required(root, key, "");
 
         // metadata.kitVersion is the one prose-block key that is read: it is in every piece and look key, so a kit
@@ -621,13 +878,7 @@ internal sealed class KitParser
         var bindSplay = _r.Num(_r.Required(arms, "bindSplayDeg", "arms"), "arms.bindSplayDeg");
         var hang = _r.List(_r.Required(arms, "hangCtrl", "arms"), "arms.hangCtrl", Vec);
 
-        var builds = _r.Map(Req("builds"), "builds", (n, p) =>
-        {
-            var o = _r.Obj(n, p);
-            _r.OnlyKnown(o, p, "fit", "armZ", "legZ", "limb", "weight");
-            double N(string k) => _r.Num(_r.Required(o, k, p), LookConfigReader.Join(p, k));
-            return new KitBuild(N("fit"), N("armZ"), N("legZ"), N("limb"), N("weight"));
-        });
+        var builds = _r.Map(Req("builds"), "builds", ReadBuild);
         var heads = _r.Map(Req("heads"), "heads", (n, p) =>
         {
             var o = _r.Obj(n, p);
@@ -655,6 +906,13 @@ internal sealed class KitParser
         if (!slots.SequenceEqual(KitCatalog.SlotOrder))
             Notice($"visualSlots: must be exactly {string.Join(", ", KitCatalog.SlotOrder)} (the closed set, in order)");
 
+        // The canonical landmarks (D100) and the races (D90) come before the pieces: a race-owned piece's forms are
+        // read against its race's body, so every race's vocabulary must exist when the pieces are read.
+        var canon = root.TryGetPropertyValue("canon", out var cn) ? ReadCanon(_r.Obj(cn, "canon")) : null;
+        var races = root.TryGetPropertyValue("races", out var rn)
+            ? ReadRaces(_r.Obj(rn, "races"), baseRow)
+            : new Dictionary<string, KitRace>(StringComparer.Ordinal);
+
         var authored = ReadPieces(_r.Arr(Req("pieces"), "pieces"));
         var families = ReadFamilies(_r.Obj(Req("families"), "families"));
         var envelope = ReadEnvelope(_r.Obj(Req("envelope"), "envelope"));
@@ -673,8 +931,9 @@ internal sealed class KitParser
         var lod = ReadLod(_r.Obj(Req("lod"), "lod"));
 
         // ---- resolve: expand sides, give every piece its slot, layer and group (D84) ----
-        var pieces = Resolve(authored, families, layering);
+        var pieces = Resolve(authored, families, layering, races);
         var rules = ReadHideRules(_r.Arr(Req("hideRules"), "hideRules"), pieces);
+        foreach (var race in races.Values) ResolveRaceHides(race, rules, pieces);
 
         var kit = new KitCatalog
         {
@@ -682,7 +941,8 @@ internal sealed class KitParser
             Heads = heads, Hair = hair, Beards = beards, SkinTones = skinTones, HairTones = hairTones,
             Player = player, Motion = motion, VisualSlots = slots, Layering = layering, Pieces = pieces,
             Families = families, HideRules = rules, Envelope = envelope, EnvelopeExceptions = exceptions,
-            Clearance = clearance, Budgets = budgets, Lod = lod,
+            Clearance = clearance, Budgets = budgets, Lod = lod, Races = races, Canon = canon,
+            ShellWith = new Dictionary<string, string>(_g.ShellWith, StringComparer.Ordinal),
         };
 
         // ---- the lints (one notice each; the shipped file has none) ----
@@ -693,6 +953,7 @@ internal sealed class KitParser
         LintLayerOneOverlap(kit);
         foreach (var line in KitLints.BindIsTheRotatedHang(kit)) Notice(line);
         foreach (var line in KitLints.TonesAreQuiet(kit)) Notice(line);
+        LintRaces(kit);
 
         kit.Notices = _r.Notices.ToArray();
         return kit;
@@ -707,14 +968,21 @@ internal sealed class KitParser
     /// </summary>
     private void ReadBaseVocabulary(JsonObject b)
     {
-        var bones = _r.Arr(_r.Required(b, "bones", "base"), "base.bones");
+        AddBones(_r.Arr(_r.Required(b, "bones", "base"), "base.bones"), "base.bones");
+        AddParts(_r.Arr(_r.Required(b, "parts", "base"), "base.parts"), "base.parts");
+    }
+
+    /// <summary>Adds bones (with their mirrored sides and joints) to the current vocabulary: G's from base.bones, a
+    /// race's from its addBones.</summary>
+    private void AddBones(JsonArray bones, string path)
+    {
         for (var i = 0; i < bones.Count; i++)
         {
-            var o = _r.Obj(bones[i], $"base.bones[{i}]");
-            var id = _r.Str(_r.Required(o, "id", $"base.bones[{i}]"), $"base.bones[{i}].id");
-            var mirror = o.TryGetPropertyValue("mirror", out var m) && _r.Bool(m, $"base.bones[{i}].mirror");
-            var ctrl = _r.List(_r.Required(o, "ctrl", $"base.bones[{i}]"), $"base.bones[{i}].ctrl", Vec).ToArray();
-            var joints = _r.IntList(_r.Required(o, "joints", $"base.bones[{i}]"), $"base.bones[{i}].joints");
+            var o = _r.Obj(bones[i], $"{path}[{i}]");
+            var id = _r.Str(_r.Required(o, "id", $"{path}[{i}]"), $"{path}[{i}].id");
+            var mirror = o.TryGetPropertyValue("mirror", out var m) && _r.Bool(m, $"{path}[{i}].mirror");
+            var ctrl = _r.List(_r.Required(o, "ctrl", $"{path}[{i}]"), $"{path}[{i}].ctrl", Vec).ToArray();
+            var joints = _r.IntList(_r.Required(o, "joints", $"{path}[{i}]"), $"{path}[{i}].joints");
             foreach (var (name, flip) in Sides(id, mirror))
             {
                 _bones.Add(name);
@@ -722,10 +990,15 @@ internal sealed class KitParser
                 foreach (var j in joints) _joints.Add($"{name}.{j}");
             }
         }
-        var parts = _r.Arr(_r.Required(b, "parts", "base"), "base.parts");
+    }
+
+    /// <summary>Adds parts (with their mirrored sides, kinds, joins, bones, blob radii and shellWith companions) to
+    /// the current vocabulary: G's from base.parts, a race's from its add.</summary>
+    private void AddParts(JsonArray parts, string path)
+    {
         for (var i = 0; i < parts.Count; i++)
         {
-            var p = $"base.parts[{i}]";
+            var p = $"{path}[{i}]";
             var o = _r.Obj(parts[i], p);
             var id = _r.Str(_r.Required(o, "id", p), p + ".id");
             var kind = _r.Str(_r.Required(o, "kind", p), p + ".kind");
@@ -746,14 +1019,18 @@ internal sealed class KitParser
                 if (co.TryGetPropertyValue("s", out var cs)) centerS = _r.Num(cs, p + ".center.s");
             }
             KitVec? radii = o.TryGetPropertyValue("radii", out var rn) ? Vec(rn, p + ".radii") : null;
+            // D110: a companion is shelled with the part it names, so that part must be one a shell can copy.
+            string? shellWith = o.TryGetPropertyValue("shellWith", out var sw) ? _r.Str(sw, p + ".shellWith") : null;
             foreach (var (name, flip) in Sides(id, mirror))
             {
                 _baseParts.Add(name);
                 _partKind[name] = kind;
+                _v.PartJson[name] = o;
                 if (bone is not null) _partBone[name] = flip ? Flip(bone) : bone;
                 if (join is not null) _joins[name] = (flip ? Flip(join) : join, k);
                 if (radii is { } rv) _blobRadii[name] = rv;
                 if (centerS is { } sv) _blobS[name] = sv;
+                if (shellWith is not null) _v.ShellWith[name] = flip ? Flip(shellWith) : shellWith;
             }
         }
     }
@@ -778,7 +1055,7 @@ internal sealed class KitParser
     private KitPlayer ReadPlayer(JsonObject o)
     {
         const string p = "player";
-        _r.OnlyKnown(o, p, "build", "head", "hair", "beard", "skin", "hairTone", "underlayer", "mark", "nameplate");
+        _r.OnlyKnown(o, p, "build", "head", "hair", "beard", "skin", "hairTone", "underlayer", "mark", "nameplate", "race");
         string S(string k) => _r.Str(_r.Required(o, k, p), $"{p}.{k}");
         var mark = _r.Obj(_r.Required(o, "mark", p), "player.mark");
         _r.OnlyKnown(mark, "player.mark", "color", "strength", "power", "lightRef", "lightMin");
@@ -793,7 +1070,89 @@ internal sealed class KitParser
                              new KitNameplate(_r.Str(_r.Required(plate, "text", "player.nameplate"), "player.nameplate.text"),
                                               _r.Num(_r.Required(plate, "lift", "player.nameplate"), "player.nameplate.lift"),
                                               _r.Bool(_r.Required(plate, "own", "player.nameplate"), "player.nameplate.own"),
-                                              _r.Num(_r.Required(plate, "farTiles", "player.nameplate"), "player.nameplate.farTiles")));
+                                              _r.Num(_r.Required(plate, "farTiles", "player.nameplate"), "player.nameplate.farTiles")))
+        {
+            Race = o.TryGetPropertyValue("race", out var rn) ? _r.Str(rn, "player.race") : null,
+        };
+    }
+
+    /// <summary>A build row (spec 3.1.2): the five numbers, and revision 3's per-build hit (D95) and restLeg (D108)
+    /// where written. One reader for the root builds and every race's, so the two can never parse differently.</summary>
+    private KitBuild ReadBuild(JsonNode? n, string p)
+    {
+        var o = _r.Obj(n, p);
+        _r.OnlyKnown(o, p, "fit", "armZ", "legZ", "limb", "weight", "hit", "restLeg");
+        double N(string k) => _r.Num(_r.Required(o, k, p), LookConfigReader.Join(p, k));
+        return new KitBuild(N("fit"), N("armZ"), N("legZ"), N("limb"), N("weight"))
+        {
+            Hit = o.TryGetPropertyValue("hit", out var h) ? ReadHit(_r.Obj(h, p + ".hit"), p + ".hit") : null,
+            RestLeg = o.TryGetPropertyValue("restLeg", out var rl) ? ReadRestLeg(_r.Obj(rl, p + ".restLeg"), p + ".restLeg") : null,
+        };
+    }
+
+    private KitHit ReadHit(JsonObject o, string p)
+    {
+        _r.OnlyKnown(o, p, "radius", "height", "featureApex", "unfurled");
+        double? unfurled = null;
+        if (o.TryGetPropertyValue("unfurled", out var u))
+        {
+            var uo = _r.Obj(u, p + ".unfurled");
+            _r.OnlyKnown(uo, p + ".unfurled", "radius");
+            unfurled = _r.Num(_r.Required(uo, "radius", p + ".unfurled"), p + ".unfurled.radius");
+        }
+        var hit = new KitHit(_r.Num(_r.Required(o, "radius", p), p + ".radius"), _r.Num(_r.Required(o, "height", p), p + ".height"),
+                             o.TryGetPropertyValue("featureApex", out var fa) ? _r.Num(fa, p + ".featureApex") : null, unfurled);
+        // A hit is a size: a zero or negative radius or crown is a typo no measurement could produce.
+        if (!(hit.Radius > 0) || !(hit.Height > 0)) throw new FormatException($"{File} {p}: radius and height are positive tiles");
+        return hit;
+    }
+
+    private KitRestLeg ReadRestLeg(JsonObject o, string p)
+    {
+        _r.OnlyKnown(o, p, "hip", "knee");
+        (double, double) Pair(string k)
+        {
+            var a = _r.List(_r.Required(o, k, p), $"{p}.{k}", _r.Num);
+            if (a.Count != 2) throw new FormatException($"{File} {p}.{k}: [forwardDeg, outDeg]");
+            return (a[0], a[1]);
+        }
+        var (hf, ho) = Pair("hip");
+        var (kf, ko) = Pair("knee");
+        return new KitRestLeg(hf, ho, kf, ko);
+    }
+
+    /// <summary>D100, spec 3.1.5: the canon block. Every key of its three tables is required: a map with a missing
+    /// landmark has no place to send what was authored there.</summary>
+    private KitCanon ReadCanon(JsonObject o)
+    {
+        const string p = "canon";
+        _r.OnlyKnown(o, p, "boneS", "heights", "radii");
+        var bo = _r.Obj(_r.Required(o, "boneS", p), "canon.boneS");
+        _r.OnlyKnown(bo, "canon.boneS", KitCanon.BoneKeys.ToArray());
+        var boneS = new Dictionary<string, (double, double)>(StringComparer.Ordinal);
+        foreach (var k in KitCanon.BoneKeys)
+        {
+            var a = _r.List(_r.Required(bo, k, "canon.boneS"), $"canon.boneS.{k}", _r.Num);
+            if (a.Count != 2 || !(0 < a[0] && a[0] < a[1] && a[1] < 1))
+                throw new FormatException($"{File} canon.boneS.{k}: [CtrlS(1), CtrlS(2)] with 0 < s1 < s2 < 1");
+            boneS[k] = (a[0], a[1]);
+        }
+        var ho = _r.Obj(_r.Required(o, "heights", p), "canon.heights");
+        _r.OnlyKnown(ho, "canon.heights", KitCanon.HeightKeys.ToArray());
+        var heights = new Dictionary<string, double>(StringComparer.Ordinal);
+        var last = 0.0;
+        foreach (var k in KitCanon.HeightKeys)
+        {
+            // The height map is piecewise-linear through these, ground first, so they must climb.
+            heights[k] = _r.Num(_r.Required(ho, k, "canon.heights"), $"canon.heights.{k}");
+            if (!(heights[k] > last)) throw new FormatException($"{File} canon.heights.{k}: the landmarks climb from the ground ({F(heights[k])} after {F(last)})");
+            last = heights[k];
+        }
+        var ro = _r.Obj(_r.Required(o, "radii", p), "canon.radii");
+        _r.OnlyKnown(ro, "canon.radii", KitCanon.RadiiKeys.ToArray());
+        var radii = new Dictionary<string, KitVec>(StringComparer.Ordinal);
+        foreach (var k in KitCanon.RadiiKeys) radii[k] = Vec(_r.Required(ro, k, "canon.radii"), $"canon.radii.{k}");
+        return new KitCanon(boneS, heights, radii);
     }
 
     private KitMotion ReadMotion(JsonObject o)
@@ -837,7 +1196,7 @@ internal sealed class KitParser
     private KitEnvelope ReadEnvelope(JsonObject o)
     {
         const string p = "envelope";
-        _r.OnlyKnown(o, p, "hitRadius", "epsilon", "significant", "exemptCap", "exempt", "scope");
+        _r.OnlyKnown(o, p, "hitRadius", "epsilon", "significant", "exemptCap", "exempt", "scope", "playerBuilds");
         var ex = _r.Obj(_r.Required(o, "exempt", p), "envelope.exempt");
         _r.OnlyKnown(ex, "envelope.exempt", "visualSlots", "equipSlots");
         var env = new KitEnvelope(_r.Num(_r.Required(o, "hitRadius", p), "envelope.hitRadius"),
@@ -846,7 +1205,10 @@ internal sealed class KitParser
                                   _r.Num(_r.Required(o, "exemptCap", p), "envelope.exemptCap"),
                                   _r.StrList(_r.Required(ex, "visualSlots", "envelope.exempt"), "envelope.exempt.visualSlots"),
                                   _r.StrList(_r.Required(ex, "equipSlots", "envelope.exempt"), "envelope.exempt.equipSlots"),
-                                  _r.Str(_r.Required(o, "scope", p), "envelope.scope"));
+                                  _r.Str(_r.Required(o, "scope", p), "envelope.scope"))
+        {
+            PlayerBuilds = o.TryGetPropertyValue("playerBuilds", out var pb) ? _r.StrList(pb, "envelope.playerBuilds") : null,
+        };
         foreach (var s in env.ExemptVisualSlots.Where(s => !KitCatalog.SlotOrder.Contains(s)))
             Notice($"envelope.exempt.visualSlots: {s} is not a visual slot, so it exempts nothing");
         foreach (var s in env.ExemptEquipSlots.Where(s => !KitCatalog.DefaultSlot.ContainsKey(s)))
@@ -891,12 +1253,305 @@ internal sealed class KitParser
                           _r.Num(_r.Required(o, "flairTiles", "lod"), "lod.flairTiles"));
     }
 
+    // ---- races (revision 3, spec 3.1.10) -------------------------------------------------------------------
+
+    /// <summary>
+    /// Reads every race block, in file order. A block that does not parse is ONE notice and an invalid race (as a
+    /// broken piece or family is), never a dead kit: the other races and Planoman still load. Each valid race also
+    /// gets its body's vocabulary (G's, then its set, remove, add and addBones), against which its pieces are read.
+    /// </summary>
+    private Dictionary<string, KitRace> ReadRaces(JsonObject o, JsonObject baseRow)
+    {
+        var races = new Dictionary<string, KitRace>(StringComparer.Ordinal);
+        foreach (var (id, node) in _r.Entries(o))
+        {
+            var path = $"races.{id}";
+            try
+            {
+                var block = _r.Obj(node, path);
+                var race = ReadRace(id, block, path);
+                var vocab = RaceVocab(race, path);
+                race.ShellWith = new Dictionary<string, string>(vocab.ShellWith, StringComparer.Ordinal);
+                _raceVocab[id] = vocab;
+                races[id] = race;
+            }
+            catch (FormatException e)
+            {
+                Notice($"{path}: invalid: {e.Message}");
+                _raceVocab[id] = _g.Clone();
+                races[id] = new KitRace
+                {
+                    Id = id, Weight = 0, InvalidReason = e.Message,
+                    Json = node is JsonObject jo ? (JsonObject)jo.DeepClone() : new JsonObject(),
+                };
+            }
+            finally
+            {
+                _v = _g;
+            }
+        }
+        return races;
+    }
+
+    private KitRace ReadRace(string id, JsonObject o, string p)
+    {
+        _r.OnlyKnown(o, p, "weight", "player", "stature", "gearScale", "restSplayAddDeg", "nameFeature", "always", "palette",
+                     "set", "remove", "add", "addBones", "posture", "arms", "builds", "heads", "hair", "beards", "tones",
+                     "features", "motion", "fit");
+        double? OptNum(string k) => o.TryGetPropertyValue(k, out var n) ? _r.Num(n, $"{p}.{k}") : null;
+        T? Opt<T>(string k, Func<JsonNode?, string, T> read) where T : class => o.TryGetPropertyValue(k, out var n) ? read(n, $"{p}.{k}") : null;
+
+        var set = Opt("set", (n, sp) =>
+        {
+            // set: { bones: { id: {field: value} }, parts: { id: {field: value} } }. The fields are the body
+            // system's (the composer replaces each field whole); only the shape is checked here.
+            var so = _r.Obj(n, sp);
+            _r.OnlyKnown(so, sp, "bones", "parts");
+            foreach (var key in new[] { "bones", "parts" })
+                if (so.TryGetPropertyValue(key, out var t))
+                    foreach (var (eid, ev) in _r.Entries(_r.Obj(t, $"{sp}.{key}"))) _r.Obj(ev, $"{sp}.{key}.{eid}");
+            return so;
+        });
+        var add = Opt("add", (n, ap) =>
+        {
+            var a = _r.Arr(n, ap);
+            for (var i = 0; i < a.Count; i++)
+            {
+                var po = _r.Obj(a[i], $"{ap}[{i}]");
+                _r.Str(_r.Required(po, "id", $"{ap}[{i}]"), $"{ap}[{i}].id");
+                _r.Str(_r.Required(po, "kind", $"{ap}[{i}]"), $"{ap}[{i}].kind");
+            }
+            return a;
+        });
+        var addBones = Opt("addBones", (n, ap) =>
+        {
+            var a = _r.Arr(n, ap);
+            for (var i = 0; i < a.Count; i++) _r.Obj(a[i], $"{ap}[{i}]");
+            return a;
+        });
+        var posture = Opt("posture", (n, pp) =>
+        {
+            var po = _r.Obj(n, pp);
+            _r.OnlyKnown(po, pp, "pivotY", "upperDeg", "neckDeg", "headDeg");
+            double N(string k) => _r.Num(_r.Required(po, k, pp), $"{pp}.{k}");
+            return new KitPosture(N("pivotY"), N("upperDeg"), N("neckDeg"), N("headDeg"));
+        });
+        var hang = Opt("arms", (n, ap) =>
+        {
+            var ao = _r.Obj(n, ap);
+            _r.OnlyKnown(ao, ap, "hangCtrl");
+            return (IReadOnlyList<KitVec>)_r.List(_r.Required(ao, "hangCtrl", ap), ap + ".hangCtrl", Vec);
+        });
+        var heads = Opt("heads", (n, hp) => _r.Map(n, hp, (hn, hpp) =>
+        {
+            var ho = _r.Obj(hn, hpp);
+            _r.OnlyKnown(ho, hpp, "radii", "e", "weight", "parts");
+            JsonObject? parts = null;
+            if (ho.TryGetPropertyValue("parts", out var pn))
+            {
+                parts = _r.Obj(pn, hpp + ".parts");
+                foreach (var (pid, pv) in _r.Entries(parts)) _r.Obj(pv, $"{hpp}.parts.{pid}");
+            }
+            return new KitRaceHead(ho.TryGetPropertyValue("radii", out var rn) ? Vec(rn, hpp + ".radii") : null,
+                                   ho.TryGetPropertyValue("e", out var en) ? _r.Num(en, hpp + ".e") : null,
+                                   ho.TryGetPropertyValue("weight", out var wn) ? _r.Num(wn, hpp + ".weight") : null, parts);
+        }));
+        var tones = Opt("tones", (n, tp) =>
+        {
+            var to = _r.Obj(n, tp);
+            _r.OnlyKnown(to, tp, "skin", "accent", "accentFrom", "rich");
+            var from = to.TryGetPropertyValue("accentFrom", out var af) ? _r.Str(af, tp + ".accentFrom") : "none";
+            if (from is not ("seed" or "skin" or "none")) throw new FormatException($"{File} {tp}.accentFrom: '{from}' is not seed|skin|none");
+            return new KitRaceTones(_r.List(_r.Required(to, "skin", tp), tp + ".skin", _r.Hex),
+                                    to.TryGetPropertyValue("accent", out var ac) ? _r.List(ac, tp + ".accent", _r.Hex) : new List<string>(),
+                                    from, to.TryGetPropertyValue("rich", out var ri) && _r.Bool(ri, tp + ".rich"));
+        });
+        var features = Opt("features", (n, fp) => _r.Map(n, fp, (ln, lp) =>
+        {
+            var lo = _r.Obj(ln, lp);
+            _r.OnlyKnown(lo, lp, "options", "weights", "default", "climate");
+            return new KitFeatureLayer(_r.Map(_r.Required(lo, "options", lp), lp + ".options", _r.StrList),
+                                       _r.NumMap(_r.Required(lo, "weights", lp), lp + ".weights"),
+                                       _r.Str(_r.Required(lo, "default", lp), lp + ".default"),
+                                       lo.TryGetPropertyValue("climate", out var cl) ? _r.StrMap(cl, lp + ".climate") : null);
+        }));
+        var motion = Opt("motion", (n, mp) =>
+        {
+            var mo = _r.Obj(n, mp);
+            _r.OnlyKnown(mo, mp, "strideScale", "armSwingScale", "runLeanAddDeg", "wings");
+            var wings = new Dictionary<string, KitWingSpread>(StringComparer.Ordinal);
+            if (mo.TryGetPropertyValue("wings", out var wn))
+            {
+                var wo = _r.Obj(wn, mp + ".wings");
+                _r.OnlyKnown(wo, mp + ".wings", "spread");
+                foreach (var (joint, sn) in _r.Entries(_r.Obj(_r.Required(wo, "spread", mp + ".wings"), mp + ".wings.spread")))
+                {
+                    var jp = $"{mp}.wings.spread.{joint}";
+                    var so = _r.Obj(sn, jp);
+                    _r.OnlyKnown(so, jp, "outDeg", "backDeg", "holdParent");
+                    wings[joint] = new KitWingSpread(_r.Num(_r.Required(so, "outDeg", jp), jp + ".outDeg"),
+                                                     _r.Num(_r.Required(so, "backDeg", jp), jp + ".backDeg"),
+                                                     so.TryGetPropertyValue("holdParent", out var hp) && _r.Bool(hp, jp + ".holdParent"));
+                }
+            }
+            double M(string k, double d) => mo.TryGetPropertyValue(k, out var v) ? _r.Num(v, $"{mp}.{k}") : d;
+            return new KitRaceMotion(M("strideScale", 1), M("armSwingScale", 1), M("runLeanAddDeg", 0), wings);
+        });
+
+        return new KitRace
+        {
+            Id = id,
+            Weight = _r.Num(_r.Required(o, "weight", p), p + ".weight"),
+            Player = o.TryGetPropertyValue("player", out var pl) && _r.Bool(pl, p + ".player"),
+            Stature = OptNum("stature"),
+            GearScale = OptNum("gearScale") ?? 1.0,
+            RestSplayAddDeg = OptNum("restSplayAddDeg") ?? 0.0,
+            NameFeature = o.TryGetPropertyValue("nameFeature", out var nf)
+                ? _r.List(nf, p + ".nameFeature", (sn, sp) => _r.StrList(sn, sp)) : Array.Empty<IReadOnlyList<string>>(),
+            Always = o.TryGetPropertyValue("always", out var al) ? _r.StrList(al, p + ".always") : Array.Empty<string>(),
+            Palette = o.TryGetPropertyValue("palette", out var pa) ? _r.Map(pa, p + ".palette", ReadSwatch)
+                : new Dictionary<string, KitSwatch>(StringComparer.Ordinal),
+            Set = set,
+            Remove = o.TryGetPropertyValue("remove", out var rm) ? _r.StrList(rm, p + ".remove") : Array.Empty<string>(),
+            Add = add ?? new JsonArray(),
+            AddBones = addBones ?? new JsonArray(),
+            Posture = posture,
+            HangCtrl = hang,
+            Builds = Opt("builds", (n, bp) => _r.Map(n, bp, ReadBuild)),
+            Heads = heads,
+            Hair = Opt("hair", (n, hp) => _r.Map(n, hp, _r.StrList)),
+            Beards = Opt("beards", (n, bp) => _r.Map(n, bp, _r.StrList)),
+            Tones = tones,
+            Features = features ?? new Dictionary<string, KitFeatureLayer>(StringComparer.Ordinal),
+            Motion = motion ?? KitRaceMotion.Identity,
+            Fit = Opt("fit", ReadRaceFit),
+            Json = (JsonObject)o.DeepClone(),
+        };
+    }
+
+    /// <summary>A race palette entry: hex and mat as the body system's species swatch requires them, and the
+    /// optional emit, read so that D96's lint can see an emitting race swatch (no race glow in v1).</summary>
+    private KitSwatch ReadSwatch(JsonNode? n, string p)
+    {
+        var o = _r.Obj(n, p);
+        _r.OnlyKnown(o, p, "hex", "mat", "emit", "rough", "spec", "metal", "back");
+        return new KitSwatch(_r.Hex(_r.Required(o, "hex", p), p + ".hex"), _r.Str(_r.Required(o, "mat", p), p + ".mat"),
+                             o.TryGetPropertyValue("emit", out var e) ? _r.Num(e, p + ".emit") : null);
+    }
+
+    /// <summary>Spec 3.1.12's grammar. Names are checked by the race lints once the pieces are resolved; the hide
+    /// rules are kept as written here and resolved (selector and cycle checks) beside the kit's.</summary>
+    private KitRaceFit ReadRaceFit(JsonNode? n, string p)
+    {
+        var o = _r.Obj(n, p);
+        _r.OnlyKnown(o, p, "family", "replace", "hide", "asBuilt", "holster", "wingYield");
+        var replace = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        if (o.TryGetPropertyValue("replace", out var rn))
+            foreach (var (old, nn) in _r.Entries(_r.Obj(rn, p + ".replace")))
+                // A piece id, a list of ids, or null (nothing): the race wears the old piece as that.
+                replace[old] = nn switch
+                {
+                    null => Array.Empty<string>(),
+                    JsonArray => _r.StrList(nn, $"{p}.replace.{old}"),
+                    _ => new[] { _r.Str(nn, $"{p}.replace.{old}") },
+                };
+        KitWingYield? yield = null;
+        if (o.TryGetPropertyValue("wingYield", out var wy))
+        {
+            var wo = _r.Obj(wy, p + ".wingYield");
+            _r.OnlyKnown(wo, p + ".wingYield", "pieces", "outDeg", "backDeg");
+            yield = new KitWingYield(_r.StrList(_r.Required(wo, "pieces", p + ".wingYield"), p + ".wingYield.pieces"),
+                                     _r.Num(_r.Required(wo, "outDeg", p + ".wingYield"), p + ".wingYield.outDeg"),
+                                     _r.Num(_r.Required(wo, "backDeg", p + ".wingYield"), p + ".wingYield.backDeg"));
+        }
+        var holster = o.TryGetPropertyValue("holster", out var hn) ? _r.StrMap(hn, p + ".holster") : new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (from, to) in holster)
+            if (from is not ("back" or "hip") || to is not ("back" or "hip"))
+                throw new FormatException($"{File} {p}.holster: '{from}': '{to}' moves a holster point between back and hip only");
+        var fit = new KitRaceFit
+        {
+            Family = o.TryGetPropertyValue("family", out var fn) ? _r.StrMap(fn, p + ".family") : new Dictionary<string, string>(StringComparer.Ordinal),
+            Replace = replace,
+            AsBuilt = o.TryGetPropertyValue("asBuilt", out var ab) ? _r.StrList(ab, p + ".asBuilt") : Array.Empty<string>(),
+            Holster = holster,
+            WingYield = yield,
+        };
+        if (o.TryGetPropertyValue("hide", out var hd))
+            fit.Hide = _r.List(hd, p + ".hide", (rn2, rp) =>
+            {
+                var ro = _r.Obj(rn2, rp);
+                _r.OnlyKnown(ro, rp, "hider", "hides");
+                return new KitHideRule(_r.Str(_r.Required(ro, "hider", rp), rp + ".hider"), _r.StrList(_r.Required(ro, "hides", rp), rp + ".hides"), null);
+            });
+        return fit;
+    }
+
+    /// <summary>
+    /// The race's body vocabulary: G's, then (in the composer's order, spec 3.1.10) the set rows merged into G's
+    /// parts and bones, the removed parts dropped, the added parts and bones read. A race piece's forms are checked
+    /// against it, so a shell on the Arval cranium or a strut riding a Solteria wing joint is a known name.
+    /// </summary>
+    private Vocab RaceVocab(KitRace race, string p)
+    {
+        var v = _g.Clone();
+        _v = v;
+        if (race.Set is { } set)
+        {
+            if (set.TryGetPropertyValue("bones", out var bn) && bn is JsonObject bones)
+                foreach (var (id, fields) in _r.Entries(bones))
+                    if (fields is JsonObject fo && fo.TryGetPropertyValue("ctrl", out var cn) && v.Bones.Contains(id))
+                    {
+                        var ctrl = _r.List(cn, $"{p}.set.bones.{id}.ctrl", Vec).ToArray();
+                        v.BoneCtrl[id] = ctrl;
+                        if (id.Contains(".R", StringComparison.Ordinal) && v.Bones.Contains(Flip(id)))
+                            v.BoneCtrl[Flip(id)] = ctrl.Select(c => c with { Z = -c.Z }).ToArray();
+                    }
+            if (set.TryGetPropertyValue("parts", out var pn) && pn is JsonObject parts)
+                foreach (var (id, fields) in _r.Entries(parts))
+                {
+                    if (fields is not JsonObject fo || !v.PartJson.TryGetValue(id, out var authored)) continue;
+                    // The merged row the lints read: G's part with every set field replaced whole, as the composer
+                    // replaces it.
+                    var merged = (JsonObject)authored.DeepClone();
+                    foreach (var (k, val) in fo) merged[k] = val?.DeepClone();
+                    var sides = id.Contains(".R", StringComparison.Ordinal) && v.Parts.Contains(Flip(id)) ? new[] { id, Flip(id) } : new[] { id };
+                    foreach (var side in sides)
+                    {
+                        v.PartJson[side] = merged;
+                        if (fo.TryGetPropertyValue("radii", out var rr)) v.BlobRadii[side] = Vec(rr, $"{p}.set.parts.{id}.radii");
+                        if (fo.TryGetPropertyValue("shellWith", out var sw))
+                        {
+                            var target = _r.Str(sw, $"{p}.set.parts.{id}.shellWith");
+                            v.ShellWith[side] = side == id ? target : Flip(target);
+                        }
+                    }
+                }
+        }
+        foreach (var id in race.Remove)
+            foreach (var side in id.Contains(".R", StringComparison.Ordinal) ? new[] { id, Flip(id) } : new[] { id })
+            {
+                v.Parts.Remove(side);
+                v.PartKind.Remove(side);
+                v.Joins.Remove(side);
+                v.PartBone.Remove(side);
+                v.BlobRadii.Remove(side);
+                v.BlobS.Remove(side);
+                v.PartJson.Remove(side);
+                v.ShellWith.Remove(side);
+            }
+        AddParts(race.Add, p + ".add");
+        AddBones(race.AddBones, p + ".addBones");
+        // The head's radii the lints evaluate R with: a race head shape that writes its own, else G's.
+        if (race.Heads?.Values.FirstOrDefault(h => h.Radii is not null)?.Radii is { } hr) v.BlobRadii["head"] = hr;
+        return v;
+    }
+
     // ---- pieces -------------------------------------------------------------------------------------------
 
     /// <summary>One authored piece before D84's resolution. Slot, layer and group are null where not written.</summary>
     private sealed record Authored(string Id, string? Slot, int? Layer, string Surface, string? Material, string? Group,
                                    bool? FirstPerson, string? Covers, JsonArray Parts, IReadOnlyList<KitForm> Forms,
-                                   string? Invalid);
+                                   string? Invalid, string? Race = null, string? Swatch = null);
 
     private List<Authored> ReadPieces(JsonArray arr)
     {
@@ -907,6 +1562,11 @@ internal sealed class KitParser
             var o = _r.Obj(arr[i], path);
             // An entry made only of prose keys (a "_section" heading) is prose: skipped, never a notice.
             if (o.All(kv => LookConfigReader.IsProse(kv.Key))) continue;
+            // A race-owned piece is read against its race's body (spec 3.1.5: authored on that body); an owner that
+            // is no race leaves G's vocabulary in place and ReadPiece refuses the name.
+            var owner = o.TryGetPropertyValue("race", out var rn) && rn is JsonValue rv && rv.GetValueKind() == JsonValueKind.String
+                ? rv.GetValue<string>() : null;
+            _v = VocabOf(owner);
             try
             {
                 list.Add(ReadPiece(o, path));
@@ -919,7 +1579,11 @@ internal sealed class KitParser
                     ? v.GetValue<string>() : path;
                 Notice($"{path} ({id}): invalid: {e.Message}");
                 list.Add(new Authored(id, null, null, "body", null, null, null, null, new JsonArray(),
-                                      Array.Empty<KitForm>(), e.Message));
+                                      Array.Empty<KitForm>(), e.Message, owner));
+            }
+            finally
+            {
+                _v = _g;
             }
         }
         return list;
@@ -927,14 +1591,21 @@ internal sealed class KitParser
 
     private Authored ReadPiece(JsonObject o, string path)
     {
-        _r.OnlyKnown(o, path, "id", "slot", "layer", "surface", "material", "group", "firstPerson", "covers", "parts");
+        _r.OnlyKnown(o, path, "id", "slot", "layer", "surface", "material", "group", "firstPerson", "covers", "parts", "race", "swatch");
         var id = _r.Str(_r.Required(o, "id", path), path + ".id");
         path = $"pieces[{id}]";
         string? Opt(string k) => o.TryGetPropertyValue(k, out var n) ? _r.Str(n, $"{path}.{k}") : null;
+        var race = Opt("race");
+        if (race is not null && !_raceVocab.ContainsKey(race)) throw new FormatException($"{path}.race: '{race}' is not a race of this kit");
         var slot = Opt("slot");
         int? layer = o.TryGetPropertyValue("layer", out var ln) ? _r.Int(ln, path + ".layer") : null;
         var surface = Opt("surface") ?? "body";
         if (Array.IndexOf(SurfacesOf(), surface) < 0) throw new FormatException($"{path}.surface: '{surface}' is not a surface");
+        // D103: a fixed piece bakes one swatch of its race's palette, so it must name it; any other surface takes
+        // its colour from the look (skin, accent, hair, the item's material), where a swatch would be a second answer.
+        var swatch = Opt("swatch");
+        if (surface == "fixed" && swatch is null) throw new FormatException($"{path}.swatch: a fixed piece names the swatch it bakes");
+        if (surface != "fixed" && swatch is not null) throw new FormatException($"{path}.swatch: only a fixed piece names a swatch");
         if (slot is not null && !KitCatalog.SlotOrder.Contains(slot)) throw new FormatException($"{path}.slot: '{slot}' is not a visual slot");
         if (layer is < 0 or > 5) throw new FormatException($"{path}.layer: {layer} is not 0-5");
         bool? fp = null;
@@ -947,10 +1618,12 @@ internal sealed class KitParser
         if (parts.Count == 0) throw new FormatException($"{path}.parts: a piece needs at least one part");
         var forms = new List<KitForm>();
         for (var i = 0; i < parts.Count; i++) forms.Add(ReadForm(_r.Obj(parts[i], $"{path}.parts[{i}]"), $"{path}.parts[{i}]"));
-        return new Authored(id, slot, layer, surface, Opt("material"), Opt("group"), fp, covers, parts, forms, null);
+        return new Authored(id, slot, layer, surface, Opt("material"), Opt("group"), fp, covers, parts, forms, null, race, swatch);
     }
 
-    private static string[] SurfacesOf() => new[] { "skin", "hair", "eye", "under", "body", "trim", "hum", "void", "tabard", "emblem" };
+    // Revision 3 (spec 3.1.4, D103) adds accent (substituted per look from the race's accent ramp, as hair is) and
+    // fixed (a race colour baked as it is).
+    private static string[] SurfacesOf() => new[] { "skin", "hair", "eye", "under", "body", "trim", "hum", "void", "tabard", "emblem", "accent", "fixed" };
 
     private static readonly string[] SpeciesPartKeys =
     {
@@ -1066,6 +1739,9 @@ internal sealed class KitParser
                 if (kind is not ("loft" or "blob" or "slab" or "facet" or "membrane" or "gen:clump" or "gen:tines"))
                     throw new FormatException($"{path}.kind: '{kind}' is not a part kind");
                 _r.OnlyKnown(o, path, SpeciesPartKeys.Concat(new[] { "place", "width" }).ToArray());
+                // Revision 3: a race piece rides its race's joints (a wing joint, a tail joint), so a written rides is
+                // checked against the body the piece is authored on, never left for the builder to miss.
+                if (o.TryGetPropertyValue("rides", out var rd)) Name(_r.Str(rd, path + ".rides"), _joints, "joint", path + ".rides");
                 KitPlace? place = o.TryGetPropertyValue("place", out var pn) ? ReadPlace(_r.Obj(pn, path + ".place"), path + ".place") : null;
                 // A placed part's centre comes from its place; an absolute centre beside it would be a second,
                 // contradicting answer to "where is it".
@@ -1091,7 +1767,17 @@ internal sealed class KitParser
         {
             var pts = _r.Arr(c, path + ".ctrl");
             if (pts.Count < 2) throw new FormatException($"{path}.ctrl: a loft needs at least 2 points");
-            for (var i = 0; i < pts.Count; i++) Vec3(pts[i], $"{path}.ctrl[{i}]", r);
+            for (var i = 0; i < pts.Count; i++)
+            {
+                // Revision 3 (spec 3.1.5 Seat): an L may list seats as its control points (a strap, a yoke), each
+                // written as the same object a place takes, in seat mode, so it follows the outermost present shell.
+                if (pts[i] is JsonObject seat)
+                {
+                    if (ReadPlace(seat, $"{path}.ctrl[{i}]").Mode != "seat")
+                        throw new FormatException($"{path}.ctrl[{i}]: a control point is [x, y, z] or a seat");
+                }
+                else Vec3(pts[i], $"{path}.ctrl[{i}]", r);
+            }
         }
         if (o.TryGetPropertyValue("spars", out var s))
         {
@@ -1277,7 +1963,7 @@ internal sealed class KitParser
 
     private KitFamily ReadFamily(string slot, string name, JsonObject o, string path)
     {
-        _r.OnlyKnown(o, path, "weight", "baseMaterial", "armSplayDeg", "steps", "replaces", "variants", "signature");
+        _r.OnlyKnown(o, path, "weight", "baseMaterial", "armSplayDeg", "steps", "replaces", "variants", "signature", "races");
         var weight = _r.Str(_r.Required(o, "weight", path), path + ".weight");
         if (weight is not ("robes" or "light" or "medium" or "heavy")) throw new FormatException($"{path}.weight: '{weight}' is not robes|light|medium|heavy");
         // The splay is the chest's bulk cue (D31): only the chest family sets it, so it is required there and
@@ -1316,13 +2002,15 @@ internal sealed class KitParser
             BaseMaterial = _r.Str(_r.Required(o, "baseMaterial", path), path + ".baseMaterial"), ArmSplayDeg = splay,
             Steps = steps, Replaces = replaces, Variants = variants,
             Signature = _r.StrList(_r.Required(o, "signature", path), path + ".signature"),
+            Races = o.TryGetPropertyValue("races", out var rs) ? _r.StrList(rs, path + ".races") : Array.Empty<string>(),
         };
     }
 
     // ---- D84: sides, slots, layers, groups ----------------------------------------------------------------
 
     private IReadOnlyDictionary<string, KitPiece> Resolve(List<Authored> authored,
-        IReadOnlyDictionary<string, IReadOnlyDictionary<string, KitFamily>> families, KitLayering layering)
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, KitFamily>> families, KitLayering layering,
+        IReadOnlyDictionary<string, KitRace> races)
     {
         // Duplicates: two definitions of one id, or a ".X" pair and a one-sided definition of one of its sides,
         // would make "which one" a load-order question (D28). Both are invalid, with one notice.
@@ -1378,10 +2066,33 @@ internal sealed class KitParser
                 foreach (var v in f.Variants) { foreach (var id in v.Add) Use(id); foreach (var id in v.Remove) Use(id); }
             }
 
+        // Revision 3 (spec 3.1.12): a race's fit.replace is a replacement too, and its replacement inherits the
+        // replaced piece's slot, layer and group (D84) unless it restates them. One race piece may stand for several
+        // (the Versyn harness for the robe, tunic and mail torsos), so an attribute it does not restate is inherited
+        // only where every piece it replaces agrees; where they disagree it is a notice, never a first-wins pick.
+        var fitSources = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var race in races.Values.Where(r => r.Fit is not null))
+            foreach (var (old, news) in race.Fit!.Replace)
+                foreach (var n in news)
+                {
+                    var list = fitSources.TryGetValue(AuthoredOf(n), out var l) ? l : fitSources[AuthoredOf(n)] = new List<string>();
+                    if (!list.Contains(AuthoredOf(old))) list.Add(AuthoredOf(old));
+                }
+        var ambiguous = new HashSet<string>(StringComparer.Ordinal);
+        T? FromFit<T>(Authored a, string what, Func<Authored, int, T?> of, int depth)
+        {
+            if (depth >= 8 || !fitSources.TryGetValue(a.Id, out var olds)) return default;
+            var values = olds.Where(byAuthored.ContainsKey).Select(o => of(byAuthored[o], depth + 1)).Where(v => v is not null).Distinct().ToArray();
+            if (values.Length > 1 && ambiguous.Add($"{a.Id}|{what}"))
+                Notice($"pieces[{a.Id}]: it replaces {string.Join(", ", olds)} in a race's fit, which disagree on its {what} ({string.Join(" / ", values)}); write it (D84)");
+            return values.Length == 1 ? values[0] : default;
+        }
+
         string? SlotOf(Authored a, int depth = 0)
         {
             if (a.Slot is not null) return a.Slot;
             if (depth < 8 && replacedBy.TryGetValue(a.Id, out var old) && byAuthored.TryGetValue(old, out var oa)) return SlotOf(oa, depth + 1);
+            if (FromFit(a, "slot", SlotOf, depth) is { } fitSlot) return fitSlot;
             if (!users.TryGetValue(a.Id, out var u) || u.Count == 0) return null;
             var equip = u[0].Slot;
             if (equip == "gauntlets")
@@ -1395,9 +2106,11 @@ internal sealed class KitParser
             return KitCatalog.DefaultSlot[equip];
         }
         int? LayerOf(Authored a, int depth = 0)
-            => a.Layer ?? (depth < 8 && replacedBy.TryGetValue(a.Id, out var old) && byAuthored.TryGetValue(old, out var oa) ? LayerOf(oa, depth + 1) : null);
+            => a.Layer ?? (depth < 8 && replacedBy.TryGetValue(a.Id, out var old) && byAuthored.TryGetValue(old, out var oa) ? LayerOf(oa, depth + 1)
+                           : FromFit(a, "layer", LayerOf, depth));
         string? GroupOf(Authored a, int depth = 0)
-            => a.Group ?? (depth < 8 && replacedBy.TryGetValue(a.Id, out var old) && byAuthored.TryGetValue(old, out var oa) ? GroupOf(oa, depth + 1) : null);
+            => a.Group ?? (depth < 8 && replacedBy.TryGetValue(a.Id, out var old) && byAuthored.TryGetValue(old, out var oa) ? GroupOf(oa, depth + 1)
+                           : FromFit(a, "group", GroupOf, depth));
 
         var result = new Dictionary<string, KitPiece>(StringComparer.Ordinal);
         for (var i = 0; i < authored.Count; i++)
@@ -1418,6 +2131,10 @@ internal sealed class KitParser
             }
             var famUsers = users.TryGetValue(a.Id, out var us) ? us : new List<(string Slot, string Family)>();
             var equips = famUsers.Select(u => u.Slot).Distinct().ToArray();
+            // A race garment no family names is worn for what it replaces (the harness under a chest item), so its
+            // equipment slot, which the exemption, the glint and the chest-hem lints key on, is the replaced one's.
+            if (equips.Length == 0 && fitSources.TryGetValue(a.Id, out var fitOlds))
+                equips = fitOlds.SelectMany(o => users.TryGetValue(o, out var ou) ? ou.Select(x => x.Slot) : Enumerable.Empty<string>()).Distinct().ToArray();
             if (equips.Length > 1)
                 Notice($"pieces[{a.Id}]: used by families of {string.Join(" and ", equips)}; a piece belongs to one equipment slot (its exemption and glint slot key on it)");
             var resolvedSlot = slot ?? "";
@@ -1433,7 +2150,7 @@ internal sealed class KitParser
                     Covers = a.Covers is null ? null : side.Length > 0 ? Side(a.Covers, side) : a.Covers,
                     EquipSlot = equips.Length > 0 ? equips[0] : "",
                     Families = famUsers.Select(u => $"{u.Slot}.{u.Family}").ToArray(),
-                    Parts = a.Parts, Forms = a.Forms, InvalidReason = invalid,
+                    Parts = a.Parts, Forms = a.Forms, InvalidReason = invalid, Race = a.Race, Swatch = a.Swatch,
                 };
             }
         }
@@ -1460,9 +2177,44 @@ internal sealed class KitParser
                     invalid ??= $"'{sel}' names no piece (a selector is group:<name> or piece:<id>)";
             rules.Add(new KitHideRule(hider, hides, invalid));
         }
-        // The rounds of HiddenAmong settle only if no piece can (through any chain of rules) hide a piece that
-        // hides it: every rule on such a cycle is refused, so a cycle shows as a notice instead of a look that
-        // flickers between two answers.
+        RefuseCycles(rules, 0, pieces);
+        for (var i = 0; i < rules.Count; i++)
+            if (rules[i].InvalidReason is { } why) Notice($"hideRules[{i}] ({rules[i].Hider}): invalid: {why}");
+        return rules;
+    }
+
+    /// <summary>
+    /// Spec 3.1.12: a race's own hide rules, evaluated to the same fixed point as the kit's, so they are refused by
+    /// the same two checks: a selector that names no piece, and a cycle, which is found over the kit's valid rules
+    /// and the race's together (a race rule that closes a loop with a kit rule would make that race's looks
+    /// flicker as surely as a loop inside either list).
+    /// </summary>
+    private void ResolveRaceHides(KitRace race, IReadOnlyList<KitHideRule> kitRules, IReadOnlyDictionary<string, KitPiece> pieces)
+    {
+        if (race.Fit is not { } fit || fit.Hide.Count == 0) return;
+        var all = kitRules.Where(r => r.InvalidReason is null).ToList();
+        var first = all.Count;
+        foreach (var rule in fit.Hide)
+        {
+            string? invalid = null;
+            foreach (var sel in rule.Hides.Prepend(rule.Hider))
+                if (!pieces.Values.Any(p => KitCatalog.Matches(sel, p)))
+                    invalid ??= $"'{sel}' names no piece (a selector is group:<name> or piece:<id>)";
+            all.Add(rule with { InvalidReason = invalid });
+        }
+        RefuseCycles(all, first, pieces);
+        fit.Hide = all.Skip(first).ToArray();
+        for (var i = 0; i < fit.Hide.Count; i++)
+            if (fit.Hide[i].InvalidReason is { } why) Notice($"races.{race.Id}.fit.hide[{i}] ({fit.Hide[i].Hider}): invalid: {why}");
+    }
+
+    /// <summary>
+    /// The rounds of HiddenAmong settle only if no piece can (through any chain of rules) hide a piece that hides
+    /// it: every rule from index <paramref name="from"/> on that lies on such a cycle (over every valid rule in the
+    /// list) is refused, so a cycle shows as a notice instead of a look that flickers between two answers.
+    /// </summary>
+    private static void RefuseCycles(List<KitHideRule> rules, int from, IReadOnlyDictionary<string, KitPiece> pieces)
+    {
         var edges = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var rule in rules.Where(r => r.InvalidReason is null))
             foreach (var h in pieces.Values.Where(p => KitCatalog.Matches(rule.Hider, p)))
@@ -1481,15 +2233,13 @@ internal sealed class KitParser
                 foreach (var m in next) stack.Push(m);
             }
         }
-        for (var i = 0; i < rules.Count; i++)
+        for (var i = from; i < rules.Count; i++)
         {
             var rule = rules[i];
             if (rule.InvalidReason is null && pieces.Values.Any(p => onCycle.Contains(p.Id) && KitCatalog.Matches(rule.Hider, p)
                                                                    && rule.Hides.Any(s => pieces.Values.Any(q => onCycle.Contains(q.Id) && KitCatalog.Matches(s, q)))))
                 rules[i] = rule with { InvalidReason = "the rules could hide its own hider (a cycle), so it is refused" };
-            if (rules[i].InvalidReason is { } why) Notice($"hideRules[{i}] ({rule.Hider}): invalid: {why}");
         }
-        return rules;
     }
 
     // ---- lints ----------------------------------------------------------------------------------------------
@@ -1611,6 +2361,9 @@ internal sealed class KitParser
     {
         var tMin = kit.Layering.TMin;
         foreach (var p in kit.Pieces.Values.Where(p => p.InvalidReason is null && p.Side != "L"))
+        {
+            // A race piece's shell crosses its race's joins (a cranium's join to the head), not G's.
+            _v = VocabOf(p.Race);
             foreach (var f in p.Forms)
             {
                 if (f.Kind == KitFormKind.Shell)
@@ -1629,6 +2382,8 @@ internal sealed class KitParser
                 if (f.Kind == KitFormKind.Band && f.BandD < kit.Layering.BandMin - 1e-9)
                     Notice($"pieces[{p.AuthoredId}]: band on {f.Base} stands {F(f.BandD)} proud, under bandMin {F(kit.Layering.BandMin)}");
             }
+        }
+        _v = _g;
     }
 
     /// <summary>The base joins a shell's span crosses, as (the shell's s at the join, the join's k): a loft's own
@@ -1739,6 +2494,329 @@ internal sealed class KitParser
                     foreach (var b in Shells(bySlot[slots[j]]))
                         if (a.Part == b.Part && Overlap(a.F, b.F) && reported.Add($"{a.P.AuthoredId}|{b.P.AuthoredId}"))
                             Notice($"{slots[i]} and {slots[j]}: layer-1 shells {a.P.AuthoredId} and {b.P.AuthoredId} share a span of {a.Part}");
+    }
+
+    // ---- revision 3: the race lints (spec 3.1.10, 3.1.12; T42's S1a rows) ------------------------------------
+
+    /// <summary>
+    /// Spec 3.1.10's lints and 3.1.12's names, one notice each. They hold a race to the things the composer, the
+    /// assembler, the placer and the look functions rely on but never re-check: G's topology and region ids, the
+    /// three key hexes, an unjoined DETAIL part for every non-key colour, the bind, quiet tones (and a rich race
+    /// that really is richer), detail layers drawn from the race's own pieces, name features that survive every LOD
+    /// and every outfit, a fit that names real families and pieces, exactly one player race (Planoman), a hit for
+    /// every build, weights that sum to 1, and no race glow. The shipped kit is held to zero notices, so a race
+    /// that breaks one is a red test the day it is written.
+    /// </summary>
+    private void LintRaces(KitCatalog kit)
+    {
+        if (kit.Races.Count == 0)
+            Notice("races: missing (revision 3, D90): a kit names its races, Planoman's an empty block, so every look knows its body");
+        var valid = kit.Races.Values.Where(r => r.InvalidReason is null).ToArray();
+
+        // D92: one player race, Planoman, and player.race names it.
+        var players = valid.Where(r => r.Player).Select(r => r.Id).ToArray();
+        if (players.Length != 1)
+            Notice($"races: exactly one race is marked player (D92), not {players.Length}{(players.Length > 0 ? $" ({string.Join(", ", players)})" : "")}");
+        foreach (var id in players.Where(id => id != KitCatalog.Planoman))
+            Notice($"races.{id}.player: players are Planoman only (D92)");
+        if (kit.Player.Race is null) Notice("player.race: missing (D92): the player's race is planoman");
+        else if (kit.Player.Race != KitCatalog.Planoman || !players.Contains(kit.Player.Race))
+            Notice($"player.race: '{kit.Player.Race}' must be planoman, the one race marked player (D92)");
+
+        // D93: the mix preview draws a race by the weights, so the weights present must be a distribution.
+        if (valid.Length > 0)
+        {
+            var sum = valid.Sum(r => r.Weight);
+            if (Math.Abs(sum - 1) > 1e-6) Notice($"races: the weights present sum to {F(sum)}, not 1 (the mix preview draws by them, D93)");
+            foreach (var r in valid.Where(r => r.Weight < 0)) Notice($"races.{r.Id}.weight: {F(r.Weight)} is not a share");
+        }
+
+        // D107: the builds the envelope gates exist.
+        if (kit.Envelope.PlayerBuilds is not { } pb) Notice("envelope.playerBuilds: missing (D107): the builds the envelope gates (the player's, standard)");
+        else
+        {
+            if (pb.Count == 0) Notice("envelope.playerBuilds: empty; the envelope gates at least the player's build (D107)");
+            foreach (var b in pb.Where(b => !kit.Builds.ContainsKey(b))) Notice($"envelope.playerBuilds: '{b}' is not a build");
+        }
+
+        // D110 on G: a companion is shelled with a part that exists.
+        foreach (var (companion, target) in kit.ShellWith.Where(kv => !_g.Parts.Contains(kv.Value)))
+            Notice($"base.parts[{companion}].shellWith: '{target}' is not a part of the base body (D110)");
+
+        foreach (var race in valid) LintRace(kit, race);
+        foreach (var line in KitLints.NameFeatureNeverHidden(kit)) Notice(line);
+        foreach (var line in KitLints.RaceFitKeepsEveryStep(kit)) Notice(line);
+
+        // Owners: a race piece goes only on its race, a fixed piece bakes its race's swatch, and no race piece hums.
+        foreach (var p in kit.Pieces.Values.Where(p => p.InvalidReason is null && p.Side != "L"))
+        {
+            if (p.Race is not null && p.Surface == "hum")
+                Notice($"pieces[{p.AuthoredId}]: a race piece has no hum surface: race glow is flair, the players' layer (D96)");
+            if (p.Surface == "fixed")
+            {
+                if (p.Race is null) Notice($"pieces[{p.AuthoredId}]: a fixed piece bakes a swatch of its race's palette, so it names its race (D103)");
+                else if (kit.Races.TryGetValue(p.Race, out var owner) && !owner.Palette.ContainsKey(p.Swatch!) && kit.Base["palette"]?[p.Swatch!] is null)
+                    Notice($"pieces[{p.AuthoredId}]: swatch '{p.Swatch}' is not in race {p.Race}'s palette (D103)");
+            }
+        }
+        foreach (var (slot, fams) in kit.Families)
+            foreach (var (name, f) in fams.Where(kv => kv.Value.InvalidReason is null))
+            {
+                foreach (var r in f.Races.Where(r => !kit.Races.ContainsKey(r)))
+                    Notice($"families.{slot}.{name}.races: '{r}' is not a race");
+                foreach (var id in KitLints.FamilyPieceIds(f))
+                    if (kit.Pieces.TryGetValue(id, out var pc) && pc.Race is { } owner && !f.Races.Contains(owner))
+                        Notice($"families.{slot}.{name}: '{id}' belongs to race {owner}, which alone may wear it (a family names it only with races [{owner}])");
+            }
+    }
+
+    private void LintRace(KitCatalog kit, KitRace race)
+    {
+        var p = $"races.{race.Id}";
+        var v = _raceVocab[race.Id];
+        var isG = race.Id == KitCatalog.Planoman;
+        bool Exists(string reference) => KitCatalog.Expand(reference).All(kit.Pieces.ContainsKey);
+        bool OwnedHere(string reference) => KitCatalog.Expand(reference).All(id => kit.Pieces.TryGetValue(id, out var pc) && pc.Race == race.Id);
+
+        // Topology (spec 3.1.10): a race keeps G's 19 joints in order and its added bones follow them, so set may
+        // move a bone but never rename, re-parent or re-joint it, and an added bone hangs from a bone already there.
+        if (race.Set?["bones"] is JsonObject setBones)
+            foreach (var (id, fields) in _r.Entries(setBones))
+            {
+                if (!_g.Bones.Contains(id)) { Notice($"{p}.set.bones: '{id}' is not a bone of G"); continue; }
+                foreach (var key in ((JsonObject)fields!).Select(kv => kv.Key).Where(k => k is "id" or "joints" or "parent" or "parentJoint" or "mirror" or "role"))
+                    Notice($"{p}.set.bones.{id}.{key}: a race keeps G's 19 joints in order; set moves a bone, never renames, re-parents or re-joints it");
+            }
+        if (race.Set?["parts"] is JsonObject setParts)
+            foreach (var (id, fields) in _r.Entries(setParts))
+            {
+                if (!_g.Parts.Contains(id)) Notice($"{p}.set.parts: '{id}' is not a part of G");
+                else if (((JsonObject)fields!).ContainsKey("id")) Notice($"{p}.set.parts.{id}.id: set never renames a part");
+            }
+        var removed = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in race.Remove)
+        {
+            if (!_g.Parts.Contains(id)) Notice($"{p}.remove: '{id}' is not a part of G");
+            if (KitCatalog.RegionParts.Contains(id))
+                Notice($"{p}.remove: '{id}' is one of the 8 region parts, which the assembler reads a vertex's kind by (fact 92)");
+            removed.Add(id);
+            removed.Add(Flip(id));
+        }
+        var addIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var part in race.Add.OfType<JsonObject>())
+        {
+            var id = (string)part["id"]!;
+            if (_g.Parts.Contains(id) && !removed.Contains(id) || !addIds.Add(id))
+                Notice($"{p}.add: '{id}' is already a part of the body; an added part has an id of its own");
+        }
+        var bones = new HashSet<string>(_g.Bones, StringComparer.Ordinal);
+        var joints = new HashSet<string>(_g.Joints, StringComparer.Ordinal);
+        for (var i = 0; i < race.AddBones.Count; i++)
+        {
+            var bp = $"{p}.addBones[{i}]";
+            var bo = (JsonObject)race.AddBones[i]!;
+            var id = bo["id"] is JsonValue iv && iv.GetValueKind() == JsonValueKind.String ? iv.GetValue<string>() : "";
+            var parent = bo["parent"] is JsonValue pv && pv.GetValueKind() == JsonValueKind.String ? pv.GetValue<string>() : null;
+            var pj = bo["parentJoint"] is JsonValue jv && jv.GetValueKind() == JsonValueKind.Number ? (int?)jv.GetValue<double>() : null;
+            if (bones.Contains(id)) Notice($"{bp}: '{id}' is already a bone");
+            if (parent is null || !bones.Contains(parent))
+                Notice($"{bp}: its parent '{parent}' is not a bone of G or an earlier added bone (the added bones follow G's joints)");
+            else if (pj is not { } j || !joints.Contains($"{parent}.{j}"))
+                Notice($"{bp}: parentJoint {pj} is not a joint of '{parent}'");
+            var mirror = bo["mirror"] is JsonValue mv && mv.GetValueKind() == JsonValueKind.True;
+            var js = bo["joints"] is JsonArray ja ? ja.OfType<JsonValue>().Select(x => (int)x.GetValue<double>()).ToArray() : Array.Empty<int>();
+            foreach (var (name, _) in Sides(id, mirror))
+            {
+                bones.Add(name);
+                foreach (var k in js) joints.Add($"{name}.{k}");
+            }
+        }
+
+        // The 8 region ids and the 3 key hexes (fact 92): the assembler finds a vertex's kind by the first and solves
+        // the second by hex, so a race may restate a key's mat (scaled skin is gloss) but never its colour.
+        foreach (var region in KitCatalog.RegionParts.Where(r => !v.Parts.Contains(r)))
+            Notice($"{p}: the body has no '{region}', one of the 8 region parts the assembler reads a vertex's kind by (fact 92)");
+        var basePalette = kit.Base["palette"] as JsonObject;
+        foreach (var key in KitCatalog.KeySwatches)
+        {
+            var g = basePalette?[key]?["hex"] is JsonValue gv && gv.GetValueKind() == JsonValueKind.String ? gv.GetValue<string>() : null;
+            if (race.Palette.TryGetValue(key, out var sw) && !string.Equals(sw.Hex, g, StringComparison.OrdinalIgnoreCase))
+                Notice($"{p}.palette.{key}: a race may change a key swatch's mat, never its hex ({sw.Hex} against base {g ?? "none"}; fact 92)");
+        }
+
+        // A part in a non-key swatch (claw, nail, armature, gilt, veil, eye) is DETAIL with no join: only the keys
+        // are substituted (fact 92), and a smooth union would blend a key colour into a baked one.
+        var bodySwatch = kit.Base["bodySwatch"] is JsonValue bs && bs.GetValueKind() == JsonValueKind.String ? bs.GetValue<string>() : "skin";
+        var seen = new HashSet<JsonObject>(ReferenceEqualityComparer.Instance);
+        foreach (var (id, json) in v.PartJson)
+        {
+            if (!seen.Add(json)) continue;     // a mirrored pair is one authored row
+            var sw = json["swatch"] is JsonValue sv && sv.GetValueKind() == JsonValueKind.String ? sv.GetValue<string>() : bodySwatch;
+            if (KitCatalog.KeySwatches.Contains(sw)) continue;
+            var detail = json["fuse"] is JsonValue fv && fv.GetValueKind() == JsonValueKind.String && fv.GetValue<string>() == "detail";
+            if (!detail || json.ContainsKey("join"))
+                Notice($"{p}: part '{id}' in swatch '{sw}' must be fuse detail with no join: only the 3 key swatches are substituted, and a join would blend a key into it (fact 92)");
+        }
+
+        // The bind is the rotated hang, for every race (spec 3.1.10): a race that restates its arm controls must
+        // write exactly its hang turned by the root's bind; one that restates only its hang gets that by composition.
+        var hang = race.HangCtrl ?? kit.HangCtrl;
+        if (race.HangCtrl is { } rh && rh.Count != kit.HangCtrl.Count)
+            Notice($"{p}.arms.hangCtrl: {rh.Count} points, one per arm control ({kit.HangCtrl.Count})");
+        if (race.Set?["bones"]?["arm.R"]?["ctrl"] is JsonArray armCtrl)
+        {
+            var row = new JsonObject { ["bones"] = new JsonArray(new JsonObject { ["id"] = "arm.R", ["ctrl"] = armCtrl.DeepClone() }) };
+            foreach (var line in KitLints.BindIsTheRotatedHang(row, hang, kit.BindSplayDeg)) Notice($"{p}.set: {line}");
+        }
+
+        // Builds and hit (D95): a race's own builds, each with its hit; Planoman's are the root builds.
+        var builds = race.Builds ?? (isG ? kit.Builds : null);
+        if (race.Builds is null && !isG) Notice($"{p}.builds: missing: a race other than Planoman restates its builds, each with its own hit (D95)");
+        if (builds is not null)
+        {
+            var where = race.Builds is null ? "builds" : $"{p}.builds";
+            foreach (var (b, _) in builds.Where(kv => kv.Value.Hit is null))
+                Notice($"{where}.{b}.hit: missing: every build of every race stores its hit (D95, spec 9.4)");
+            if (race.Stature is { } st && builds.TryGetValue("standard", out var std) && Math.Abs(std.Fit * KitCatalog.PlanStature - st) > 0.005 + 1e-9)
+                Notice($"{p}.stature: {F(st)} is not builds.standard.fit x {F(KitCatalog.PlanStature)} = {F(std.Fit * KitCatalog.PlanStature)} within 0.005 (D98)");
+        }
+
+        // Colour (D103, D96): quiet tones and anatomy swatches, a rich race really richer, no race glow.
+        foreach (var (name, sw) in race.Palette)
+        {
+            if (!KitCatalog.KeySwatches.Contains(name))
+            {
+                var s = LookColor.FromHex(sw.Hex).ToHsv().S;
+                if (s > 0.43 + 1e-9) Notice($"{p}.palette.{name}: {sw.Hex} has saturation {s:0.000}, above 0.43 (D103)");
+            }
+            if (sw.Emit is > 0)
+                Notice($"{p}.palette.{name}: emit {F(sw.Emit.Value)}: no race glow is drawn in v1; glow is flair, the players' layer (D96)");
+        }
+        if (race.Tones is { } tones)
+        {
+            if (tones.Skin.Count != kit.SkinTones.Count)
+                Notice($"{p}.tones.skin: {tones.Skin.Count} tones; a race's skin ramp has {kit.SkinTones.Count}, on Planoman's luma ladder (D103)");
+            foreach (var line in KitLints.RaceTonesAreQuiet(tones, $"{p}.tones")) Notice(line);
+            if (tones.Rich) foreach (var line in KitLints.RicherThanPlanoman(tones.Skin, kit.SkinTones, $"{p}.tones.skin")) Notice(line);
+        }
+
+        // Identity tables name real pieces and real parts.
+        foreach (var (name, list) in (race.Hair ?? new Dictionary<string, IReadOnlyList<string>>()).Concat(race.Beards ?? new Dictionary<string, IReadOnlyList<string>>()))
+            foreach (var id in list.Where(id => !Exists(id))) Notice($"{p}.hair/beards.{name}: '{id}' is not a piece");
+        foreach (var (head, h) in race.Heads ?? new Dictionary<string, KitRaceHead>())
+            if (h.Parts is { } hp)
+                foreach (var (id, _) in _r.Entries(hp).Where(e => !v.Parts.Contains(e.Key)))
+                    Notice($"{p}.heads.{head}.parts: '{id}' is not a part of {race.Id}'s body");
+
+        // Detail layers (D99, D102): up to three options of the race's own pieces, a weight for each summing to 1,
+        // a default, and a climate map onto real options.
+        foreach (var (layer, f) in race.Features)
+        {
+            var lp = $"{p}.features.{layer}";
+            if (f.Options.Count is 0 or > 3) Notice($"{lp}.options: {f.Options.Count} options; a detail layer has one to three (D99)");
+            foreach (var (opt, ids) in f.Options)
+                foreach (var id in ids)
+                    if (!Exists(id)) Notice($"{lp}.options.{opt}: '{id}' is not a piece");
+                    else if (!OwnedHere(id)) Notice($"{lp}.options.{opt}: '{id}' is not owned by {race.Id} (a detail layer draws its own race's pieces, D102)");
+            foreach (var w in f.Weights.Keys.Where(k => !f.Options.ContainsKey(k))) Notice($"{lp}.weights: '{w}' is not an option");
+            foreach (var o in f.Options.Keys.Where(k => !f.Weights.ContainsKey(k))) Notice($"{lp}.weights: option '{o}' has no weight");
+            var sum = f.Weights.Values.Sum();
+            if (f.Weights.Count > 0 && Math.Abs(sum - 1) > 1e-6) Notice($"{lp}.weights: they sum to {F(sum)}, not 1");
+            if (!f.Options.ContainsKey(f.Default)) Notice($"{lp}.default: '{f.Default}' is not an option");
+            if (f.Climate is { } climate)
+                foreach (var (c, o) in climate)
+                {
+                    if (c is not ("cold" or "damp" or "mild")) Notice($"{lp}.climate: '{c}' is not cold, damp or mild");
+                    if (!f.Options.ContainsKey(o)) Notice($"{lp}.climate.{c}: '{o}' is not an option");
+                }
+        }
+        foreach (var id in race.Always)
+            if (!Exists(id)) Notice($"{p}.always: '{id}' is not a piece");
+            else if (!OwnedHere(id)) Notice($"{p}.always: '{id}' is not owned by {race.Id}");
+
+        // Name features (D99, D109): non-empty any-of sets of real groups or parts, every part of every member
+        // flagged lod2 so the mesher keeps it where villagers are seen only as silhouettes.
+        for (var i = 0; i < race.NameFeature.Count; i++)
+        {
+            var np = $"{p}.nameFeature[{i}]";
+            var set = race.NameFeature[i];
+            if (set.Count == 0) Notice($"{np}: an any-of set names at least one group or part");
+            foreach (var m in set)
+                if (m.StartsWith("group:", StringComparison.Ordinal))
+                {
+                    var members = kit.Pieces.Values.Where(pc => pc.InvalidReason is null && pc.Group == m[6..] && pc.Race == race.Id && pc.Side != "L").ToArray();
+                    if (members.Length == 0) Notice($"{np}: '{m}' names no group of {race.Id}'s pieces");
+                    foreach (var pc in members)
+                        for (var k = 0; k < pc.Forms.Count; k++)
+                            if (!Lod2(pc.Forms[k].Json))
+                                Notice($"{np}: '{pc.AuthoredId}' part {k} has no \"lod2\": true; a name feature survives every LOD (D109)");
+                }
+                else if (m.StartsWith("part:", StringComparison.Ordinal))
+                {
+                    if (!v.PartJson.TryGetValue(m[5..], out var pj)) Notice($"{np}: '{m}' is not a part of {race.Id}'s body");
+                    else if (!Lod2(pj)) Notice($"{np}: part '{m[5..]}' has no \"lod2\": true; a name feature survives every LOD (D109)");
+                }
+                else Notice($"{np}: '{m}' is group:<name> or part:<id>");
+        }
+
+        foreach (var joint in race.Motion.Wings.Keys.Where(j => !v.Joints.Contains(Side(j, "R"))))
+            Notice($"{p}.motion.wings.spread: '{joint}' is not a joint of {race.Id}'s body");
+        foreach (var (companion, target) in race.ShellWith.Where(kv => !v.Parts.Contains(kv.Value)))
+            Notice($"{p}: part '{companion}' is shelled with '{target}', which is not a part of the body (D110)");
+
+        if (race.Fit is { } fit) LintFit(kit, race, fit, p);
+    }
+
+    private static bool Lod2(JsonObject part) => part["lod2"] is JsonValue lv && lv.GetValueKind() == JsonValueKind.True;
+
+    /// <summary>Spec 3.1.12: every key of a fit names a real family or piece, a family is drawn as another of the
+    /// same slot, a replacement is never another race's piece, a worn prop is replaced or as built (never both),
+    /// and a replacement of a signature stands for that family's read on this race alone (no borrowing).</summary>
+    private void LintFit(KitCatalog kit, KitRace race, KitRaceFit fit, string p)
+    {
+        var fp = p + ".fit";
+        bool Exists(string reference) => KitCatalog.Expand(reference).All(kit.Pieces.ContainsKey);
+        string? OwnerOf(string reference) => KitCatalog.Expand(reference).Select(id => kit.Pieces.TryGetValue(id, out var pc) ? pc.Race : null).FirstOrDefault(r => r is not null);
+        foreach (var (from, to) in fit.Family)
+        {
+            var a = KitLints.FamilyOf(kit, from);
+            var b = KitLints.FamilyOf(kit, to);
+            if (a is null) Notice($"{fp}.family: '{from}' is not a family (<slot>.<family>)");
+            if (b is null) Notice($"{fp}.family.{from}: '{to}' is not a family (<slot>.<family>)");
+            if (a is not null && b is not null && a.EquipSlot != b.EquipSlot)
+                Notice($"{fp}.family.{from}: '{to}' is a {b.EquipSlot} family; a race draws a family as another of the same slot");
+            if (b is { Races.Count: > 0 } && !b.Races.Contains(race.Id))
+                Notice($"{fp}.family.{from}: '{to}' may be worn by {string.Join(", ", b.Races)} alone");
+        }
+        foreach (var (old, news) in fit.Replace)
+        {
+            if (!Exists(old)) Notice($"{fp}.replace: '{old}' is not a piece");
+            foreach (var n in news)
+                if (!Exists(n)) Notice($"{fp}.replace.{old}: '{n}' is not a piece");
+                else if (OwnerOf(n) is { } owner && owner != race.Id) Notice($"{fp}.replace.{old}: '{n}' belongs to race {owner}");
+        }
+        foreach (var id in fit.AsBuilt)
+        {
+            if (!Exists(id)) Notice($"{fp}.asBuilt: '{id}' is not a piece");
+            else if (!id.StartsWith("prop.", StringComparison.Ordinal)) Notice($"{fp}.asBuilt: '{id}' is not a worn prop (prop.*)");
+            if (fit.Replace.ContainsKey(id)) Notice($"{fp}.asBuilt: '{id}' is also replaced; a worn prop is one or the other");
+        }
+        if (fit.WingYield is { } wy)
+            foreach (var id in wy.Pieces.Where(id => !Exists(id))) Notice($"{fp}.wingYield.pieces: '{id}' is not a piece");
+
+        // T14's no-borrowing half through a replacement: the piece that stands for a signature on this race is that
+        // family's read, so no other family may use it.
+        var signatureOwner = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (slot, fams) in kit.Families)
+            foreach (var (name, f) in fams.Where(kv => kv.Value.InvalidReason is null))
+                foreach (var s in f.Signature.SelectMany(KitCatalog.Expand)) signatureOwner.TryAdd(s, $"{slot}.{name}");
+        foreach (var (old, news) in fit.Replace)
+            foreach (var owner in KitCatalog.Expand(old).Select(o => signatureOwner.TryGetValue(o, out var w) ? w : null).OfType<string>().Distinct())
+                foreach (var n in news.SelectMany(KitCatalog.Expand).Distinct())
+                    foreach (var (slot, fams) in kit.Families)
+                        foreach (var (name, f) in fams.Where(kv => kv.Value.InvalidReason is null && $"{slot}.{kv.Key}" != owner))
+                            if (KitLints.FamilyPieceIds(f).Contains(n))
+                                Notice($"{fp}.replace.{old}: '{n}' stands for {owner}'s signature on {race.Id}, and {slot}.{name} uses it too (no family borrows another's read)");
     }
 }
 
@@ -1851,6 +2929,194 @@ public static class KitLints
                 break;
         }
         return place.Standoff + (place.HalfDepth ?? inward) + outward;
+    }
+
+    // ---- revision 3: the race checks (spec 3.1.10, 3.1.12) -------------------------------------------------
+
+    /// <summary>
+    /// D103: a race's skin and accent tones are identity, never muted, so each is capped where a villager can
+    /// never show a colour above T9's 0.45 through them: HSV saturation 0.43, or 0.50 on a <c>rich</c> race (the
+    /// Arval, world:160), whose vertices T9 allows 0.50.
+    /// </summary>
+    public static IReadOnlyList<string> RaceTonesAreQuiet(KitRaceTones tones, string path)
+    {
+        var lines = new List<string>();
+        var cap = tones.Rich ? 0.50 : 0.43;
+        foreach (var (name, list) in new[] { ("skin", tones.Skin), ("accent", tones.Accent) })
+            for (var i = 0; i < list.Count; i++)
+            {
+                var s = LookColor.FromHex(list[i]).ToHsv().S;
+                if (s > cap + 1e-9)
+                    lines.Add($"{path}.{name}[{i}]: {list[i]} has saturation {s:0.000}, above {cap:0.00}{(tones.Rich ? " (a rich race's cap)" : "")} (D103)");
+            }
+        return lines;
+    }
+
+    /// <summary>
+    /// D103's rule that can fail: a rich race's skin is richer than Planoman's index by index, its saturation at
+    /// least Planoman's + 0.05 at every index, and from the second index on its hue at least 5 degrees redder (nearer
+    /// 0, read on the shorter way round the wheel). The first (palest) index is the lore's "warm deep-ivory", held to
+    /// the saturation rule alone.
+    /// </summary>
+    public static IReadOnlyList<string> RicherThanPlanoman(IReadOnlyList<string> raceSkin, IReadOnlyList<string> planomanSkin, string path)
+    {
+        var lines = new List<string>();
+        if (raceSkin.Count != planomanSkin.Count)
+            lines.Add($"{path}: {raceSkin.Count} tones against Planoman's {planomanSkin.Count}; richer is read index by index (D103)");
+        for (var i = 0; i < Math.Min(raceSkin.Count, planomanSkin.Count); i++)
+        {
+            var (hr, sr, _) = LookColor.FromHex(raceSkin[i]).ToHsv();
+            var (hp, sp, _) = LookColor.FromHex(planomanSkin[i]).ToHsv();
+            if (sr < sp + 0.05 - 1e-9)
+                lines.Add($"{path}[{i}]: {raceSkin[i]} has saturation {sr:0.000}, under Planoman's {sp:0.000} + 0.05 (D103: a rich race is richer at every index)");
+            if (i == 0) continue;
+            var redder = hp - hr;
+            if (redder > 180) redder -= 360;
+            if (redder <= -180) redder += 360;
+            if (redder < 5 - 1e-9)
+                lines.Add($"{path}[{i}]: hue {hr:0.0} is {redder:0.0} degrees redder than Planoman's {hp:0.0}, under 5 (D103)");
+        }
+        return lines;
+    }
+
+    /// <summary>"&lt;slot&gt;.&lt;family&gt;" to the family, or null.</summary>
+    public static KitFamily? FamilyOf(KitCatalog kit, string key)
+    {
+        var dot = key.IndexOf('.');
+        return dot > 0 && kit.Families.TryGetValue(key[..dot], out var fams) && fams.TryGetValue(key[(dot + 1)..], out var f) ? f : null;
+    }
+
+    /// <summary>Every final piece id a family can show: its steps, both sides of its replacements, its variants and
+    /// its signature.</summary>
+    public static IReadOnlySet<string> FamilyPieceIds(KitFamily f)
+        => f.Steps.Values.SelectMany(x => x).Concat(f.Replaces.Values.SelectMany(r => r.SelectMany(x => x.New.Prepend(x.Old))))
+            .Concat(f.Variants.SelectMany(v => v.Add.Concat(v.Remove))).Concat(f.Signature).SelectMany(KitCatalog.Expand)
+            .ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The pieces a race wears in place of <paramref name="id"/> under its fit.replace (spec 3.1.12): the value of the
+    /// key naming the id or its ".X" pair, a ".X" replacement keeping the side it replaces, nothing for null; the id
+    /// itself when no key names it.
+    /// </summary>
+    public static IReadOnlyList<string> WornAs(KitRaceFit? fit, string id)
+    {
+        if (fit is null) return new[] { id };
+        var side = id.EndsWith(".R", StringComparison.Ordinal) ? "R" : id.EndsWith(".L", StringComparison.Ordinal) ? "L" : "";
+        IReadOnlyList<string>? news = null;
+        if (fit.Replace.TryGetValue(id, out var exact)) news = exact;
+        else if (side.Length > 0 && fit.Replace.TryGetValue(id[..^1] + "X", out var pair)) news = pair;
+        if (news is null) return new[] { id };
+        return news.SelectMany(n => n.EndsWith(".X", StringComparison.Ordinal) && side.Length > 0 ? new[] { n[..^1] + side } : KitCatalog.Expand(n)).ToArray();
+    }
+
+    /// <summary>
+    /// D104, D17: on every race with a fit, every family it wears (drawn through fit.family where mapped) still
+    /// adds or replaces a visible piece at each step after the race's replacements, so a veteran's step bonus shows
+    /// on every race. A race-only family is checked where a map reaches it.
+    /// </summary>
+    public static IReadOnlyList<string> RaceFitKeepsEveryStep(KitCatalog kit)
+    {
+        var lines = new List<string>();
+        foreach (var race in kit.Races.Values.Where(r => r.InvalidReason is null && r.Fit is not null))
+            foreach (var (slot, fams) in kit.Families)
+                foreach (var (name, f) in fams.Where(kv => kv.Value.InvalidReason is null && kv.Value.Races.Count == 0))
+                {
+                    var key = $"{slot}.{name}";
+                    var mapped = race.Fit!.Family.TryGetValue(key, out var to) ? to : null;
+                    var target = mapped is null ? f : FamilyOf(kit, mapped);
+                    if (target is null || target.InvalidReason is not null || target.Races.Count > 0 && !target.Races.Contains(race.Id)) continue;
+                    for (var k = 2; k <= 4; k++)
+                    {
+                        var before = kit.PiecesFor(target, k - 1, -1).SelectMany(id => WornAs(race.Fit, id)).ToHashSet(StringComparer.Ordinal);
+                        var after = kit.PiecesFor(target, k, -1).SelectMany(id => WornAs(race.Fit, id)).ToHashSet(StringComparer.Ordinal);
+                        if (before.SetEquals(after))
+                            lines.Add($"races.{race.Id}.fit: {key}{(mapped is null ? "" : $" (drawn as {mapped})")} step {k} adds or replaces nothing on {race.Id} after its replacements (D17, D104)");
+                    }
+                }
+        return lines;
+    }
+
+    /// <summary>
+    /// D99, spec 3.1.12 NameFeatureNeverHidden: for every any-of set of every race's name feature, some member is in
+    /// every look and nothing can take it away. A member is in every look when it is a part of the race's body, an
+    /// always-worn piece, or a detail layer every one of whose options draws it; it is taken away by a fit.replace that
+    /// keeps no member, or by a hide rule (the kit's or the race's) whose hider lies OUTSIDE the set. A member that
+    /// hides another keeps the set alive (the Nerrus visor folds down over its crown, D105), which is why the hider
+    /// is read: the rules settle to one fixed point, and the member nothing outside hides is always the one left.
+    /// </summary>
+    public static IReadOnlyList<string> NameFeatureNeverHidden(KitCatalog kit)
+    {
+        var lines = new List<string>();
+        foreach (var race in kit.Races.Values.Where(r => r.InvalidReason is null))
+        {
+            var rules = kit.HideRules.Concat(race.Fit?.Hide ?? Array.Empty<KitHideRule>()).Where(r => r.InvalidReason is null).ToArray();
+            var body = BodyParts(kit, race);
+            for (var i = 0; i < race.NameFeature.Count; i++)
+            {
+                var set = race.NameFeature[i];
+                var groups = set.Where(m => m.StartsWith("group:", StringComparison.Ordinal)).Select(m => m[6..]).ToHashSet(StringComparer.Ordinal);
+                bool Member(KitPiece p) => p.Race == race.Id && p.Group is { } g && groups.Contains(g);
+                bool HiddenFromOutside(KitPiece p)
+                    => rules.Any(r => r.Hides.Any(s => KitCatalog.Matches(s, p))
+                                   && kit.Pieces.Values.Any(h => h.InvalidReason is null && !Member(h) && KitCatalog.Matches(r.Hider, h)));
+                bool Replaced(KitPiece p)
+                {
+                    var worn = WornAs(race.Fit, p.Id);
+                    return !(worn.Count == 1 && worn[0] == p.Id) && !worn.Any(n => kit.Pieces.TryGetValue(n, out var q) && Member(q));
+                }
+                bool Survives(string id) => kit.Pieces.TryGetValue(id, out var p) && p.InvalidReason is null && Member(p) && !HiddenFromOutside(p) && !Replaced(p);
+                var alwaysThere = set.Any(m => m.StartsWith("part:", StringComparison.Ordinal) && body.Contains(m[5..]))
+                               || race.Always.SelectMany(KitCatalog.Expand).Any(Survives)
+                               || race.Features.Values.Any(layer => layer.Options.Count > 0
+                                      && layer.Options.Values.All(ids => ids.SelectMany(KitCatalog.Expand).Any(Survives)));
+                if (!alwaysThere)
+                    lines.Add($"races.{race.Id}.nameFeature[{i}] [{string.Join(", ", set)}]: some look can leave every member hidden or absent (D99): " +
+                              "no member is a body part, an always-worn piece or a detail layer drawn in every look that no outside hide rule or replacement removes");
+            }
+        }
+        return lines;
+    }
+
+    /// <summary>
+    /// Spec 3.1.12 RolePropsFitEveryRace: every worn prop (the prop.* pieces a role preset's props names, read by the
+    /// caller from npc-looks.json) is, on every race but Planoman, either a fit.replace key or in fit.asBuilt, so the
+    /// next role prop is decided per race before it ships, never discovered on a crest.
+    /// </summary>
+    public static IReadOnlyList<string> RolePropsFitEveryRace(KitCatalog kit, IEnumerable<string> wornProps)
+    {
+        var lines = new List<string>();
+        var props = wornProps.Distinct(StringComparer.Ordinal).ToArray();
+        foreach (var race in kit.Races.Values.Where(r => r.InvalidReason is null && r.Id != KitCatalog.Planoman))
+            foreach (var prop in props)
+                if (!(race.Fit is { } fit && (fit.Replace.ContainsKey(prop) || fit.AsBuilt.Contains(prop))))
+                    lines.Add($"races.{race.Id}.fit: worn prop '{prop}' is neither replaced nor asBuilt; decide it on this race before it ships (spec 3.1.12)");
+        return lines;
+    }
+
+    /// <summary>The part ids of a race's body as the composer leaves them: G's (both sides of a mirrored row), less
+    /// the race's removed parts, plus its added parts.</summary>
+    private static IReadOnlySet<string> BodyParts(KitCatalog kit, KitRace race)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        void AddRows(JsonArray? rows)
+        {
+            foreach (var row in (rows ?? new JsonArray()).OfType<JsonObject>())
+            {
+                if (row["id"] is not JsonValue iv || iv.GetValueKind() != JsonValueKind.String) continue;
+                var id = iv.GetValue<string>();
+                ids.Add(id);
+                if (row["mirror"] is JsonValue mv && mv.GetValueKind() == JsonValueKind.True && id.Contains(".R", StringComparison.Ordinal))
+                    ids.Add(id.Replace(".R", ".L", StringComparison.Ordinal));
+            }
+        }
+        AddRows(kit.Base["parts"] as JsonArray);
+        foreach (var id in race.Remove)
+        {
+            ids.Remove(id);
+            ids.Remove(id.Replace(".R", ".L", StringComparison.Ordinal));
+        }
+        AddRows(race.Add);
+        return ids;
     }
 
     private static double Num(JsonNode? n) => n is JsonValue v && v.GetValueKind() == JsonValueKind.Number ? v.GetValue<double>()

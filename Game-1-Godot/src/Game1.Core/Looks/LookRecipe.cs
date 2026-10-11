@@ -54,12 +54,28 @@ public sealed record FlairItem(string Anchor, string Kind, string Word, int Leve
 public sealed class LookRecipe
 {
     public required int KitVersion { get; init; }
-    /// <summary>slim | standard | broad.</summary>
+    /// <summary>
+    /// Revision 3 (D90, D102): a races key of humanoid-kit.json; "planoman" for every player (D92) and, until NPC
+    /// data carries a race (gap #22, D93), every villager. The canonical text names it for the four other races only,
+    /// so a Planoman look's MeshText, MeshKey and Hash are exactly what they were before revision 3 (S3's inertness).
+    /// An init property defaulting to Planoman rather than spec 4.1's "required": a look built by a caller that
+    /// predates the races (a test's hand-made recipe) is then a Planoman look, which is what it always was, instead
+    /// of a compile error in a file this task does not own.
+    /// </summary>
+    public string Race { get; init; } = KitCatalog.Planoman;
+    /// <summary>slim | standard | broad (the race's builds; spec 3.1.10).</summary>
     public required string Build { get; init; }
-    /// <summary>round | long | square.</summary>
+    /// <summary>A head shape of the look's race: round | long | square for Planoman (spec 3.1.10 for the others).</summary>
     public required string Head { get; init; }
-    /// <summary>An index into the kit's tones.skin.</summary>
+    /// <summary>An index into the race's tones.skin (the root ramp for Planoman).</summary>
     public required int SkinTone { get; init; }
+    /// <summary>Revision 3 (D103): an index into the race's tones.accent, or -1 when the race has none (Planoman,
+    /// the Solteria). Defaulted, not required, for the reason <see cref="Race"/> gives.</summary>
+    public int AccentTone { get; init; } = -1;
+    /// <summary>Revision 3 (spec 3.1.12 wingYield): the wings' rest turn, degrees out and back, while a listed piece
+    /// is worn (a pauldron beside a Solteria blade); 0 for a body without wings or with no yielding piece.</summary>
+    public float WingOutDeg { get; init; }
+    public float WingBackDeg { get; init; }
     /// <summary>An index into the kit's tones.hair.</summary>
     public required int HairTone { get; init; }
     /// <summary>"#RRGGBB", already muted for villagers.</summary>
@@ -78,16 +94,25 @@ public sealed class LookRecipe
 
     private static string F(float v) => v.ToString("0.###", CultureInfo.InvariantCulture);
 
-    /// <summary>What is baked into the worn mesh (spec 4.1's canonical text).</summary>
+    /// <summary>Whether the canonical text names the race: for the four non-Planoman races only (D102, revision 3
+    /// 4.1), exactly as their base and piece ids carry a race segment and Planoman's do not.</summary>
+    private bool NamesRace => Race != KitCatalog.Planoman;
+
+    /// <summary>What is baked into the worn mesh (spec 4.1's canonical text). Revision 3: "|race=" after the kit
+    /// version and "|accent=" after the skin, for a non-Planoman race only, because the race selects the base body
+    /// and the accent tone is substituted into it, so two looks that differ in either are two meshes.</summary>
     public string MeshText()
         => string.Create(CultureInfo.InvariantCulture,
-               $"kit={KitVersion}|build={Build}|head={Head}|skin={SkinTone}|hair={HairTone}|under={UnderlayerTint}|muted={(Muted ? 1 : 0)}")
+               $"kit={KitVersion}{(NamesRace ? "|race=" + Race : "")}|build={Build}|head={Head}|skin={SkinTone}{(NamesRace ? "|accent=" + AccentTone.ToString(CultureInfo.InvariantCulture) : "")}|hair={HairTone}|under={UnderlayerTint}|muted={(Muted ? 1 : 0)}")
            + "|pieces=" + string.Join(",", Pieces.Select(p => $"{p.PieceId}@{p.Material}#{p.EquipSlot}#{p.Param}"));
 
-    /// <summary><see cref="MeshText"/> plus the splay, the held items, the flair, the mark and the dev marker.</summary>
+    /// <summary><see cref="MeshText"/> plus the splay, the wings' rest yield (revision 3, only when it is not zero,
+    /// so a wingless look's text is unchanged), the held items, the flair, the mark and the dev marker. The wing yield
+    /// is a pose of the rig, not a vertex of the worn mesh, so it rides FullText beside the splay.</summary>
     public string FullText()
         => MeshText()
            + "|splay=" + F(ArmSplayDeg)
+           + (WingOutDeg != 0 || WingBackDeg != 0 ? "|wings=" + F(WingOutDeg) + "," + F(WingBackDeg) : "")
            + "|held=" + string.Join(",", Held.Select(h =>
                string.Create(CultureInfo.InvariantCulture,
                    $"{h.Hand}:{h.Family}:{h.Step}:{h.Variant}:{h.Material}:{h.Focus}:{h.Grip}:{(h.AttachLeft ? 1 : 0)}:{h.PoseClass}")))
@@ -100,9 +125,87 @@ public sealed class LookRecipe
 }
 
 /// <summary>
+/// One equipment slot's two materials, the inputs of spec 4.2 step 6 (the item's material and the family's base
+/// material), handed to <see cref="LookOutfit"/> so a race's replacement piece (spec 3.1.12) is coloured by the very
+/// rule its family's own pieces are: its fixed material, else the item's on a trim or hum surface, else the base.
+/// </summary>
+internal readonly record struct SlotMaterials(string Item, string Base);
+
+/// <summary>
+/// The race of a look, read the way every look function reads it (revision 3, D90, D92, D93): the block of a valid
+/// non-Planoman race, its feature, always-worn and wing-yield rules. Planoman is G (D90), whose block restates
+/// nothing, so it has no block here and every rule below is the identity for it: that is what keeps a Planoman look
+/// byte-equal to revision 2's.
+/// </summary>
+internal static class LookRace
+{
+    /// <summary>The block of a valid race other than Planoman; null for Planoman and for a race the kit does not
+    /// hold or refused (the look functions turn those into a notice and Planoman before they get here).</summary>
+    public static KitRace? Block(KitCatalog kit, string race)
+        => race != KitCatalog.Planoman && kit.Races.TryGetValue(race, out var r) && r.InvalidReason is null ? r : null;
+
+    /// <summary>Whether a look may be composed on <paramref name="race"/>: Planoman always (G is the Planoman, even on a
+    /// revision-2 kit with no races block), any other race only when the kit holds it and did not refuse it.</summary>
+    public static bool IsValid(KitCatalog kit, string race) => race == KitCatalog.Planoman || Block(kit, race) is not null;
+
+    /// <summary>
+    /// The race's pieces for one option list (a feature layer's option, or the always list): each id expanded (".X"
+    /// is both sides), each a kit piece the race owns, as a LookPiece with no equipment slot and no parameter. Its
+    /// material is its own fixed one, else "": a skin or accent surface is substituted per look at assembly (the
+    /// look's skin and accent tones, spec 5.5 revision 3), and a fixed surface bakes the race palette swatch the
+    /// piece names (D103), so neither has a palette material. An id the kit lacks is one notice and nothing drawn.
+    /// </summary>
+    public static IEnumerable<LookPiece> Pieces(IEnumerable<string> ids, string what, LookContext ctx, List<string> notices)
+    {
+        foreach (var id in ids.SelectMany(KitCatalog.Expand))
+        {
+            if (!ctx.Kit.Pieces.TryGetValue(id, out var kp))
+            {
+                notices.Add($"[looks] {what} names piece '{id}', which humanoid-kit.json does not define; not drawn");
+                continue;
+            }
+            yield return new LookPiece(id, kp.Material ?? "", kp.Layer, kp.Slot, kp.Surface, "", "");
+        }
+    }
+
+    /// <summary>
+    /// A weighted draw over an option table, cumulative in table order (the beard's rule, NpcLook): the option whose
+    /// running weight first exceeds u x total, the last option when a last-ulp shortfall leaves none, and
+    /// <paramref name="fallback"/> for an empty or all-zero table.
+    /// </summary>
+    public static string Weighted(double u, IReadOnlyDictionary<string, double> table, string fallback)
+    {
+        var total = table.Values.Sum(w => Math.Max(0, w));
+        if (total <= 0) return fallback;
+        var target = u * total;
+        var acc = 0.0;
+        string? last = null;
+        foreach (var (name, w) in table)
+        {
+            acc += Math.Max(0, w);
+            last = name;
+            if (target < acc) return name;
+        }
+        return last ?? fallback;
+    }
+
+    /// <summary>
+    /// Spec 3.1.12 wingYield: while any listed piece is in the finished look, the wings rest OutDeg out and BackDeg
+    /// back, so a pauldron and a blade never meet; (0, 0) otherwise and for a race without the rule. Read from the
+    /// FINISHED pieces, after the hide rules, because a hidden pauldron is not drawn and needs no room.
+    /// </summary>
+    public static (float Out, float Back) WingYield(KitRace? race, IReadOnlyList<LookPiece> finished)
+    {
+        if (race?.Fit?.WingYield is not { } y) return (0f, 0f);
+        var listed = y.Pieces.SelectMany(KitCatalog.Expand).ToHashSet(StringComparer.Ordinal);
+        return finished.Any(p => listed.Contains(p.PieceId)) ? ((float)y.OutDeg, (float)y.BackDeg) : (0f, 0f);
+    }
+}
+
+/// <summary>
 /// The steps PlayerLook and NpcLook share once each has listed its pieces (spec 4.4 steps 4, 5 and 8; 4.5 step 8):
-/// the hide rules, the placement parameters and the sort. One implementation, so a player and a villager wearing
-/// the same pieces get byte-identical piece entries and therefore share cached piece meshes.
+/// the race's replacements, the hide rules, the placement parameters and the sort. One implementation, so a player
+/// and a villager wearing the same pieces get byte-identical piece entries and therefore share cached piece meshes.
 ///
 /// THE PLACEMENT PARAMETERS (spec 5.4, D72). A piece whose geometry depends on what is worn under it carries,
 /// in <see cref="LookPiece.Param"/>, the numbers the piece builder (W1c) needs to place it, one value per
@@ -113,6 +216,8 @@ public sealed class LookRecipe
 /// <item>a band: t_out at its s (its uniform t is t_out + d);</item>
 /// <item>a part, pad or membrane on a seat: t_out at the seat's s, or the largest over its span;</item>
 /// <item>seated studs: one t_out per stud, at s0 + k ds (each stud seats on its own spot);</item>
+/// <item>a loft through seats (revision 3): one t_out per seated control point, in ctrl order (each point seats on
+///   its own spot; a plain [x, y, z] point adds nothing);</item>
 /// <item>a tube: t_outMax over its span on the bone's part;</item>
 /// <item>a panel: t_out at its top, then the hinge offset that keeps its inner face standoff outside every present
 ///   leg shell at every height it spans (spec 3.1.5 PN, D89, O10C-3);</item>
@@ -121,28 +226,148 @@ public sealed class LookRecipe
 /// Forms placed by an anchor, a joint or an absolute centre, cuts, and layer-0/1 shells add nothing; a piece with
 /// no dependent form has Param "". t_out at s on a base part is the largest effective t of any present, unhidden
 /// shell or band of a lower layer than the piece covering s (a band counts with its own t), 0 when there is none.
+///
+/// REVISION 3 (S3): the arithmetic runs on the look's RACE. The leg is the race's composed leg (RaceTree's steps,
+/// spec 3.1.10), the limb factor the race's build's; every s and body height a piece WITHOUT a race owner was
+/// authored with is first carried from the canonical body to this one by RaceTree.Canon (D100 rules 1 and 2), so a
+/// knee band and a robe hem land where the builder will put them; and a leg panel's hinge clears the leg shells as
+/// they stand in the rig's rest crouch, posed by RaceTree.RestTurn (D108), because the builder hangs the panel
+/// vertical at rest by the inverse of the same turn. A race-owned piece is authored on its own body and is never
+/// mapped (spec 3.1.5). Without a canon block and a restLeg (the shipped kit until S7a) every map and turn is the
+/// identity and Planoman's numbers are computed by exactly the old expressions, so its Params do not move.
 /// </summary>
 internal static class LookOutfit
 {
-    /// <summary>Hide rules to a fixed point (KitCatalog.HiddenAmong, the one implementation), then each kept piece's
-    /// placement parameters, then the sort. Pieces not in the kit (placeholders) are never hidden and have no
-    /// parameters. A piece listed twice keeps its first entry.</summary>
+    /// <summary>A Planoman outfit: <see cref="Finish(IEnumerable{LookPiece}, string, string, LookContext, string?, IReadOnlyDictionary{string, SlotMaterials}?)"/>
+    /// with Planoman's race. Kept as the one PUBLIC method of this name (the race overload is internal), because the
+    /// visual suite reaches it by reflection by name alone, which two public overloads would make ambiguous.</summary>
     public static IReadOnlyList<LookPiece> Finish(IEnumerable<LookPiece> candidates, string build, LookContext ctx)
+        => Finish(candidates, KitCatalog.Planoman, build, ctx);
+
+    /// <summary>
+    /// Revision 3 (spec 4.4 step 4, 4.5 step 8): (1) the race's fit.replace, one pass over the listed pieces, each
+    /// replacement in its own fixed material or coloured by the slot rule (<see cref="SlotMaterials"/>), a worn
+    /// prop's replacement in the prop's material (spec 3.1.12); (2) the kit's hide rules and the race's fit.hide
+    /// together to ONE fixed point; (3) each kept piece's placement parameters on the race's body; (4) the sort.
+    /// A piece listed twice keeps its first entry. Pieces not in the kit (placeholders) are never replaced or hidden
+    /// and have no parameters. <paramref name="head"/> is the look's head shape (null: the race's first; the leg, the
+    /// bone-s map and the height map below the neck do not depend on it). An unknown race is read as Planoman: the
+    /// look functions have already turned it into a notice, and this function returns pieces, never notices.
+    /// </summary>
+    internal static IReadOnlyList<LookPiece> Finish(IEnumerable<LookPiece> candidates, string race, string build, LookContext ctx,
+                                                    string? head = null, IReadOnlyDictionary<string, SlotMaterials>? slotMaterials = null)
     {
         var kit = ctx.Kit;
-        var unique = new List<LookPiece>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var p in candidates)
-            if (seen.Add(p.PieceId)) unique.Add(p);
+        if (!LookRace.IsValid(kit, race)) race = KitCatalog.Planoman;
+        var block = LookRace.Block(kit, race);
+        var unique = Unique(candidates);
+        if (block?.Fit is { } fit) unique = Unique(Replace(unique, fit, kit, slotMaterials));
 
-        var hidden = kit.HiddenAmong(unique.Select(p => p.PieceId));
+        var hidden = HiddenAmong(kit, unique.Select(p => p.PieceId), block?.Fit?.Hide);
         var kept = unique.Where(p => !hidden.Contains(p.PieceId)).ToList();
 
+        var heads = RaceTree.HeadsOf(kit, race);
+        var lookHead = head is not null && heads.Contains(head, StringComparer.Ordinal) ? head : heads.Count > 0 ? heads[0] : kit.Player.Head;
         var present = kept.Where(p => kit.Pieces.ContainsKey(p.PieceId)).Select(p => kit.Pieces[p.PieceId]).ToArray();
-        var placer = new Placer(present, build, ctx);
+        var placer = new Placer(present, race, build, lookHead, ctx);
         var withParams = kept.Select(p => kit.Pieces.TryGetValue(p.PieceId, out var kp) ? p with { Param = placer.ParamOf(kp) } : p);
 
         return Sort(withParams, kit.VisualSlots);
+    }
+
+    private static List<LookPiece> Unique(IEnumerable<LookPiece> pieces)
+    {
+        var unique = new List<LookPiece>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var p in pieces)
+            if (seen.Add(p.PieceId)) unique.Add(p);
+        return unique;
+    }
+
+    /// <summary>
+    /// Spec 3.1.12 replace, ONE pass (a replacement is never replaced again, so a list that keeps its own key, the
+    /// Arval's cap.soft to [cap.soft, arval.cap.cranium], cannot loop): each piece becomes what KitLints.WornAs says
+    /// the race wears in its place (the one reading of the map, shared with the race lints), nothing for a null.
+    /// A replacement takes its slot, layer, group and surface from its kit piece (the catalog gave it the replaced
+    /// piece's where the file did not restate them, D84) and the replaced piece's equipment slot (so an armor glint
+    /// still finds its slot). Its colour: its own fixed material; else, on a worn prop (prop.*, not an item, spec
+    /// 3.3), the prop's material; else, on an item's slot, spec 4.2 step 6 over the slot's materials; else the
+    /// replaced piece's material. A skin, accent or hair surface is substituted per look and carries "".
+    /// </summary>
+    private static IEnumerable<LookPiece> Replace(IEnumerable<LookPiece> pieces, KitRaceFit fit, KitCatalog kit,
+                                                  IReadOnlyDictionary<string, SlotMaterials>? slotMaterials)
+    {
+        foreach (var p in pieces)
+        {
+            if (!kit.Pieces.ContainsKey(p.PieceId))
+            {
+                yield return p;
+                continue;
+            }
+            var worn = KitLints.WornAs(fit, p.PieceId);
+            if (worn.Count == 1 && worn[0] == p.PieceId)
+            {
+                yield return p;
+                continue;
+            }
+            foreach (var id in worn)
+            {
+                if (id == p.PieceId)
+                {
+                    yield return p;
+                    continue;
+                }
+                // The race lints refuse a fit naming a missing piece, so a miss here is a refused kit's leftover.
+                if (!kit.Pieces.TryGetValue(id, out var r)) continue;
+                yield return new LookPiece(id, ReplacementMaterial(r, p, slotMaterials), r.Layer, r.Slot, r.Surface, p.EquipSlot, "");
+            }
+        }
+    }
+
+    private static string ReplacementMaterial(KitPiece r, LookPiece replaced, IReadOnlyDictionary<string, SlotMaterials>? slotMaterials)
+    {
+        if (r.Material is { } own) return own;
+        if (r.Surface is "skin" or "accent" or "hair") return "";
+        if (replaced.PieceId.StartsWith("prop.", StringComparison.Ordinal)) return replaced.Material;
+        if (replaced.EquipSlot.Length > 0 && slotMaterials is not null && slotMaterials.TryGetValue(replaced.EquipSlot, out var m))
+            return r.Surface is "trim" or "hum" ? m.Item : m.Base == "item" ? m.Item : m.Base;
+        return replaced.Material;
+    }
+
+    /// <summary>
+    /// Spec 3.1.8's fixed point over the kit's hide rules and, revision 3, the race's fit.hide evaluated WITH them
+    /// (spec 3.1.12: "to the same fixed point"), never one set after the other, so list order and rule order never
+    /// matter (T26). Without race rules it is the kit's own HiddenAmong, the one implementation every Planoman look
+    /// has always used. With them, the same rounds run over the union (KitCatalog.cs is not this task's file, so the
+    /// catalog's method cannot take the extra rules): each round hides what the previous round's unhidden pieces
+    /// hide, until a round changes nothing. The catalog refused every race rule that names nothing or closes a cycle
+    /// with the kit's, so the rounds settle; the cap is a guard a valid kit never reaches.
+    /// </summary>
+    internal static IReadOnlySet<string> HiddenAmong(KitCatalog kit, IEnumerable<string> present, IReadOnlyList<KitHideRule>? raceRules)
+    {
+        var extra = (raceRules ?? Array.Empty<KitHideRule>()).Where(r => r.InvalidReason is null).ToArray();
+        if (extra.Length == 0) return kit.HiddenAmong(present);
+        var ids = present.Distinct(StringComparer.Ordinal).Where(kit.Pieces.ContainsKey).ToArray();
+        var rules = kit.HideRules.Where(r => r.InvalidReason is null).Concat(extra).ToArray();
+        var hidden = new HashSet<string>(StringComparer.Ordinal);
+        for (var round = 0; round <= ids.Length; round++)
+        {
+            var next = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var hiderId in ids)
+            {
+                if (hidden.Contains(hiderId)) continue;
+                var hider = kit.Pieces[hiderId];
+                foreach (var rule in rules)
+                {
+                    if (!KitCatalog.Matches(rule.Hider, hider)) continue;
+                    foreach (var id in ids)
+                        if (id != hiderId && rule.Hides.Any(sel => KitCatalog.Matches(sel, kit.Pieces[id]))) next.Add(id);
+                }
+            }
+            if (next.SetEquals(hidden)) break;
+            hidden = next;
+        }
+        return hidden;
     }
 
     /// <summary>Spec 4.1's piece order: layer, then the visual-slot order (an unknown slot after every known one),
@@ -168,20 +393,51 @@ internal static class LookOutfit
     /// <summary>A placement value as it goes into a key: rounded to 0.001 and never "-0.000".</summary>
     public static string P(double v) => (Math.Round(v, 3, MidpointRounding.AwayFromZero) + 0.0).ToString("0.000", CultureInfo.InvariantCulture);
 
-    /// <summary>The t_out arithmetic of spec 5.4 over one outfit's present (unhidden) pieces.</summary>
+    /// <summary>
+    /// The race's body as Compose builds it, without step 6 (the build): G deep-copied, then the race's delta, hang,
+    /// head and posture (RaceTree's own public steps, in spec 3.1.10's order). The placer reads only the leg from it,
+    /// and of the build's three effects on a leg two cannot change a placement value: the fit is the plan-to-tile
+    /// scale (every value here is in plan units), and legZ translates every leg control by one z, which moves the
+    /// whole leg and every surface on it alike, so each hinge DIFFERENCE is unchanged. The third, the limb factor on
+    /// the profile, the placer applies itself exactly as before revision 3. So Planoman's leg is read as the very
+    /// numbers kit.Base holds (steps 2, 3 and 5 are empty for G and step 4 writes the head alone), and its Params are
+    /// computed by the same expressions, bit for bit.
+    /// </summary>
+    internal static JsonObject UnbuiltRow(KitCatalog kit, string race, string head)
+    {
+        var row = kit.BaseCopy();
+        RaceTree.ApplyDelta(row, kit, race);
+        RaceTree.ApplyHang(row, kit, race);
+        RaceTree.ApplyHead(row, kit, race, head);
+        RaceTree.ApplyPosture(row, kit, race);
+        return row;
+    }
+
+    /// <summary>The t_out arithmetic of spec 5.4 over one outfit's present (unhidden) pieces, on one race's body.</summary>
     internal sealed class Placer
     {
         private readonly KitPiece[] _present;
         private readonly LookContext _ctx;
         private readonly double _limb;
         private readonly LegGeometry _leg;
+        private readonly CanonMap _canon;
+        private readonly KitRestLeg? _restLeg;
 
-        public Placer(KitPiece[] present, string build, LookContext ctx)
+        public Placer(KitPiece[] present, string race, string build, string head, LookContext ctx)
         {
             _present = present;
             _ctx = ctx;
-            _limb = ctx.Kit.Builds.TryGetValue(build, out var b) ? b.Limb : 1.0;
-            _leg = LegGeometry.For(ctx.Kit);
+            var builds = RaceTree.BuildsOf(ctx.Kit, race);
+            var known = builds.TryGetValue(build, out var b);
+            _limb = known ? b!.Limb : 1.0;
+            _leg = LegGeometry.For(UnbuiltRow(ctx.Kit, race, head));
+            // An unknown build has no landmarks and no rest crouch: the identity, rather than an exception from a
+            // look function that must never throw (spec 4.6). The look functions only pass builds the race has.
+            _canon = known ? RaceTree.Canon(ctx.Kit, race, build, head) : CanonMap.Identity;
+            var rest = known ? b!.RestLeg : null;
+            // A rest crouch of exactly zero is the identity turn; reading it as absent keeps the arithmetic on the
+            // straight-leg path, the same expressions as before revision 3 (the toy fixture's root builds write zeros).
+            _restLeg = rest is { HipFwdDeg: 0, HipOutDeg: 0, KneeFwdDeg: 0, KneeOutDeg: 0 } ? null : rest;
         }
 
         /// <summary>A form's base part with the piece's side resolved: "arm.X" on an L piece is "arm.L".</summary>
@@ -192,6 +448,19 @@ internal static class LookOutfit
         /// loft has the bone's own id (spec 3.1.1).</summary>
         private static string PartOfBone(string bone) => bone == "spine" ? "torso" : bone;
 
+        /// <summary>The bone a base part's s runs along, for D100's bone-s map: the torso loft follows the spine and
+        /// the arm and leg lofts their own bones; any other part (the neck, a blob, a ctrl loft) is never mapped.</summary>
+        private static string? BoneOfPart(string part)
+            => part == "torso" ? "spine"
+             : part.StartsWith("arm.", StringComparison.Ordinal) || part.StartsWith("leg.", StringComparison.Ordinal) ? part
+             : null;
+
+        /// <summary>D100 rule 1: an s that <paramref name="owner"/> authored on <paramref name="part"/>, carried to this
+        /// body. The identity for a race-owned piece (authored on its own body, spec 3.1.5), for a part that is not on
+        /// a mapped bone, and whenever the map is the identity, which returns the very double it was given.</summary>
+        private double S(KitPiece owner, string part, double s)
+            => owner.Race is null && !_canon.IsIdentity && BoneOfPart(part) is { } bone ? _canon.BoneS(bone, s) : s;
+
         public string ParamOf(KitPiece p)
         {
             var values = new List<double>();
@@ -200,14 +469,23 @@ internal static class LookOutfit
                 switch (f.Kind)
                 {
                     case KitFormKind.Shell when p.Layer >= 2:
-                        values.Add(TOut(Resolve(f.Base, p), f.S0, f.S1, p.Layer));
+                    {
+                        var part = Resolve(f.Base, p);
+                        values.Add(TOut(part, S(p, part, f.S0), S(p, part, f.S1), p.Layer));
                         break;
+                    }
                     case KitFormKind.Band:
-                        values.Add(TOutAt(Resolve(f.Base, p), f.BandS, p.Layer));
+                    {
+                        var part = Resolve(f.Base, p);
+                        values.Add(TOutAt(part, S(p, part, f.BandS), p.Layer));
                         break;
+                    }
                     case KitFormKind.Tube:
-                        values.Add(TOut(PartOfBone(Resolve(f.Bone, p)), f.S0, f.S1, p.Layer));
+                    {
+                        var part = PartOfBone(Resolve(f.Bone, p));
+                        values.Add(TOut(part, S(p, part, f.S0), S(p, part, f.S1), p.Layer));
                         break;
+                    }
                     case KitFormKind.Panel:
                     {
                         var (tTop, hinge) = Panel(f, p);
@@ -218,13 +496,37 @@ internal static class LookOutfit
                     case KitFormKind.Studs when f.Place is { Mode: "seat" } seat:
                     {
                         var ds = f.Json.TryGetPropertyValue("ds", out var dn) && dn is JsonValue dv && GradeRung.TryNumber(dv, out var dsv) ? dsv : 0;
+                        var part = Resolve(seat.Target, p);
                         for (var k = 0; k < f.StudCount; k++)
-                            values.Add(TOutAt(Resolve(seat.Target, p), seat.S0 + k * ds, p.Layer));
+                            values.Add(TOutAt(part, S(p, part, seat.S0 + k * ds), p.Layer));
                         break;
                     }
                     case KitFormKind.Pad or KitFormKind.Part when f.Place is { Mode: "seat" } seat:
-                        values.Add(TOut(Resolve(seat.Target, p), seat.S0, seat.S1, p.Layer));
+                    {
+                        var part = Resolve(seat.Target, p);
+                        values.Add(TOut(part, S(p, part, seat.S0), S(p, part, seat.S1), p.Layer));
                         break;
+                    }
+                    case KitFormKind.Part when f.Place is null && !f.PartKind.StartsWith("gen:", StringComparison.Ordinal)
+                                               && f.Json["ctrl"] is JsonArray ctrl:
+                    {
+                        // Spec 3.1.5 revision 3, "an L may list seats as its control points" (the Solteria wing mount's
+                        // yoke and struts, the Versyn harness straps): each seated point stands on the outermost present
+                        // surface, so it needs its own t_out, exactly as a seated part does - one value per seat, in ctrl
+                        // order, the order PieceBuilder's AbsolutePart reads them. Without these the builder read 0 for
+                        // every seat and laid the mount and the harness on the bare skin UNDER any coat or cuirass,
+                        // undoing D94's "seated on the outermost present back surface" (S8b's finding). A plain [x, y, z]
+                        // point is absolute and adds nothing; a generator's ctrl is never seated (the builder does not
+                        // expand it), so it is skipped here as there.
+                        foreach (var point in ctrl)
+                        {
+                            if (point is not JsonObject sp || sp["seat"] is not JsonObject seatAt) continue;
+                            var part = Resolve(seatAt["part"]!.GetValue<string>(), p);
+                            var (s0, s1) = SeatSpan(seatAt["s"]);
+                            values.Add(TOut(part, S(p, part, s0), S(p, part, s1), p.Layer));
+                        }
+                        break;
+                    }
                     case KitFormKind.Part when f.Place is { Mode: "panelEdge" } edge:
                     {
                         var hostId = Resolve(edge.Target, p);
@@ -242,6 +544,15 @@ internal static class LookOutfit
             return values.Count == 0 ? "" : string.Join(",", values.Select(P));
         }
 
+        /// <summary>A seated control point's s: one number, or a span [s0, s1] (spec 3.1.5 Seat). The catalog checked
+        /// the grammar when it loaded (a malformed seat refuses the piece, so it never reaches a look); the number is
+        /// read through GradeRung.TryNumber so an integer-backed node (a fixture built in code) reads as well.</summary>
+        private static (double S0, double S1) SeatSpan(JsonNode? s)
+        {
+            static double Num(JsonNode? n) => n is JsonValue v && GradeRung.TryNumber(v, out var d) ? d : 0;
+            return s is JsonArray span ? (Num(span[0]), Num(span[1])) : (Num(s), Num(s));
+        }
+
         /// <summary>The shells and bands of a lower layer than <paramref name="belowLayer"/> on <paramref name="part"/>.</summary>
         private IEnumerable<(KitPiece Piece, KitForm Form)> Under(string part, int belowLayer)
         {
@@ -254,8 +565,17 @@ internal static class LookOutfit
             }
         }
 
-        private static (double S0, double S1) SpanOf(KitForm f)
-            => f.Kind == KitFormKind.Band ? (f.BandS - f.BandW / 2, f.BandS + f.BandW / 2) : (f.S0, f.S1);
+        /// <summary>A shell's span, or a band's [s - w/2, s + w/2], on this body: a band's s is mapped and its width
+        /// kept (D100 rule 1 maps "a band's s"; w is a width, not a place).</summary>
+        private (double S0, double S1) SpanOf(KitPiece q, KitForm f, string part)
+        {
+            if (f.Kind == KitFormKind.Band)
+            {
+                var s = S(q, part, f.BandS);
+                return (s - f.BandW / 2, s + f.BandW / 2);
+            }
+            return (S(q, part, f.S0), S(q, part, f.S1));
+        }
 
         /// <summary>t_out at one s: the largest effective t of a lower-layer shell or band covering s; 0 for none.</summary>
         public double TOutAt(string part, double s, int belowLayer)
@@ -263,7 +583,7 @@ internal static class LookOutfit
             var best = 0.0;
             foreach (var (q, f) in Under(part, belowLayer))
             {
-                var (s0, s1) = SpanOf(f);
+                var (s0, s1) = SpanOf(q, f, part);
                 if (s < s0 - 1e-9 || s > s1 + 1e-9) continue;
                 best = Math.Max(best, EffectiveT(q, f, s, part));
             }
@@ -272,16 +592,17 @@ internal static class LookOutfit
 
         /// <summary>The largest t_out over [s0, s1]. Every t is piecewise linear in s (linear between a shell's keys,
         /// constant on a band), so its maximum over an interval sits at an interval end, a key or a span end:
-        /// evaluating exactly those points is the exact maximum, with no sampling step to tune.</summary>
+        /// evaluating exactly those points is the exact maximum, with no sampling step to tune. On a mapped body the
+        /// keys are mapped too, and t stays linear between the mapped keys (D100 maps each key's s).</summary>
         public double TOut(string part, double s0, double s1, int belowLayer)
         {
             var points = new List<double> { s0, s1 };
-            foreach (var (_, f) in Under(part, belowLayer))
+            foreach (var (q, f) in Under(part, belowLayer))
             {
-                var (a, b) = SpanOf(f);
+                var (a, b) = SpanOf(q, f, part);
                 points.Add(a);
                 points.Add(b);
-                foreach (var (ks, _) in f.Keys) points.Add(ks);
+                foreach (var (ks, _) in f.Keys) points.Add(S(q, part, ks));
             }
             return points.Where(s => s >= s0 - 1e-9 && s <= s1 + 1e-9).Select(s => TOutAt(part, Math.Clamp(s, s0, s1), belowLayer))
                          .DefaultIfEmpty(0).Max();
@@ -292,10 +613,28 @@ internal static class LookOutfit
         /// so it ends.</summary>
         private double EffectiveT(KitPiece q, KitForm f, double s, string part)
         {
-            if (f.Kind == KitFormKind.Band) return TOutAt(part, f.BandS, q.Layer) + f.BandD;
-            var t = f.ValueAt(s);
-            if (q.Layer >= 2) t = Math.Max(t, TOut(part, f.S0, f.S1, q.Layer) + _ctx.Kit.Layering.TMin);
+            if (f.Kind == KitFormKind.Band) return TOutAt(part, S(q, part, f.BandS), q.Layer) + f.BandD;
+            var t = ValueAt(q, f, s, part);
+            if (q.Layer >= 2) t = Math.Max(t, TOut(part, S(q, part, f.S0), S(q, part, f.S1), q.Layer) + _ctx.Kit.Layering.TMin);
             return t;
+        }
+
+        /// <summary>A shell's t at a body-frame s: the form's own ValueAt when its s is not mapped (the very same
+        /// expression as before revision 3), else linear between its keys' mapped positions, held past the ends, as
+        /// KitForm.ValueAt is between the authored ones.</summary>
+        private double ValueAt(KitPiece q, KitForm f, double s, string part)
+        {
+            if (q.Race is not null || _canon.IsIdentity || BoneOfPart(part) is null || f.Keys.Count == 0) return f.ValueAt(s);
+            var keys = f.Keys.Select(k => (S: S(q, part, k.S), k.V)).ToArray();
+            if (s <= keys[0].S) return keys[0].V;
+            for (var i = 1; i < keys.Length; i++)
+                if (s <= keys[i].S)
+                {
+                    var (s0, v0) = keys[i - 1];
+                    var (s1, v1) = keys[i];
+                    return s1 - s0 <= 1e-12 ? v1 : v0 + (v1 - v0) * (s - s0) / (s1 - s0);
+                }
+            return keys[^1].V;
         }
 
         /// <summary>
@@ -310,28 +649,39 @@ internal static class LookOutfit
         /// direction: the bone point plus the ellipse of (a x limb + t_out, b x limb + t_out). Shells are added to
         /// the base profile at their authored (linear) t, which is never thinner than the builder's resampled shell,
         /// so the offset errs outward (clear), never inward.
+        /// Revision 3: a kit panel's top and bottom heights are carried to this body by D100's height map (its
+        /// length becomes the mapped top less the mapped bottom, so a robe that ended low on the canonical shin ends
+        /// low on every shin), and with a rest crouch (D108) the leg it must clear is the leg posed at rest, seen
+        /// from the panel's own frame (a knee panel moves with the knee, so its frame is the crouched knee's).
         /// </summary>
         public (double TTop, double Hinge) Panel(KitForm f, KitPiece p)
         {
             double Num(string k) => f.Json.TryGetPropertyValue(k, out var n) && n is JsonValue v && GradeRung.TryNumber(v, out var d) ? d : 0;
             var top = Num("top");
             var length = Num("length");
+            if (p.Race is null && !_canon.IsIdentity)
+            {
+                var mappedTop = _canon.Height(top);
+                length = mappedTop - _canon.Height(top - length);
+                top = mappedTop;
+            }
             var flare = Num("flare") * Math.PI / 180;
             var dir = SideDirection(f.Json["side"]);
             var joint = f.Joint;                                    // leg.X.0 or leg.X.1
             var leg = Resolve(joint[..joint.LastIndexOf('.')], p);  // leg.R or leg.L
+            var g = _restLeg is null ? _leg : _leg.PosedAtRest(_restLeg, joint.EndsWith(".1", StringComparison.Ordinal));
 
-            var sTop = _leg.SAtHeight(top);
-            var sBottom = _leg.SAtHeight(top - length * Math.Cos(flare));
+            var sTop = g.SAtHeight(top);
+            var sBottom = g.SAtHeight(top - length * Math.Cos(flare));
             var tTop = TOutAt(leg, sTop, p.Layer);
 
             // The leg's extent in the side's direction. Both legs are mirror images and so is every side word, so
             // the right leg's geometry answers for the left one too.
             double Extent(double s, double tOut)
             {
-                var c = _leg.PointAt(s);
-                var a = _leg.A(s) * _limb + tOut;
-                var b = _leg.B(s) * _limb + tOut;
+                var c = g.PointAt(s);
+                var a = g.A(s) * _limb + tOut;
+                var b = g.B(s) * _limb + tOut;
                 var r = 1.0 / Math.Sqrt(dir.X * dir.X / (a * a) + dir.Z * dir.Z / (b * b));
                 return c.X * dir.X + c.Z * dir.Z + r;
             }
@@ -339,18 +689,18 @@ internal static class LookOutfit
             var eTop = Extent(sTop, tTop);
             var samples = new SortedSet<double> { sTop, sBottom };
             for (var s = sTop; s < sBottom; s += 0.02) samples.Add(s);
-            foreach (var (_, g) in Under(leg, p.Layer))
+            foreach (var (q, h) in Under(leg, p.Layer))
             {
-                var (a, b) = SpanOf(g);
+                var (a, b) = SpanOf(q, h, leg);
                 samples.Add(a);
                 samples.Add(b);
-                foreach (var (ks, _) in g.Keys) samples.Add(ks);
+                foreach (var (ks, _) in h.Keys) samples.Add(S(q, leg, ks));
             }
             var hinge = 0.0;
             foreach (var s in samples)
             {
                 if (s < sTop - 1e-9 || s > sBottom + 1e-9) continue;
-                var drop = top - _leg.PointAt(s).Y;
+                var drop = top - g.PointAt(s).Y;
                 var need = Extent(s, TOutAt(leg, s, p.Layer)) - eTop - Math.Max(0, drop) * Math.Tan(flare);
                 hinge = Math.Max(hinge, need);
             }
@@ -376,16 +726,19 @@ internal static class LookOutfit
 }
 
 /// <summary>
-/// The right leg of the people base row as the body system draws it, in plan units, for the panel's hinge
+/// The right leg of a people body row as the body system draws it, in plan units, for the panel's hinge
 /// offset (spec 3.1.5 PN): the leg bone's centripetal Catmull-Rom spline (alpha 0.5, 32 samples per span,
 /// mirrored phantom end points, arc-length parameterised) and the leg loft's monotone cubic (Fritsch-Carlson)
 /// profile. These are the body system's own rules (BodyGeometry.BoneSpline and Profile.Monotone,
 /// scripts/body/BodyGeometry.cs), written again because Game1.Core cannot reference the engine-side scripts; the
 /// offset they feed is rounded to 0.001, far coarser than any difference between the two copies.
+/// Revision 3: read from the look's race's row (LookOutfit.UnbuiltRow), and posable at the rig's rest crouch
+/// (<see cref="PosedAtRest"/>, D108).
 /// </summary>
 internal sealed class LegGeometry
 {
     private const int SamplesPerSpan = 32;
+    private readonly KitVec[] _ctrl;
     private readonly KitVec[] _pts;
     private readonly double[] _cum;
     private readonly double _len;
@@ -393,6 +746,7 @@ internal sealed class LegGeometry
 
     private LegGeometry(KitVec[] ctrl, double[] ks, double[] ka, double[] kb)
     {
+        _ctrl = ctrl;
         _pts = Dense(ctrl);
         _cum = new double[_pts.Length];
         for (var i = 1; i < _pts.Length; i++) _cum[i] = _cum[i - 1] + (_pts[i] - _pts[i - 1]).Length;
@@ -400,20 +754,65 @@ internal sealed class LegGeometry
         (_ks, _ka, _kb) = (ks, ka, kb);
     }
 
-    /// <summary>The leg of <paramref name="kit"/>'s base row. Built per outfit rather than cached in a static:
+    /// <summary>A posed copy: the same controls, profile and arc-length table (s is the BIND's arc-length fraction,
+    /// the parameter every shell, band and sample is authored in), with each dense point moved.</summary>
+    private LegGeometry(LegGeometry bind, KitVec[] posedPoints)
+    {
+        _ctrl = bind._ctrl;
+        _pts = posedPoints;
+        _cum = bind._cum;
+        _len = bind._len;
+        (_ks, _ka, _kb) = (bind._ks, bind._ka, bind._kb);
+    }
+
+    /// <summary>The leg of <paramref name="kit"/>'s base row (G's, the Planoman's): <see cref="For(JsonObject)"/>
+    /// on kit.Base, read in place.</summary>
+    public static LegGeometry For(KitCatalog kit) => For(kit.Base);
+
+    /// <summary>The leg (bone and loft "leg.R") of a body row. Built per outfit rather than cached in a static:
     /// the look functions keep no static mutable state (spec 4), and 97 spline samples cost nothing beside a
     /// look's other work.</summary>
-    public static LegGeometry For(KitCatalog kit)
+    public static LegGeometry For(JsonObject row)
     {
-        var bone = kit.Base["bones"]!.AsArray().OfType<JsonObject>().First(b => (string?)b["id"] == "leg.R");
+        var bone = row["bones"]!.AsArray().OfType<JsonObject>().First(b => (string?)b["id"] == "leg.R");
         var ctrl = bone["ctrl"]!.AsArray().Select(c => c!.AsArray()).Select(c =>
             new KitVec(c[0]!.GetValue<double>(), c[1]!.GetValue<double>(), c[2]!.GetValue<double>())).ToArray();
-        var part = kit.Base["parts"]!.AsArray().OfType<JsonObject>().First(p => (string?)p["id"] == "leg.R");
+        var part = row["parts"]!.AsArray().OfType<JsonObject>().First(p => (string?)p["id"] == "leg.R");
         var prof = part["prof"]!.AsArray().Select(k => k!.AsArray()).OrderBy(k => k[0]!.GetValue<double>()).ToArray();
         return new LegGeometry(ctrl,
             prof.Select(k => k[0]!.GetValue<double>()).ToArray(),
             prof.Select(k => k[1]!.GetValue<double>()).ToArray(),
             prof.Select(k => k[2]!.GetValue<double>()).ToArray());
+    }
+
+    /// <summary>
+    /// D108: the leg as it stands in the rig's rest crouch, seen from a panel's own frame. The thigh (every sample
+    /// up to the knee control, s &lt;= CtrlS(1)) turns by restLeg's hip rotation about the hip's bind pivot
+    /// (control 0); the shin turns by the hip's and the knee's together (RaceTree.RestTurn on "leg.R.1", the knee's
+    /// turn in body space) about the crouched knee. A panel riding leg.X.0 hangs from the fixed hip, so its frame is
+    /// the body's; one riding leg.X.1 is carried by the knee, which the builder's inverse turn leaves unrotated but
+    /// TRANSLATED by the knee's displacement, so the leg is returned less that displacement and the panel's authored
+    /// top keeps its meaning. RaceTree.RestTurn is the one implementation of the turn (the builder hangs the panel
+    /// by its inverse), so the clearance is computed against the very crouch the panel is hung for. The profile and
+    /// the arc-length table are the bind's: a rigid turn changes neither a radius nor a length.
+    /// </summary>
+    public LegGeometry PosedAtRest(KitRestLeg restLeg, bool kneePanel)
+    {
+        var hip = _ctrl[0];
+        var knee = _ctrl.Length > 2 ? _ctrl[1] : _ctrl[^1];
+        var kneeIndex = _ctrl.Length > 2 ? SamplesPerSpan : _pts.Length - 1;
+        var kneePosed = hip + RaceTree.RestTurn(restLeg, "leg.R.0", knee - hip, false);
+        var frame = kneePanel ? kneePosed - knee : KitVec.Zero;
+        var posed = new KitVec[_pts.Length];
+        for (var i = 0; i < _pts.Length; i++)
+        {
+            var p = _pts[i];
+            var at = i <= kneeIndex
+                ? hip + RaceTree.RestTurn(restLeg, "leg.R.0", p - hip, false)
+                : kneePosed + RaceTree.RestTurn(restLeg, "leg.R.1", p - knee, false);
+            posed[i] = at - frame;
+        }
+        return new LegGeometry(this, posed);
     }
 
     /// <summary>The half-depth (x) of the bare leg at s; the half-width (z) is <see cref="B"/> (spec 3.1.1's axes).</summary>

@@ -30,6 +30,11 @@ public static class PeopleTestGates
     /// [Fact(Skip = PeopleTestGates.KitTuningSkip)] on every SHIPPED-KIT case of W2d (T4's visibility half and its
     /// distance replica ThirdStepChangesTheOutline, T11, T13, T22, T29, T30 run against the shipped
     /// humanoid-kit.json). W2c tunes the kit and sets this to null.
+    ///
+    /// Revision 3 (spec 11, S8a): from S8a this parks the PLANOMAN shipped-kit cases only (the player's race on the
+    /// heroic G, T39's Planoman rows among them, which W2c re-measures); every shipped case over the other races carries
+    /// <see cref="RaceTuningSkip"/> instead, because W2c tunes Planoman's numbers and W2e the races', so one clearing
+    /// must never unpark the other's cases.
     /// </summary>
     public const string? KitTuningSkip = "tuned by W2c";
 
@@ -38,4 +43,21 @@ public static class PeopleTestGates
     /// ViewmodelFramingTests (T7's targets on the shipped viewmodel.json). W4e tunes the anchors and sets this to null.
     /// </summary>
     public const string? ViewmodelTuningSkip = "tuned by W4e";
+
+    /// <summary>
+    /// Revision 3 (spec 11, added by S4): [Fact(Skip = PeopleTestGates.RaceDataSkip)] on every SHIPPED-RACE case of
+    /// RaceBaseTests (the 24 base recipes, T31 on every race and build, S7b's stature and wing-apex rows, and
+    /// RolePropsFitEveryRace on the shipped kit), which need the four races' data that S7b and S7c write. Their fixture
+    /// half runs on S1a's toy-race kit from S4. S7c sets this to null.
+    /// </summary>
+    public const string? RaceDataSkip = null;
+
+    /// <summary>
+    /// Revision 3 (spec 11, added by S8a): [Fact(Skip = PeopleTestGates.RaceTuningSkip)] on every SHIPPED-RACE case of
+    /// S8a's and S8b's suites: the per-race loops of T13 (each race's envelope, information), T22, T29 and T30 on the
+    /// shipped kit (EnvelopeTests, ClearanceTests, NoPokeThroughTests, FitTests), and T37, T39's race rows, T40 and T41's
+    /// shipped half (S8b). Their machinery runs unskipped on S1a's toy-race fixture kit from S8a and S8b. W2e tunes the
+    /// four races' numbers and sets this to null.
+    /// </summary>
+    public const string? RaceTuningSkip = "tuned by W2e";
 }

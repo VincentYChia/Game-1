@@ -49,6 +49,14 @@ public sealed record GestureRule(IReadOnlyDictionary<string, string> Work, IRead
 public sealed record DevMarkerRule(string Env, string Color);
 
 /// <summary>
+/// Revision 3 (D93, spec 3.5 race): where a villager's race would come from. <see cref="Source"/> names the NPC
+/// field ("race"), which NO NPC JSON has yet (gap #22), so NpcFacts.Race is null on every game path and every
+/// villager composes as <see cref="Default"/> (Planoman). When NPC data gains the field, the loader that reads NPC
+/// definitions fills NpcFacts.Race from it and nothing in this file changes.
+/// </summary>
+public sealed record RaceRule(string Source, string Default);
+
+/// <summary>
 /// npc-looks.json: RULES ONLY (people spec 3.5, D8, the owner's Q8 answer: "a storage of modular assignments that
 /// can parse the current NPC jsons and build them in a formulaic manner"). How existing NPC fields map to a role,
 /// what each role wears as a formula, how villagers vary, the role tints, the muted transform, emblems and
@@ -68,6 +76,10 @@ public sealed class NpcLooksConfig
     public static readonly IReadOnlyList<string> RuleSources =
         new[] { "settlementRole", "templateName", "tag", "titleWord", "service" };
 
+    /// <summary>Revision 3 (T28's sixth source): the one field a villager's race may come from. Anything else could
+    /// read a name or an id by the back door, so race.source must be exactly this word (one notice otherwise).</summary>
+    public const string RaceSource = "race";
+
     /// <summary>Ordered: the first rule that yields a role wins.</summary>
     public required IReadOnlyList<RoleRule> RoleRules { get; init; }
     /// <summary>The role of an NPC no rule matches (D59), drawn with the dev marker.</summary>
@@ -80,6 +92,8 @@ public sealed class NpcLooksConfig
     public required EmblemRule Emblems { get; init; }
     public required GestureRule Gestures { get; init; }
     public required DevMarkerRule DevMarker { get; init; }
+    /// <summary>Revision 3: the race source and default (D93).</summary>
+    public required RaceRule Race { get; init; }
 
     /// <summary>Unknown keys, missing settings and broken rules, one line each, in file order. Empty for the
     /// shipped file.</summary>
@@ -177,6 +191,7 @@ public sealed class NpcLooksConfig
                       ("scholar", "read"), ("resident", "stand"), ("crowd", "stand")),
                 new[] { "wave", "point", "nod", "hoe", "hammer", "ledger", "read", "salute", "stand" }),
             DevMarker = new DevMarkerRule("PEOPLE_DEV_MARKERS", "#FF00FF"),
+            Race = new RaceRule(RaceSource, KitCatalog.Planoman),
         };
     }
 
@@ -195,7 +210,7 @@ public sealed class NpcLooksConfig
         var root = r.Root(json);
         var d = BuiltIn;
         r.OnlyKnown(root, "", "roleRules", "fallbackRole", "presets", "stepBonus", "tint", "variation", "muted",
-                    "emblems", "gestures", "devMarker");
+                    "emblems", "gestures", "devMarker", "race");
 
         var rules = r.Field(root, "roleRules", "", d.RoleRules, (n, p) =>
         {
@@ -279,7 +294,20 @@ public sealed class NpcLooksConfig
                                      r.Field(o, "color", p, d.DevMarker.Color, r.Hex));
         });
 
+        var race = r.Field(root, "race", "", d.Race, (n, p) =>
+        {
+            var o = r.Obj(n, p);
+            r.OnlyKnown(o, p, "source", "default");
+            return new RaceRule(r.Field(o, "source", p, d.Race.Source, r.Str), r.Field(o, "default", p, d.Race.Default, r.Str));
+        });
+
         // ---- rules a value of the right type can still break (one notice each) ----
+
+        // T28's sixth source (D93): the race comes from the NPC's race field and nothing else. The default is not
+        // checked against the kit here (another file, loaded by another loader); NpcLook.RaceOf turns a default the
+        // kit does not hold into Planoman plus a notice.
+        if (race.Source != RaceSource)
+            r.Notice($"race.source: \"{race.Source}\" is not {RaceSource}, the one field a villager's race may come from (D93)");
 
         // A rule that yields a role with no preset would dress that NPC in nothing anyone wrote.
         for (var i = 0; i < rules.Count; i++)
@@ -312,7 +340,7 @@ public sealed class NpcLooksConfig
         {
             RoleRules = rules, FallbackRole = fallback, Presets = presets, StepBonus = stepBonus, Tint = tint,
             Variation = variation, Muted = muted, Emblems = emblems, Gestures = gestures, DevMarker = devMarker,
-            Notices = r.Notices.ToArray(),
+            Race = race, Notices = r.Notices.ToArray(),
         };
     }
 

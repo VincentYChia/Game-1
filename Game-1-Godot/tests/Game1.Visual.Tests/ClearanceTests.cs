@@ -9,7 +9,8 @@ using Xunit.Abstractions;
 namespace Game1.Visual.Tests;
 
 /// <summary>
-/// T22, CLEARANCE (PEOPLE_AND_GEAR_BUILD_SPEC 3.1.8 "clearance", D31, D72, D83, 11.2 T22; task W2d).
+/// T22, CLEARANCE (PEOPLE_AND_GEAR_BUILD_SPEC 3.1.8 "clearance", D31, D72, D83, 11.2 T22; task W2d; revision 3's race
+/// loops and the emerging-part rule, task S8a: spec 3.1.8's last paragraph, D94, D96, D102, T40).
 ///
 /// Shells on different chains may meet; RIGID parts (layers 4 and 5) may not cut into what is under them, nor into each
 /// other. For every rigid piece of a look, in every hard pose of humanoid-kit.json's clearance block (rest; walk8, Walk
@@ -28,14 +29,30 @@ namespace Game1.Visual.Tests;
 /// and worn props on, and the Battle Master by name. The soft poses (raise, thrust, draw, hilt) need the attack and grip
 /// inputs W3c builds (GripMath, the held orientation); they are not posed here (records, departure).
 ///
-/// Shipped-kit cases carry KitTuningSkip (W2c). Fixtures, unskipped, red as designed: a pad authored inside the sleeve
-/// under it (standoff -0.05) at rest; revision 0's back robe panel (one panel from y 0.52 to 0.12 on the thigh, no
-/// split at the knee, D83) in run8 - while the same panel is clear at rest, so the gait poses are what sees it. Green
-/// twin: the pad at standoff 0.030, clear in every hard pose.
+/// REVISION 3, THE RACES (spec 3.1.8, T40). The same runs per race: every family the race's fit admits (after its map;
+/// EveryFamilyAlone(race)) worn alone on its standard build and first head, and every role preset worn by that race
+/// through the preview (NpcFacts.Race). The race's own shapes join the rigid set (RaceRigid.Members): every part of its
+/// feature pieces (the crests, the trailers, the crown, the ears) and its non-key anatomy (the talons, nails, the wing
+/// blades and tails), each measured against the shells on the region of the joint it rides and, both ways, against every
+/// rigid piece of the outfit; the race's always-worn pieces (the wing mount) are rigid pieces of the race's own slot, so
+/// they are measured against the outfit and not against the race's own blades, which they are built to hold. A winged
+/// race is posed with its wings at spread 0 AND at spread 1 (D94), every hard pose each. A member whose root lies inside
+/// a present shell and whose tip outside is EMERGING (RaceRigid): its crossing is not a penetration, but it must cross
+/// once, at least 30 degrees from the shell's surface, and meet no rigid piece; a breach of any clause fails the look.
+/// Planoman has no members and no wings, so its rows are W2d's.
 ///
-/// Mutations that turn this file red (scratchpad/w13/appendixA/W2d.md): measure in the bind pose only (the rev-0 panel
-/// goes green in run8); drop the base body from what lies under a rigid piece (the rev-0 panel over a bare leg goes
-/// green); flip the signed distance's sign (every fixture inverts).
+/// Shipped-kit cases: Planoman's carry KitTuningSkip (W2c), the races' RaceTuningSkip (W2e). Fixtures, unskipped, red as
+/// designed: a pad authored inside the sleeve under it (standoff -0.05) at rest; revision 0's back robe panel (one panel
+/// from y 0.52 to 0.12 on the thigh, no split at the knee, D83) in run8 - while the same panel is clear at rest, so the
+/// gait poses are what sees it; and (revision 3, on the toy race of S1a's fixture kit) a crest spine that leaves a hood
+/// 10 degrees from the hood's surface, which breaks the emerging rule, beside its twin leaving at 60 degrees, which keeps
+/// it. Green twin: the pad at standoff 0.030, clear in every hard pose.
+///
+/// Mutations that turn this file red (scratchpad/w13/appendixA/W2d.md and S8a.md): measure in the bind pose only (the
+/// rev-0 panel goes green in run8); drop the base body from what lies under a rigid piece (the rev-0 panel over a bare
+/// leg goes green); flip the signed distance's sign (every fixture inverts); REVISION 3: lower the emerging angle's floor
+/// from 30 to 5 degrees (RaceRigid.MinEmergeDeg) - the 10-degree spine passes the rule and its fixture goes red; measure
+/// the angle against the surface NORMAL instead of its tangent plane (acos for asin) - both spines swap verdicts.
 /// </summary>
 public class ClearanceTests
 {
@@ -51,27 +68,27 @@ public class ClearanceTests
     }
 
     /// <summary>The slot two rigid pieces are compared across: the equipment slot, villager pieces (faction, props,
-    /// which have none) one slot of their own.</summary>
-    private static string SlotOf(LookPiece p) => p.EquipSlot.Length > 0 ? p.EquipSlot : "villager";
+    /// which have none) one slot of their own, and (revision 3) a race's own feature and always-worn pieces another,
+    /// because they are authored together on the race's own body (spec 3.1.5) and held to each other by T41.</summary>
+    private static string SlotOf(LookPiece p, IReadOnlySet<string> raceOwn)
+        => raceOwn.Contains(p.PieceId) ? "race" : p.EquipSlot.Length > 0 ? p.EquipSlot : "villager";
 
     /// <summary>How deep the points go inside a surface (plan units; 0 when none is inside).</summary>
-    private static double Depth(Vector3[] pts, TriBvh into, float unit)
-    {
-        var worst = 0f;
-        foreach (var q in pts)
-        {
-            if (!into.NearBox(q, 0f)) continue;
-            var d = into.Signed(q).Signed;
-            if (-d > worst) worst = -d;
-        }
-        return worst / unit;
-    }
+    private static double Depth(Vector3[] pts, TriBvh into, float unit) => RaceRigid.Depth(pts, into, unit);
 
     /// <summary>Every (rigid, under) and cross-slot (rigid, rigid) depth of one figure in one pose, deepest first.</summary>
-    internal static List<Pen> Penetrations(Figure f, PosedSkin pose)
+    internal static List<Pen> Penetrations(Figure f, PosedSkin pose) => Measure(f, pose).Pens;
+
+    /// <summary>
+    /// Every penetration of one figure in one pose (deepest first), and every emergence of a race member through a shell
+    /// (spec 3.1.8): the pieces' rows as W2d measured them, then the race's members (none for Planoman).
+    /// </summary>
+    internal static (List<Pen> Pens, List<RaceRigid.Emergence> Emerging) Measure(Figure f, PosedSkin pose)
     {
         var pl = new PosedLook(f, pose);
         var unit = f.Unit;
+        var max = f.World.Kit.Clearance.MaxPenetration;
+        var raceOwn = RaceFeatures.PieceIds(f.World.Kit, f.Look.Race);
         var list = new List<Pen>();
         var rigid = Enumerable.Range(0, pl.Count).Where(i => PieceParts.IsRigid(pl.Piece(i)) && pl.Points(i).Length > 0).ToArray();
         foreach (var i in rigid)
@@ -87,40 +104,86 @@ public class ClearanceTests
             for (var b = a + 1; b < rigid.Length; b++)
             {
                 int i = rigid[a], j = rigid[b];
-                if (SlotOf(pl.Piece(i)) == SlotOf(pl.Piece(j))) continue;
+                if (SlotOf(pl.Piece(i), raceOwn) == SlotOf(pl.Piece(j), raceOwn)) continue;
                 if (!pl.PieceBvh(i).BoxesOverlap(pl.PieceBvh(j), 0f)) continue;
                 var dij = Depth(pl.Points(i), pl.PieceBvh(j), unit);
                 var dji = Depth(pl.Points(j), pl.PieceBvh(i), unit);
                 if (dij > 0) list.Add(new Pen(pose.Name, pl.Piece(i).PieceId, pl.Piece(j).PieceId, dij));
                 if (dji > 0) list.Add(new Pen(pose.Name, pl.Piece(j).PieceId, pl.Piece(i).PieceId, dji));
             }
-        return list.OrderByDescending(p => p.Depth).ToList();
+
+        // Revision 3: the race's members (feature parts and non-key anatomy).
+        var emerging = new List<RaceRigid.Emergence>();
+        foreach (var m in RaceRigid.Members(f))
+        {
+            var pts = RaceRigid.Points(pl, m);
+            foreach (var shell in RaceRigid.ShellsUnder(pl, m))
+            {
+                if (RaceRigid.Through(pl, m, shell, max) is { } em)
+                {
+                    emerging.Add(em);
+                    continue;   // the stretch where it crosses is slit: not a penetration (spec 3.1.8)
+                }
+                var d = Depth(pts, pl.PieceBvh(shell), unit);
+                if (d > 0) list.Add(new Pen(pose.Name, m.Name, pl.Piece(shell).PieceId, d));
+            }
+            var own = new Lazy<TriBvh>(() => RaceRigid.Bvh(pl, m));
+            foreach (var i in rigid.Where(i => SlotOf(pl.Piece(i), raceOwn) != "race"))
+            {
+                var d = Math.Max(Depth(pts, pl.PieceBvh(i), unit), Depth(pl.Points(i), own.Value, unit));
+                if (d > 0) list.Add(new Pen(pose.Name, m.Name, pl.Piece(i).PieceId, d));
+            }
+        }
+        return (list.OrderByDescending(p => p.Depth).ToList(), emerging);
     }
 
-    /// <summary>A look's penetrations over every hard pose, deepest first.</summary>
+    /// <summary>The spreads a look is posed at: 0 and 1 for a winged race (D94, spec 3.1.8 revision 3), 0 otherwise.</summary>
+    internal static float[] Spreads(PeopleWorld w, LookRecipe look) => w.Winged(look.Race) ? new[] { 0f, 1f } : new[] { 0f };
+
+    /// <summary>A look's penetrations over every hard pose (and both wing spreads), deepest first.</summary>
     internal static List<Pen> OverHardPoses(Figure f) => f.HardPoses().SelectMany(p => Penetrations(f, p)).OrderByDescending(p => p.Depth).ToList();
+
+    /// <summary>A look's penetrations and emergences over every hard pose at every spread it is posed at.</summary>
+    private static (List<Pen> Pens, List<RaceRigid.Emergence> Emerging) OverEverything(PeopleWorld w, LookRecipe look)
+    {
+        var pens = new List<Pen>();
+        var emerging = new List<RaceRigid.Emergence>();
+        foreach (var spread in Spreads(w, look))
+        {
+            var f = w.Assemble(look, 0, spread);
+            foreach (var pose in f.HardPoses())
+            {
+                var (p, e) = Measure(f, pose);
+                pens.AddRange(p);
+                emerging.AddRange(e.Select(x => x with { ShellName = $"{x.ShellName} ({pose.Name})" }));
+            }
+        }
+        return (pens.OrderByDescending(p => p.Depth).ToList(), emerging);
+    }
 
     /// <summary>Checks a set of looks; prints each look's deepest penetration; returns the failures and the worst looks.</summary>
     private (List<string> Fails, List<(string Name, Pen? Worst)> Worst) Check(PeopleWorld w, IReadOnlyList<(string Name, LookRecipe Look)> looks)
     {
         var max = w.Kit.Clearance.MaxPenetration;
-        var results = new List<Pen>[looks.Count];
-        Parallel.For(0, looks.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, k => results[k] = OverHardPoses(w.Assemble(looks[k].Look, 0)));
+        var results = new (List<Pen> Pens, List<RaceRigid.Emergence> Emerging)[looks.Count];
+        Parallel.For(0, looks.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, k => results[k] = OverEverything(w, looks[k].Look));
         var fails = new List<string>();
         var worst = new List<(string, Pen?)>();
         for (var k = 0; k < looks.Count; k++)
         {
-            var top = results[k].FirstOrDefault();
+            var top = results[k].Pens.FirstOrDefault();
             worst.Add((looks[k].Name, top));
             _out.WriteLine($"{looks[k].Name,-44} {(top is null ? "clear" : top.ToString())}");
-            foreach (var p in results[k].Where(p => p.Depth > max).GroupBy(p => (p.Rigid, p.Other)).Select(g => g.First()))
+            foreach (var p in results[k].Pens.Where(p => p.Depth > max).GroupBy(p => (p.Rigid, p.Other)).Select(g => g.First()))
                 fails.Add($"{looks[k].Name}: {p}  <- over {max}");
+            foreach (var e in results[k].Emerging.Where(e => !e.Holds(max)).GroupBy(e => e.Member.Name).Select(g => g.First()))
+                fails.Add($"{looks[k].Name}: {e}  <- breaks the emerging-part rule (once, at least {RaceRigid.MinEmergeDeg} degrees, no rigid piece)");
         }
         return (fails, worst);
     }
 
     // ==================================================================================================================
-    // Shipped kit (KitTuningSkip)
+    // Shipped kit: Planoman (KitTuningSkip) and the races (RaceTuningSkip)
     // ==================================================================================================================
 
     [Fact(Skip = PeopleTestGates.KitTuningSkip)]
@@ -152,6 +215,32 @@ public class ClearanceTests
         Assert.Contains(looks, l => l.Name == "battle master");
         var (fails, _) = Check(w, looks);
         Assert.True(fails.Count == 0, $"{fails.Count} penetrations over the limit on the role presets:\n" + string.Join("\n", fails));
+    }
+
+    /// <summary>Spec 3.1.8 revision 3, T40: every race but Planoman wearing every family its fit admits, alone, on its
+    /// standard build and first head, its wings (if any) at spread 0 and 1.</summary>
+    [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    public void EveryRaceFamilyAloneClears()
+    {
+        var w = Shipped;
+        var races = w.Races.Where(r => r != KitCatalog.Planoman).ToArray();
+        Assert.True(races.Length > 0, "the shipped kit holds no race but Planoman (S7b writes the four)");
+        var looks = races.SelectMany(race => w.EveryFamilyAlone(race)
+            .Select(o => ($"{race} {o.Slot}.{o.Family} s{o.Step} v{o.Variant}", w.WearRace(race, "standard", new[] { o })))).ToArray();
+        var (fails, _) = Check(w, looks);
+        Assert.True(fails.Count == 0, $"{fails.Count} clearance failures on the races:\n" + string.Join("\n", fails));
+    }
+
+    /// <summary>Spec 3.1.8 revision 3, T40: every role preset worn by every race (through the preview), variants 0-3,
+    /// with and without the veteran bonus, emblems and worn props on.</summary>
+    [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    public void EveryRaceRolePresetClears()
+    {
+        var w = Shipped;
+        var races = w.Races.Where(r => r != KitCatalog.Planoman).ToArray();
+        Assert.True(races.Length > 0, "the shipped kit holds no race but Planoman (S7b writes the four)");
+        var (fails, _) = Check(w, races.SelectMany(w.RoleLooks).ToArray());
+        Assert.True(fails.Count == 0, $"{fails.Count} clearance failures on the races' role presets:\n" + string.Join("\n", fails));
     }
 
     // ==================================================================================================================
@@ -204,5 +293,75 @@ public class ClearanceTests
         foreach (var p in run.Take(6)) _out.WriteLine("run8: " + p);
         Assert.DoesNotContain(rest, p => p.Depth > max);
         Assert.Contains(run, p => p.Depth > max);
+    }
+
+    /// <summary>
+    /// Revision 3, spec 11.2 T22's fixture: "a crest spine fixture that leaves a hood at 10 degrees to its surface must
+    /// fail the emerging rule". On the toy race of S1a's fixture kit (its posture removed, so a spine authored on head.0
+    /// is placed exactly as written: the posture frame would turn it, D106), wearing the robes hood (hood.deep: a shell on
+    /// the head) and no ears: the hood's outer surface is found on the posed rest mesh, at its vertex nearest the crown,
+    /// and two test spines are authored through that point, one 10 degrees from the hood's tangent plane, its twin 60
+    /// degrees, each rooted 0.012 tiles inside along its own axis (both inside the hood, beneath the point) and 0.05
+    /// outside, carried back to head.0's bind frame through the inverse of the joint's rest skin. Each is the toy's crest
+    /// option in its own world. The 10-degree spine emerges and breaks the rule (its measured angle under 30); the
+    /// 60-degree twin emerges and keeps it.
+    /// </summary>
+    [Fact]
+    public void ACrestSpineLeavingAHoodAtTenDegreesBreaksTheEmergingRule()
+    {
+        static void Upright(JsonObject j) => j["races"]!["toy"]!.AsObject().Remove("posture");
+        var hood = new[] { new Outfit("helmet", "robes", 1) };
+        var features = new Dictionary<string, string> { ["ears"] = "none" };
+
+        // The hood's surface at the crown, posed at rest, and head.0's rest skin.
+        var probe = PeopleWorld.ToyFixture("toy upright", Upright);
+        var look = probe.WearRace("toy", "standard", hood, features: features);
+        var f = probe.Assemble(look, 0);
+        var pl = new PosedLook(f, f.Rest());
+        var h = Enumerable.Range(0, pl.Count).Single(i => pl.Piece(i).PieceId == "hood.deep");
+        var top = Enumerable.Range(0, pl.Points(h).Length).MaxBy(v => pl.Points(h)[v].Y - 0.3f * pl.Points(h)[v].X);
+        var p = pl.Points(h)[top];
+        var n = pl.Normals(h)[top].Normalized();
+        var back = (new Vector3(-1, 0, 0) - n * n.Dot(new Vector3(-1, 0, 0))).Normalized();   // the tangent toward the back
+        var rig = probe.Rig("toy", look.Build, look.Head);
+        var toBind = pl.Pose.Skin[rig.IndexOf("head.0")].AffineInverse();
+        var unit = f.Unit;
+        string Spine(double deg)
+        {
+            var rad = deg * Math.PI / 180;
+            var dir = (back * (float)Math.Cos(rad) + n * (float)Math.Sin(rad)).Normalized();
+            Vector3 root = toBind * (p - dir * 0.012f) / unit, tip = toBind * (p + dir * 0.05f) / unit;
+            string V(Vector3 v) => string.Create(CultureInfo.InvariantCulture, $"[{v.X:0.######},{v.Y:0.######},{v.Z:0.######}]");
+            return $$"""{ "id": "test.spine.{{deg}}", "race": "toy", "slot": "HEAD", "layer": 0, "surface": "skin", "group": "toy.crest", "parts": [ { "kind": "loft", "ctrl": [{{V(root)}}, {{V(tip)}}], "prof": [[0, 0.010, 0.010], [1, 0.0015, 0.0015]], "caps": ["round", "point"], "rides": "head.0", "lod2": true } ] }""";
+        }
+
+        RaceRigid.Emergence Emerge(double deg)
+        {
+            var w = PeopleWorld.ToyFixture($"toy spine {deg}", j =>
+            {
+                Upright(j);
+                PeopleWorld.AddPiece(j, Spine(deg));
+                j["races"]!["toy"]!["features"]!["crest"]!["options"]!["spined"] = new JsonArray($"test.spine.{deg}");
+            });
+            var fw = w.Assemble(w.WearRace("toy", "standard", hood, features: features), 0);
+            var plw = new PosedLook(fw, fw.Rest());
+            var hw = Enumerable.Range(0, plw.Count).Single(i => plw.Piece(i).PieceId == "hood.deep");
+            var m = RaceRigid.Members(fw).Single(x => x.Name.StartsWith($"test.spine.{deg}/", StringComparison.Ordinal));
+            var em = RaceRigid.Through(plw, m, hw, w.Kit.Clearance.MaxPenetration);
+            Assert.True(em is not null, $"the {deg}-degree spine does not emerge through the hood (root inside, tip outside)");
+            _out.WriteLine($"spine at {deg} degrees: {em}");
+            // The whole pipeline sees the same: Measure lists it as emerging, never as a penetration into the hood.
+            var (pens, emerging) = Measure(fw, fw.Rest());
+            Assert.Contains(emerging, e => e.Member.Name == m.Name);
+            Assert.DoesNotContain(pens, x => x.Rigid == m.Name && x.Other == "hood.deep");
+            return em!;
+        }
+
+        var max = probe.Kit.Clearance.MaxPenetration;
+        var shallow = Emerge(10);
+        var steep = Emerge(60);
+        Assert.False(shallow.Holds(max), $"a spine leaving the hood at {shallow.AngleDeg:0.0} degrees kept the emerging rule");
+        Assert.True(shallow.AngleDeg < RaceRigid.MinEmergeDeg, $"the 10-degree spine measured {shallow.AngleDeg:0.0} degrees");
+        Assert.True(steep.Holds(max), $"the 60-degree twin broke the rule: {steep}");
     }
 }

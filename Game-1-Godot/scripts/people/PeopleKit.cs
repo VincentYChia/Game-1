@@ -12,7 +12,7 @@ namespace Game1.Godot;
 
 /// <summary>
 /// One build's lattice (spec 5.2 item 5, D27): the cell (plan units) and the grid origin (plan units) at LOD0, LOD1 and
-/// LOD2 of the round-head base body of that build. Every other base body of the build (the long and square heads) and
+/// LOD2 of the round-head base body of that build (revision 3: of one race's build, from the race's first head). Every other base body of the build (the long and square heads) and
 /// every piece built for it are meshed in piece mode on exactly these, so two surfaces a few hundredths apart are never
 /// tessellated on unrelated grids.
 /// </summary>
@@ -27,20 +27,30 @@ public sealed record BuildLattice(float[] Cells, Vector3[] Origins);
 /// WHY the build edits the JSON rather than the resolved recipe: the row is then validated by the body system's own
 /// species parser and resolved by its own route (bones, palette, sockets, mirrors), so a build can never produce a body
 /// the creature system would refuse, and the recipe hash covers the build because the build is in the row.
+///
+/// REVISION 3 (task S4; D90, D102, spec 5.1): every base row is <c>RaceTree.Compose(kit, race, build, head)</c>, the ONE
+/// composer Core's placer, the envelope estimate and the lints also read, so the engine can never mesh a body the look
+/// functions did not place on. A race is a delta from G; Planoman's block is empty and its composition is byte-equal to
+/// the row this class built before revision 3 (S1b's EmptyDeltaIsTheRoot), so the two-argument forms below still mean
+/// Planoman and its ids, hashes and lattices do not move. The four other races get a race segment in every id and one
+/// lattice per (race, build), from the race's first head: 9 Planoman bases + 15 race bases = 24 bodies on 15 lattices.
 /// </summary>
 public sealed class PeopleKit
 {
     /// <summary>The file the base row lives in: the source file a parsed row names, so a notice points at it.</summary>
     public const string SourceFile = KitCatalog.FileName;
 
-    /// <summary>The closed build and head sets in their canonical order (spec 3.1.2, D23, D24).</summary>
+    /// <summary>The closed build and head sets in their canonical order (spec 3.1.2, D23, D24). Revision 3: these are
+    /// PLANOMAN's (the player's race and, until NPC data carries a race, every villager's); a race's own sets are
+    /// <see cref="BuildsOf"/> and <see cref="HeadsOf"/>, read from its block.</summary>
     public static readonly IReadOnlyList<string> Builds = new[] { "slim", "standard", "broad" };
     public static readonly IReadOnlyList<string> Heads = new[] { "round", "long", "square" };
 
-    /// <summary>The head whose base body defines a build's lattice (spec 5.2 item 5).</summary>
+    /// <summary>The head whose base body defines a Planoman build's lattice (spec 5.2 item 5). A race's lattice head
+    /// is its first head (<see cref="LatticeHeadOf"/>), which for Planoman is this one.</summary>
     public const string LatticeHead = "round";
 
-    private readonly ConcurrentDictionary<string, Lazy<BuildLattice>> _lattices = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Race, string Build), Lazy<BuildLattice>> _lattices = new();
     private readonly ParallelOptions _par;
 
     public PeopleKit(KitCatalog catalog, BodyConfig cfg, VisualRows rows, ParallelOptions? par = null)
@@ -57,83 +67,78 @@ public sealed class PeopleKit
     public BodyConfig Config { get; }
     public VisualRows Rows { get; }
 
-    /// <summary>The recipe id of a base body: <c>people.base.&lt;build&gt;.&lt;head&gt;</c> (spec 5.1).</summary>
+    /// <summary>The recipe id of a Planoman base body: <c>people.base.&lt;build&gt;.&lt;head&gt;</c> (spec 5.1).</summary>
     public static string BaseId(string build, string head) => $"people.base.{build}.{head}";
 
     /// <summary>
-    /// The base species row for a build and head, as JSON (spec 3.1.2): a deep copy of <c>base</c> with
-    /// <list type="bullet">
-    /// <item><c>fit</c> replaced by the build's (height is the main build axis);</item>
-    /// <item>every arm control's z shifted by shoulderZ x (armZ - 1), and every leg control's z and the foot's by
-    ///   hipZ x (legZ - 1), the shoulder and hip read from the row's own first controls (0.135 and 0.060 shipped), so
-    ///   the whole limb moves with its root;</item>
-    /// <item>a and b of every arm and leg profile key, and the radii of the hand and foot blobs, multiplied by limb;</item>
-    /// <item>the head blob's radii and exponent replaced by the head shape's.</item>
-    /// </list>
-    /// Nothing else changes per build (D23): not the torso, the neck, the head's place or the spine bone.
+    /// The recipe id of a race's base body (D102): <c>people.base.&lt;build&gt;.&lt;head&gt;</c> for Planoman, exactly as
+    /// before revision 3, and <c>people.base.&lt;race&gt;.&lt;build&gt;.&lt;head&gt;</c> for the four other races. WHY no
+    /// segment for Planoman: the id is in the recipe's canonical text and so in its hash, the disk cache's file name and
+    /// [peoplehash]; an unprefixed Planoman keeps every one of them, which is what proves this step inert (S4).
     /// </summary>
-    public JsonObject BaseRow(string build, string head)
+    public static string BaseId(string race, string build, string head)
+        => race == KitCatalog.Planoman ? BaseId(build, head) : $"people.base.{race}.{build}.{head}";
+
+    /// <summary>A race's builds in file order (its own block's, or the root's for Planoman: D90's inheritance).</summary>
+    public IReadOnlyList<string> BuildsOf(string race) => RaceTree.BuildsOf(Catalog, race).Keys.ToArray();
+
+    /// <summary>A race's head shapes in file order (its own, or Planoman's round, long, square).</summary>
+    public IReadOnlyList<string> HeadsOf(string race) => RaceTree.HeadsOf(Catalog, race);
+
+    /// <summary>The head whose base body defines a race's lattices (spec 5.1 revision 3): the race's first head, which
+    /// is Planoman's round.</summary>
+    public string LatticeHeadOf(string race)
     {
-        if (!Catalog.Builds.TryGetValue(build, out var b))
-            throw new ArgumentException($"'{build}' is not a build of {SourceFile} (spec 3.1.2)", nameof(build));
-        if (!Catalog.Heads.TryGetValue(head, out var h))
-            throw new ArgumentException($"'{head}' is not a head shape of {SourceFile} (spec 3.1.2)", nameof(head));
-        var row = Catalog.BaseCopy();
-        row["fit"] = b.Fit;
-        foreach (var bone in (row["bones"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
-        {
-            var id = (string?)bone["id"];
-            if (id is not ("arm.R" or "leg.R") || bone["ctrl"] is not JsonArray ctrl || ctrl.Count == 0) continue;
-            var rootZ = Num(ctrl[0]![2]);
-            var shift = rootZ * ((id == "arm.R" ? b.ArmZ : b.LegZ) - 1.0);
-            foreach (var c in ctrl.OfType<JsonArray>()) c[2] = Num(c[2]) + shift;
-            if (bone["foot"] is JsonArray foot) foot[2] = Num(foot[2]) + shift;
-        }
-        foreach (var part in (row["parts"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
-        {
-            switch ((string?)part["id"])
-            {
-                case "arm.R" or "leg.R" when part["prof"] is JsonArray prof:
-                    foreach (var k in prof.OfType<JsonArray>())
-                    {
-                        k[1] = Num(k[1]) * b.Limb;
-                        k[2] = Num(k[2]) * b.Limb;
-                    }
-                    break;
-                case "hand.R" or "foot.R" when part["radii"] is JsonArray radii:
-                    for (var i = 0; i < 3; i++) radii[i] = Num(radii[i]) * b.Limb;
-                    break;
-                case "head":
-                    part["radii"] = new JsonArray(h.Radii.X, h.Radii.Y, h.Radii.Z);
-                    part["e"] = h.E;
-                    break;
-            }
-        }
-        return row;
+        var heads = HeadsOf(race);
+        return heads.Count > 0 ? heads[0] : throw new InvalidOperationException($"race '{race}' has no head shape (spec 3.1.10)");
     }
 
+    /// <summary>A Planoman base species row (spec 3.1.2): <see cref="BaseRow(string, string, string)"/> on Planoman.</summary>
+    public JsonObject BaseRow(string build, string head) => BaseRow(KitCatalog.Planoman, build, head);
+
     /// <summary>
-    /// A base body's recipe (spec 5.1): <see cref="BaseRow"/> parsed by <c>cfg.ParseSpeciesRow</c> under the id
-    /// <c>people.base.&lt;build&gt;.&lt;head&gt;</c> and resolved by <c>BodyResolver.ResolveRow</c>. The round head of a
-    /// build is meshed normally and defines the build's lattice; the long and square heads carry
+    /// The base species row of a race, build and head, as JSON: <c>RaceTree.Compose</c> (spec 3.1.10, D90), G
+    /// deep-copied, then the race's delta, its hang turned into the bind, the head, the posture and the build. For
+    /// Planoman that is exactly what this method built before revision 3: <c>fit</c> replaced by the build's; every arm
+    /// control's z shifted by shoulderZ x (armZ - 1) and every leg control's z and the foot's by hipZ x (legZ - 1), the
+    /// shoulder and hip read from the row's own first controls; a and b of every arm and leg profile key and the radii of
+    /// the hand and foot blobs multiplied by limb; the head blob's radii and exponent replaced by the head shape's;
+    /// nothing else (D23). An unknown race, build or head is an ArgumentException naming the valid ones.
+    /// </summary>
+    public JsonObject BaseRow(string race, string build, string head) => RaceTree.Compose(Catalog, race, build, head);
+
+    /// <summary>
+    /// A Planoman base body's recipe (spec 5.1): <see cref="BaseRow(string, string)"/> parsed by <c>cfg.ParseSpeciesRow</c>
+    /// under the id <c>people.base.&lt;build&gt;.&lt;head&gt;</c> and resolved by <c>BodyResolver.ResolveRow</c>. The round
+    /// head of a build is meshed normally and defines the build's lattice; the long and square heads carry
     /// <c>PieceCells</c>/<c>PieceOrigins</c> equal to it (spec 5.2 item 5), so the three base bodies of a build share
     /// one grid and every piece meets every head on it. A fresh recipe every call (resolving is cheap; only the lattice,
     /// which meshes, is cached), so a caller may set fields on it without reaching anyone else's copy. A broken row
     /// comes back as the resolver's visible MISS, never as a plausible body (D19, D21).
     /// </summary>
     public BodyRecipe BaseRecipe(string build, string head)
-        => BaseRecipe(build, head, out _);
+        => BaseRecipe(KitCatalog.Planoman, build, head, out _);
 
     /// <summary>As <see cref="BaseRecipe(string, string)"/>, with the one-row parse's notices.</summary>
     public BodyRecipe BaseRecipe(string build, string head, out IReadOnlyList<string> notices)
+        => BaseRecipe(KitCatalog.Planoman, build, head, out notices);
+
+    /// <summary>A race's base body recipe (spec 5.1 revision 3): the composed row resolved under
+    /// <see cref="BaseId(string, string, string)"/>; the race's first head defines the (race, build) lattice and its
+    /// other heads are meshed on it.</summary>
+    public BodyRecipe BaseRecipe(string race, string build, string head)
+        => BaseRecipe(race, build, head, out _);
+
+    /// <summary>As <see cref="BaseRecipe(string, string, string)"/>, with the one-row parse's notices.</summary>
+    public BodyRecipe BaseRecipe(string race, string build, string head, out IReadOnlyList<string> notices)
     {
         var list = new List<string>();
-        var id = BaseId(build, head);
-        var row = Config.ParseSpeciesRow(BaseRow(build, head), id, SourceFile, list);
+        var id = BaseId(race, build, head);
+        var row = Config.ParseSpeciesRow(BaseRow(race, build, head), id, SourceFile, list);
         var r = BodyResolver.ResolveRow(id, row, Config, Rows);
         notices = list;
-        if (r.IsMiss || head == LatticeHead) return r;
-        var lattice = Lattice(build);
+        if (r.IsMiss || head == LatticeHeadOf(race)) return r;
+        var lattice = Lattice(race, build);
         r.PieceCells = lattice.Cells.ToArray();
         r.PieceOrigins = lattice.Origins.ToArray();
         // The resolver set Hash before piece mode existed on this recipe; the two tokens are part of what it meshes
@@ -142,19 +147,26 @@ public sealed class PeopleKit
         return r;
     }
 
-    /// <summary>
-    /// The build's lattice (spec 5.2 item 5): the round-head base body meshed normally at LOD0, LOD1 and LOD2, each
-    /// LOD's kept cell and <c>MeshReport.GridOrigin</c>. Computed once per build and kept for this kit's life (it is a
-    /// pure function of the row, the config and the code, all fixed while the kit object lives).
-    /// </summary>
-    public BuildLattice Lattice(string build)
-        => _lattices.GetOrAdd(build, b => new Lazy<BuildLattice>(() => MeasureLattice(b), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+    /// <summary>A Planoman build's lattice: <see cref="Lattice(string, string)"/> on Planoman.</summary>
+    public BuildLattice Lattice(string build) => Lattice(KitCatalog.Planoman, build);
 
-    private BuildLattice MeasureLattice(string build)
+    /// <summary>
+    /// The lattice of one race's build (spec 5.2 item 5, revision 3 5.1): the race's lattice-head base body meshed
+    /// normally at LOD0, LOD1 and LOD2, each LOD's kept cell and <c>MeshReport.GridOrigin</c>. Computed once per (race,
+    /// build) and kept for this kit's life (it is a pure function of the row, the config and the code, all fixed while
+    /// the kit object lives). Per race because a race's body has its own extent: the mesher's cell is the extent over
+    /// the grid (fact 20), so a Nerrus meshed on a Planoman lattice would be sampled at another body's spacing.
+    /// </summary>
+    public BuildLattice Lattice(string race, string build)
+        => _lattices.GetOrAdd((race, build), k => new Lazy<BuildLattice>(() => MeasureLattice(k.Race, k.Build),
+                                                                         LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+
+    private BuildLattice MeasureLattice(string race, string build)
     {
-        var r = BaseRecipe(build, LatticeHead);
+        var head = LatticeHeadOf(race);
+        var r = BaseRecipe(race, build, head);
         if (r.IsMiss)
-            throw new InvalidOperationException($"{BaseId(build, LatticeHead)} resolved to MISS ({r.MissReason}), so the build has no lattice for its pieces");
+            throw new InvalidOperationException($"{BaseId(race, build, head)} resolved to MISS ({r.MissReason}), so the build has no lattice for its pieces");
         var cells = new float[3];
         var origins = new Vector3[3];
         for (var lod = 0; lod < 3; lod++)
@@ -167,6 +179,4 @@ public sealed class PeopleKit
         }
         return new BuildLattice(cells, origins);
     }
-
-    private static double Num(JsonNode? n) => n?.GetValue<double>() ?? throw new FormatException($"{SourceFile} base: a number is missing");
 }

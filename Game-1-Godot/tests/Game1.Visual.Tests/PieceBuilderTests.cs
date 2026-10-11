@@ -37,7 +37,8 @@ namespace Game1.Visual.Tests;
 /// out of the recipe id (PieceKeyCarriesEverything); skip the hanging-frame turn (HangingFrameIsTurnedIntoTheBind);
 /// skip the trim step or the value band (SurfacesBakeTheirSource); re-sample a shell without its t keys or leave a
 /// layer-2 shell unraised (ShellsInflateTheirBase: the billow's peak, the boot shaft); seat on the bare base surface
-/// instead of the outermost present one, or hang a panel without its hinge offset (SeatsReadWhatIsUnder). The fixtures inside the cases are permanent: a family whose step adds
+/// instead of the outermost present one, or hang a panel without its hinge offset (SeatsReadWhatIsUnder); stand in an
+/// integer zero triple for an anchored form written with no off (AnAnchoredFormWithoutAnOffBuildsOnTheMaps, FX-2S). The fixtures inside the cases are permanent: a family whose step adds
 /// nothing and a family whose step only scales a piece (EveryStepAddsStructure), and a kit whose shell is 0.004 thicker
 /// (the mask key).
 /// </summary>
@@ -370,8 +371,11 @@ public class PieceBuilderTests
         var ctx = PeopleShipped.Context.Value;
         // The albedo rows of section 2.3 the piece builder bakes, and the rows baked elsewhere (the base body's keys by
         // LookAssembler, the held models by HeldBuilder). A new albedo row in neither list is a surface nobody bakes.
-        var baked = new[] { "body", "trim", "hum", "void", "tabard", "emblem" };
-        var elsewhere = new[] { "skin", "hair", "eye", "under", "shoe", "grip", "haft" };
+        // Revision 3 (FX-2S, shipping S3's two held-back rows once S4 baked them): "fixed" is baked here, from the race
+        // palette (the row below); "accent" is a key the builder writes and LookAssembler substitutes with the look's
+        // accent tone, as it does skin and hair (RaceBaseTests' key decode holds that).
+        var baked = new[] { "body", "trim", "hum", "void", "tabard", "emblem", "fixed" };
+        var elsewhere = new[] { "skin", "hair", "accent", "eye", "under", "shoe", "grip", "haft" };
         var albedo = ctx.Gear.Channels.Where(c => c.Channel == "albedo").Select(c => c.Surface).ToArray();
         Assert.Equal(baked.Concat(elsewhere).OrderBy(x => x, StringComparer.Ordinal), albedo.OrderBy(x => x, StringComparer.Ordinal));
 
@@ -409,6 +413,13 @@ public class PieceBuilderTests
         Assert.Equal(Expect(palette.Tabard[3], "TORSO", muted: true), Got(tabard, "tabard"));
         var emblem = Builder.Build("standard", "round", Dressed("faction.emblem.circle") with { Material = "emblem.3" }, true).Recipe;
         Assert.Equal(Expect(LookColor.FromHex(palette.Tabard[3]).WithValue(palette.EmblemValue).ToHex(), "TORSO", muted: true), Got(emblem, "emblem"));
+        // fixed, source "racePalette": the toy's always-worn mount bakes the swatch it names (armature) from the toy's
+        // palette exactly as written, on a villager too (identity: never banded, never muted, D20 as amended).
+        var toy = PeopleWorld.Toy.Value;
+        var mountPiece = PeopleShipped.Worn(toy.Kit.Pieces["toy.mount"]) with { Param = "0.000,0.000,0.000,0.000,0.000" };
+        var mount = toy.Builder.Build("toy", "standard", "blunt", mountPiece, true).Recipe;
+        var armature = (string)PeopleWorld.ToyJson()["races"]!["toy"]!["palette"]!["armature"]!["hex"]!;
+        Assert.Equal(armature.ToUpperInvariant(), Got(mount, "fixed"));
     }
 
     // ---- the hanging frame (D78) ---------------------------------------------------------------------------------------
@@ -419,8 +430,11 @@ public class PieceBuilderTests
         // The same arm-chain forms placed (a) in the bind, by the shipped kit, and (b) on an arm that hangs straight down
         // (arms.hangCtrl, bindSplayDeg 0, so no turn), then turned by the shipped bindSplayDeg outward about the forward
         // axis through the shoulder. D78 says they are one placement. Seats (a pad, studs), a hand anchor (studs, an
-        // R-sized block) and the side's mirror are covered. Tolerance: the base row's controls are the 40-degree turn at
-        // three decimals (39.88 degrees, W1b), which moves a point at the hand by under 0.001.
+        // R-sized block) and the side's mirror are covered. The pivot is the kit's own shoulder, hangCtrl[0] (S7a: G's
+        // (0, 0.9216, 0.1359), where revision 2 typed (0, 0.925, 0.135); a pivot 0.0035 off turns a point near the
+        // shoulder 0.003 away at 55 degrees, which is how this case saw the stale number). Tolerance: the base row's
+        // controls are the bind's turn (45 degrees since FX-2S; D101 said 55) rounded to 0.0001, which moves a point at
+        // the hand by under 0.001.
         var root = KitJson();
         root["arms"]!["bindSplayDeg"] = 0.0;
         var arm = root["base"]!["bones"]!.AsArray().OfType<JsonObject>().First(b => (string?)b["id"] == "arm.R");
@@ -428,7 +442,8 @@ public class PieceBuilderTests
         var hanging = KitCatalog.Parse(root.ToJsonString());
         var hb = PeopleShipped.BuilderFor(hanging);
         var a = Kit.BindSplayDeg * Math.PI / 180;
-        var shoulder = new Vector3(0f, 0.925f, 0.135f);
+        var sh = Kit.HangCtrl[0];
+        var shoulder = new Vector3((float)sh.X, (float)sh.Y, (float)sh.Z);
         Vector3 Turn(Vector3 p, bool left)
         {
             var d = p - (left ? shoulder with { Z = -shoulder.Z } : shoulder);
@@ -466,23 +481,33 @@ public class PieceBuilderTests
     public void ShellsInflateTheirBase()
     {
         var geo = Builder.Base("standard", "round");
-        // A layer-1 shell on a loft: every re-sampled key is the base half-axes plus t at the key's bone s.
+        // Every bone s below is authored on the canonical body (D100) and lands on G's own joints through the canonical
+        // frame's bone-s map, the ONE implementation (RaceTree.Canon, which PieceBuilder and the placer both call). S7a
+        // re-typed this case from revision 2's raw spans (the sleeve's [0, 0.75], the billow's peak at leg s 0.55),
+        // which now sit at G's mapped s; what it pins is unchanged: a shell is its base plus t, key by key.
+        var canon = RaceTree.Canon(Kit, KitCatalog.Planoman, "standard", "round");
+        Assert.False(canon.IsIdentity);
+        // A layer-1 shell on a loft: every re-sampled key is the base half-axes plus t at the key's bone s (the sleeve's
+        // t keys, 0.016 at s 0 and 0.024 at s 0.75, ride the same map as its span).
         var sleeve = (LoftDef)Builder.Build("standard", "round", Dressed("robe.sleeve.R"), false).Recipe.Parts[0];
         var baseArm = geo.Loft("arm.R");
+        var s1 = canon.BoneS("arm.R", 0.75);
         Assert.Equal("arm.R", sleeve.Bone);
-        Assert.Equal((0f, 0.75f), (sleeve.T0, sleeve.T1));
+        Assert.Equal(0f, sleeve.T0);
+        Assert.Equal(s1, sleeve.T1, 5);
         foreach (var k in sleeve.Prof)
         {
-            var s = 0.75 * k.S;
-            var t = 0.016 + (0.024 - 0.016) * s / 0.75;
+            var s = sleeve.T1 * k.S;
+            var t = 0.016 + (0.024 - 0.016) * s / s1;
             var (ba, bb) = geo.ProfileAt(baseArm, s);
             Assert.Equal(ba + t, k.A, 5);
             Assert.Equal(bb + t, k.B, 5);
         }
-        // The billow's peak (t 0.074 at leg s 0.55) is a profile key: the 1/8 grid alone would round it off.
+        // The billow's peak (t 0.074 at canonical leg s 0.55) is a profile key: the 1/8 grid alone would round it off.
         var billow = (LoftDef)Builder.Build("standard", "round", Dressed("trousers.billow.R"), false).Recipe.Parts[0];
-        var peak = billow.Prof.Single(k => Math.Abs(k.S * 0.9 - 0.55) < 1e-5);
-        Assert.Equal(geo.ProfileAt(geo.Loft("leg.R"), 0.55).A + 0.074, peak.A, 5);
+        var peakS = canon.BoneS("leg.R", 0.55);
+        var peak = billow.Prof.Single(k => Math.Abs(billow.T0 + (billow.T1 - billow.T0) * k.S - peakS) < 1e-5);
+        Assert.Equal(geo.ProfileAt(geo.Loft("leg.R"), peakS).A + 0.074, peak.A, 5);
         // A layer-2 shell is raised to t_under + tMin: the boot shaft over the light trousers (t 0.014) is 0.028.
         var shaft = Dressed("boot.shaft.R");
         var over = PeopleShipped.Finish(new[] { PeopleShipped.Worn(Kit.Pieces["trousers.R"]), PeopleShipped.Worn(Kit.Pieces["boot.shaft.R"]) }, "standard")
@@ -520,15 +545,109 @@ public class PieceBuilderTests
         _out.WriteLine($"pad.light.R over the tunic sleeve moved {moved:0.00000} plan units (t_out 0.014)");
         Assert.True(Math.Abs(moved - 0.014) < 0.001, $"the pad moved {moved} for a sleeve 0.014 thick");
 
+        // The bare panel is the reference, with its own Param: on G the rest frame (D108) places every leg panel against
+        // the leg posed in the rig's rest crouch, and the crouched knee already needs a small hinge offset under the
+        // back-shin panel with nothing worn (0.007 at the standard build, S7a; revision 2's straight leg needed 0), so
+        // the move the billow causes is the difference of the two placements. The rest frame turns the panel by a few
+        // degrees about the knee, under the 0.004 tolerance's reach along x.
         var panel = Dressed("robe.panel.BS.R");
         var overBillow = PeopleShipped.Finish(new[] { PeopleShipped.Worn(Kit.Pieces["trousers.billow.R"]), PeopleShipped.Worn(Kit.Pieces["robe.panel.BS.R"]) }, "standard")
                                       .First(p => p.PieceId == "robe.panel.BS.R");
-        var hinge = double.Parse(overBillow.Param.Split(',')[1], System.Globalization.CultureInfo.InvariantCulture);
-        var tTop = double.Parse(overBillow.Param.Split(',')[0], System.Globalization.CultureInfo.InvariantCulture);
+        double Part(LookPiece p, int i) => double.Parse(p.Param.Split(',')[i], System.Globalization.CultureInfo.InvariantCulture);
+        var hinge = Part(overBillow, 1) - Part(panel, 1);
+        var tTop = Part(overBillow, 0) - Part(panel, 0);
         var back = -(Centre(Builder.Build("standard", "round", overBillow, false).Recipe) - Centre(Builder.Build("standard", "round", panel, false).Recipe)).X;
-        _out.WriteLine($"robe.panel.BS.R over the billow: Param {overBillow.Param}, moved back {back:0.00000}");
-        Assert.True(hinge > 0.03, $"LookOutfit measured no bulge under the panel ({overBillow.Param})");
-        Assert.True(Math.Abs(back - (hinge + tTop)) < 0.004, $"the panel moved {back} back for a hinge {hinge} plus t_top {tTop}");
+        _out.WriteLine($"robe.panel.BS.R over the billow: Param {overBillow.Param} (bare {panel.Param}), moved back {back:0.00000}");
+        Assert.True(hinge > 0.03, $"LookOutfit measured no bulge under the panel ({overBillow.Param} against bare {panel.Param})");
+        Assert.True(Math.Abs(back - (hinge + tTop)) < 0.004, $"the panel moved {back} back for a hinge {hinge} plus t_top {tTop} beyond the bare panel's");
+    }
+
+    /// <summary>
+    /// D100 rule 3 on the shipped G (S7a's done-when): the thin bands written as R minus a bare number on the head's
+    /// y axis (cap.band's R.y - 0.086, helm.open.rim's R.y - 0.084, helm.great.rim's R.y - 0.088, authored on revision
+    /// 2's head of y-radius 0.098) keep a positive height on G's smaller heads (0.0714-0.0818), because the canonical
+    /// frame maps R + d to R (1 + d / R_canon): 0.0737 x (1 - 0.086 / 0.098) = 0.0090 on the round head. Every head and
+    /// build. Its fixture: the same kit without its canon block (the maps off) gives each band a negative height on G,
+    /// so the piece cannot be built as written.
+    /// </summary>
+    [Fact]
+    public void ThinHeadBandsKeepAHeight()
+    {
+        var bands = new (string Id, double D)[] { ("cap.band", 0.086), ("helm.open.rim", 0.084), ("helm.great.rim", 0.088) };
+        static double HalfY(BodyRecipe r) => r.Parts[0] switch { BlobDef b => b.Radii.Y, SlabDef s => s.Half.Y, var p => throw new InvalidOperationException(p.Id) };
+        foreach (var build in PeopleKit.Builds)
+            foreach (var head in PeopleKit.Heads)
+                foreach (var (id, d) in bands)
+                {
+                    var res = Builder.Build(build, head, Dressed(id, build), false);
+                    Assert.True(res.InvalidReason is null, $"{id} {build}/{head}: {res.InvalidReason}");
+                    var ry = Kit.Heads[head].Radii.Y;
+                    var want = ry * (1 - d / Kit.Canon!.Radii["head"].Y);
+                    var got = HalfY(res.Recipe);
+                    if (build == "standard") _out.WriteLine($"{id} on the {head} head: height {got:0.00000} plan units (R.y {ry:0.0000})");
+                    Assert.True(got > 0, $"{id} {build}/{head}: height {got}");
+                    Assert.Equal(want, got, 5);
+                }
+
+        var root = KitJson();
+        root.Remove("canon");
+        var unmapped = PeopleShipped.BuilderFor(KitCatalog.Parse(root.ToJsonString()));
+        foreach (var (id, _) in bands)
+        {
+            var res = unmapped.Build("standard", "round", Dressed(id), false);
+            var reading = res.InvalidReason is null ? $"height {HalfY(res.Recipe):0.00000}" : $"invalid ({res.InvalidReason})";
+            _out.WriteLine($"without canon: {id} {reading}");
+            Assert.True(res.InvalidReason is not null || HalfY(res.Recipe) <= 0, $"without canon {id} still kept a height on G");
+        }
+    }
+
+    /// <summary>
+    /// D100 rule 3 on a named anchor written with no "off" (FX-2S, S7a's departure 1): on the canonical maps the builder
+    /// maps an anchored form's offset axis by axis, and for a place that writes no offset it stands in a zero triple. That
+    /// triple was once built from integer literals, whose JsonValues KitExpr.Eval refuses as doubles ("a value of type
+    /// System.Int32 cannot be converted to a System.Double"), so every such form was drawn as the marked placeholder at
+    /// every build and head; S7a worked round it by writing the great helm's horn an explicit [0, 0, 0]. The rows: the
+    /// horn with its explicit offset removed (an anchored loft, the "anchor" place mode) and two fixture pieces, a blob on
+    /// the head and studs on the hand (the studs' own anchor path), each built with no offset and with an explicit zero
+    /// one: both must build, valid and with no placeholder part, to the same geometry. The old integer triple turns every
+    /// row red.
+    /// </summary>
+    [Fact]
+    public void AnAnchoredFormWithoutAnOffBuildsOnTheMaps()
+    {
+        var root = KitJson();
+        var horn = root["pieces"]!.AsArray().OfType<JsonObject>().Single(p => (string?)p["id"] == "helm.great.horn.X");
+        var hornPlace = horn["parts"]![0]!["place"]!.AsObject();
+        Assert.True(hornPlace.Remove("off"), "the shipped horn writes no explicit off: the row would test nothing");
+        foreach (var (id, part) in new[]
+        {
+            ("test.knob", """{ "kind": "blob", "place": { "anchor": "head" }, "radii": [0.010, 0.010, 0.010] }"""),
+            ("test.knob.off", """{ "kind": "blob", "place": { "anchor": "head", "off": [0, 0, 0] }, "radii": [0.010, 0.010, 0.010] }"""),
+            ("test.studs.X", """{ "form": "studs", "place": { "anchor": "hand.X" }, "n": 2, "step": [0, 0, 0.016], "r": 0.012 }"""),
+            ("test.studs.off.X", """{ "form": "studs", "place": { "anchor": "hand.X", "off": [0, 0, 0] }, "n": 2, "step": [0, 0, 0.016], "r": 0.012 }"""),
+        })
+        {
+            var slot = id.StartsWith("test.knob", StringComparison.Ordinal) ? "HEAD" : "HANDS";
+            root["pieces"]!.AsArray().Add(JsonNode.Parse($$"""{ "id": "{{id}}", "slot": "{{slot}}", "layer": 4, "surface": "trim", "parts": [ {{part}} ] }"""));
+        }
+        var kit = KitCatalog.Parse(root.ToJsonString());
+        Assert.NotNull(kit.Canon);   // the maps are on: the anchored path is the one under test
+        var builder = PeopleShipped.BuilderFor(kit);
+        foreach (var (bare, twin, shipped) in new[]
+        {
+            ("helm.great.horn.R", "helm.great.horn.R", true), ("helm.great.horn.L", "helm.great.horn.L", true),
+            ("test.knob", "test.knob.off", false), ("test.studs.R", "test.studs.off.R", false), ("test.studs.L", "test.studs.off.L", false),
+        })
+            foreach (var build in PeopleKit.Builds)
+                foreach (var head in PeopleKit.Heads)
+                {
+                    var a = builder.Build(build, head, PeopleShipped.Worn(kit.Pieces[bare]), false);
+                    var b = (shipped ? Builder : builder).Build(build, head, PeopleShipped.Worn((shipped ? Kit : kit).Pieces[twin]), false);
+                    Assert.True(a.InvalidReason is null, $"{bare} {build}/{head} with no off: {a.InvalidReason}");
+                    Assert.DoesNotContain(a.Recipe.Parts, p => p.Swatch == PieceBuilder.MissDarkSwatch);
+                    Assert.True(b.InvalidReason is null, $"{twin} {build}/{head}: {b.InvalidReason}");
+                    Assert.Equal(b.Recipe.Parts.Select(p => Describe(p).Replace(twin, bare, StringComparison.Ordinal)), a.Recipe.Parts.Select(Describe));
+                }
     }
 
     [Fact]

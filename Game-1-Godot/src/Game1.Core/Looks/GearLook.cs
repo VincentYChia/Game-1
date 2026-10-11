@@ -26,10 +26,21 @@ public static class GearLook
     /// "placeholder.wrist" for an accessory with no piece. The piece builder makes it; the kit holds no such id.</summary>
     public static string PlaceholderId(string equipSlot) => equipSlot == "accessory" ? "placeholder.wrist" : "placeholder." + equipSlot;
 
-    public static GearLookResult For(EquipmentItem item, string equipSlot, LookContext ctx)
+    /// <summary>
+    /// Spec 4.2, and revision 3 (S3): <paramref name="race"/> is the wearer's race. After step 2 chooses the family
+    /// (step 0 for a preview), the race's fit.family map, when it names "&lt;slot&gt;.&lt;family&gt;", draws another
+    /// family of the same slot in its place, at the same step and variant index (<see cref="MapFamily"/>), so a Versyn
+    /// draws a heavy chest as the war-kilt and a Nerrus a heavy helmet as the visor (spec 3.1.12, D97, D104). The
+    /// result's Family is the DRAWN family; its Weight stays the item's, because the weight is what the item is (its
+    /// tag, D57), and the map changes only how that body shows it. Planoman has no fit, so every Planoman result is
+    /// byte-equal to before. The race's fit.replace and fit.hide act in LookOutfit.Finish, which sees the whole outfit.
+    /// An unknown race is one notice and wears the families as built.
+    /// </summary>
+    public static GearLookResult For(EquipmentItem item, string equipSlot, LookContext ctx, string race = KitCatalog.Planoman)
     {
         ArgumentNullException.ThrowIfNull(item);
         var notices = new List<string>();
+        var fit = FitOf(race, ctx, notices);
         if (!ctx.Gear.SlotMap.ContainsKey(equipSlot))
         {
             notices.Add($"[looks] {item.ItemId} is equipped in '{equipSlot}', which gear-looks.json slotMap does not list; it draws nothing");
@@ -105,6 +116,16 @@ public static class GearLook
             material = MaterialOf(item, ctx, notices);
         }
 
+        // Revision 3: the race's family map, after the family, step and variant are chosen as for anyone, so the
+        // item's own draw (its hash keys) is the same on every race and only the drawn family differs.
+        if (fit is not null)
+        {
+            if (MapFamily(fit, equipSlot, family!, step, variant, race, ctx, notices, item.ItemId) is not { } drawn)
+                return Placeholder(equipSlot, weight, notices);
+            (family, variant) = drawn;
+            familyName = family.Name;
+        }
+
         var pieces = Expand(family!, step, variant, material, equipSlot, ctx, notices);
         var splay = equipSlot == "chestplate" ? (float)family!.ArmSplayDeg : 0f;
         var flair = ctx.IsPlayer ? ItemFlair(item, equipSlot, "armor", ctx, notices) : new List<FlairItem>();
@@ -177,6 +198,42 @@ public static class GearLook
             pieces.Add(new LookPiece(id, material, kp.Layer, kp.Slot, kp.Surface, equipSlot, ""));
         }
         return pieces;
+    }
+
+    /// <summary>The fit of a race other than Planoman, or null (Planoman wears every family as built, spec 3.1.12).
+    /// A race the kit does not hold, or refused, is one notice and no fit: the look functions resolve the race before
+    /// they get here, so only a direct caller with a stray word reaches the notice.</summary>
+    internal static KitRaceFit? FitOf(string race, LookContext ctx, List<string> notices)
+    {
+        if (race == KitCatalog.Planoman) return null;
+        if (LookRace.Block(ctx.Kit, race) is { } r) return r.Fit;
+        notices.Add($"[looks] race '{race}' is not a loaded race of humanoid-kit.json; its gear is drawn as built");
+        return null;
+    }
+
+    /// <summary>
+    /// Spec 3.1.12 fit.family, the ONE reading shared by GearLook and NpcLook: when the race's map names
+    /// "&lt;slot&gt;.&lt;family&gt;", the target family (same slot; possibly a race-only family, which only that
+    /// race may wear) is drawn instead, at the same step, with the same variant index taken modulo the target's
+    /// variant count at that step (-1 stays -1: "no variant" maps to no variant; a target with none at that step is
+    /// -1). Not mapped: the family and variant unchanged. A target that is missing, invalid, of another slot or
+    /// owned by another race is one notice and null (the caller draws the marked placeholder, D21); the race lints
+    /// refuse such a kit, so this is a guard, never a path a shipped kit takes.
+    /// </summary>
+    internal static (KitFamily Family, int Variant)? MapFamily(KitRaceFit fit, string equipSlot, KitFamily family, int step,
+                                                               int variant, string race, LookContext ctx, List<string> notices,
+                                                               string who)
+    {
+        if (!fit.Family.TryGetValue($"{equipSlot}.{family.Name}", out var to)) return (family, variant);
+        var target = KitLints.FamilyOf(ctx.Kit, to);
+        if (target is null || target.InvalidReason is not null || target.EquipSlot != equipSlot
+            || target.Races.Count > 0 && !target.Races.Contains(race, StringComparer.Ordinal))
+        {
+            notices.Add($"[looks] {who}: race '{race}' draws {equipSlot}.{family.Name} as '{to}', which is not a {equipSlot} family it may wear; drawn as the placeholder");
+            return null;
+        }
+        var count = target.VariantsAt(step).Count;
+        return (target, variant < 0 || count == 0 ? -1 : variant % count);
     }
 
     /// <summary>Spec 4.2 step 2's choice within a weight: the subtype's named family when it is in the list, else

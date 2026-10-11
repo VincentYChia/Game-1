@@ -216,11 +216,18 @@ public sealed class GearLooksConfig
             ToolSubtypes = Map(("pickaxe", "pickaxe"), ("axe", "axe_tool"), ("axe_tool", "axe_tool"),
                                ("sickle", "sickle"), ("fishing_rod", "fishing_rod")),
             // Section 2.3, one row per (surface, channel). "eye", "shoe", "grip", "haft" and "void" are fixed
-            // colours: they carry no fact, so a viewer can never be asked to read one.
+            // colours: they carry no fact, so a viewer can never be asked to read one. Revision 3: the race joins the
+            // facts geometry carries (D99: stature, posture, name feature), and section 2.3's two identity surfaces a
+            // race brings (D103) follow hair: "accent", the race's accent tone, which the piece builder bakes as a key
+            // and the assembler substitutes, and "fixed", a race's anatomy colour, which the piece builder bakes from
+            // the race palette as written. S3 typed them and held them back until S4 baked both (FX-2S ships them), so
+            // PieceBuilderTests.SurfacesBakeTheirSource never saw an albedo row nobody bakes.
             Channels = new[]
             {
                 Row("skin", "albedo", new[] { "identity" }, null, "skinTone"),
                 Row("hair", "albedo", new[] { "identity" }, null, "hairTone"),
+                Row("accent", "albedo", new[] { "identity" }, null, "accentTone"),
+                Row("fixed", "albedo", new[] { "identity" }, null, "racePalette"),
                 Row("eye", "albedo", Array.Empty<string>(), null, "baseRow"),
                 Row("under", "albedo", new[] { "role" }, "geometry.shape", "roleTint"),
                 Row("shoe", "albedo", Array.Empty<string>(), null, "palette.leather"),
@@ -239,7 +246,7 @@ public sealed class GearLooksConfig
                 Row("mark", "rimPresence", new[] { "player" }, null, "player"),
                 Row("mark", "rimHue", new[] { "team" }, null, "team", reserved: true),
                 Row("nameplate", "text", new[] { "who" }, null, "name"),
-                Row("geometry", "shape", new[] { "weight", "class", "tier", "coverage", "role", "build", "identity" },
+                Row("geometry", "shape", new[] { "weight", "class", "tier", "coverage", "role", "build", "identity", "race" },
                     null, "kit"),
             },
         };

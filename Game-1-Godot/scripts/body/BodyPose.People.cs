@@ -24,7 +24,8 @@ public enum PeopleGrip { None, One, Hilt, Spaced, Bow }
 /// with it null the solver executes exactly the statements it executed before this file had a body (the enemy pose
 /// golden, T17, proves it bit for bit).
 ///
-/// Every field but the last two is spec 5.7's list. Angles are degrees, positions tiles, world space unless named.
+/// Every field but the last two is spec 5.7's list (revision 3 added WingSpread01 and Wings to it). Angles are
+/// degrees, positions tiles, world space unless named.
 /// </summary>
 public sealed class PeopleInput
 {
@@ -83,8 +84,19 @@ public sealed class PeopleInput
     public Vector3? LookTargetWorld;
 
     /// <summary><c>humanoid-kit.json motion</c>, parsed once (<see cref="PeopleMotion.From"/>). Null makes every
-    /// layer that needs a number skip; the facing override and the rest splay need none.</summary>
+    /// layer that needs a number skip; the facing override, the rest splay and the wings need none.</summary>
     public PeopleMotion Motion = null!;
+
+    /// <summary>Revision 3 (D94, spec 5.7's wing layer): how far the wings are unfurled, 0..1. 0 is the rest arch
+    /// (every v1 villager: villagers never fight), 1 the combat spread. Each of <see cref="Wings"/>' angles is
+    /// interpolated linearly between its rest and its spread value by this number; outside 0..1 it is clamped and a
+    /// non-finite value reads 0, so a bad caller draws the rest arch, never a broken wing.</summary>
+    public float WingSpread01;
+
+    /// <summary>Revision 3 (D94): the wing joints' turns, rest and spread, per joint (<see cref="PeopleWings"/>).
+    /// <see cref="PeopleWings.None"/>, the default, turns nothing, so every body that is not a winged race, and every
+    /// caller written before revision 3, poses exactly as it did.</summary>
+    public PeopleWings Wings = PeopleWings.None;
 
     /// <summary>ADDED to spec 5.7's list (W1b record, departure 1): <c>weapon-models.json grip.offset</c>, the grip
     /// point relative to the HAND socket in the wrist's frame (spec 5.6). Zero: the grip point is the socket.</summary>
@@ -152,6 +164,47 @@ public sealed class PeopleMotion
 }
 
 /// <summary>
+/// One wing joint's turns (revision 3, D94, spec 5.7's wing layer), degrees, authored for the RIGHT wing: "out"
+/// about the body's forward axis (+X), positive tipping the up-standing blade toward the body's right (+Z), and
+/// "back" about the vertical (+Y), positive turning the outspread chain backward (-X). The left wing takes both
+/// angles mirrored. Rest is the turn at <see cref="PeopleInput.WingSpread01"/> 0 (the look's yield, fit.wingYield:
+/// zero unless a pauldron needs the blades out of its way); Spread is the turn at 1 (the race's
+/// motion.wings.spread). Both are measured from the bind: the base row is authored at the rest arch.
+/// <see cref="HoldParent"/> (the Solteria tail) makes the joint first undo every turn this layer gave its parent
+/// joints, so its own angles are in body space: a tail hung under a blade that spreads 75 degrees out would
+/// otherwise swing across the back into its mirror (review finding RV3R-18).
+/// </summary>
+public readonly record struct PeopleWingJoint(float RestOutDeg, float RestBackDeg, float SpreadOutDeg, float SpreadBackDeg,
+                                              bool HoldParent = false);
+
+/// <summary>
+/// THE WINGS' POSE NUMBERS FOR ONE BODY (revision 3, D94; <see cref="PeopleInput.Wings"/>). A map from a wing
+/// joint's id to its <see cref="PeopleWingJoint"/>. A key is written side-free, with the segment "X" where the
+/// side goes ("wing.X.0", "wingtail.X.0"), exactly as humanoid-kit.json's motion.wings.spread writes it, and then
+/// reaches both the ".R" joint and its ".L" mirror; a key with an explicit side ("wing.R.0") reaches that joint
+/// only and wins over the side-free key. A key that names a joint the rig lacks reaches nothing and never throws
+/// (spec 5.7's missing-joint rule), so one PeopleWings can ride any body. The caller (S5's PeopleLibrary) builds
+/// it once per look from RaceTree.MotionFor and the look's yield; the solver reads it, never edits it, and
+/// resolves it against its rig once per instance, so a PeopleWings is immutable: it copies what it is given.
+/// </summary>
+public sealed class PeopleWings
+{
+    /// <summary>No wing joint turns: the default on every PeopleInput, and every wingless race's.</summary>
+    public static readonly PeopleWings None = new(new Dictionary<string, PeopleWingJoint>());
+
+    public PeopleWings(IReadOnlyDictionary<string, PeopleWingJoint> joints)
+    {
+        ArgumentNullException.ThrowIfNull(joints);
+        Joints = new System.Collections.ObjectModel.ReadOnlyDictionary<string, PeopleWingJoint>(
+            joints.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal));
+    }
+
+    /// <summary>The turns by joint key (side-free "X" or an explicit side). Ordinal keys; no order is promised,
+    /// and none is needed: the solver walks its own rig's joints, parents first.</summary>
+    public IReadOnlyDictionary<string, PeopleWingJoint> Joints { get; }
+}
+
+/// <summary>
 /// THE PEOPLE HALF OF THE POSE SOLVER (PEOPLE_AND_GEAR_BUILD_SPEC 5.7; W1a opened the seam, W1b fills it).
 ///
 /// The player's and the villagers' pose layers live here so that BodyPose.cs, the enemy solver, gains only the
@@ -166,7 +219,8 @@ public sealed class PeopleMotion
 ///     motion.run.lift, lifts the biped's one-foot airborne cap so both feet can fly (the 24% flight of a 0.38
 ///     duty), pumps the arms run.armPumpDeg and leans the body forward with speed. The plant prediction leads along
 ///     TravelWorld. Walk reads motion.walk's swing and lean.
-///   * Rest composition: the A-pose bind is lowered to the family's splay before the gait swing (D78).
+///   * Rest composition: the wings (revision 3, D94) turn from the rest arch toward the spread by WingSpread01,
+///     then the A-pose bind is lowered to the family's splay, both before the gait swing (D78).
 ///   * After the attack layer (and after the legs, so nothing later re-clamps a wrist with the creature limit):
 ///     the look on the spine, neck and head; airborne knees and arms; then the arms, whose targets come from a
 ///     gesture, the active window's grip height, the off hand's grip on the item, or the bow's aim, each wrist
@@ -282,9 +336,16 @@ public sealed partial class BodyPoseSolver
     /// at rest the arm hangs at the family's splay (robes -34 degrees from the bind). It is the FIRST factor of the
     /// shoulder's local rotation: the gait's swing is posted after it. A positive turn about +X carries a hanging
     /// arm toward -Z, so for the right arm (+Z) outward is the negative turn, as the Brace spread writes it.
+    ///
+    /// Revision 3: the wing layer is this method's FIRST statement, ahead of the splay's early return (fact 110).
+    /// The splay returns when ArmSplayDeg equals BindSplayDeg, which a family whose splay is the bind (or a caller
+    /// that sets neither) does; a wing layer written after that return would silently leave a Solteria's wings at
+    /// rest in exactly those looks. The rest composition is reached from BodyPose.cs's existing marked line, so
+    /// the wings need no new call site there and BodyPose.cs is not edited (S2).
     /// </summary>
     private void PeopleRestSplay(PeopleInput p)
     {
+        PeopleWingSpread(p);
         var d = p.ArmSplayDeg - p.BindSplayDeg;
         if (!float.IsFinite(d) || d == 0f) return;
         foreach (var (id, side) in PeopleShoulders)
@@ -295,6 +356,101 @@ public sealed partial class BodyPoseSolver
     }
 
     private static readonly (string Id, float Side)[] PeopleShoulders = [("arm.R.0", 1f), ("arm.L.0", -1f)];
+
+    // The wing plan: p.Wings resolved against this rig once per PeopleWings instance (it is immutable, so the
+    // reference names its content), as (joint index, side, turns) in joint order, which is parents first (the rig
+    // places every joint after its parent, BodyRig.Fill), so a holdParent joint always finds its parents' turns
+    // already made. The two scratch arrays are per joint: the turn this tick's layer made, and whether it made one.
+    private PeopleWings? _peopleWingsResolved;
+    private (int Joint, float Side, PeopleWingJoint Turn)[] _peopleWingPlan = [];
+    private Quaternion[]? _peopleWingTurn;
+    private bool[]? _peopleWingTurned;
+
+    /// <summary>
+    /// Revision 3's wing layer (D94, spec 5.7), the first statement of the rest composition. For every joint of the
+    /// rig that p.Wings names (wing.X.0, wing.X.1 and wingtail.X.0 on a Solteria, both sides), each angle is
+    /// interpolated linearly from its rest to its spread value by WingSpread01, and the turn is composed as "out"
+    /// about the body's forward axis (+X) THEN "back" about the vertical (+Y): back x out, both about the fixed
+    /// axes of the joint's parent frame, which at rest is the body's (every joint's rest orientation is identity,
+    /// fact 18). Out first then a turn about the fixed vertical is what "tip the blade out, then swing it back"
+    /// means, and it is also the order that keeps the design spread inside the Wing limit: 75 out and 18 back
+    /// compose to 76.8 degrees, a swing of 76.1 and a twist of 11.3 on the Solteria blade (72.1 and 28.6 on
+    /// void_archon's), where the other order twists 36.6 (45.5) past the limit's 30 and would be cut. Right is
+    /// written, left mirrored (both angles' signs flip; PeopleWingJoint has the convention).
+    ///
+    /// The turn is the joint's FIRST local factor (posted onto the rest, as the arm splay is). A holdParent joint
+    /// first undoes its parents' turns from this layer: its local is inverse(T_top x ... x T_parent) x T_own, so its
+    /// rotation in the frame of its first unturned ancestor (spine.2: the body) is exactly T_own, and the tail
+    /// stays on its own side, folding back. The solver's clamp, after the rest composition, then holds every wing
+    /// joint inside the Wing limit (cone 80, twist 30; fact 110): a turn configured past it is cut silently, so 80
+    /// is the tuning ceiling and PeopleWingPoseTests asserts the configured angles are reached. The solver files
+    /// no Wing chain (fact 97), so nothing before or after this layer turns these joints, and void_archon and
+    /// inferno_drake, enemies with wing bones, never get here: they never set People.
+    /// </summary>
+    private void PeopleWingSpread(PeopleInput p)
+    {
+        var wings = p.Wings;
+        if (wings is null || wings.Joints.Count == 0) return;
+        if (!ReferenceEquals(wings, _peopleWingsResolved)) PeopleResolveWings(wings);
+        if (_peopleWingPlan.Length == 0) return;
+
+        var s = float.IsFinite(p.WingSpread01) ? Math.Clamp(p.WingSpread01, 0f, 1f) : 0f;
+        var turn = _peopleWingTurn!;
+        var turned = _peopleWingTurned!;
+        foreach (var (j, _, _) in _peopleWingPlan) { turn[j] = Id; turned[j] = false; }
+        foreach (var (j, side, w) in _peopleWingPlan)
+        {
+            var outDeg = w.RestOutDeg + (w.SpreadOutDeg - w.RestOutDeg) * s;
+            var backDeg = w.RestBackDeg + (w.SpreadBackDeg - w.RestBackDeg) * s;
+            // A zero turn stays the exact identity (no normalised product), so a joint at the bind keeps its bits.
+            var own = outDeg == 0f && backDeg == 0f
+                ? Id
+                : Norm(Mul(AxisDeg(Vector3.Up, -side * backDeg), AxisDeg(Vector3.Right, side * outDeg)));
+            turn[j] = own;
+            turned[j] = true;
+
+            var post = own;
+            if (w.HoldParent)
+            {
+                // The parents' turns, top first: T_top x ... x T_parent, the rotation this layer added above j.
+                var above = Id;
+                var any = false;
+                for (var a = _rig.Parents[j]; a > 0; a = _rig.Parents[a])
+                {
+                    if (!turned[a] || turn[a] == Id) continue;
+                    above = Norm(Mul(turn[a], above));
+                    any = true;
+                }
+                if (any) post = Norm(Mul(Inv(above), own));
+            }
+            if (post != Id) Post(_base, j, post);
+        }
+    }
+
+    /// <summary>Resolves a PeopleWings against this rig: every joint whose id has a side segment ("R" or "L") and
+    /// whose explicit-side key, else whose side-free "X" key, the map holds, in joint order.</summary>
+    private void PeopleResolveWings(PeopleWings wings)
+    {
+        var plan = new List<(int, float, PeopleWingJoint)>();
+        var ids = _rig.JointIds;
+        for (var j = 1; j < ids.Count; j++)
+        {
+            var segs = ids[j].Split('.');
+            var at = Array.FindIndex(segs, 1, x => x is "R" or "L");
+            if (at < 0) continue;
+            var side = segs[at] == "R" ? 1f : -1f;
+            if (!wings.Joints.TryGetValue(ids[j], out var w))
+            {
+                segs[at] = "X";
+                if (!wings.Joints.TryGetValue(string.Join('.', segs), out w)) continue;
+            }
+            plan.Add((j, side, w));
+        }
+        _peopleWingPlan = plan.ToArray();
+        _peopleWingTurn ??= new Quaternion[ids.Count];
+        _peopleWingTurned ??= new bool[ids.Count];
+        _peopleWingsResolved = wings;
+    }
 
     // =========================================================================================================
     // After the attack layer (called once from ComposeJoints, after the legs and the final clamp)

@@ -26,6 +26,22 @@ namespace Game1.Core.Tests;
 /// - BindIsTheRotatedHang (fixture: revision 0's hanging arm) and TonesAreQuiet (fixture: a 0.50 tone).
 /// - A piece id defined twice is an error: both definitions invalid, one notice (T19's strict half).
 /// - A missing or broken file is ONE warning and no kit (capsule mode, D61); nothing throws.
+///
+/// Revision 3 (S1a, T42's catalog rows; spec 3.1.10, 3.1.12): the species-tree schema and its lints, on the shipped
+/// kit (Planoman alone, every root number as revision 2 left it) and on fixtures/humanoid-kit-races.json, a toy race
+/// carrying every key the spec names, which loads with zero notices so every lint is shown green on a real race too.
+/// Each lint is then broken once on that fixture and must be seen: a renamed (removed) torso, a re-jointed bone, an
+/// orphan added bone, a bind that is not the turned hang, a tone at 0.50 (green on a rich race, red there at 0.51), a
+/// rich race no richer than Planoman, a feature piece owned by another race, two player races, a hum surface on a race
+/// piece, a fit naming a missing family, a non-key part with a join, a name-feature part without lod2, an any-of set
+/// both of whose members an outside hide rule removes (and the visor-style set whose member hides the other, green),
+/// a worn prop neither replaced nor asBuilt, a playerBuilds entry naming no build, a build with no hit, and weights
+/// summing to 0.9. fixtures/humanoid-kit-rev2.json and rev2-base-rows.json are S1b's inputs, captured before S1a's
+/// edit: their content hashes are typed here, so neither can drift from what was captured.
+///
+/// S7a (the heroic G) re-typed the shipped half: kitVersion 2, and ShippedKitCarriesTheSchemaAndG (S1a's "no number
+/// moved", which S7a's own edit moves on purpose) pins G, the canon block, every build's restLeg and measured hit
+/// height, and every other root table as revision 2 left it.
 /// </summary>
 public class KitCatalogTests
 {
@@ -74,18 +90,38 @@ public class KitCatalogTests
         Assert.Null(warning);
         Assert.NotNull(kit);
         Assert.Empty(notices);
-        Assert.Equal(1, kit!.KitVersion);
+        // kitVersion 2 since S7a (spec 3.1, D100): the heroic G is the base and the canonical frame maps every piece onto
+        // it, so a piece's numbers mean something else than at version 1 and every cached revision-2 mesh is refused once.
+        Assert.Equal(2, kit!.KitVersion);
     }
 
+    /// <summary>
+    /// Spec 3.1.7's family table, and every family's steps 1-4. Revision 3 (S7c, spec 3.1.12) added the race-only
+    /// families (a `races` list: the Versyn's wrap, strap, brow plate, shin wraps, guards and anklets, the Nerrus's hood,
+    /// circlet, guards and visor) into the same slot dictionaries, so the typed key rows compare the families NO race
+    /// owns (every Planoman and every item's own family, still exactly 3.1.7's) and the race-only ones are listed apart;
+    /// the step rows run on EVERY family, race-only ones included, because D17's "tier carries structure" holds for a
+    /// Versyn's wrap as for a helmet (FX2-2S's re-type). Fixtures that turn it red: a race-only family left without a
+    /// `races` list (the 3.1.7 row gains a key), a race-only family that loses its step 4, or one whose step 2 repeats
+    /// step 1.
+    /// </summary>
     [Fact]
     public void EveryFamilyHasStepsOneToFour()
     {
         var kit = Shipped;
+        static string[] Common(IReadOnlyDictionary<string, KitFamily> fams) => fams.Where(kv => kv.Value.Races.Count == 0).Select(kv => kv.Key).ToArray();
         // Spec 3.1.7: five chest families (padded and mail are both medium), four of every other slot.
         Assert.Equal(new[] { "chestplate", "helmet", "gauntlets", "leggings", "boots" }, kit.Families.Keys);
-        Assert.Equal(new[] { "robes", "light", "padded", "mail", "heavy" }, kit.Families["chestplate"].Keys);
+        Assert.Equal(new[] { "robes", "light", "padded", "mail", "heavy" }, Common(kit.Families["chestplate"]));
         foreach (var slot in new[] { "helmet", "gauntlets", "leggings", "boots" })
-            Assert.Equal(new[] { "robes", "light", "medium", "heavy" }, kit.Families[slot].Keys);
+            Assert.Equal(new[] { "robes", "light", "medium", "heavy" }, Common(kit.Families[slot]));
+        // Spec 3.1.12: the ten race-only families, each owned by its one race.
+        var raceOnly = kit.Families.SelectMany(kv => kv.Value.Where(f => f.Value.Races.Count > 0)
+                                         .Select(f => $"{kv.Key}.{f.Key}:{string.Join("+", f.Value.Races)}")).ToArray();
+        Assert.Equal(new[] { "helmet.versyn.wrap:versyn", "helmet.versyn.strap:versyn", "helmet.versyn.browplate:versyn",
+                             "helmet.nerrus.hooddown:nerrus", "helmet.nerrus.circlet:nerrus", "helmet.nerrus.guards:nerrus",
+                             "helmet.nerrus.visor:nerrus", "leggings.versyn.wraps:versyn", "leggings.versyn.guards:versyn",
+                             "boots.versyn.anklets:versyn" }, raceOnly);
         foreach (var f in kit.Families.Values.SelectMany(x => x.Values))
         {
             Assert.Null(f.InvalidReason);
@@ -546,5 +582,511 @@ public class KitCatalogTests
             Assert.True(palette.Materials.ContainsKey(p.Material!), $"{p.Id}: {p.Material}");
         foreach (var f in kit.Families.Values.SelectMany(x => x.Values).Where(f => f.BaseMaterial != "item"))
             Assert.True(palette.Materials.ContainsKey(f.BaseMaterial), $"{f.EquipSlot}.{f.Name}: {f.BaseMaterial}");
+    }
+
+    // ---- revision 3: the species tree (S1a; spec 3.1.10-3.1.12, T42's catalog rows) ---------------------------
+
+    /// <summary>tests/Game1.Core.Tests/fixtures/&lt;name&gt;, found by walking up from the test binary (the fixtures
+    /// are source files, never copied to the output).</summary>
+    internal static string FixturePath(string name)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "tests", "Game1.Core.Tests", "fixtures", name);
+            if (File.Exists(candidate)) return candidate;
+            candidate = Path.Combine(dir.FullName, "fixtures", name);
+            if (File.Exists(candidate) && dir.Name == "Game1.Core.Tests") return candidate;
+            dir = dir.Parent;
+        }
+        throw new FileNotFoundException($"fixtures/{name} not found above {AppContext.BaseDirectory}");
+    }
+
+    private static JsonObject RaceJson => JsonNode.Parse(File.ReadAllText(FixturePath("humanoid-kit-races.json")))!.AsObject();
+
+    /// <summary>The toy-race fixture kit with one edit, parsed.</summary>
+    private static KitCatalog Races(Action<JsonObject>? edit = null)
+    {
+        var json = RaceJson;
+        edit?.Invoke(json);
+        return KitCatalog.Parse(json.ToJsonString());
+    }
+
+    private static JsonObject Toy(JsonObject kit) => kit["races"]!["toy"]!.AsObject();
+
+    private static JsonObject AddPart(JsonObject kit, string id)
+        => Toy(kit)["add"]!.AsArray().OfType<JsonObject>().Single(p => (string?)p["id"] == id);
+
+    private void AssertNoNotices(KitCatalog kit)
+    {
+        foreach (var n in kit.Notices) _out.WriteLine(n);
+        Assert.Empty(kit.Notices);
+    }
+
+    /// <summary>A file's content hash with line endings normalised to LF, so a checkout that converts them (git
+    /// autocrlf) still compares the bytes that were captured.</summary>
+    private static string ContentSha(string path)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal)))).ToLowerInvariant();
+
+    [Fact]
+    public void SavedRevision2FixturesAreUnchanged()
+    {
+        // S1b proves Planoman inert against these two (spec 14, S1a's row): the shipped kit as W2d left it
+        // (SHA-256 f5c165af..., the 2S-0 baseline's input) and the nine rows PeopleKit.BaseRow returned on it,
+        // captured by a throwaway run before S1a's edit. An edit to either would let the proof compare against the
+        // wrong thing, so their hashes are typed.
+        Assert.Equal("f5c165af5086e7bdc9a4d17e53d84997cbc223181edfbec585c18859c9113c83", ContentSha(FixturePath("humanoid-kit-rev2.json")));
+        Assert.Equal("9bdbe02ccfbc4988e268f89f763176b3093cb297b6f755622bc1a9e28d2c4246", ContentSha(FixturePath("rev2-base-rows.json")));
+        var rows = JsonNode.Parse(File.ReadAllText(FixturePath("rev2-base-rows.json")))!.AsObject();
+        Assert.Equal(new[] { "slim.round", "slim.long", "slim.square", "standard.round", "standard.long", "standard.square",
+                             "broad.round", "broad.long", "broad.square" }, rows.Select(kv => kv.Key));
+    }
+
+    /// <summary>
+    /// The shipped kit's revision-3 schema (S1a) and S7a's heroic body. S1a wrote this case as "no number moved"; S7a
+    /// moves the base body on purpose (spec 14: the task that moves a typed number re-types it), so the case now pins
+    /// both halves of what S7a was allowed to do and nothing more: base, arms and heads are spec 3.1.1a's and 3.1.2's G
+    /// (typed in RaceCanonTests, compared token for token through the parser), canon holds S1b's measured landmarks of
+    /// the revision-2 body to nine decimals, every root build carries its measured restLeg and hit (the radius as
+    /// before, the height the drawn crown at rest), kitVersion is 2; and every OTHER root table, the pieces and the
+    /// envelope still equal the saved revision-2 kit's ("no family re-design and no tuning", S7a's row). Mutations: a
+    /// tuned number in a family (the pieces' keys stay, but a moved build or tone, or a changed envelope, is red); G's
+    /// arm bound at 40 (the arms row); a four-decimal canon (the boneS row).
+    /// FX2-2S re-typed the race half once S7b and S7c had shipped the other four peoples (their blocks are pinned by
+    /// RaceCanonTests and RaceBaseTests): the races are the five in the lore's order with spec 3.1.10's weights, Planoman
+    /// at 0.40 and the only player, and the pieces compared with revision 2's are those no race owns (S7b's feature and
+    /// always pieces and S7c's garments carry a `race` owner and are the races' own). Fixtures that turn it red:
+    /// Planoman's weight back at 1.00 (with another race's lowered so the sum lint stays quiet), a race-owned piece
+    /// stripped of its owner, a new piece no race owns.
+    /// </summary>
+    [Fact]
+    public void ShippedKitCarriesTheSchemaAndG()
+    {
+        var kit = Shipped;
+        // Spec 3.1.10 (S7b): the five peoples in the lore's order, Planoman 0.40 and the four others' shares, summing to
+        // 1 (S1a shipped Planoman alone at 1.00 so the sum lint held from the first step), and Planoman the one player;
+        // player.race, envelope.playerBuilds.
+        Assert.Equal(new[] { "planoman", "versyn", "arval", "nerrus", "solteria" }, kit.Races.Keys);
+        Assert.Equal(new[] { 0.40, 0.20, 0.20, 0.10, 0.10 }, kit.Races.Values.Select(r => r.Weight));
+        Assert.All(kit.Races.Values, r => Assert.Null(r.InvalidReason));
+        Assert.Equal(new[] { "planoman" }, kit.Races.Where(kv => kv.Value.Player).Select(kv => kv.Key));
+        var p = kit.Races["planoman"];
+        Assert.Null(p.InvalidReason);
+        Assert.Equal(0.40, p.Weight);
+        Assert.True(p.Player);
+        Assert.Equal(1.70, p.Stature);
+        Assert.Equal(1.00, p.GearScale);
+        Assert.Equal(0, p.RestSplayAddDeg);
+        Assert.Empty(p.NameFeature);
+        Assert.Null(p.Builds);                 // Planoman's builds are the root builds (D90)
+        Assert.Null(p.Fit);
+        Assert.Equal("planoman", kit.Player.Race);
+        Assert.Equal(new[] { "standard" }, kit.Envelope.PlayerBuilds);
+        // D95 per build: the radius as S1a stored it (the measured bare reach of G at the heavy splay keeps slim 0.38
+        // and broad 0.44, the standard pinned at 0.40) and the height S7a measured, the drawn crown at rest (the round
+        // head, the solver's rest crouch lowering the body, S7a's records): 1.5993, 1.6790, 1.7402 tiles.
+        Assert.Equal(new KitHit(0.38, 1.60, null, null), kit.Builds["slim"].Hit);
+        Assert.Equal(new KitHit(0.40, 1.68, null, null), kit.Builds["standard"].Hit);
+        Assert.Equal(new KitHit(0.44, 1.74, null, null), kit.Builds["broad"].Hit);
+        // D108: the rig's rest crouch, measured by S7a in RaceTree.RestTurn's convention (the same on every build: the
+        // crouch is a fixed fraction of the leg, and legZ only shifts it).
+        Assert.All(kit.Builds.Values, b => Assert.Equal(new KitRestLeg(8.89, 4.07, -17.68, -8.42), b.RestLeg));
+        // D100: S1b's landmarks of the revision-2 body, to nine decimals (spec 3.1.5 typed four; the identity rule's
+        // 1e-6 needs the measurement itself).
+        var canon = kit.Canon!;
+        Assert.Equal((0.349604960, 0.700099282), canon.BoneS["spine"]);
+        Assert.Equal((0.449956664, 0.875573678), canon.BoneS["arm"]);
+        Assert.Equal((0.448493060, 0.851471715), canon.BoneS["leg"]);
+        Assert.Equal(new[] { 0.065, 0.27, 0.50, 0.64, 0.78, 0.90, 1.15175 }, KitCanon.HeightKeys.Select(k => canon.Heights[k]));
+        Assert.Equal(new KitVec(0.090, 0.098, 0.084), canon.Radii["head"]);
+        Assert.Equal(new KitVec(0.042, 0.040, 0.036), canon.Radii["hand"]);
+        Assert.Equal(new KitVec(0.065, 0.026, 0.034), canon.Radii["foot"]);
+        // D110: the trapezius is shelled with the torso and the deltoid cap with the arm, both sides.
+        Assert.Equal(new Dictionary<string, string> { ["traps.R"] = "torso", ["traps.L"] = "torso", ["deltoid.R"] = "arm.R", ["deltoid.L"] = "arm.L" },
+                     kit.ShellWith.OrderBy(kv => kv.Key, StringComparer.Ordinal).ToDictionary(kv => kv.Key, kv => kv.Value));
+
+        // G (D90, D91): base, arms and heads are spec 3.1.1a's and 3.1.2's revision-3 blocks, typed in RaceCanonTests
+        // from the spec and compared after one trip through the same parser; kitVersion 2 (spec 3.1).
+        var g = RaceCanonTests.Parse(RaceCanonTests.GKitJson());
+        Assert.Equal(g.Base.ToJsonString(), kit.Base.ToJsonString());
+        Assert.Equal(2, kit.KitVersion);
+        // The bind is 45 degrees (FX-2S, departing from D101's 55, which clamped the third-person bow draw).
+        Assert.Equal(45.0, kit.BindSplayDeg);
+        Assert.Equal(g.HangCtrl, kit.HangCtrl);
+        Assert.Equal(g.Heads, kit.Heads);
+
+        // Every other root table is revision 2's (S7a: no family re-design and no tuning).
+        var rev2 = KitCatalog.Parse(File.ReadAllText(FixturePath("humanoid-kit-rev2.json")));
+        foreach (var (b, build) in rev2.Builds)
+            Assert.Equal((build.Fit, build.ArmZ, build.LegZ, build.Limb, build.Weight),
+                         (kit.Builds[b].Fit, kit.Builds[b].ArmZ, kit.Builds[b].LegZ, kit.Builds[b].Limb, kit.Builds[b].Weight));
+        Assert.Equal(rev2.SkinTones, kit.SkinTones);
+        Assert.Equal(rev2.HairTones, kit.HairTones);
+        Assert.Equal(rev2.Player with { Race = "planoman" }, kit.Player);
+        Assert.Equal(rev2.Motion.Run, kit.Motion.Run);
+        // The pieces no race owns are revision 2's, in its order; every piece added since carries its race (S7b, S7c).
+        Assert.Equal(rev2.Pieces.Keys, kit.Pieces.Where(kv => kv.Value.Race is null).Select(kv => kv.Key));
+        Assert.All(kit.Pieces.Values.Where(q => q.Race is not null), q => Assert.Contains(q.Race!, kit.Races.Keys));
+        Assert.Equal((rev2.Envelope.HitRadius, rev2.Envelope.Epsilon, rev2.Envelope.Significant, rev2.Envelope.ExemptCap, rev2.Envelope.Scope),
+                     (kit.Envelope.HitRadius, kit.Envelope.Epsilon, kit.Envelope.Significant, kit.Envelope.ExemptCap, kit.Envelope.Scope));
+        Assert.Equal(rev2.Envelope.ExemptVisualSlots, kit.Envelope.ExemptVisualSlots);
+        Assert.Equal(rev2.Envelope.ExemptEquipSlots, kit.Envelope.ExemptEquipSlots);
+    }
+
+    [Fact]
+    public void ARevision2KitStillLoadsAndSaysWhatItLacks()
+    {
+        // S1b composes the saved revision-2 kit through this catalog (EmptyDeltaIsTheRoot), so a kit with no races,
+        // no player.race and no playerBuilds must still LOAD; the race lints say what a shipped kit would lack.
+        var kit = KitCatalog.Parse(File.ReadAllText(FixturePath("humanoid-kit-rev2.json")));
+        foreach (var n in kit.Notices) _out.WriteLine(n);
+        Assert.Empty(kit.Races);
+        Assert.Null(kit.Player.Race);
+        Assert.Null(kit.Envelope.PlayerBuilds);
+        Assert.Equal(4, kit.Notices.Count);
+        AssertNoticeLike(kit, "races: missing");
+        AssertNoticeLike(kit, "exactly one race is marked player (D92), not 0");
+        AssertNoticeLike(kit, "player.race: missing");
+        AssertNoticeLike(kit, "envelope.playerBuilds: missing");
+    }
+
+    [Fact]
+    public void TheToyRaceFixtureLoadsWithNoNoticesAndReadsEveryKey()
+    {
+        var kit = Races();
+        AssertNoNotices(kit);
+        Assert.Equal(new[] { "planoman", "toy" }, kit.Races.Keys);
+        Assert.Equal(1.0, kit.Races.Values.Sum(r => r.Weight), 9);
+        var toy = kit.Races["toy"];
+        Assert.Null(toy.InvalidReason);
+        Assert.False(toy.Player);
+        Assert.Equal((1.62, 1.10, 5.0), (toy.Stature!.Value, toy.GearScale, toy.RestSplayAddDeg));
+        Assert.Equal(new[] { "group:toy.crest" }, toy.NameFeature[0]);
+        Assert.Equal(new[] { "part:wing.blade.R" }, toy.NameFeature[1]);
+        Assert.Equal(new[] { "toy.mount" }, toy.Always);
+        Assert.Equal(new KitSwatch("#A29E95", "metal", null), toy.Palette["armature"]);
+        Assert.Equal(new KitPosture(0.62, 10, 16, -24), toy.Posture);
+        Assert.Equal(new KitVec(0, 0.925, 0.140), toy.HangCtrl![0]);
+        Assert.Equal(7, toy.Add.Count);
+        Assert.Equal(new[] { "wing.R", "wingtail.R" }, toy.AddBones.OfType<JsonObject>().Select(b => (string)b["id"]!));
+        Assert.Equal(new KitHit(0.40, 1.57, 1.68, 0.94), toy.Builds!["standard"].Hit);
+        Assert.Equal(new KitRestLeg(14, 1, -28, 0), toy.Builds["standard"].RestLeg);
+        Assert.Equal(new KitHit(0.44, 1.62, null, null), toy.Builds["broad"].Hit);
+        Assert.Equal(0.6, toy.Heads!["blunt"].Weight);
+        Assert.Equal("[[0.070,1.040,0],[0.140,1.032,0]]", toy.Heads["blunt"].Parts!["muzzle"]!["ctrl"]!.ToJsonString());
+        Assert.Equal(new KitVec(0.072, 0.090, 0.068), toy.Heads["long"].Radii);
+        Assert.Equal(("seed", false), (toy.Tones!.AccentFrom, toy.Tones.Rich));
+        Assert.Equal(3, toy.Tones.Accent.Count);
+        Assert.Equal(new[] { "crest", "trailers", "ears" }, toy.Features.Keys);
+        Assert.Equal("plates", toy.Features["trailers"].Climate!["cold"]);
+        Assert.Empty(toy.Features["ears"].Options["none"]);
+        Assert.Equal(new KitWingSpread(0, 30, true), toy.Motion.Wings["wingtail.X.0"]);
+        Assert.Equal(new KitWingSpread(75, 18, false), toy.Motion.Wings["wing.X.0"]);
+        Assert.Equal((1.10, 0.90, 6.0), (toy.Motion.StrideScale, toy.Motion.ArmSwingScale, toy.Motion.RunLeanAddDeg));
+        var fit = toy.Fit!;
+        Assert.Equal("helmet.toy.band", fit.Family["helmet.medium"]);
+        Assert.Equal(new[] { "toy.ring.X" }, fit.Replace["pad.medium.X"]);
+        Assert.Equal(new[] { "prop.pack", "prop.apron", "prop.softcap" }, fit.AsBuilt);
+        Assert.Equal("hip", fit.Holster["back"]);
+        Assert.Equal(new KitWingYield(fit.WingYield!.Pieces, 8, 6), fit.WingYield);
+        Assert.Single(fit.Hide);
+        Assert.Null(fit.Hide[0].InvalidReason);
+        // shellWith on an added part, both sides (D110); the root builds' restLeg (zeros) and the canon block.
+        Assert.Equal("torso", toy.ShellWith["traps.R"]);
+        Assert.Equal("torso", toy.ShellWith["traps.L"]);
+        Assert.Equal(new KitRestLeg(0, 0, 0, 0), kit.Builds["standard"].RestLeg);
+        Assert.Equal((0.449956664, 0.875573678), kit.Canon!.BoneS["arm"]);
+        Assert.Equal(1.15175, kit.Canon.Heights["crown"]);
+        Assert.Equal(new KitVec(0.090, 0.098, 0.084), kit.Canon.Radii["head"]);
+        // Owners: race pieces carry their race; the race-only family its races; a garment that replaces a piece in the
+        // fit inherits what it replaces (D84): the ring is a SHOULDERS, layer-4 piece in group shoulder, of the chest.
+        Assert.Equal("toy", kit.Pieces["toy.crest.spined"].Race);
+        Assert.Null(kit.Pieces["helm.nasal"].Race);
+        Assert.Equal("armature", kit.Pieces["toy.mount"].Swatch);
+        Assert.Equal("accent", kit.Pieces["toy.crest.ridged"].Surface);
+        Assert.Equal(new[] { "toy" }, kit.Families["helmet"]["toy.band"].Races);
+        Assert.Empty(kit.Families["helmet"]["medium"].Races);
+        var ring = kit.Pieces["toy.ring.L"];
+        Assert.Equal(("SHOULDERS", 4, "shoulder", "chestplate"), (ring.Slot, ring.Layer, ring.Group, ring.EquipSlot));
+        Assert.Equal(("HEAD", "cap"), (kit.Pieces["toy.headcloth"].Slot, kit.Pieces["toy.headcloth"].Group));
+        Assert.Equal(("TORSO", 1), (kit.Pieces["toy.harness"].Slot, kit.Pieces["toy.harness"].Layer));
+    }
+
+    // ---- the lints, each red on its fixture (T42) ------------------------------------------------------
+
+    [Fact]
+    public void ARaceKeepsGsTopologyAndRegionIds()
+    {
+        // A renamed torso (removed, which is how a race would lose it).
+        var renamed = Races(j => Toy(j)["remove"] = new JsonArray("torso"));
+        AssertNoticeLike(renamed, "races.toy.remove: 'torso' is one of the 8 region parts");
+        AssertNoticeLike(renamed, "races.toy: the body has no 'torso'");
+        // ... and on G itself: a base whose torso is renamed leaves Planoman without it.
+        var g = Fixture(j => j["base"]!["parts"]!.AsArray().OfType<JsonObject>().Single(p => (string?)p["id"] == "torso")["id"] = "chest");
+        AssertNoticeLike(g, "races.planoman: the body has no 'torso'");
+        // set re-joints a bone; an added bone hangs from nothing; set names a part G does not have; an added part
+        // reuses G's id.
+        AssertNoticeLike(Races(j => Toy(j)["set"]!["bones"]!["spine"]!["joints"] = new JsonArray(0, 1)),
+                         "races.toy.set.bones.spine.joints: a race keeps G's 19 joints in order");
+        AssertNoticeLike(Races(j => Toy(j)["addBones"]![1]!["parent"] = "tail"), "its parent 'tail' is not a bone of G or an earlier added bone");
+        AssertNoticeLike(Races(j => Toy(j)["set"]!["parts"]!["wing"] = new JsonObject()), "races.toy.set.parts: 'wing' is not a part of G");
+        AssertNoticeLike(Races(j => AddPart(j, "jaw")["id"] = "head"), "races.toy.add: 'head' is already a part of the body");
+    }
+
+    [Fact]
+    public void ARaceKeepsTheKeyHexesAndBakesNonKeyColoursAsUnjoinedDetail()
+    {
+        // A key swatch's hex moved (the assembler solves the keys by hex, fact 92).
+        AssertNoticeLike(Races(j => Toy(j)["palette"]!["skin"]!["hex"] = "#B34D4E"), "races.toy.palette.skin: a race may change a key swatch's mat, never its hex");
+        // A non-key part with a join (T42's fixture), and one that is not DETAIL.
+        AssertNoticeLike(Races(j => AddPart(j, "claw.R")["join"] = new JsonObject { ["part"] = "hand.R", ["k"] = 0.01 }),
+                         "races.toy: part 'claw.R' in swatch 'claw' must be fuse detail with no join");
+        AssertNoticeLike(Races(j => AddPart(j, "wing.blade.R").Remove("fuse")), "part 'wing.blade.R' in swatch 'armature' must be fuse detail");
+    }
+
+    [Fact]
+    public void EveryRacesBindIsTheTurnedHang()
+    {
+        var kit = Races();
+        // A race that writes its arm controls must write its hang turned by the root's bind: the hanging controls
+        // themselves (revision 0's mistake) are red, and the correctly turned ones green.
+        var hang = kit.Races["toy"].HangCtrl!;
+        var a = kit.BindSplayDeg * Math.PI / 180.0;
+        JsonArray Ctrl(bool turned) => new(hang.Select(h =>
+        {
+            var d = h - hang[0];
+            var c = turned ? hang[0] + new KitVec(d.X, d.Y * Math.Cos(a) + d.Z * Math.Sin(a), -d.Y * Math.Sin(a) + d.Z * Math.Cos(a)) : h;
+            return (JsonNode)new JsonArray(c.X, c.Y, c.Z);
+        }).ToArray());
+        AssertNoticeLike(Races(j => Toy(j)["set"]!["bones"]!["arm.R"] = new JsonObject { ["ctrl"] = Ctrl(false) }),
+                         "races.toy.set: base.bones[arm.R].ctrl[1]");
+        AssertNoNotices(Races(j => Toy(j)["set"]!["bones"]!["arm.R"] = new JsonObject { ["ctrl"] = Ctrl(true) }));
+    }
+
+    [Fact]
+    public void RaceTonesAreQuietAndARichRaceIsRicher()
+    {
+        // The cap: 0.43, or 0.50 on a rich race (D103). #A05050 is exactly 0.50; #A34F4F is 0.515.
+        Assert.Equal(0.50, LookColor.FromHex("#A05050").ToHsv().S, 9);
+        var at50 = new[] { "#A05050" };
+        Assert.Single(KitLints.RaceTonesAreQuiet(new KitRaceTones(at50, Array.Empty<string>(), "none", false), "t"));
+        Assert.Empty(KitLints.RaceTonesAreQuiet(new KitRaceTones(at50, Array.Empty<string>(), "none", true), "t"));
+        Assert.Single(KitLints.RaceTonesAreQuiet(new KitRaceTones(new[] { "#A34F4F" }, Array.Empty<string>(), "none", true), "t"));
+        Assert.Single(KitLints.RaceTonesAreQuiet(new KitRaceTones(Array.Empty<string>(), new[] { "#A34F4F" }, "skin", true), "t"));
+        // The same tone at 0.50 through the parser: red on the toy, green once the toy is rich.
+        AssertNoticeLike(Races(j => Toy(j)["tones"]!["skin"]![0] = "#A05050"), "races.toy.tones.skin[0]: #A05050 has saturation 0.500, above 0.43");
+
+        // Richer than Planoman (D103's rule that can fail): the spec's Arval ramp is green; a copy that falls back to
+        // Planoman's own tone at one index is red on both halves there; index 0 (the pale end) is held to saturation
+        // only, so a less red pale end stays green.
+        var planoman = Shipped.SkinTones;
+        var arval = new[] { "#A17D56", "#97664E", "#825742", "#684335", "#442C23" };
+        Assert.Empty(KitLints.RicherThanPlanoman(arval, planoman, "t"));
+        var flat = arval.ToArray();
+        flat[3] = planoman[3];
+        var lines = KitLints.RicherThanPlanoman(flat, planoman, "t");
+        foreach (var l in lines) _out.WriteLine(l);
+        Assert.Equal(2, lines.Count);
+        Assert.Contains(lines, l => l.StartsWith("t[3]: ", StringComparison.Ordinal) && l.Contains("saturation"));
+        Assert.Contains(lines, l => l.StartsWith("t[3]: ", StringComparison.Ordinal) && l.Contains("redder"));
+        // Through the parser: a rich toy with the Arval ramp loads clean; with one index Planoman's, it is seen.
+        AssertNoNotices(Races(j => { Toy(j)["tones"]!["rich"] = true; Toy(j)["tones"]!["skin"] = new JsonArray(arval.Select(t => (JsonNode)t).ToArray()); }));
+        AssertNoticeLike(Races(j => { Toy(j)["tones"]!["rich"] = true; Toy(j)["tones"]!["skin"] = new JsonArray(flat.Select(t => (JsonNode)t).ToArray()); }),
+                         "races.toy.tones.skin[3]");
+        // An anatomy swatch over 0.43, and an emitting race swatch (no race glow in v1, D96).
+        AssertNoticeLike(Races(j => Toy(j)["palette"]!["claw"]!["hex"] = "#A05050"), "races.toy.palette.claw: #A05050 has saturation 0.500, above 0.43");
+        AssertNoticeLike(Races(j => Toy(j)["palette"]!["armature"]!["emit"] = 0.5), "races.toy.palette.armature: emit 0.5: no race glow");
+    }
+
+    [Fact]
+    public void FeaturePiecesBelongToTheirRaceAndLayersAreDistributions()
+    {
+        // A feature piece owned by another race (T42's fixture): a second race takes the toy's ears.
+        var other = Races(j =>
+        {
+            j["races"]!["planoman"]!["weight"] = 0.50;
+            j["races"]!["other"] = new JsonObject { ["weight"] = 0.10, ["builds"] = Toy(j)["builds"]!.DeepClone() };
+            Piece(j, "toy.ear.X")["race"] = "other";
+        });
+        AssertNoticeLike(other, "races.toy.features.ears.options.swept: 'toy.ear.X' is not owned by toy");
+        // A fourth option, weights that do not sum to 1, a default that is no option, a climate onto nothing.
+        var four = Races(j =>
+        {
+            var o = Toy(j)["features"]!["crest"]!["options"]!.AsObject();
+            o["a"] = new JsonArray();
+            o["b"] = new JsonArray();
+        });
+        AssertNoticeLike(four, "races.toy.features.crest.options: 4 options; a detail layer has one to three");
+        AssertNoticeLike(Races(j => Toy(j)["features"]!["crest"]!["weights"]!["spined"] = 0.5), "races.toy.features.crest.weights: they sum to 0.9, not 1");
+        AssertNoticeLike(Races(j => Toy(j)["features"]!["crest"]!["default"] = "frilled"), "races.toy.features.crest.default: 'frilled' is not an option");
+        AssertNoticeLike(Races(j => Toy(j)["features"]!["trailers"]!["climate"]!["mild"] = "plumes"), "races.toy.features.trailers.climate.mild: 'plumes' is not an option");
+        // always names the race's own pieces; a general family may not carry a race piece.
+        AssertNoticeLike(Races(j => Toy(j)["always"] = new JsonArray("helm.nasal")), "races.toy.always: 'helm.nasal' is not owned by toy");
+        AssertNoticeLike(Races(j => Family(j, "helmet", "medium")["steps"]!["3"]!.AsArray().Add("toy.band.fin")),
+                         "families.helmet.medium: 'toy.band.fin' belongs to race toy");
+    }
+
+    [Fact]
+    public void ExactlyOnePlayerRaceAndItIsPlanoman()
+    {
+        var two = Races(j => Toy(j)["player"] = true);
+        AssertNoticeLike(two, "races: exactly one race is marked player (D92), not 2 (planoman, toy)");
+        AssertNoticeLike(two, "races.toy.player: players are Planoman only");
+        AssertNoticeLike(Fixture(j => j["player"]!["race"] = "toy"), "player.race: 'toy' must be planoman");
+        AssertNoticeLike(Fixture(j => j["player"]!.AsObject().Remove("race")), "player.race: missing");
+        var moved = Fixture(j => { j["races"]!["planoman"]!["player"] = false; });
+        AssertNoticeLike(moved, "not 0");
+    }
+
+    [Fact]
+    public void NoRacePieceHumsAndAFixedPieceBakesItsRacesSwatch()
+    {
+        AssertNoticeLike(Races(j => Piece(j, "toy.ear.X")["surface"] = "hum"), "pieces[toy.ear.X]: a race piece has no hum surface");
+        AssertNoticeLike(Races(j => Piece(j, "toy.mount")["swatch"] = "gilt"), "pieces[toy.mount]: swatch 'gilt' is not in race toy's palette");
+        AssertNoticeLike(Races(j => { Piece(j, "toy.ear.X").Remove("race"); Piece(j, "toy.ear.X")["surface"] = "fixed"; Piece(j, "toy.ear.X")["swatch"] = "claw"; }),
+                         "pieces[toy.ear.X]: a fixed piece bakes a swatch of its race's palette, so it names its race");
+        // The grammar: a fixed piece names its swatch; nothing else may.
+        AssertNoticeLike(Races(j => Piece(j, "toy.mount").Remove("swatch")), "(toy.mount): invalid");
+        AssertNoticeLike(Races(j => Piece(j, "toy.ear.X")["swatch"] = "claw"), "only a fixed piece names a swatch");
+        // A race piece is read against its race's body: a shell on the cranium is a known part there, and nowhere else.
+        AssertNoticeLike(Races(j => Piece(j, "toy.band.cranium").Remove("race")), "'cranium' is not a base part");
+        AssertNoticeLike(Races(j => Piece(j, "toy.ear.X")["race"] = "elf"), "'elf' is not a race of this kit");
+        AssertNoticeLike(Races(j => Piece(j, "toy.ear.X")["parts"]![0]!["rides"] = "wing.R.7"), "'wing.R.7' is not a joint of the base body");
+    }
+
+    [Fact]
+    public void AFitNamesRealFamiliesAndPieces()
+    {
+        AssertNoticeLike(Races(j => Toy(j)["fit"]!["family"]!["helmet.nope"] = "helmet.toy.band"), "races.toy.fit.family: 'helmet.nope' is not a family");
+        AssertNoticeLike(Races(j => Toy(j)["fit"]!["family"]!["helmet.medium"] = "boots.light"), "'boots.light' is a boots family; a race draws a family as another of the same slot");
+        AssertNoticeLike(Races(j => Toy(j)["fit"]!["replace"]!["nothing.X"] = "toy.ring.X"), "races.toy.fit.replace: 'nothing.X' is not a piece");
+        AssertNoticeLike(Races(j => Toy(j)["fit"]!["asBuilt"]!.AsArray().Add("prop.strawhat")), "races.toy.fit.asBuilt: 'prop.strawhat' is also replaced");
+        AssertNoticeLike(Races(j => Toy(j)["fit"]!["hide"]![0]!["hides"] = new JsonArray("group:nobody")), "races.toy.fit.hide[0] (group:helm): invalid: 'group:nobody' names no piece");
+        // A race hide rule that closes a loop with a kit rule is refused like a kit cycle.
+        AssertNoticeLike(Races(j => Toy(j)["fit"]!["hide"]!.AsArray().Add(JsonNode.Parse("""{ "hider": "group:hair.top", "hides": ["group:cap"] }"""))), "a cycle");
+        // A race-only family may be drawn only by its races.
+        var other = Races(j =>
+        {
+            j["races"]!["planoman"]!["weight"] = 0.50;
+            j["races"]!["other"] = new JsonObject { ["weight"] = 0.10, ["builds"] = Toy(j)["builds"]!.DeepClone(),
+                                                    ["fit"] = JsonNode.Parse("""{ "family": { "helmet.light": "helmet.toy.band" } }""") };
+        });
+        AssertNoticeLike(other, "races.other.fit.family.helmet.light: 'helmet.toy.band' may be worn by toy alone");
+    }
+
+    [Fact]
+    public void RaceFitKeepsEveryStep()
+    {
+        Assert.Empty(KitLints.RaceFitKeepsEveryStep(Races()));
+        // Replacing the race-only family's step-2 piece by nothing empties that step on the toy (D17).
+        var kit = Races(j => Toy(j)["fit"]!["replace"]!["toy.band.rim"] = null);
+        AssertNoticeLike(kit, "races.toy.fit: helmet.medium (drawn as helmet.toy.band) step 2 adds or replaces nothing on toy");
+    }
+
+    [Fact]
+    public void NameFeaturesSurviveEveryLodAndEveryOutfit()
+    {
+        // D109: every part of every member carries lod2 (T42's fixture: a name-feature part without it).
+        AssertNoticeLike(Races(j => Piece(j, "toy.crest.spined")["parts"]![1]!.AsObject().Remove("lod2")),
+                         "races.toy.nameFeature[0]: 'toy.crest.spined' part 1 has no \"lod2\": true");
+        AssertNoticeLike(Races(j => AddPart(j, "wing.blade.R").Remove("lod2")), "races.toy.nameFeature[1]: part 'wing.blade.R' has no \"lod2\": true");
+        // An empty set, and a member that names nothing.
+        AssertNoticeLike(Races(j => Toy(j)["nameFeature"]!.AsArray().Add(new JsonArray())), "races.toy.nameFeature[2]: an any-of set names at least one group or part");
+        AssertNoticeLike(Races(j => Toy(j)["nameFeature"]![0] = new JsonArray("group:toy.horns")), "'group:toy.horns' names no group of toy's pieces");
+
+        // NameFeatureNeverHidden over any-of sets (T42's fixtures; spec 3.1.12): an outside hide rule that removes
+        // both members of a set is red ...
+        var both = Races(j =>
+        {
+            Toy(j)["nameFeature"]![0] = new JsonArray("group:toy.crest", "group:toy.ears");
+            Piece(j, "toy.ear.X")["parts"]![0]!["lod2"] = true;
+            Toy(j)["fit"]!["hide"] = JsonNode.Parse("""[ { "hider": "group:helm", "hides": ["group:toy.crest", "group:toy.ears"] } ]""");
+        });
+        AssertNoticeLike(both, "races.toy.nameFeature[0] [group:toy.crest, group:toy.ears]: some look can leave every member hidden or absent");
+        // ... while a member that hides the other keeps the set alive (the Nerrus visor over its crown, D105): green.
+        AssertNoNotices(Races(j =>
+        {
+            Toy(j)["nameFeature"]![0] = new JsonArray("group:toy.crest", "group:toy.ears");
+            Piece(j, "toy.ear.X")["parts"]![0]!["lod2"] = true;      // a member now, so it survives LOD2 too (D109)
+            Toy(j)["fit"]!["hide"] = JsonNode.Parse("""[ { "hider": "group:toy.ears", "hides": ["group:toy.crest"] } ]""");
+        }));
+        // A replacement that takes a member away is the same failure, and so is a layer with an option that draws none.
+        AssertNoticeLike(Races(j => Toy(j)["fit"]!["replace"]!["toy.crest.ridged"] = null), "races.toy.nameFeature[0] [group:toy.crest]");
+        AssertNoticeLike(Races(j => Toy(j)["features"]!["crest"]!["options"]!["spined"] = new JsonArray()), "races.toy.nameFeature[0] [group:toy.crest]");
+    }
+
+    [Fact]
+    public void RolePropsFitEveryRace()
+    {
+        // The worn props of npc-looks.json's role presets today (the farmer's straw hat, the merchant's pack, the
+        // keeper's apron and soft cap); S3 reads them from the file. Every race but Planoman decides each.
+        var worn = new[] { "prop.strawhat", "prop.pack", "prop.apron", "prop.softcap" };
+        Assert.Empty(KitLints.RolePropsFitEveryRace(Races(), worn));
+        Assert.Empty(KitLints.RolePropsFitEveryRace(Shipped, worn));      // S7c: every other race decides every prop
+        var lines = KitLints.RolePropsFitEveryRace(Races(j => Toy(j)["fit"]!["asBuilt"]!.AsArray().RemoveAt(1)), worn);
+        Assert.Equal(new[] { "races.toy.fit: worn prop 'prop.apron' is neither replaced nor asBuilt; decide it on this race before it ships (spec 3.1.12)" }, lines);
+    }
+
+    [Fact]
+    public void PlayerBuildsHitsAndWeights()
+    {
+        AssertNoticeLike(Fixture(j => j["envelope"]!["playerBuilds"] = new JsonArray("standard", "huge")), "envelope.playerBuilds: 'huge' is not a build");
+        AssertNoticeLike(Fixture(j => j["envelope"]!.AsObject().Remove("playerBuilds")), "envelope.playerBuilds: missing");
+        // A build with no hit: one of the toy's, and one of the root builds (Planoman's).
+        AssertNoticeLike(Races(j => Toy(j)["builds"]!["slim"]!.AsObject().Remove("hit")), "races.toy.builds.slim.hit: missing");
+        AssertNoticeLike(Fixture(j => j["builds"]!["broad"]!.AsObject().Remove("hit")), "builds.broad.hit: missing");
+        AssertNoticeLike(Races(j => Toy(j).Remove("builds")), "races.toy.builds: missing: a race other than Planoman restates its builds");
+        // Weights summing to 0.9 (T42's fixture), and a stature that is not the standard fit x 1.152 (D98).
+        AssertNoticeLike(Races(j => Toy(j)["weight"] = 0.30), "races: the weights present sum to 0.9, not 1");
+        AssertNoticeLike(Races(j => Toy(j)["stature"] = 1.70), "races.toy.stature: 1.7 is not builds.standard.fit x 1.152");
+        // A hit is a positive size: a zero radius is a broken entry, not a stored number.
+        AssertNoticeLike(Races(j => Toy(j)["builds"]!["slim"]!["hit"]!["radius"] = 0), "races.toy: invalid");
+    }
+
+    [Fact]
+    public void ShellWithAndWingJointsNameTheBody()
+    {
+        AssertNoticeLike(Races(j => AddPart(j, "traps.R")["shellWith"] = "cape"), "races.toy: part 'traps.R' is shelled with 'cape', which is not a part of the body");
+        AssertNoticeLike(Races(j => Toy(j)["motion"]!["wings"]!["spread"]!["tail.X.0"] = JsonNode.Parse("""{ "outDeg": 0, "backDeg": 0 }""")),
+                         "races.toy.motion.wings.spread: 'tail.X.0' is not a joint of toy's body");
+        AssertNoticeLike(Races(j => Toy(j)["heads"]!["blunt"]!["parts"]!["snout"] = new JsonObject()), "races.toy.heads.blunt.parts: 'snout' is not a part of toy's body");
+    }
+
+    [Fact]
+    public void TheCanonBlockIsStrict()
+    {
+        // D100: a canonical map with a missing or disordered landmark has nowhere to send what was authored there, so
+        // the block fails the whole file (one warning, capsule mode) like any broken top-level block.
+        var dir = Directory.CreateTempSubdirectory("kit-canon");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(dir.FullName, "Definitions.JSON"));
+            var path = Path.Combine(dir.FullName, "Definitions.JSON", KitCatalog.FileName);
+            var missing = RaceJson;
+            missing["canon"]!["heights"]!.AsObject().Remove("knee");
+            File.WriteAllText(path, missing.ToJsonString());
+            var (a, wa, _) = KitCatalog.Load(dir.FullName);
+            Assert.Null(a);
+            Assert.Contains("canon.heights", wa);
+            var disordered = RaceJson;
+            disordered["canon"]!["heights"]!["knee"] = 0.05;
+            File.WriteAllText(path, disordered.ToJsonString());
+            Assert.Contains("climb", KitCatalog.Load(dir.FullName).Warning);
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void ABrokenRaceIsOneNoticeNotADeadKit()
+    {
+        var kit = Races(j => Toy(j)["tones"]!["accentFrom"] = "moon");
+        AssertNoticeLike(kit, "races.toy: invalid");
+        Assert.NotNull(kit.Races["toy"].InvalidReason);
+        Assert.Null(kit.Races["planoman"].InvalidReason);
+        Assert.NotEmpty(kit.Pieces);
     }
 }

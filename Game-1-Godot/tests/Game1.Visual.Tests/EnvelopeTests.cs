@@ -22,7 +22,62 @@ namespace Game1.Visual.Tests;
 //
 // Lives here, in the first of W2d's files, because section 14 gives W2d exactly six files and no helper file; the five
 // others reach it as internal types of the same test assembly.
+//
+// REVISION 3 (task S8a, the species tree: D90-D110, spec 3.1.8, 3.1.10-3.1.12, 9.4, T40). The probe draws a look of ANY
+// race, still never a model of one: the race's composed base body (PeopleKit's race overloads, RaceTree.Compose), its
+// pieces built for that race (PieceBuilder's race overload: the posture frame, the canonical maps, gearScale), the race's
+// look assembled by the one assembler, and the race's own rig posed by the one solver with the race's motion
+// (RaceTree.MotionFor) and, for a winged race, its wings (PeopleRace.Wings, the look's rest yield, WingSpread01 0 or 1).
+// A race look is dressed the way PlayerLook dresses a preview body (spec 4.4 revision 3), through the ONE implementation
+// of every step that has one: the family map is GearLook.MapFamily, the replacements, the race's hide rules, the
+// placement parameters and the sort are LookOutfit.Finish's race overload, the feature and always-worn pieces are
+// LookRace.Pieces and the wings' yield LookRace.WingYield, all Game1.Core internals reached by reflection (CoreLooks),
+// as PeopleShipped.Finish reaches the Planoman Finish, so this suite never re-derives arithmetic S3 owns. Planoman is
+// drawn exactly as before: every Planoman method keeps its body, so W2d's measurements do not move.
 // =====================================================================================================================
+
+/// <summary>
+/// The Game1.Core look steps a race look needs that Core keeps internal (S3's one implementation of each), reached by
+/// reflection by name and parameter count (Core grants no InternalsVisibleTo, and a second copy here would be the "two
+/// tables" failure the body system rejected). A renamed or re-shaped method is an exception naming it, never a
+/// plausible default.
+/// </summary>
+internal static class CoreLooks
+{
+    private static readonly System.Reflection.Assembly Core = typeof(LookContext).Assembly;
+    private const System.Reflection.BindingFlags Any = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+
+    private static System.Reflection.MethodInfo Method(string type, string name, int parameters)
+        => Core.GetType(type, throwOnError: true)!.GetMethods(Any).SingleOrDefault(m => m.Name == name && m.GetParameters().Length == parameters)
+           ?? throw new InvalidOperationException($"{type}.{name} with {parameters} parameters is gone; the race look steps have one implementation (S3)");
+
+    private static readonly Lazy<System.Reflection.MethodInfo> FinishRace = new(() => Method("Game1.Core.Looks.LookOutfit", "Finish", 6));
+    private static readonly Lazy<System.Reflection.MethodInfo> MapFamilyM = new(() => Method("Game1.Core.Looks.GearLook", "MapFamily", 9));
+    private static readonly Lazy<System.Reflection.MethodInfo> RacePiecesM = new(() => Method("Game1.Core.Looks.LookRace", "Pieces", 4));
+    private static readonly Lazy<System.Reflection.MethodInfo> WingYieldM = new(() => Method("Game1.Core.Looks.LookRace", "WingYield", 2));
+
+    /// <summary>LookOutfit.Finish(candidates, race, build, ctx, head, slotMaterials: null): the race's replacements (a
+    /// worn prop's in the prop's material), the kit's and the race's hide rules to one fixed point, the placement
+    /// parameters on the race's body, the sort (spec 4.4 steps 4, 5 and 8).</summary>
+    public static IReadOnlyList<LookPiece> Finish(IEnumerable<LookPiece> pieces, string race, string build, string head, LookContext ctx)
+        => (IReadOnlyList<LookPiece>)FinishRace.Value.Invoke(null, new object?[] { pieces, race, build, ctx, head, null })!;
+
+    /// <summary>GearLook.MapFamily: the family a race draws in place of <paramref name="family"/> (its fit.family map,
+    /// the variant taken modulo the target's), or null when the map names a family the race may not wear.</summary>
+    public static (KitFamily Family, int Variant)? MapFamily(KitRaceFit fit, string slot, KitFamily family, int step, int variant, string race,
+                                                            LookContext ctx, List<string> notices)
+        => MapFamilyM.Value.Invoke(null, new object?[] { fit, slot, family, step, variant, race, ctx, notices, "S8a probe" }) is ValueTuple<KitFamily, int> t
+            ? (t.Item1, t.Item2) : null;
+
+    /// <summary>LookRace.Pieces: a race's option or always list as LookPieces (each id expanded, its own fixed material
+    /// or "", no equipment slot).</summary>
+    public static IEnumerable<LookPiece> RacePieces(IEnumerable<string> ids, string what, LookContext ctx, List<string> notices)
+        => ((IEnumerable<LookPiece>)RacePiecesM.Value.Invoke(null, new object?[] { ids, what, ctx, notices })!).ToArray();
+
+    /// <summary>LookRace.WingYield: the wings' rest turn (out, back) while a fit.wingYield piece is in the finished look.</summary>
+    public static (float Out, float Back) WingYield(KitRace? race, IReadOnlyList<LookPiece> finished)
+        => WingYieldM.Value.Invoke(null, new object?[] { race, finished }) is ValueTuple<float, float> t ? (t.Item1, t.Item2) : (0f, 0f);
+}
 
 /// <summary>One armor item of an outfit: the family of an equipment slot at a step, and the variant index into
 /// <see cref="KitFamily.VariantsAt"/> (-1 when the family has none at that step).</summary>
@@ -45,12 +100,13 @@ internal sealed class PeopleWorld
     private static readonly ConcurrentDictionary<string, Lazy<IReadOnlyList<PosedSkin>>> PoseCache = new(StringComparer.Ordinal);
 
     public static readonly Lazy<PeopleWorld> Shipped = new(() =>
-        new PeopleWorld("shipped", PeopleShipped.Catalog.Value, PeopleShipped.Kit.Value, PeopleShipped.Builder.Value,
+        new PeopleWorld("shipped", KitJson(), PeopleShipped.Catalog.Value, PeopleShipped.Kit.Value, PeopleShipped.Builder.Value,
                         PeopleShipped.Context.Value));
 
-    private PeopleWorld(string name, KitCatalog kit, PeopleKit people, PieceBuilder builder, LookContext ctx)
+    private PeopleWorld(string name, JsonObject json, KitCatalog kit, PeopleKit people, PieceBuilder builder, LookContext ctx)
     {
         Name = name;
+        _json = json;
         Kit = kit;
         People = people;
         Builder = builder;
@@ -58,7 +114,17 @@ internal sealed class PeopleWorld
         Assembler = new LookAssembler(kit, Cfg, PeopleShipped.Palette.Value, PeopleShipped.Npc.Value.Muted, ctx.Gear.SlotCodes, Par);
     }
 
+    private readonly JsonObject _json;
+
     public string Name { get; }
+
+    /// <summary>Revision 3: the kit tree this world was parsed from, as a fresh copy (a derived fixture edits its own).</summary>
+    public JsonObject Json => (JsonObject)_json.DeepClone();
+
+    /// <summary>Revision 3: a world over THIS world's kit edited by <paramref name="edit"/> (a fixture of a fixture: the cut
+    /// solids of a toy-race world are the toy kit's, never the shipped kit's).</summary>
+    public PeopleWorld Derive(string name, Action<JsonObject> edit) => FromJson(name, Json, edit, out _);
+
     public KitCatalog Kit { get; }
     public PeopleKit People { get; }
     public PieceBuilder Builder { get; }
@@ -70,14 +136,31 @@ internal sealed class PeopleWorld
     public static JsonObject KitJson()
         => (JsonObject)JsonNode.Parse(File.ReadAllText(Path.Combine(Env.Root, "Definitions.JSON", KitCatalog.FileName)))!;
 
+    /// <summary>
+    /// Revision 3: S1a's toy-race kit (tests/Game1.Core.Tests/fixtures/humanoid-kit-races.json) as a mutable tree: the
+    /// revision-2 body with a canon block, Planoman and one race, "toy", which has a posture, wing and tail bones, a
+    /// claw, a ctrl-loft cranium with a race helmet family on it, a trapezius with its shellWith companion, crest,
+    /// trailer and ear feature pieces, an always-worn mount and a fit. The race loops' machinery is proven on it
+    /// (spec 14 S8a: "as machinery on fixtures"), because the shipped kit holds no race until S7b.
+    /// </summary>
+    public static JsonObject ToyJson() => (JsonObject)JsonNode.Parse(File.ReadAllText(RaceBaseTests.CoreFixture("humanoid-kit-races.json")))!;
+
+    /// <summary>The toy-race kit as a world, unedited (shared: its bases and pieces mesh once per run).</summary>
+    public static readonly Lazy<PeopleWorld> Toy = new(() => ToyFixture("toy", _ => { }));
+
+    /// <summary>A world over the toy-race kit edited by <paramref name="edit"/> (the same rules as <see cref="Fixture(string, Action{JsonObject})"/>).</summary>
+    public static PeopleWorld ToyFixture(string name, Action<JsonObject> edit) => FromJson(name, ToyJson(), edit, out _);
+
     /// <summary>A world over the shipped kit edited by <paramref name="edit"/>. The fixture must still load (a fixture
     /// that broke the parser would test the parser, not the rule); its catalog notices are returned for the case to
     /// assert on when the fixture is ABOUT a lint.</summary>
     public static PeopleWorld Fixture(string name, Action<JsonObject> edit) => Fixture(name, edit, out _);
 
     public static PeopleWorld Fixture(string name, Action<JsonObject> edit, out IReadOnlyList<string> notices)
+        => FromJson(name, KitJson(), edit, out notices);
+
+    private static PeopleWorld FromJson(string name, JsonObject json, Action<JsonObject> edit, out IReadOnlyList<string> notices)
     {
-        var json = KitJson();
         edit(json);
         var kit = KitCatalog.Parse(json.ToJsonString());
         notices = kit.Notices;
@@ -88,7 +171,7 @@ internal sealed class PeopleWorld
         foreach (var f in kit.Families.Values.SelectMany(fs => fs.Values).Where(f => f.Name.StartsWith("test.", StringComparison.Ordinal)))
             Assert.True(f.InvalidReason is null, $"fixture '{name}': family {f.Name} is invalid: {f.InvalidReason}");
         var people = new PeopleKit(kit, Cfg, Env.Rows, Par);
-        return new PeopleWorld(name, kit, people,
+        return new PeopleWorld(name, json, kit, people,
                                new PieceBuilder(people, PeopleShipped.Palette.Value, PeopleShipped.Npc.Value.Muted),
                                PeopleShipped.ContextFor(kit));
     }
@@ -106,24 +189,35 @@ internal sealed class PeopleWorld
 
     // ---- meshes ---------------------------------------------------------------------------------------------------
 
-    public BaseMesh Base(string build, string head)
+    public BaseMesh Base(string build, string head) => Base(KitCatalog.Planoman, build, head);
+
+    /// <summary>Revision 3: a race's base body (PeopleKit.BaseRecipe(race, ...), LookAssembler.MeshBase(kit, race, ...)).
+    /// Keyed by the recipe hash, which carries the composed row, so two kits whose race composes to one body share it.</summary>
+    public BaseMesh Base(string race, string build, string head)
     {
-        var r = People.BaseRecipe(build, head);
-        return BaseCache.GetOrAdd($"{r.Hash:x16}|{build}|{head}",
-                                  _ => new Lazy<BaseMesh>(() => Assembler.MeshBase(People, build, head))).Value;
+        var r = People.BaseRecipe(race, build, head);
+        return BaseCache.GetOrAdd($"{r.Hash:x16}|{race}|{build}|{head}",
+                                  _ => new Lazy<BaseMesh>(() => Assembler.MeshBase(People, race, build, head))).Value;
     }
 
     /// <summary>A worn piece meshed at all three LODs. Keyed by the recipe the builder makes (its hash carries every
     /// geometry and palette input, the lattice included) plus the look's own key for the piece, so the mesh served is
     /// exactly the one this world's builder would mesh.</summary>
-    public PieceMesh Piece(string build, string head, LookPiece p, bool muted)
+    public PieceMesh Piece(string build, string head, LookPiece p, bool muted) => Piece(KitCatalog.Planoman, build, head, p, muted);
+
+    /// <summary>Revision 3: a piece built for a race (its recipe id carries the race segment, spec 5.2), so it can only
+    /// be assembled into a look of that race.</summary>
+    public PieceMesh Piece(string race, string build, string head, LookPiece p, bool muted)
     {
-        var built = Builder.Build(build, head, p, muted);
+        var built = Builder.Build(race, build, head, p, muted);
         Kit.Pieces.TryGetValue(p.PieceId, out var kp);
         var masks = kp is { InvalidReason: null, Forms.Count: > 0 } && kp.Forms.All(f => f.Kind is KitFormKind.Shell or KitFormKind.Band);
         var key = $"{built.Recipe.Hash:x16}|{built.Recipe.EnemyId}|{p.PieceId}@{p.Material}#{p.Param}|{muted}|{masks}|{p.Layer}|{p.Slot}";
-        return PieceCache.GetOrAdd(key, _ => new Lazy<PieceMesh>(() => Assembler.MeshPiece(Builder, build, head, p, muted))).Value;
+        return PieceCache.GetOrAdd(key, _ => new Lazy<PieceMesh>(() => Assembler.MeshPiece(Builder, race, build, head, p, muted))).Value;
     }
+
+    /// <summary>The recipe a piece of a look is meshed from (the race's builder output), for the per-part checks.</summary>
+    public BodyRecipe PieceRecipe(LookRecipe look, LookPiece p) => Builder.Build(look.Race, look.Build, look.Head, p, look.Muted).Recipe;
 
     // ---- looks ----------------------------------------------------------------------------------------------------
 
@@ -165,16 +259,105 @@ internal sealed class PeopleWorld
     public LookRecipe Wear(string build, IReadOnlyList<Outfit> items, string head = "round", IEnumerable<LookPiece>? extra = null)
         => Player(build, head, Dress(build, items, extra), SplayOf(items));
 
-    /// <summary>Every family of every armor slot at every step and every variant, worn alone (spec 3.1.8 scope).</summary>
-    public IEnumerable<Outfit> EveryFamilyAlone()
+    /// <summary>
+    /// Revision 3: an outfit worn by a body of <paramref name="race"/>, dressed as PlayerLook dresses a preview body
+    /// (spec 4.4 revision 3): the race's identity (no hair or beard; the player's skin index clamped to the race's ramp;
+    /// accent 0 where the race has an accent ramp), each detail layer's option (<paramref name="features"/> by layer
+    /// name, else the layer's default), the always-worn pieces, every item's family through the race's fit.family
+    /// (GearLook.MapFamily: same step, the variant modulo the target's), then LookOutfit.Finish on the race (its
+    /// replacements, its and the kit's hide rules, the placement parameters on its body), the splay of the drawn chest
+    /// family plus the race's restSplayAddDeg, and the wings' yield. Items name SOURCE families, as an item's weight
+    /// would; the map is applied once, here. Planoman is <see cref="Wear(string, IReadOnlyList{Outfit}, string, IEnumerable{LookPiece}?)"/>
+    /// itself, so a Planoman look is byte-equal to W2d's. A family the map refuses is an assertion, never a silent
+    /// placeholder (D21: a miss in a measurement would be measured as if it were the family).
+    /// </summary>
+    public LookRecipe WearRace(string race, string build, IReadOnlyList<Outfit> items, string? head = null,
+                               IReadOnlyDictionary<string, string>? features = null, IEnumerable<LookPiece>? extra = null)
     {
+        if (race == KitCatalog.Planoman) return Wear(build, items, head ?? "round", extra);
+        Assert.True(Kit.Races.TryGetValue(race, out var block) && block.InvalidReason is null, $"{Name}: race '{race}' is not a loaded race");
+        head ??= RaceTree.HeadsOf(Kit, race)[0];
+        var notices = new List<string>();
+        var pieces = new List<LookPiece>();
+        foreach (var (name, layer) in block!.Features)
+        {
+            var option = features is not null && features.TryGetValue(name, out var chosen) ? chosen : layer.Default;
+            Assert.True(layer.Options.TryGetValue(option, out var ids), $"{Name}: race '{race}' layer '{name}' has no option '{option}'");
+            pieces.AddRange(CoreLooks.RacePieces(ids!, $"races.{race}.features.{name}.{option}", Ctx, notices));
+        }
+        pieces.AddRange(CoreLooks.RacePieces(block.Always, $"races.{race}.always", Ctx, notices));
+        float? chestSplay = null;
+        foreach (var o in items)
+        {
+            var (f, variant) = Drawn(race, o, notices);
+            pieces.AddRange(Kit.PiecesFor(f, o.Step, variant).Select(id => PeopleShipped.Worn(Kit.Pieces[id], BodyMaterial(f))));
+            if (o.Slot == "chestplate") chestSplay = (float)f.ArmSplayDeg;
+        }
+        if (extra is not null) pieces.AddRange(extra);
+        Assert.True(notices.Count == 0, $"{Name}: a {race} look noticed: {string.Join("; ", notices)}");
+        var finished = CoreLooks.Finish(pieces, race, build, head, Ctx);
+        var (wingOut, wingBack) = CoreLooks.WingYield(block, finished);
+        var ramp = block.Tones?.Skin ?? Kit.SkinTones;
+        return new LookRecipe
+        {
+            KitVersion = Kit.KitVersion, Race = race, Build = build, Head = head,
+            SkinTone = Math.Clamp(Kit.Player.Skin, 0, Math.Max(0, ramp.Count - 1)),
+            AccentTone = block.Tones is { AccentFrom: not "none" } t && t.Accent.Count > 0 ? 0 : -1,
+            HairTone = Kit.Player.HairTone, UnderlayerTint = Kit.Player.Underlayer, Muted = false,
+            ArmSplayDeg = (chestSplay ?? PlayerLook.DefaultSplayDeg) + (float)block.RestSplayAddDeg,
+            WingOutDeg = wingOut, WingBackDeg = wingBack, Pieces = finished,
+            Held = Array.Empty<HeldLook>(), Flair = Array.Empty<FlairItem>(), Mark = true, DevMarker = false, Notices = Array.Empty<string>(),
+        };
+    }
+
+    /// <summary>The family and variant a race draws for one item (GearLook.MapFamily; Planoman wears it as built).</summary>
+    public (KitFamily Family, int Variant) Drawn(string race, Outfit o, List<string>? notices = null)
+    {
+        var f = Kit.Families[o.Slot][o.Family];
+        if (race == KitCatalog.Planoman || Kit.Races[race].Fit is not { } fit) return (f, o.Variant);
+        var list = notices ?? new List<string>();
+        var drawn = CoreLooks.MapFamily(fit, o.Slot, f, o.Step, o.Variant, race, Ctx, list);
+        Assert.True(drawn is not null, $"{Name}: race '{race}' may not wear {o.Slot}.{o.Family}: {string.Join("; ", list)}");
+        return drawn!.Value;
+    }
+
+    /// <summary>The races a world holds, Planoman first then the races block's other keys in order.</summary>
+    public IReadOnlyList<string> Races => new[] { KitCatalog.Planoman }.Concat(Kit.Races.Keys.Where(r => r != KitCatalog.Planoman)).ToArray();
+
+    /// <summary>Every family of every armor slot at every step and every variant, worn alone (spec 3.1.8 scope).
+    /// Revision 3: Planoman's scope; a race-only family (its `races` list) is outside it (spec 3.1.8 envelope scope,
+    /// 3.1.12), which changes nothing on a kit with no race families.</summary>
+    public IEnumerable<Outfit> EveryFamilyAlone() => EveryFamilyAlone(KitCatalog.Planoman);
+
+    /// <summary>
+    /// Revision 3 (spec 3.1.8 "the same runs per race, on every family the race's fit admits", T40): every family a body
+    /// of <paramref name="race"/> may be dressed in, at every step and variant, as SOURCE outfits (an item's family before
+    /// the race's map), one per distinct DRAWN (family, step, variant): every family no race owns, plus the race's own
+    /// race-only families; two sources the map draws alike (the Versyn's padded and heavy chests as mail) are measured
+    /// once. For Planoman exactly W2d's list, less any race-only family.
+    /// </summary>
+    public IEnumerable<Outfit> EveryFamilyAlone(string race)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (slot, fams) in Kit.Families)
             foreach (var (name, f) in fams)
+            {
+                if (f.Races.Count > 0 && (race == KitCatalog.Planoman || !f.Races.Contains(race, StringComparer.Ordinal))) continue;
                 for (var step = 1; step <= 4; step++)
                 {
                     var n = f.VariantsAt(step).Count;
-                    for (var v = n == 0 ? -1 : 0; v < Math.Max(n, 0); v++) yield return new Outfit(slot, name, step, v);
+                    for (var v = n == 0 ? -1 : 0; v < Math.Max(n, 0); v++)
+                    {
+                        var o = new Outfit(slot, name, step, v);
+                        if (race != KitCatalog.Planoman)
+                        {
+                            var (drawn, dv) = Drawn(race, o);
+                            if (!seen.Add($"{slot}.{drawn.Name}:{step}:{dv}")) continue;
+                        }
+                        yield return o;
+                    }
                 }
+            }
     }
 
     /// <summary>
@@ -191,7 +374,8 @@ internal sealed class PeopleWorld
             foreach (var (slot, fams) in Kit.Families)
             {
                 var key = $"clearance:{c.RandomSeed}:{i}:{slot}";
-                var names = fams.Keys.ToArray();
+                // Planoman's outfits: a race-only family is outside the player's scope (revision 3; none ships before S7c).
+                var names = fams.Where(kv => kv.Value.Races.Count == 0).Select(kv => kv.Key).ToArray();
                 var name = names[LookHash.Pick(key + ":family", names.Length)];
                 var step = 1 + LookHash.Pick(key + ":step", 4);
                 var n = fams[name].VariantsAt(step).Count;
@@ -208,9 +392,18 @@ internal sealed class PeopleWorld
     /// nation with an emblem, worn props on; then the Battle Master (combat_trainer) built from his own definition.
     /// Held props are separate nodes (spec 5.6) and never part of the look mesh.
     /// </summary>
-    public IReadOnlyList<(string Name, LookRecipe Look)> RoleLooks()
+    public IReadOnlyList<(string Name, LookRecipe Look)> RoleLooks() => RoleLooks(KitCatalog.Planoman);
+
+    /// <summary>
+    /// Revision 3 (spec 3.1.8, T40: "every role preset worn by that race (through the preview)"): the same presets on a
+    /// body of <paramref name="race"/>, through the preview's one door, NpcFacts.Race (D93: no NPC data carries a race,
+    /// so only the preview writes it), every villager of one place (the climate layer's key, D102). Planoman leaves
+    /// NpcFacts.Race null, exactly as W2d built it, and adds the Battle Master, who is Planoman.
+    /// </summary>
+    public IReadOnlyList<(string Name, LookRecipe Look)> RoleLooks(string race)
     {
         var npc = Ctx.Npc;
+        var other = race != KitCatalog.Planoman;
         var table = EmblemTable.Build(new[] { "Korsheim", "Stonereach" }, new[] { "guild:hubtown_militia" }, npc);
         var settlement = npc.RoleRules.Single(r => r.Source == "settlementRole");
         var template = npc.RoleRules.Single(r => r.Source == "templateName");
@@ -232,12 +425,15 @@ internal sealed class PeopleWorld
                     {
                         Id = seed, LookSeed = seed, SettlementRole = sr, TemplateName = sr is null ? tn : null, Nation = "Korsheim",
                         Tags = veteran ? new[] { "veteran" } : Array.Empty<string>(),
+                        Race = other ? race : null, Place = other ? "Probe Hollow" : null,
                     };
-                    list.Add(($"{role} v{v}{(veteran ? " veteran" : "")}", NpcLook.For(facts, Ctx, table, devMarkersOn: false)));
+                    var look = NpcLook.For(facts, Ctx, table, devMarkersOn: false);
+                    Assert.True(look.Race == race, $"{Name}: a {role} preview of race '{race}' came back {look.Race}: {string.Join("; ", look.Notices)}");
+                    list.Add(($"{(other ? race + " " : "")}{role} v{v}{(veteran ? " veteran" : "")}", look));
                 }
             }
         }
-        list.Add(("battle master", BattleMaster()));
+        if (!other) list.Add(("battle master", BattleMaster()));
         return list;
     }
 
@@ -254,31 +450,48 @@ internal sealed class PeopleWorld
 
     // ---- assembly -------------------------------------------------------------------------------------------------
 
-    public Figure Assemble(LookRecipe look, int lod)
+    /// <summary>A look assembled at one LOD, posed (Rest, HardPoses) with its wings at <paramref name="wingSpread01"/>
+    /// (revision 3, D94: 0 the rest arch every villager wears, 1 the combat spread; ignored by a wingless body).</summary>
+    public Figure Assemble(LookRecipe look, int lod, float wingSpread01 = 0f)
     {
-        var b = Base(look.Build, look.Head);
-        var meshes = look.Pieces.Select(p => Piece(look.Build, look.Head, p, look.Muted)).ToArray();
+        var b = Base(look.Race, look.Build, look.Head);
+        var meshes = look.Pieces.Select(p => Piece(look.Race, look.Build, look.Head, p, look.Muted)).ToArray();
         return new Figure(this, look, lod, b, meshes, () =>
         {
             var arrays = Assembler.Assemble(look, b, meshes, lod, out _, out var sources);
             return (arrays, sources);
-        });
+        }) { WingSpread01 = wingSpread01 };
     }
+
+    /// <summary>Whether a race has wings to spread (its motion.wings table, D94): the T22 race loops pose such a body at
+    /// spread 0 and at spread 1 (spec 3.1.8 revision 3).</summary>
+    public bool Winged(string race) => RaceTree.WingsFor(Kit, race).Count > 0;
 
     // ---- poses (spec 3.1.8 clearance poses; 5.7's rest layer) ----------------------------------------------------
 
-    private (BodyRig Rig, BodyRecipe Recipe) RigOf(string build, string head)
+    /// <summary>The rig of a race's base body (the one every pose of that body is solved on).</summary>
+    public BodyRig Rig(string race, string build, string head) => RigOf(race, build, head).Rig;
+
+    private (BodyRig Rig, BodyRecipe Recipe) RigOf(string race, string build, string head)
     {
-        var b = Base(build, head);
+        var b = Base(race, build, head);
         return RigCache.GetOrAdd($"{b.Recipe.Hash:x16}", _ => new Lazy<(BodyRig, BodyRecipe)>(() => (Assembler.Rig(b), b.Recipe))).Value;
     }
 
     private const float Dt = 1f / 60f;
 
-    private PeopleInput PeopleOf(float splay) => new()
+    /// <summary>The pose's people input: the race's motion (RaceTree.MotionFor: Planoman's is the root motion, so W2d's
+    /// poses are unchanged), the kit's one bind (D101), the look's splay, and the race's wings with the look's rest yield
+    /// at the given spread (PeopleRace.Wings, the instance PeopleLibrary hands a PersonBody; PeopleWings.None for a
+    /// wingless race, which the wing layer leaves untouched).</summary>
+    private PeopleInput PeopleOf(string race, float splay, float wingOut, float wingBack, float spread) => new()
     {
-        Motion = PeopleMotion.From(Kit.Motion), BindSplayDeg = (float)Kit.BindSplayDeg, ArmSplayDeg = splay, FacingOverrideDeg = 0f,
+        Motion = PeopleMotion.From(RaceTree.MotionFor(Kit, race)), BindSplayDeg = (float)Kit.BindSplayDeg, ArmSplayDeg = splay,
+        FacingOverrideDeg = 0f, Wings = Winged(race) ? PeopleRace.Wings(Kit, race, wingOut, wingBack) : PeopleWings.None, WingSpread01 = spread,
     };
+
+    private static string PoseKey(float splay, float wingOut, float wingBack, float spread)
+        => string.Join("|", new[] { splay, wingOut, wingBack, spread }.Select(v => v.ToString("R", CultureInfo.InvariantCulture)));
 
     private static PoseInput InputOf(PeopleInput people) => new()
     {
@@ -292,16 +505,23 @@ internal sealed class PeopleWorld
     /// The rest pose (spec 9.1, 5.7): speed 0, the people rest layer lowering the bound A-pose arm to the look's splay.
     /// Thirty ticks from phase seed 0, so the idle settles and the pose is one fixed frame on every run.
     /// </summary>
-    public PosedSkin Rest(string build, string head, float splay)
-        => PoseCache.GetOrAdd($"{Base(build, head).Recipe.Hash:x16}|rest|{splay.ToString("R", CultureInfo.InvariantCulture)}", _ =>
+    public PosedSkin Rest(string build, string head, float splay) => Rest(KitCatalog.Planoman, build, head, splay, 0f, 0f, 0f);
+
+    /// <summary>Revision 3: the rest pose of a race's body, its wings at the look's rest yield turned toward the spread by
+    /// <paramref name="spread"/>; named "rest" at spread 0 and "rest~w1" at spread 1, so a printed row says which.</summary>
+    public PosedSkin Rest(string race, string build, string head, float splay, float wingOut, float wingBack, float spread)
+        => PoseCache.GetOrAdd($"{Base(race, build, head).Recipe.Hash:x16}|rest|{PoseKey(splay, wingOut, wingBack, spread)}", _ =>
             new Lazy<IReadOnlyList<PosedSkin>>(() =>
             {
-                var (rig, recipe) = RigOf(build, head);
+                var (rig, recipe) = RigOf(race, build, head);
                 var s = new BodyPoseSolver(rig, recipe, Cfg, 0f, SpawnReason.Streamed);
-                var input = InputOf(PeopleOf(splay));
+                var input = InputOf(PeopleOf(race, splay, wingOut, wingBack, spread));
                 for (var t = 1; t <= 30; t++) { input.Tick = t; s.Solve(input, Ground); }
-                return new[] { new PosedSkin("rest", SkinOf(s, rig)) };
+                return new[] { new PosedSkin("rest" + SpreadTag(spread), SkinOf(s, rig)) };
             })).Value[0];
+
+    /// <summary>The suffix a winged pose's name carries (nothing at spread 0, so W2d's rows read as they did).</summary>
+    private static string SpreadTag(float spread) => spread == 0f ? "" : "~w" + spread.ToString("0.##", CultureInfo.InvariantCulture);
 
     /// <summary>
     /// walk8 or run8 (spec 3.1.8): Walk at 1.5 tiles/s or Run at 6 tiles/s, sampled at gait phases 0, 0.125, ..., 0.875.
@@ -310,13 +530,18 @@ internal sealed class PeopleWorld
     /// own eight phases, not eight frames of the clock.
     /// </summary>
     public IReadOnlyList<PosedSkin> Gait(string build, string head, float splay, bool run)
-        => PoseCache.GetOrAdd($"{Base(build, head).Recipe.Hash:x16}|{(run ? "run8" : "walk8")}|{splay.ToString("R", CultureInfo.InvariantCulture)}", _ =>
+        => Gait(KitCatalog.Planoman, build, head, splay, 0f, 0f, 0f, run);
+
+    /// <summary>Revision 3: walk8 or run8 of a race's body (its motion's stride, swing and lean; its wings as
+    /// <see cref="Rest(string, string, string, float, float, float, float)"/>).</summary>
+    public IReadOnlyList<PosedSkin> Gait(string race, string build, string head, float splay, float wingOut, float wingBack, float spread, bool run)
+        => PoseCache.GetOrAdd($"{Base(race, build, head).Recipe.Hash:x16}|{(run ? "run8" : "walk8")}|{PoseKey(splay, wingOut, wingBack, spread)}", _ =>
             new Lazy<IReadOnlyList<PosedSkin>>(() =>
             {
-                var (rig, recipe) = RigOf(build, head);
+                var (rig, recipe) = RigOf(race, build, head);
                 var s = new BodyPoseSolver(rig, recipe, Cfg, 0f, SpawnReason.Streamed);
                 var speed = run ? 6f : 1.5f;
-                var people = PeopleOf(splay);
+                var people = PeopleOf(race, splay, wingOut, wingBack, spread);
                 people.Gait = run ? PeopleGait.Run : PeopleGait.Walk;
                 people.TravelWorld = new Vector3(speed, 0f, 0f);
                 var input = InputOf(people);
@@ -331,7 +556,7 @@ internal sealed class PeopleWorld
                     frames.Add((s.GaitPhase - Math.Floor(s.GaitPhase), SkinOf(s, rig)));
                 }
                 Assert.True(s.GaitPhase - start >= 1.0, $"the {(run ? "run" : "walk")} gait did not complete a cycle in {tick} ticks");
-                var name = run ? "run8" : "walk8";
+                var name = (run ? "run8" : "walk8") + SpreadTag(spread);
                 return Enumerable.Range(0, 8).Select(k =>
                 {
                     var target = k / 8.0;
@@ -341,14 +566,16 @@ internal sealed class PeopleWorld
             })).Value;
 
     /// <summary>The hard poses of the clearance block, in its order: rest, walk8's eight, run8's eight.</summary>
-    public IReadOnlyList<PosedSkin> HardPoses(string build, string head, float splay)
+    public IReadOnlyList<PosedSkin> HardPoses(string build, string head, float splay) => HardPoses(KitCatalog.Planoman, build, head, splay, 0f, 0f, 0f);
+
+    public IReadOnlyList<PosedSkin> HardPoses(string race, string build, string head, float splay, float wingOut, float wingBack, float spread)
     {
         var list = new List<PosedSkin>();
         foreach (var name in Kit.Clearance.HardPoses)
         {
-            if (name == "rest") list.Add(Rest(build, head, splay));
-            else if (name == "walk8") list.AddRange(Gait(build, head, splay, run: false));
-            else if (name == "run8") list.AddRange(Gait(build, head, splay, run: true));
+            if (name == "rest") list.Add(Rest(race, build, head, splay, wingOut, wingBack, spread));
+            else if (name == "walk8") list.AddRange(Gait(race, build, head, splay, wingOut, wingBack, spread, run: false));
+            else if (name == "run8") list.AddRange(Gait(race, build, head, splay, wingOut, wingBack, spread, run: true));
             else throw new InvalidOperationException($"clearance.hardPoses names '{name}', which this probe does not pose");
         }
         return list;
@@ -367,6 +594,53 @@ internal sealed class PeopleWorld
 
 /// <summary>A named pose: one skin matrix per joint, in body space (x forward, y up, z the right side).</summary>
 internal sealed record PosedSkin(string Name, Transform3D[] Skin);
+
+/// <summary>
+/// Revision 3: which recipe part owns each vertex of a mesh (BodyMesher's MeshReport.VertexPart, an index into the
+/// recipe's parts, read as the part's id). The people meshes keep only a kind byte per vertex (spec 5.5), which is the
+/// region; the race checks need the part itself (a talon is not its hand, a crest spine is one of eleven), so the recipe
+/// is meshed once more at that LOD on its own lattice and the report read. The mesh is a pure function of the recipe and
+/// the config (CBS D34), so the vertex order is the cached mesh's; a count that disagrees is an exception, never a guess.
+/// </summary>
+internal static class PartsOfVertices
+{
+    private static readonly ConcurrentDictionary<string, Lazy<(string[] Parts, bool[] Fillet)>> Cache = new(StringComparer.Ordinal);
+
+    public static string[] Of(BodyRecipe recipe, int lod, int expectedCount) => Read(recipe, lod, expectedCount).Parts;
+
+    /// <summary>
+    /// Per vertex: whether it lies in its owning part's FILLET into the part it is joined to (the smooth union of
+    /// spec 3.3): a MASS vertex whose second-nearest union part (MeshReport.VertexSecond) is the owning part's join target
+    /// and whose two distances (VertexD1, VertexD2, plan units) differ by less than the join's k. There the surface is
+    /// neither part's own (the blend bulges up to k/4 past both), so a shell copying one part alone does not owe it.
+    /// </summary>
+    public static bool[] Fillet(BodyRecipe recipe, int lod, int expectedCount) => Read(recipe, lod, expectedCount).Fillet;
+
+    private static (string[] Parts, bool[] Fillet) Read(BodyRecipe recipe, int lod, int expectedCount)
+    {
+        var r = Cache.GetOrAdd($"{recipe.Hash:x16}|{recipe.EnemyId}|{lod}", _ => new Lazy<(string[], bool[])>(() =>
+        {
+            BodyMesher.Build(recipe, PeopleWorld.Cfg, lod, PeopleWorld.Par, out var report);
+            var n = report.VertexPart.Length;
+            var parts = new string[n];
+            var fillet = new bool[n];
+            for (var v = 0; v < n; v++)
+            {
+                var k = report.VertexPart[v];
+                var own = k >= 0 && k < recipe.Parts.Length ? recipe.Parts[k] : null;
+                parts[v] = own?.Id ?? "";
+                if (own?.JoinPart is not { } join || v >= report.MassVertexCount) continue;
+                var second = report.VertexSecond[v];
+                fillet[v] = second >= 0 && second < recipe.Parts.Length && recipe.Parts[second].Id == join
+                            && report.VertexD2[v] - report.VertexD1[v] < own.JoinK;
+            }
+            return (parts, fillet);
+        })).Value;
+        if (r.Parts.Length != expectedCount)
+            throw new InvalidOperationException($"{recipe.EnemyId} LOD{lod}: the re-meshed recipe has {r.Parts.Length} vertices, the cached mesh {expectedCount}");
+        return r;
+    }
+}
 
 /// <summary>Linear blend skinning of mesh arrays on the CPU, as the GPU skins them: four weighted joints per vertex.</summary>
 internal static class CpuSkin
@@ -453,9 +727,26 @@ internal sealed class Figure
 
     public (Vector3[] P, Vector3[] N) Posed(PosedSkin pose) => CpuSkin.Apply(Arrays, pose.Skin);
 
-    public PosedSkin Rest() => World.Rest(Look.Build, Look.Head, Look.ArmSplayDeg);
+    /// <summary>Revision 3 (D94): the wings' spread this figure is posed at (0 the rest arch, 1 the combat spread).</summary>
+    public float WingSpread01 { get; init; }
 
-    public IReadOnlyList<PosedSkin> HardPoses() => World.HardPoses(Look.Build, Look.Head, Look.ArmSplayDeg);
+    public PosedSkin Rest() => World.Rest(Look.Race, Look.Build, Look.Head, Look.ArmSplayDeg, Look.WingOutDeg, Look.WingBackDeg, WingSpread01);
+
+    public IReadOnlyList<PosedSkin> HardPoses()
+        => World.HardPoses(Look.Race, Look.Build, Look.Head, Look.ArmSplayDeg, Look.WingOutDeg, Look.WingBackDeg, WingSpread01);
+
+    /// <summary>
+    /// Revision 3: the owning PART of every vertex of the base body at this figure's LOD (the mesher's own report,
+    /// MeshReport.VertexPart, re-read by meshing the same recipe on the same lattice: deterministic, CBS D34), so a race's
+    /// anatomy (a talon, a wing blade, a cranium) can be measured as itself and not only as its region.
+    /// </summary>
+    public string[] BaseParts => PartsOfVertices.Of(Base.Recipe, Lod, Base.Lod(Lod).Positions.Length);
+
+    /// <summary>Revision 3: whether each base vertex lies in its part's fillet into the part it is joined to.</summary>
+    public bool[] BaseFillet => PartsOfVertices.Fillet(Base.Recipe, Lod, Base.Lod(Lod).Positions.Length);
+
+    /// <summary>The owning part of every vertex of look piece <paramref name="i"/>'s mesh at this LOD.</summary>
+    public string[] PieceParts(int i) => PartsOfVertices.Of(World.PieceRecipe(Look, Look.Pieces[i]), Lod, Meshes[i].Lod(Lod).Positions.Length);
 
     /// <summary>The look's triangles (solid then flame), three indices each.</summary>
     public int[] Triangles => Arrays.IndicesCcw.Concat(Arrays.FlameIndicesCcw).ToArray();
@@ -489,6 +780,7 @@ internal sealed class PosedLook
     public LookPiece Piece(int i) => _f.Look.Pieces[i];
     public KitPiece Kit(int i) => _f.World.Kit.Pieces[_f.Look.Pieces[i].PieceId];
     public Vector3[] Points(int i) => _pieces[i].Value.P;
+    public Vector3[] Normals(int i) => _pieces[i].Value.N;
     public Vector3[] BasePoints => _base.Value.P;
     public Vector3[] BaseNormals => _base.Value.N;
 
@@ -940,7 +1232,16 @@ internal static class PieceParts
                 case KitFormKind.Tube: set.Add(S(f.Bone)); continue;
                 case KitFormKind.Panel: set.Add(BoneOfJoint(S(f.Joint))); continue;
             }
-            if (f.Place is not { } pl) continue;
+            if (f.Place is not { } pl)
+            {
+                // Revision 3: a species part with no place, riding a joint (a race's feature piece: a crest spine on
+                // head.0, a trailer on arm.X.0) lies on the base part that joint's region names, the region rule the
+                // assembler gives a base part by its joint (spec 5.5 revision 3). No Planoman piece has such a part
+                // (S4's records, departure 2), so W2d's sets do not move.
+                if (f.Kind == KitFormKind.Part && f.Json["rides"] is JsonValue rv && rv.TryGetValue<string>(out var joint) && PartOfJoint(S(joint)) is { } on)
+                    set.Add(on);
+                continue;
+            }
             switch (pl.Mode)
             {
                 case "seat" or "anchor": set.Add(S(pl.Target)); break;
@@ -972,6 +1273,27 @@ internal static class PieceParts
             if (sized) set.Add(S(f.Place!.Target));
         }
         return set;
+    }
+
+    /// <summary>
+    /// Revision 3: the base part whose region a joint's riders belong to, read through the assembler's own rule
+    /// (LookAssembler.RegionOfJoint, spec 5.5 revision 3: spine, wing and wingtail joints the torso; neck, head and jaw
+    /// the head; arm.X.0-1 the arm, arm.X.2 the hand; leg.X.0-1 the leg, leg.X.2 the foot), with the joint's side. Null
+    /// for the root and anything the rule leaves Other.
+    /// </summary>
+    public static string? PartOfJoint(string joint)
+    {
+        var side = joint.Contains(".R.", StringComparison.Ordinal) ? ".R" : joint.Contains(".L.", StringComparison.Ordinal) ? ".L" : "";
+        return LookAssembler.RegionOfJoint(joint) switch
+        {
+            PeopleVertexKind.Torso => "torso",
+            PeopleVertexKind.Head => "head",
+            PeopleVertexKind.Arm => "arm" + side,
+            PeopleVertexKind.Hand => "hand" + side,
+            PeopleVertexKind.Leg => "leg" + side,
+            PeopleVertexKind.Foot => "foot" + side,
+            _ => null,
+        };
     }
 
     /// <summary>The base body region of a part and its side (+z is the right side, spec 3.1.5).</summary>
@@ -1008,6 +1330,235 @@ internal static class PieceParts
 }
 
 /// <summary>
+/// Revision 3 (spec 3.1.10, 3.1.11, 9.4): what of a race look is the race's own shape rather than gear: its FEATURE
+/// pieces (every piece of every option of its detail layers, and its always-worn pieces: crests, trailers, ears, the
+/// crown, the wing mount) and its non-key ANATOMY (the base parts its `add` rows append whose swatch is not one of the
+/// three keys: talons, nails, the wing blades and tails). Both are exempt from a race's envelope as pauldrons are (spec
+/// 9.4, D95), and the feature pieces' parts and the anatomy are the race's members of T22's rigid set (spec 3.1.8).
+/// Read from the kit, never listed here; empty for Planoman (G adds nothing and its block restates nothing).
+/// </summary>
+internal static class RaceFeatures
+{
+    public static IReadOnlySet<string> PieceIds(KitCatalog kit, string race)
+    {
+        if (race == KitCatalog.Planoman || !kit.Races.TryGetValue(race, out var block)) return new HashSet<string>();
+        return block.Features.Values.SelectMany(l => l.Options.Values.SelectMany(ids => ids)).Concat(block.Always)
+                    .SelectMany(KitCatalog.Expand).ToHashSet(StringComparer.Ordinal);
+    }
+
+    /// <summary>The non-key anatomy parts of a figure's base body (part ids as the composed recipe carries them, the
+    /// mirrored ".L" twins included).</summary>
+    public static IReadOnlySet<string> AnatomyParts(Figure f)
+    {
+        var race = f.Look.Race;
+        if (race == KitCatalog.Planoman || !f.World.Kit.Races.TryGetValue(race, out var block)) return new HashSet<string>();
+        var added = block.Add.OfType<JsonObject>().SelectMany(p =>
+        {
+            var id = (string?)p["id"] ?? "";
+            return p["mirror"] is JsonValue m && m.TryGetValue<bool>(out var mirrored) && mirrored && id.EndsWith(".R", StringComparison.Ordinal)
+                ? new[] { id, id[..^2] + ".L" } : new[] { id };
+        }).ToHashSet(StringComparer.Ordinal);
+        return f.Base.Recipe.Parts.Where(p => added.Contains(p.Id) && !KitCatalog.KeySwatches.Contains(p.Swatch, StringComparer.Ordinal))
+                .Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+    }
+}
+
+/// <summary>
+/// Revision 3 (spec 3.1.8, T40): one member of a race look's RIGID SET that is not a worn piece of layer 4 or 5: a part
+/// of a race-owned layer-0 feature piece (each crest spine, each trailer plate, an ear) or a race ANATOMY part of the
+/// base body that is not in a key swatch (the talons, nails, the Solteria's wing blades and tails: the unjoined DETAIL
+/// shapes spec 3.1.10's lint makes of every non-key anatomy part; a key-swatch anatomy part, a toe or a cranium, fillets
+/// into the body and is body). <see cref="Piece"/> is the look piece's index, or -1 for the base body; <see cref="Verts"/>
+/// index that mesh at the figure's LOD; <see cref="Joint"/> is the rig index of the joint the part rides (rigidly,
+/// weight 1, fact 18), and <see cref="AxisBind"/> a loft's control points in tiles at bind (empty for a blob), the axis
+/// the emerging-part rule follows from its root to its tip.
+/// </summary>
+internal sealed record RaceMember(string Name, int Piece, string Part, int[] Verts, int Joint, Vector3[] AxisBind)
+{
+    /// <summary>The member's own triangles in its mesh at <paramref name="lod"/> (all three corners its own).</summary>
+    public int[] Triangles(BodyArrays a)
+    {
+        var mine = Verts.ToHashSet();
+        var list = new List<int>();
+        var idx = a.IndicesCcw.Concat(a.FlameIndicesCcw).ToArray();
+        for (var t = 0; t + 2 < idx.Length; t += 3)
+            if (mine.Contains(idx[t]) && mine.Contains(idx[t + 1]) && mine.Contains(idx[t + 2])) list.AddRange(new[] { idx[t], idx[t + 1], idx[t + 2] });
+        return list.ToArray();
+    }
+}
+
+/// <summary>
+/// Revision 3: a race's rigid set and THE EMERGING-PART RULE (spec 3.1.8's last paragraph, T22, T29): "A layer-0
+/// anatomy or feature part whose root lies inside a present shell and whose tip is outside it is an emerging part: the
+/// stretch where it crosses that shell is not counted (the shell is understood to be slit there), but it must cross the
+/// shell once, at least 30 degrees from the shell's surface, and no layer-4 rigid part may meet it."
+///
+/// How each clause is measured, on the posed LOD meshes and the member's own axis (its loft controls carried by the
+/// skin of the joint it rides): ROOT and TIP are the axis's first and last points, inside or outside by the shell's
+/// signed distance; ONCE is the number of sign changes of that distance along the axis sampled 24 times per control
+/// segment (a spine that dips back into the hood counts 3); the ANGLE is asin(|axis direction . surface normal|) at the
+/// first crossing, found by bisection, the normal being the signed distance's gradient by central differences
+/// (0.002 tiles), so it is the angle between the spine and the shell's tangent plane (90 standing straight out, 0
+/// lying in the cloth); MEETS is any vertex of the member deeper than clearance.maxPenetration inside any rigid piece
+/// (layer 4 or 5, the race's own always-worn pieces included: the clause names no exception), or any vertex of such a
+/// piece that deep inside the member. A member that does not emerge through a shell is measured against it as any
+/// rigid part is (its vertices inside the shell are a penetration).
+/// </summary>
+internal static class RaceRigid
+{
+    /// <summary>The angle a member must leave a shell at, at least (spec 3.1.8).</summary>
+    public const double MinEmergeDeg = 30.0;
+
+    /// <summary>One member emerging through one shell, with what the rule measured.</summary>
+    internal sealed record Emergence(RaceMember Member, int Shell, string ShellName, int Crossings, double AngleDeg, string Meets, double MeetsDepth)
+    {
+        public bool Holds(double maxPenetration) => Crossings == 1 && AngleDeg >= MinEmergeDeg && !(MeetsDepth > maxPenetration);
+
+        public override string ToString() => string.Create(CultureInfo.InvariantCulture,
+            $"{Member.Name} emerges through {ShellName}: crosses {Crossings}x at {AngleDeg:0.0} deg{(Meets.Length > 0 ? $", meets {Meets} {MeetsDepth:0.0000} plan" : "")}");
+    }
+
+    /// <summary>The members of a race look (none for Planoman, whose pieces are all kit pieces and whose base adds no
+    /// anatomy).</summary>
+    public static IReadOnlyList<RaceMember> Members(Figure f)
+    {
+        var look = f.Look;
+        if (look.Race == KitCatalog.Planoman) return Array.Empty<RaceMember>();
+        var kit = f.World.Kit;
+        var rig = f.World.Rig(look.Race, look.Build, look.Head);
+        var unit = f.Unit;
+        var list = new List<RaceMember>();
+        Vector3[] Axis(PartDef p) => p is LoftDef l ? l.Ctrl.Select(c => c * unit).ToArray() : Array.Empty<Vector3>();
+        var features = RaceFeatures.PieceIds(kit, look.Race);
+        for (var i = 0; i < look.Pieces.Count; i++)
+        {
+            if (!features.Contains(look.Pieces[i].PieceId) || !kit.Pieces.TryGetValue(look.Pieces[i].PieceId, out var kp) || kp.Layer != 0) continue;
+            var recipe = f.World.PieceRecipe(look, look.Pieces[i]);
+            var owners = f.PieceParts(i);
+            foreach (var part in recipe.Parts.Where(p => p.Op != PartOp.Subtract))
+            {
+                var verts = Enumerable.Range(0, owners.Length).Where(v => owners[v] == part.Id).ToArray();
+                if (verts.Length == 0) continue;
+                list.Add(new RaceMember($"{kp.Id}/{part.Id}", i, part.Id, verts, part.Rides is { } j ? rig.IndexOf(j) : -1, Axis(part)));
+            }
+        }
+        var anatomy = RaceFeatures.AnatomyParts(f);
+        var baseOwners = f.BaseParts;
+        foreach (var part in f.Base.Recipe.Parts.Where(p => anatomy.Contains(p.Id)))
+        {
+            var verts = Enumerable.Range(0, baseOwners.Length).Where(v => baseOwners[v] == part.Id).ToArray();
+            if (verts.Length == 0) continue;
+            list.Add(new RaceMember($"anatomy/{part.Id}", -1, part.Id, verts, part.Rides is { } j ? rig.IndexOf(j) : -1, Axis(part)));
+        }
+        return list;
+    }
+
+    /// <summary>A member's posed vertices.</summary>
+    public static Vector3[] Points(PosedLook pl, RaceMember m)
+    {
+        var src = m.Piece < 0 ? pl.BasePoints : pl.Points(m.Piece);
+        return m.Verts.Select(v => src[v]).ToArray();
+    }
+
+    /// <summary>A member's own posed triangles.</summary>
+    public static TriBvh Bvh(PosedLook pl, RaceMember m)
+    {
+        var f = pl.Figure;
+        var a = m.Piece < 0 ? f.Base.Lod(f.Lod) : f.Meshes[m.Piece].Lod(f.Lod);
+        var (p, n) = m.Piece < 0 ? (pl.BasePoints, pl.BaseNormals) : (pl.Points(m.Piece), pl.Normals(m.Piece));
+        return new TriBvh(p, n, m.Triangles(a));
+    }
+
+    /// <summary>The shells a member lies on: every present shell piece (layers 1-3) whose own base part is the region of
+    /// the joint the member rides (PieceParts.PartOfJoint). The base body is not one: the member is anatomy or rides it.</summary>
+    public static IEnumerable<int> ShellsUnder(PosedLook pl, RaceMember m)
+    {
+        if (m.Joint < 0) yield break;
+        var joint = pl.Figure.World.Rig(pl.Figure.Look.Race, pl.Figure.Look.Build, pl.Figure.Look.Head).JointIds[m.Joint];
+        if (PieceParts.PartOfJoint(joint) is not { } on) yield break;
+        for (var j = 0; j < pl.Count; j++)
+            if (pl.Piece(j).Layer is >= 1 and <= 3 && PieceParts.Of(pl.Figure.World.Kit, pl.Kit(j)).Contains(on) && !pl.PieceBvh(j).Empty)
+                yield return j;
+    }
+
+    /// <summary>The emergence of a member through shell piece <paramref name="shell"/>, or null when it does not emerge
+    /// (its root outside the shell, its tip inside, or no axis to follow).</summary>
+    public static Emergence? Through(PosedLook pl, RaceMember m, int shell, double maxPenetration)
+    {
+        if (m.Joint < 0 || m.AxisBind.Length < 2) return null;
+        var skin = pl.Pose.Skin[m.Joint];
+        var axis = m.AxisBind.Select(c => skin * c).ToArray();
+        var bvh = pl.PieceBvh(shell);
+        float D(Vector3 q) => bvh.Signed(q).Signed;
+        if (!(D(axis[0]) < 0f) || D(axis[^1]) < 0f) return null;
+
+        const int perSegment = 24;
+        var samples = new List<Vector3>();
+        for (var s = 0; s + 1 < axis.Length; s++)
+            for (var k = 0; k < perSegment; k++) samples.Add(axis[s].Lerp(axis[s + 1], k / (float)perSegment));
+        samples.Add(axis[^1]);
+        var crossings = 0;
+        var first = -1;
+        var inside = true;
+        for (var k = 1; k < samples.Count; k++)
+        {
+            var now = D(samples[k]) < 0f;
+            if (now == inside) continue;
+            crossings++;
+            if (first < 0 && !now) first = k;
+            inside = now;
+        }
+        var angle = double.NaN;
+        if (first > 0)
+        {
+            Vector3 a = samples[first - 1], b = samples[first];
+            for (var it = 0; it < 30; it++)
+            {
+                var mid = (a + b) / 2;
+                if (D(mid) < 0f) a = mid; else b = mid;
+            }
+            var c = (a + b) / 2;
+            const float h = 0.002f;
+            var grad = new Vector3(D(c + new Vector3(h, 0, 0)) - D(c - new Vector3(h, 0, 0)),
+                                   D(c + new Vector3(0, h, 0)) - D(c - new Vector3(0, h, 0)),
+                                   D(c + new Vector3(0, 0, h)) - D(c - new Vector3(0, 0, h)));
+            var dir = (samples[first] - samples[first - 1]).Normalized();
+            angle = grad.LengthSquared() > 1e-20f
+                ? Math.Asin(Math.Clamp(Math.Abs(dir.Dot(grad.Normalized())), 0f, 1f)) * 180.0 / Math.PI
+                : double.NaN;
+        }
+
+        // MEETS: any rigid piece of the look (layers 4 and 5), the race's own always-worn pieces included.
+        var unit = pl.Figure.Unit;
+        var pts = Points(pl, m);
+        var own = new Lazy<TriBvh>(() => Bvh(pl, m));
+        string meets = "";
+        double deepest = 0;
+        for (var j = 0; j < pl.Count; j++)
+        {
+            if (!PieceParts.IsRigid(pl.Piece(j)) || pl.PieceBvh(j).Empty) continue;
+            var d = Math.Max(Depth(pts, pl.PieceBvh(j), unit), Depth(pl.Points(j), own.Value, unit));
+            if (d > deepest) { deepest = d; meets = pl.Piece(j).PieceId; }
+        }
+        return new Emergence(m, shell, pl.Piece(shell).PieceId, crossings, angle, meets, deepest);
+    }
+
+    /// <summary>How deep the points go inside a surface, plan units (0 when none is inside).</summary>
+    public static double Depth(IEnumerable<Vector3> pts, TriBvh into, float unit)
+    {
+        if (into.Empty) return 0;
+        var worst = 0f;
+        foreach (var q in pts)
+        {
+            if (!into.NearBox(q, 0f)) continue;
+            var d = into.Signed(q).Signed;
+            if (-d > worst) worst = -d;
+        }
+        return worst / unit;
+    }
+}
+
+/// <summary>
 /// T13, THE WIDTH ENVELOPE (PEOPLE_AND_GEAR_BUILD_SPEC 9.1, 9.2, D10, D84, D69; task W2d).
 ///
 /// What these cases pin, measured on the ASSEMBLED LOD0 look CPU-skinned in the rest pose with the look's arm splay (the
@@ -1031,11 +1582,24 @@ internal static class PieceParts
 /// lame with no slot (defaulting to TORSO) is measured as body and fails the envelope, so a lame can never pass as body
 /// by accident. Their passing twins (the same family at t = 0.020, the shipped pauldron) are green.
 ///
-/// Mutations that turn this file red (records in scratchpad/w13/appendixA/W2d.md): measure in the bind pose instead of
-/// the rest pose (the bind's A-pose arm puts every bare hand past 0.405: the passing twin goes red); exempt by hide group
-/// instead of slot (the slotless-lame row goes green where it must be red); drop the gauntlets equipment-slot exemption
-/// (the pauldron fixture's body radius is unaffected, but the gauntlet rows of the shipped run go red); read the limit as
-/// hitRadius alone (no epsilon) - no fixture moves, which is why the limit is printed beside every row.
+/// Mutations that turn this file red (records in scratchpad/w13/appendixA/W2d.md and S8a.md): measure in the bind pose
+/// instead of the rest pose (the bind's A-pose arm puts every bare hand past 0.405: the passing twin goes red); exempt by
+/// hide group instead of slot (the slotless-lame row goes green where it must be red); drop the gauntlets
+/// equipment-slot exemption (the pauldron fixture's body radius is unaffected, but the gauntlet rows of the shipped run
+/// go red); read the limit as hitRadius alone (no epsilon) - no fixture moves, which is why the limit is printed beside
+/// every row; REVISION 3: measure a race's look against the player's hit radius instead of its own (RaceRow reading
+/// envelope.hitRadius) - ARaceIsMeasuredAgainstItsOwnHitRadius goes red (its limit row, and the 0.30 race no longer
+/// reported); count a race's features as body - its body row goes red.
+///
+/// REVISION 3 (task S8a; spec 9.1, 9.4, D95, D100, D107, D108). The gate is the player's build (D107): Planoman's looks
+/// are measured on every build, a breach FAILS only on a build in envelope.playerBuilds (standard) and is printed on the
+/// others. The section 9.1 estimates read the composed body (RaceTree.EnvelopeBodyOf) and the canonical maps
+/// (RaceTree.Canon), with the knee pieces on the leg posed by the rest crouch, and the measured looks carry the rest frame
+/// (D108: the builder hangs every leg panel vertical at rest from the build's restLeg) because the probe measures the
+/// game's own pieces at rest. Every other race's envelope is INFORMATION (villagers have no hurtbox): its looks, every
+/// family its fit admits and every role preset, on every build, are measured against its own hit radius + epsilon and
+/// the exempt cap scaled by that radius, its features and non-key anatomy exempt as pauldrons are, and printed
+/// (RaceTuningSkip, W2e's done-when).
 /// </summary>
 public class EnvelopeTests
 {
@@ -1051,13 +1615,21 @@ public class EnvelopeTests
         var (p, _) = f.Posed(f.Rest());
         double body = 0, exempt = 0;
         string bodyAt = "-", exemptAt = "-";
+        // Revision 3 (spec 9.4, D95): a race's features (its detail-layer and always-worn pieces) and its non-key
+        // anatomy (talons, nails, wing blades and tails) are thin rigid shapes, exempt as pauldrons are. Planoman has
+        // neither, so its rows are W2d's.
+        var features = RaceFeatures.PieceIds(f.World.Kit, f.Look.Race);
+        var anatomy = RaceFeatures.AnatomyParts(f);
+        var baseParts = anatomy.Count > 0 ? f.BaseParts : null;
         for (var v = 0; v < p.Length; v++)
         {
             var r = Math.Sqrt(p[v].X * p[v].X + p[v].Z * p[v].Z);
             var kp = f.KitPieceAt(v);
-            if (kp is not null && f.World.Kit.IsExempt(kp))
+            var featureAt = kp is not null ? features.Contains(kp.Id) ? kp.Id : null
+                            : baseParts is not null && anatomy.Contains(baseParts[f.Sources.Vertex[v]]) ? "anatomy." + baseParts[f.Sources.Vertex[v]] : null;
+            if (kp is not null && f.World.Kit.IsExempt(kp) || featureAt is not null)
             {
-                if (r > exempt) { exempt = r; exemptAt = kp.Id; }
+                if (r > exempt) { exempt = r; exemptAt = featureAt ?? kp!.Id; }
             }
             else if (r > body)
             {
@@ -1092,52 +1664,87 @@ public class EnvelopeTests
         return exception is null ? e.HitRadius + e.Epsilon : Math.Min(exception.MaxR, e.Significant);
     }
 
-    /// <summary>Measures a set of looks; returns the failures (one line each) and prints every row.</summary>
-    private List<string> Measure(PeopleWorld w, IEnumerable<(string Name, string Family, LookRecipe Look)> looks)
+    /// <summary>
+    /// One look to measure: its body limit and exempt cap, and whether a breach FAILS the case (Gated) or is only
+    /// printed. D107: only the player's builds (envelope.playerBuilds) are gated for Planoman; the other builds are
+    /// measured and printed. Spec 9.1, 9.4: a race's envelope is information (villagers have no hurtbox), measured
+    /// against its OWN hit radius + epsilon and the exempt cap scaled by that radius over the player's.
+    /// </summary>
+    internal sealed record EnvelopeRow(string Name, string Family, LookRecipe Look, double Limit, double Cap, bool Gated);
+
+    /// <summary>A Planoman row: the family's limit, the kit's cap, gated on a player build (D107).</summary>
+    private static EnvelopeRow PlanomanRow(PeopleWorld w, string name, string family, LookRecipe look)
+        => new(name, family, look, LimitFor(w.Kit, family), w.Kit.Envelope.ExemptCap,
+               (w.Kit.Envelope.PlayerBuilds ?? Array.Empty<string>()).Contains(look.Build, StringComparer.Ordinal));
+
+    /// <summary>A race row (spec 9.4): the race build's stored hit radius + epsilon, the cap exemptCap x radius / the
+    /// player's hit radius (0.58 for a 0.42 Solteria), never gated.</summary>
+    internal static EnvelopeRow RaceRow(PeopleWorld w, string name, string family, LookRecipe look)
     {
         var e = w.Kit.Envelope;
+        var hit = RaceTree.HitOf(w.Kit, look.Race, look.Build);
+        return new(name, family, look, hit.Radius + e.Epsilon, e.ExemptCap * hit.Radius / e.HitRadius, false);
+    }
+
+    /// <summary>Measures a set of looks; prints every row (gated or "info"); returns the gated failures and the
+    /// ungated breaches, one line each.</summary>
+    private (List<string> Fails, List<string> Reported) Measure(PeopleWorld w, IEnumerable<EnvelopeRow> looks)
+    {
         var fails = new List<string>();
+        var reported = new List<string>();
         var rows = looks.ToArray();
         var results = new (double Body, string BodyAt, double Exempt, string ExemptAt)[rows.Length];
         Parallel.For(0, rows.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i => results[i] = Radii(w.Assemble(rows[i].Look, 0)));
         for (var i = 0; i < rows.Length; i++)
         {
-            var (name, family, _) = rows[i];
+            var row = rows[i];
             var r = results[i];
-            var limit = LimitFor(w.Kit, family);
             var line = string.Create(CultureInfo.InvariantCulture,
-                $"{name,-44} R_body {r.Body:0.0000} ({r.BodyAt}) limit {limit:0.000}   R_exempt {r.Exempt:0.0000} ({r.ExemptAt}) cap {e.ExemptCap:0.000}");
+                $"{row.Name,-44} R_body {r.Body:0.0000} ({r.BodyAt}) limit {row.Limit:0.000}   R_exempt {r.Exempt:0.0000} ({r.ExemptAt}) cap {row.Cap:0.000}{(row.Gated ? "" : "   [info]")}");
             _out.WriteLine(line);
-            if (!(r.Body <= limit)) fails.Add($"{line}  <- R_body over by {r.Body - limit:0.0000}");
-            if (!(r.Exempt <= e.ExemptCap)) fails.Add($"{line}  <- R_exempt over by {r.Exempt - e.ExemptCap:0.0000}");
+            var into = row.Gated ? fails : reported;
+            if (!(r.Body <= row.Limit)) into.Add($"{line}  <- R_body over by {r.Body - row.Limit:0.0000}");
+            if (!(r.Exempt <= row.Cap)) into.Add($"{line}  <- R_exempt over by {r.Exempt - row.Cap:0.0000}");
         }
-        return fails;
+        return (fails, reported);
     }
 
+    /// <summary>The W2d call shape (a Planoman family's limit, gated on every build it names): the fixtures' measure.</summary>
+    private List<string> Measure(PeopleWorld w, IEnumerable<(string Name, string Family, LookRecipe Look)> looks)
+        => Measure(w, looks.Select(l => new EnvelopeRow(l.Name, l.Family, l.Look, LimitFor(w.Kit, l.Family), w.Kit.Envelope.ExemptCap, true))).Fails;
+
     // ==================================================================================================================
-    // Shipped kit (KitTuningSkip: W2c tunes the kit and clears it)
+    // Shipped kit: Planoman (KitTuningSkip: W2c tunes the kit and clears it); the races (RaceTuningSkip: W2e)
     // ==================================================================================================================
 
+    /// <summary>
+    /// T13 on Planoman (spec 9.1, D107): every player-wearable family, step and variant worn alone, and the widest
+    /// combinations, on every build; a breach on a build in envelope.playerBuilds fails, one on another build is printed
+    /// and listed (the report W2c reads). Revision 2 gated every build; the player is the standard build (D13, D92).
+    /// </summary>
     [Fact(Skip = PeopleTestGates.KitTuningSkip)]
     public void EveryWearableLookIsInsideTheEnvelope()
     {
         var w = Shipped;
-        var looks = new List<(string, string, LookRecipe)>();
+        Assert.NotEmpty(w.Kit.Envelope.PlayerBuilds ?? Array.Empty<string>());
+        var looks = new List<EnvelopeRow>();
         foreach (var build in PeopleKit.Builds)
         {
             foreach (var o in w.EveryFamilyAlone())
-                looks.Add(($"{build} {o.Slot}.{o.Family} s{o.Step} v{o.Variant}", $"{o.Slot}.{o.Family}", w.Wear(build, new[] { o })));
+                looks.Add(PlanomanRow(w, $"{build} {o.Slot}.{o.Family} s{o.Step} v{o.Variant}", $"{o.Slot}.{o.Family}", w.Wear(build, new[] { o })));
             // The widest combinations (spec 11.1 T13): heavy everything and robes everything, every slot at one step.
             foreach (var weight in new[] { "heavy", "robes" })
                 for (var step = 1; step <= 4; step++)
                 {
                     var items = w.Kit.Families.Where(kv => kv.Value.ContainsKey(weight))
                                  .Select(kv => new Outfit(kv.Key, weight, step, kv.Value[weight].VariantsAt(step).Count == 0 ? -1 : 0)).ToArray();
-                    looks.Add(($"{build} {weight} everything s{step}", $"chestplate.{weight}", w.Wear(build, items)));
+                    looks.Add(PlanomanRow(w, $"{build} {weight} everything s{step}", $"chestplate.{weight}", w.Wear(build, items)));
                 }
         }
-        var fails = Measure(w, looks);
-        Assert.True(fails.Count == 0, $"{fails.Count} looks outside the envelope:\n" + string.Join("\n", fails));
+        var (fails, reported) = Measure(w, looks);
+        _out.WriteLine($"{reported.Count} breaches on builds outside envelope.playerBuilds (reported, D107):");
+        foreach (var line in reported) _out.WriteLine("  " + line);
+        Assert.True(fails.Count == 0, $"{fails.Count} looks outside the envelope on a player build:\n" + string.Join("\n", fails));
     }
 
     /// <summary>
@@ -1145,6 +1752,9 @@ public class EnvelopeTests
     /// named look) and estimated (EnvelopeEstimate with the shipped kit's values), within 0.010 tiles. The rows the spec
     /// gives without arithmetic (the billow, the bucket top, the gaiter and flare, the great pauldron, the lames, the
     /// great couter) have no estimate to compare with and are covered by EveryWearableLookIsInsideTheEnvelope only.
+    /// Revision 3: the estimates read the composed body (RaceTree.EnvelopeBodyOf) and carry every canonical s and height
+    /// through RaceTree.Canon (D100), and each case runs on the player's build and on the broad one (section 9.1's two
+    /// revision-3 columns).
     /// </summary>
     [Fact(Skip = PeopleTestGates.KitTuningSkip)]
     public void MeasuredCasesMatchTheirEstimates()
@@ -1157,12 +1767,41 @@ public class EnvelopeTests
             var f = w.Assemble(look, 0);
             var measured = RadiusOf(f, v => c.Measures(f, v));
             var line = string.Create(CultureInfo.InvariantCulture,
-                $"{c.Name,-70} measured {measured:0.0000} estimate {c.Estimate:0.0000} diff {measured - c.Estimate:+0.0000;-0.0000}");
+                $"{c.Name,-78} measured {measured:0.0000} estimate {c.Estimate:0.0000} diff {measured - c.Estimate:+0.0000;-0.0000}");
             _out.WriteLine(line);
             if (double.IsNaN(measured)) fails.Add(line + "  <- no vertex of the measured pieces in the look");
             else if (Math.Abs(measured - c.Estimate) > 0.010) fails.Add(line + "  <- more than 0.010 from its estimate");
         }
         Assert.True(fails.Count == 0, $"{fails.Count} section 9.1 cases off their estimates:\n" + string.Join("\n", fails));
+    }
+
+    /// <summary>
+    /// Spec 9.1's last paragraph and 9.4 (W2e's done-when: "each race's envelope printed"): every race other than
+    /// Planoman, on every build, wearing every family its fit admits (after the map and the replacements) alone and in
+    /// every role preset, measured against its own hit radius + epsilon and its scaled exempt cap, its features and
+    /// non-key anatomy exempt. INFORMATION, never gated (villagers have no hurtbox): the case fails only when the shipped
+    /// kit holds no race to measure or a look cannot be measured (no vertex), never on a breach, which it prints.
+    /// </summary>
+    [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    public void EveryRaceEnvelopeIsReported()
+    {
+        var w = Shipped;
+        var races = w.Races.Where(r => r != KitCatalog.Planoman).ToArray();
+        Assert.True(races.Length > 0, "the shipped kit holds no race but Planoman: nothing to report (S7b writes the four)");
+        var looks = new List<EnvelopeRow>();
+        foreach (var race in races)
+        {
+            foreach (var build in RaceTree.BuildsOf(w.Kit, race).Keys)
+                foreach (var o in w.EveryFamilyAlone(race))
+                    looks.Add(RaceRow(w, $"{race} {build} {o.Slot}.{o.Family} s{o.Step} v{o.Variant}", $"{o.Slot}.{o.Family}", w.WearRace(race, build, new[] { o })));
+            foreach (var (name, look) in w.RoleLooks(race))
+                looks.Add(RaceRow(w, name, "role", look));
+        }
+        var (fails, reported) = Measure(w, looks);
+        Assert.Empty(fails);
+        _out.WriteLine($"{reported.Count} race looks past their own envelope (information for W2e, spec 9.4):");
+        foreach (var line in reported) _out.WriteLine("  " + line);
+        Assert.DoesNotContain(reported, l => l.Contains("NaN", StringComparison.Ordinal));
     }
 
     // ==================================================================================================================
@@ -1246,14 +1885,68 @@ public class EnvelopeTests
             Assert.NotEmpty(Measure(slotless, new[] { ("slotless lame", "chestplate.heavy", slotless.Wear("broad", items)) }));
         }
     }
+
+    /// <summary>
+    /// Revision 3 (spec 9.1's last paragraph, 9.4, D95): a race's envelope is measured against ITS OWN hit radius, not the
+    /// player's, with its exempt cap scaled by that radius, and its features and non-key anatomy exempt. On S1a's toy race
+    /// (standard build, the padded chest at step 1): with the standard build's stored hit radius set to 0.30 the look is
+    /// past its own envelope (reported), with 0.60 it is inside, and the cap follows the radius (0.4125 and 0.825); the
+    /// widest exempt surface is the toy's own (a feature piece or its anatomy, never a pauldron it does not wear) and the
+    /// widest counted one is not. Information, never gated: the rows are RaceRow's, as EveryRaceEnvelopeIsReported's.
+    /// </summary>
+    [Fact]
+    public void ARaceIsMeasuredAgainstItsOwnHitRadius()
+    {
+        var items = new[] { new Outfit("chestplate", "padded", 1) };
+        (EnvelopeRow Row, List<string> Reported, (double Body, string BodyAt, double Exempt, string ExemptAt) R) At(double radius)
+        {
+            var w = PeopleWorld.ToyFixture($"toy hit {radius}", j =>
+                j["races"]!["toy"]!["builds"]!["standard"]!["hit"]!["radius"] = radius);
+            var look = w.WearRace("toy", "standard", items);
+            var row = RaceRow(w, $"toy hit {radius}", "chestplate.padded", look);
+            var r = Radii(w.Assemble(look, 0));
+            var (fails, reported) = Measure(w, new[] { row });
+            Assert.Empty(fails);   // a race row is never gated
+            return (row, reported, r);
+        }
+        var low = At(0.30);
+        var high = At(0.60);
+        var e = PeopleWorld.Toy.Value.Kit.Envelope;
+        _out.WriteLine($"toy body at {low.R.BodyAt}, exempt at {low.R.ExemptAt}");
+        Assert.Equal(0.30 + e.Epsilon, low.Row.Limit, 12);
+        Assert.Equal(e.ExemptCap * 0.30 / e.HitRadius, low.Row.Cap, 12);
+        Assert.Equal(e.ExemptCap * 0.60 / e.HitRadius, high.Row.Cap, 12);
+        Assert.False(low.Row.Gated);
+        Assert.True(low.R.Body > low.Row.Limit, $"the toy's R_body {low.R.Body:0.0000} is inside a 0.30 hit radius: the fixture shows nothing");
+        Assert.Contains(low.Reported, l => l.Contains("R_body over", StringComparison.Ordinal));
+        Assert.DoesNotContain(high.Reported, l => l.Contains("R_body over", StringComparison.Ordinal));
+        var features = RaceFeatures.PieceIds(PeopleWorld.Toy.Value.Kit, "toy");
+        Assert.True(features.Contains(low.R.ExemptAt) || low.R.ExemptAt.StartsWith("anatomy.", StringComparison.Ordinal),
+                    $"the widest exempt surface is {low.R.ExemptAt}, not the toy's own feature or anatomy");
+        Assert.False(features.Contains(low.R.BodyAt) || low.R.BodyAt.StartsWith("anatomy.", StringComparison.Ordinal),
+                     $"a feature ({low.R.BodyAt}) was counted as body");
+    }
 }
 
 /// <summary>
 /// The section 9.1 cases whose arithmetic the spec writes, as (look, measured pieces, estimate). Every estimate input that
 /// is a kit number is READ from the kit (build fit, armZ, legZ and limb; the family's splay; shell t, tube d, layering
-/// standoff and tMin, panel length, flare, width, thick, standoff and side; the base's loft and blob radii; the hanging
-/// arm's and the leg's rest polylines, by arc length). The model's own terms stay the spec's: drop and forward offset come
-/// from the hanging polyline at the case's s, and the panel rows ride over the thickest leg shell, the heavy cuisse.
+/// standoff and tMin, panel length, flare, width, thick, standoff and side; the arm's hanging polyline). The model's own
+/// terms stay the spec's: drop and forward offset come from the hanging polyline at the case's s, and the panel rows
+/// ride over the thickest leg shell, the heavy cuisse.
+///
+/// Revision 3 (task S8a; spec 9.1 "the envelope on the heroic body", D91, D100, D107, D108): the body is the COMPOSED
+/// one. The arm's lever, the fist and the arm's and leg's profiles are RaceTree.EnvelopeBodyOf's (the estimate's own
+/// convention: unbuilt, so EnvelopeEstimate applies armZ and limb once), and every canonical number a piece was authored
+/// with is carried to this body by RaceTree.Canon, the map the builder and the placer use (rule 1: a sleeve end, a tube,
+/// a stone or a knee guard authored at a canonical arm or leg s sits at the mapped s, where its drop, forward offset and
+/// loft radius are read; rule 2: a panel's top and bottom are mapped heights, so its mapped length is H(top) -
+/// H(top - length), and it hangs over the built leg at its mapped top; rule 3: an anchored "R + d" grows by the blob's
+/// ratio, the gauntlet block's 0.012). With the rest frame (D108) the straight-leg model is the rest pose's for every leg
+/// panel; the pieces AT THE KNEE, which no frame moves, are estimated on the leg posed by the build's restLeg (the rig's
+/// rest crouch, RaceTree.RestTurn: the thigh about the hip, the shin about the crouched knee), their outline a circle
+/// round the crouched leg point (EnvelopeEstimate.SuperEllipse with e 2). Each case runs on the player's build and on
+/// the broad one (section 9.1's two revision-3 columns: gated and reported), round head, Planoman.
 /// </summary>
 internal static class EnvelopeCases
 {
@@ -1265,57 +1958,91 @@ internal static class EnvelopeCases
     private static bool BaseHand(Figure f, int v)
         => f.Sources.Mesh[v] < 0 && f.Base.Kinds[f.Lod]![f.Sources.Vertex[v]] == (byte)PeopleVertexKind.Hand;
 
+    /// <summary>The cases on the player's builds (envelope.playerBuilds) and on the broad build, in that order.</summary>
     public static IEnumerable<Case> All(KitCatalog kit)
     {
+        var builds = (kit.Envelope.PlayerBuilds ?? Array.Empty<string>()).Append("broad").Distinct(StringComparer.Ordinal).Where(kit.Builds.ContainsKey);
+        foreach (var b in builds)
+            foreach (var c in For(kit, b))
+                yield return c;
+    }
+
+    private static IEnumerable<Case> For(KitCatalog kit, string b)
+    {
+        const string race = KitCatalog.Planoman;
+        var body = RaceTree.EnvelopeBodyOf(kit, race, b);
+        var canon = RaceTree.Canon(kit, race, b, "round");
+        var row = new RaceBody(RaceTree.Compose(kit, race, b, "round"));
+        var restLeg = RaceTree.RestLeg(kit, race, b);
         var hang = KitShape.Hang(kit);
         var shoulder = hang[0];
-        var legCtrl = KitShape.BoneCtrl(kit, "leg.R");
+        var build = kit.Builds[b];
+        double fit = build.Fit, armZ = build.ArmZ, limb = build.Limb;
         double Splay(string fam) => kit.Families["chestplate"][fam].ArmSplayDeg;
-        double Drop(double s) => shoulder.Y - KitShape.At(hang, s).Y;
-        double Fwd(double s) => KitShape.At(hang, s).X;
-        double ArmR(double s) => KitShape.LoftB(kit, "arm.R", s);
-        double LegR(double s) => KitShape.LoftB(kit, "leg.R", s);
-        var handR = KitShape.BlobRadii(kit, "hand.R").Z;
+        double ArmS(double s) => canon.BoneS("arm.R", s);
+        double Drop(double s) => shoulder.Y - KitShape.At(hang, ArmS(s)).Y;
+        double Fwd(double s) => KitShape.At(hang, ArmS(s)).X;
+        double ArmR(double s) => body.ArmRadiusAt(ArmS(s));
         var standoff = kit.Layering.Standoff;
         var tMin = kit.Layering.TMin;
         var cuisseT = KitShape.ShellT(kit, "cuisse.R", 0);
-        double ArmZ(string b) => kit.Builds[b].ArmZ;
-        double Fit(string b) => kit.Builds[b].Fit;
-        double Limb(string b) => kit.Builds[b].Limb;
-        // The leg's lateral offset on a build: the leg's hanging z (its second control) moved by legZ as the arm's is
-        // (spec 3.1.2: every control shifts by the root z times (legZ - 1)).
-        double LegZ(string b) => legCtrl[1].Z + legCtrl[0].Z * (kit.Builds[b].LegZ - 1);
+        // The built leg (Compose applies legZ and limb): the s where it reaches a body height, by bisection on the spline
+        // the mesher draws (RaceBody, Core's twin of it); above the hip joint it is s 0.
+        double LegSAt(double y)
+        {
+            double lo = 0, hi = 1;
+            for (var i = 0; i < 60; i++)
+            {
+                var mid = (lo + hi) / 2;
+                if (row.BonePoint("leg.R", mid).Y > y) lo = mid; else hi = mid;
+            }
+            return (lo + hi) / 2;
+        }
+        // A leg point posed by the rest crouch (D108's rotations, the placer's PosedAtRest rule): above the knee the thigh
+        // turns about the hip, below it the shin about the crouched knee.
+        var hip = row.Ctrl("leg.R", 0);
+        var knee = row.Ctrl("leg.R", 1);
+        var kneeS = row.CtrlS("leg.R", 1);
+        KitVec Crouched(double s)
+        {
+            var p = row.BonePoint("leg.R", s);
+            if (restLeg is null) return p;
+            if (s <= kneeS) return hip + RaceTree.RestTurn(restLeg, "leg.R.0", p - hip, false);
+            return hip + RaceTree.RestTurn(restLeg, "leg.R.0", knee - hip, false) + RaceTree.RestTurn(restLeg, "leg.R.1", p - knee, false);
+        }
         Outfit Chest(string fam, int step) => new("chestplate", fam, step, kit.Families["chestplate"][fam].VariantsAt(step).Count == 0 ? -1 : 0);
         var heavyLegs = new Outfit("leggings", "heavy", 1);
 
-        // Bare hands at each family's splay (R_hand, r_end the hand blob's lateral radius).
-        foreach (var (b, fam) in new[] { ("standard", "light"), ("standard", "padded"), ("standard", "heavy"), ("slim", "heavy"),
-                                         ("broad", "light"), ("broad", "padded"), ("broad", "heavy") })
+        // Bare hands at each family's splay (R_hand, r_end the fist's lateral radius).
+        foreach (var fam in new[] { "light", "padded", "heavy" })
             yield return new($"{b}, {fam} chest ({Splay(fam)}), bare hands", b, new[] { Chest(fam, 1) }, null, BaseHand,
-                             EnvelopeEstimate.Hand(Fit(b), ArmZ(b), Limb(b), Splay(fam), handR, 0));
+                             EnvelopeEstimate.Hand(body, fit, armZ, limb, Splay(fam), body.HandLateralR, 0));
 
         // The robe's bell cuff at the hand.
-        yield return new("broad, robes, the bell cuff at the hand", "broad", new[] { Chest("robes", 1) }, null, Pieces("robe.cuff."),
-                         EnvelopeEstimate.Hand(Fit("broad"), ArmZ("broad"), Limb("broad"), Splay("robes"), ArmR(1), KitShape.ShellT(kit, "robe.cuff.R", 1)));
+        yield return new($"{b}, robes, the bell cuff at the hand", b, new[] { Chest("robes", 1) }, null, Pieces("robe.cuff."),
+                         EnvelopeEstimate.Hand(body, fit, armZ, limb, Splay("robes"), ArmR(1), KitShape.ShellT(kit, "robe.cuff.R", 1)));
         // Sleeves.
-        yield return new("broad, mail sleeve at s 0.82", "broad", new[] { Chest("mail", 1) }, null, Pieces("mail.sleeve."),
-                         EnvelopeEstimate.Arm(Fit("broad"), ArmZ("broad"), Limb("broad"), Splay("mail"), Fwd(0.82), Drop(0.82), ArmR(0.82),
+        yield return new($"{b}, mail sleeve at canonical s 0.82", b, new[] { Chest("mail", 1) }, null, Pieces("mail.sleeve."),
+                         EnvelopeEstimate.Arm(body, fit, armZ, limb, Splay("mail"), Fwd(0.82), Drop(0.82), ArmR(0.82),
                                               KitShape.ShellT(kit, "mail.sleeve.R", 0.82)));
-        yield return new("broad, plate sleeve at s 0.55 (full plate)", "broad", new[] { Chest("heavy", 3) }, null, Pieces("plate.sleeve."),
-                         EnvelopeEstimate.Arm(Fit("broad"), ArmZ("broad"), Limb("broad"), Splay("heavy"), 0, Drop(0.55), ArmR(0.55),
+        yield return new($"{b}, plate sleeve at canonical s 0.55 (full plate)", b, new[] { Chest("heavy", 3) }, null, Pieces("plate.sleeve."),
+                         EnvelopeEstimate.Arm(body, fit, armZ, limb, Splay("heavy"), 0, Drop(0.55), ArmR(0.55),
                                               KitShape.ShellT(kit, "plate.sleeve.R", 0.55)));
 
-        // Panels over the thickest leg shell (the heavy cuisse).
-        Case Panel(string name, string fam, int step, string piece, double hangY = double.NaN)
+        // Panels over the thickest leg shell (the heavy cuisse), from their mapped top, their mapped length.
+        Case Panel(string name, string fam, int step, string piece)
         {
             var f = KitShape.Form(kit, piece, KitFormKind.Panel);
             var top = KitShape.Num(f, "top");
-            var y = double.IsNaN(hangY) ? top : hangY;
-            var legR = LegR(KitShape.SAtHeight(legCtrl, y)) * Limb("broad");
+            var length = KitShape.Num(f, "length");
+            var mappedTop = canon.Height(top);
+            var s = LegSAt(mappedTop);
+            var legZ = row.BonePoint("leg.R", s).Z;
+            var legR = body.LegRadiusAt(s) * limb;
             var prefix = piece[..^1];   // "robe.panel.O.R" -> "robe.panel.O."
-            return new($"broad, {name}", "broad", new[] { Chest(fam, step), heavyLegs }, null, Pieces(prefix),
-                       EnvelopeEstimate.Panel(Fit("broad"), LegZ("broad"), legR, cuisseT, KitShape.Num(f, "standoff"), KitShape.Num(f, "thick"),
-                                              KitShape.Num(f, "length"), KitShape.Num(f, "flare"), KitShape.Num(f, "width") / 2, KitShape.Side(f)));
+            return new($"{b}, {name}", b, new[] { Chest(fam, step), heavyLegs }, null, Pieces(prefix),
+                       EnvelopeEstimate.Panel(body, fit, legZ, legR, cuisseT, KitShape.Num(f, "standoff"), KitShape.Num(f, "thick"),
+                                              mappedTop - canon.Height(top - length), KitShape.Num(f, "flare"), KitShape.Num(f, "width") / 2, KitShape.Side(f)));
         }
         yield return Panel("robe outer panel hem", "robes", 1, "robe.panel.O.R");
         yield return Panel("plate tasset hem (full plate)", "heavy", 3, "plate.tasset.O.R");
@@ -1325,74 +2052,79 @@ internal static class EnvelopeCases
         yield return Panel("mail tier (60)", "mail", 3, "mail.tier.60.R");
         yield return Panel("padded side skirt (diagonal)", "padded", 3, "padded.skirt.D.R");
 
-        // Arm tubes over their sleeves (D89): the sleeve's t at s, the standoff, the tube's d at s.
+        // Arm tubes over their sleeves (D89): the sleeve's t at s, the standoff, the tube's d at s (canonical s, the
+        // keys the builder maps), the arm read at the mapped s.
         Case Tube(string name, string fam, int step, string tube, string sleeve, double s)
         {
             var d = KitShape.Form(kit, tube, KitFormKind.Tube).ValueAt(s);
-            return new($"broad, {name} at arm s {s}", "broad", new[] { Chest(fam, step) }, null, Pieces(tube[..^1]),
-                       EnvelopeEstimate.Arm(Fit("broad"), ArmZ("broad"), Limb("broad"), Splay(fam), Fwd(s), Drop(s), ArmR(s),
+            return new($"{b}, {name} at canonical arm s {s}", b, new[] { Chest(fam, step) }, null, Pieces(tube[..^1]),
+                       EnvelopeEstimate.Arm(body, fit, armZ, limb, Splay(fam), Fwd(s), Drop(s), ArmR(s),
                                             KitShape.ShellT(kit, sleeve, s) + standoff + d));
         }
         yield return Tube("robes, the mantle bell", "robes", 3, "robe.mantle.bell.R", "robe.sleeve.R", 0.36);
         yield return Tube("padded, the puff", "padded", 3, "padded.puff.R", "padded.sleeve.R", 0.24);
         yield return Tube("mail, the tippet", "mail", 3, "mail.tippet.R", "mail.sleeve.R", 0.40);
 
-        // Leg pieces at the knee (D89).
+        // Leg pieces at the knee (D89), on the crouched leg.
         {
-            var d = KitShape.Form(kit, "legs.kneeguard.R", KitFormKind.Tube).ValueAt(0.53);
-            yield return new("broad, the light knee guard at shin s 0.53", "broad", new[] { new Outfit("leggings", "light", 3) }, null,
-                             Pieces("legs.kneeguard."),
-                             EnvelopeEstimate.LegOut(Fit("broad"), LegZ("broad"), LegR(0.53) * Limb("broad"), KitShape.ShellT(kit, "trousers.R", 0.53) + standoff + d));
+            const double s0 = 0.53;
+            var d = KitShape.Form(kit, "legs.kneeguard.R", KitFormKind.Tube).ValueAt(s0);
+            var s = canon.BoneS("leg.R", s0);
+            var p = Crouched(s);
+            var r = body.LegRadiusAt(s) * limb + KitShape.ShellT(kit, "trousers.R", s0) + standoff + d;
+            yield return new($"{b}, the light knee guard at canonical shin s {s0} (crouched)", b, new[] { new Outfit("leggings", "light", 3) }, null,
+                             Pieces("legs.kneeguard."), EnvelopeEstimate.SuperEllipse(body, fit, p.X, p.Z, r, r, 2));
         }
         {
             var poleyn = KitShape.Form(kit, "poleyn.broad.R", KitFormKind.Part);
             var radii = poleyn.Json["radii"]!.AsArray();
             var e = (double)poleyn.Json["e"]!;
-            var s = poleyn.Place!.S0;
-            double rx = (double)radii[0]! * Limb("broad"), rz = (double)radii[2]! * Limb("broad");
-            var cx = KitShape.At(legCtrl, s).X + LegR(s) * Limb("broad") + poleyn.Place.Standoff + rx;
-            yield return new("broad, the broad poleyn", "broad", new[] { new Outfit("leggings", "heavy", 3) }, null, Pieces("poleyn.broad."),
-                             EnvelopeEstimate.SuperEllipse(Fit("broad"), cx, LegZ("broad"), rx, rz, e));
+            var s = canon.BoneS("leg.R", poleyn.Place!.S0);
+            var p = Crouched(s);
+            double rx = (double)radii[0]! * limb, rz = (double)radii[2]! * limb;
+            var cx = p.X + body.LegRadiusAt(s) * limb + poleyn.Place.Standoff + rx;
+            yield return new($"{b}, the broad poleyn (crouched)", b, new[] { new Outfit("leggings", "heavy", 3) }, null, Pieces("poleyn.broad."),
+                             EnvelopeEstimate.SuperEllipse(body, fit, cx, p.Z, rx, rz, e));
         }
 
-        // The plate torso at the chest: the torso's half-width plus the shell's t at s 0.75.
-        yield return new("broad, plate torso at the chest", "broad", new[] { Chest("heavy", 1) }, null, Pieces("plate.torso"),
-                         EnvelopeEstimate.Sum(Fit("broad"), KitShape.LoftB(kit, "torso", 0.75), KitShape.ShellT(kit, "plate.torso", 0.75)));
+        // The plate torso at the chest: the torso's half-width plus the shell's t at canonical spine s 0.75.
+        yield return new($"{b}, plate torso at the chest", b, new[] { Chest("heavy", 1) }, null, Pieces("plate.torso"),
+                         EnvelopeEstimate.Sum(body, fit, KitShape.LoftB(kit, "torso", canon.BoneS("spine", 0.75)), KitShape.ShellT(kit, "plate.torso", 0.75)));
 
         // Exempt arm-borne cases (D89): the layer-2 shell's effective t over the sleeve under it (spec 3.1.3).
         double Eff(string layer2, string sleeve, double s) => Math.Max(KitShape.ShellT(kit, layer2, s), KitShape.ShellT(kit, sleeve, s) + tMin);
         {
             var stone = KitShape.Form(kit, "acc.bracelet", KitFormKind.Part);
-            var sr = (double)stone.Json["radii"]![0]!;
+            var sr = (double)stone.Json["radii"]![0]! * canon.GearScale;
             var s = stone.Place!.S0;
-            yield return new("broad, heavy chest, bracelet stone over a light bracer (exempt)", "broad",
+            yield return new($"{b}, heavy chest, bracelet stone over a light bracer (exempt)", b,
                              new[] { Chest("heavy", 1), new Outfit("gauntlets", "light", 1) }, new[] { "acc.bracelet" }, Pieces("acc.bracelet"),
-                             EnvelopeEstimate.Arm(Fit("broad"), ArmZ("broad"), Limb("broad"), Splay("heavy"), 0, Drop(s), ArmR(s),
+                             EnvelopeEstimate.Arm(body, fit, armZ, limb, Splay("heavy"), 0, Drop(s), ArmR(s),
                                                   KitShape.ShellT(kit, "bracer.light.R", s) + stone.Place.Standoff + 2 * sr));
         }
-        yield return new("broad, heavy gauntlet block (exempt)", "broad", new[] { Chest("heavy", 1), new Outfit("gauntlets", "heavy", 1) }, null,
+        yield return new($"{b}, heavy gauntlet block (exempt)", b, new[] { Chest("heavy", 1), new Outfit("gauntlets", "heavy", 1) }, null,
                          Pieces("gauntlet.block."),
-                         EnvelopeEstimate.Hand(Fit("broad"), ArmZ("broad"), Limb("broad"), Splay("heavy"), handR,
-                                               KitExprR(kit, "gauntlet.block.R", 2)));
+                         EnvelopeEstimate.Hand(body, fit, armZ, limb, Splay("heavy"), body.HandLateralR,
+                                               canon.AnchorScale("hand.R", new KitVec(0, 0, KitExprR(kit, "gauntlet.block.R", 2))).Z));
         {
             var d = KitShape.Form(kit, "wraps.bell.R", KitFormKind.Tube).ValueAt(0.87);
-            yield return new("broad, mail chest, the robe wraps' bell at arm s 0.87 (exempt)", "broad",
+            yield return new($"{b}, mail chest, the robe wraps' bell at canonical arm s 0.87 (exempt)", b,
                              new[] { Chest("mail", 1), new Outfit("gauntlets", "robes", 3) }, null, Pieces("wraps.bell."),
-                             EnvelopeEstimate.Arm(Fit("broad"), ArmZ("broad"), Limb("broad"), Splay("mail"), 0, Drop(0.87), ArmR(0.87),
+                             EnvelopeEstimate.Arm(body, fit, armZ, limb, Splay("mail"), 0, Drop(0.87), ArmR(0.87),
                                                   Eff("wraps.arm.R", "mail.sleeve.R", 0.87) + standoff + d));
         }
         {
             var d = KitShape.Form(kit, "bracer.flare.R", KitFormKind.Tube).ValueAt(0.54);
-            yield return new("broad, heavy chest, the light bracer's flare at arm s 0.54 (exempt)", "broad",
+            yield return new($"{b}, heavy chest, the light bracer's flare at canonical arm s 0.54 (exempt)", b,
                              new[] { Chest("heavy", 3), new Outfit("gauntlets", "light", 3) }, null, Pieces("bracer.flare."),
-                             EnvelopeEstimate.Arm(Fit("broad"), ArmZ("broad"), Limb("broad"), Splay("heavy"), 0, Drop(0.54), ArmR(0.54),
+                             EnvelopeEstimate.Arm(body, fit, armZ, limb, Splay("heavy"), 0, Drop(0.54), ArmR(0.54),
                                                   KitShape.ShellT(kit, "plate.sleeve.R", 0.54) + standoff + d));
         }
         {
             var d = KitShape.Form(kit, "cuff.flare2.R", KitFormKind.Tube).ValueAt(0.88);
-            yield return new("broad, mail chest, the medium double cuff at arm s 0.88 (exempt)", "broad",
+            yield return new($"{b}, mail chest, the medium double cuff at canonical arm s 0.88 (exempt)", b,
                              new[] { Chest("mail", 1), new Outfit("gauntlets", "medium", 3) }, null, Pieces("cuff.flare2."),
-                             EnvelopeEstimate.Arm(Fit("broad"), ArmZ("broad"), Limb("broad"), Splay("mail"), 0, Drop(0.88), ArmR(0.88),
+                             EnvelopeEstimate.Arm(body, fit, armZ, limb, Splay("mail"), 0, Drop(0.88), ArmR(0.88),
                                                   Eff("bracer.medium.R", "mail.sleeve.R", 0.88) + standoff + d));
         }
     }

@@ -141,8 +141,13 @@ public class PeopleConfigsTests
             Assert.Equal(a, b);
             Assert.Equal(PeopleCacheKey.Compose(1, 1, 1, a, Array.Empty<byte>(), Array.Empty<byte>()),
                          PeopleCacheKey.Compose(1, 1, 1, b, Array.Empty<byte>(), Array.Empty<byte>()));
-            // And an edit inside the file is not folded away: the bytes, so the key, move.
-            var edited = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(a).Replace("\"kitVersion\": 1", "\"kitVersion\": 1 ", StringComparison.Ordinal));
+            // And an edit inside the file is not folded away: the bytes, so the key, move. The edit is matched to the
+            // version the file holds (S7a moved it from 1 to 2 with the heroic body), and the token must be there, so a
+            // replace that finds nothing cannot pass as "an edit" by leaving the bytes alone.
+            var text = Encoding.UTF8.GetString(a);
+            var token = $"\"kitVersion\": {PeopleShipped.Catalog.Value.KitVersion}";
+            Assert.Contains(token, text, StringComparison.Ordinal);
+            var edited = Encoding.UTF8.GetBytes(text.Replace(token, token + " ", StringComparison.Ordinal));
             Assert.NotEqual(a, edited);
         }
         finally

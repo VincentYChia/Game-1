@@ -16,6 +16,9 @@ namespace Game1.Core.Tests;
 /// - OneSlotGlints: keep every armor glint, or break the tie toward the later slot.
 /// - The placement rows: read t_out from the wrong layer (a band seeing its own layer), drop a layer-2 shell's
 ///   t_under, or skip the panel's sampling below its top: the typed Param values go red.
+/// - Revision 3 (S3, D92): ThePlayerIsPlanoman: draw the player on any race but kit.Player.Race without a preview,
+///   or write the race into a Planoman look's canonical text: red. The race previews on a fixture kit are
+///   RaceLookTests'.
 /// </summary>
 public class PlayerLookTests
 {
@@ -56,6 +59,30 @@ public class PlayerLookTests
         Assert.DoesNotContain(looks[1].Pieces, p => p.PieceId == "hair.crop");
         Assert.Equal(6f, looks[0].ArmSplayDeg);    // no chest: 6 degrees
         Assert.Equal(10f, looks[1].ArmSplayDeg);   // the heavy chest's splay
+    }
+
+    /// <summary>
+    /// D92: the player is Planoman. With no preview the look's race is kit.Player.Race (the lint makes it planoman),
+    /// no accent and no wing yield, and its canonical text names neither, so its MeshKey is revision 2's (spec 4.1);
+    /// a preview of "planoman" is the very same look. A preview of a word that names no race (never a race's id, so
+    /// the row holds when S7b ships the other four) is one notice and the plain player look.
+    /// </summary>
+    [Fact]
+    public void ThePlayerIsPlanoman()
+    {
+        var eq = LookTestKit.Equipped(("chestplate", LookTestKit.Item("iron_chestplate")), ("helmet", LookTestKit.Item("steel_helm")));
+        var plain = PlayerLook.For(eq, new PlayerLookState(null), Ctx);
+        Assert.Equal(KitCatalog.Planoman, Ctx.Kit.Player.Race);
+        Assert.Equal((KitCatalog.Planoman, -1, 0f, 0f), (plain.Race, plain.AccentTone, plain.WingOutDeg, plain.WingBackDeg));
+        Assert.StartsWith($"kit={Ctx.Kit.KitVersion}|build=standard|head=round|skin=1|hair=1|", plain.MeshText());
+        Assert.DoesNotContain("|wings=", plain.FullText());
+        var preview = PlayerLook.For(eq, new PlayerLookState(null, KitCatalog.Planoman), Ctx);
+        Assert.Equal(plain.FullText(), preview.FullText());
+        Assert.Empty(preview.Notices);
+
+        var stray = PlayerLook.For(eq, new PlayerLookState(null, "elf"), Ctx);
+        Assert.Equal(plain.MeshKey, stray.MeshKey);
+        Assert.Contains("[looks] preview race 'elf' is not a loaded race of humanoid-kit.json; the player look is drawn as planoman", stray.Notices);
     }
 
     /// <summary>D50: with a tool out, the tool is in the main hand and the weapon is in its holster; without, the
@@ -164,21 +191,30 @@ public class PlayerLookTests
 
     /// <summary>D72/D89 (O10C-3): a panel clears every present leg shell at every height it spans. The robe's back
     /// shin panel over the robe trousers' billow (a bulge peaking at leg s 0.55) moves its hinge out; over the plain
-    /// step-1 trousers, which only narrow downward, it does not. The hinge never goes below zero.</summary>
+    /// step-1 trousers, which only narrow downward, it does not. The hinge never goes below zero.
+    /// Revision 3 (FX-2S, re-typing S7a's flag): the placer now clears the leg posed in its rest crouch (D108), whose
+    /// bent knee pushes the calf out under the back-shin panel, so the BARE heroic leg already asks the hinge for 0.009
+    /// (the revision-2 body, standing straight, asked 0: the 8-degree flare covered the trousers there). "The plain
+    /// trousers do not move it" is therefore read against the panel worn over the bare leg: a shell adds its thickness
+    /// at the top to t, and only its growth below the top to the hinge, which for the loose trousers (t 0.014 at the
+    /// hip to 0.020 at s 0.9) is about 0.002 under this 0.18-long panel (measured: bare 0.007, plain 0.009). The billow
+    /// is the fixture that turns the comparison red: it moves the hinge 0.045 past the bare leg's.</summary>
     [Fact]
     public void PanelsClearABulgeBelowTheirTop()
     {
+        var bare = Look(("chestplate", LookTestKit.Preview("chestplate", "robes", 1, "cloth")));
         var plain = Look(("chestplate", LookTestKit.Preview("chestplate", "robes", 1, "cloth")),
                          ("leggings", LookTestKit.Preview("leggings", "robes", 1, "cloth")));
         var billow = Look(("chestplate", LookTestKit.Preview("chestplate", "robes", 1, "cloth")),
                           ("leggings", LookTestKit.Preview("leggings", "robes", 3, "cloth")));
+        var pb = ParamOf(bare, "robe.panel.BS.R").Split(',').Select(double.Parse).ToArray();
         var p0 = ParamOf(plain, "robe.panel.BS.R").Split(',').Select(double.Parse).ToArray();
         var p1 = ParamOf(billow, "robe.panel.BS.R").Split(',').Select(double.Parse).ToArray();
-        _out.WriteLine($"plain BS {ParamOf(plain, "robe.panel.BS.R")}, billow BS {ParamOf(billow, "robe.panel.BS.R")}");
+        _out.WriteLine($"bare BS {ParamOf(bare, "robe.panel.BS.R")}, plain BS {ParamOf(plain, "robe.panel.BS.R")}, billow BS {ParamOf(billow, "robe.panel.BS.R")}");
         foreach (var id in new[] { "robe.panel.F.R", "robe.panel.O.R", "robe.panel.B.R" })
-            _out.WriteLine($"{id}: plain {ParamOf(plain, id)} billow {ParamOf(billow, id)}");
-        Assert.Equal(0.0, p0[1]);
-        Assert.True(p1[1] > 0.010, $"the billow's hinge offset {p1[1]} should clear a bulge of about 0.05");
+            _out.WriteLine($"{id}: bare {ParamOf(bare, id)} plain {ParamOf(plain, id)} billow {ParamOf(billow, id)}");
+        Assert.InRange(p0[1] - pb[1], -1e-9, 0.003);
+        Assert.True(p1[1] - pb[1] > 0.010, $"the billow's hinge offset {p1[1]} should clear a bulge of about 0.05 past the bare leg's {pb[1]}");
         Assert.All(billow.Pieces.Where(p => p.PieceId.StartsWith("robe.panel", StringComparison.Ordinal)),
                    p => Assert.True(p.Param.Split(',').Select(double.Parse).All(v => v >= 0), p.PieceId));
         Assert.Equal(p0, p0.Select(v => Math.Round(v, 3)).ToArray());

@@ -10,7 +10,9 @@ namespace Game1.Visual.Tests;
 
 /// <summary>
 /// T30, COVERS AND SEATS FIT (PEOPLE_AND_GEAR_BUILD_SPEC 3.1.4 covers, 3.1.5 anchors and seats, 3.1.6, D72, D73, D85,
-/// 11.2 T30; task W2d). Every check is at rest, on the LOD0 meshes CPU-skinned (EnvelopeTests.cs's probe), in plan units.
+/// 11.2 T30; task W2d; revision 3's race loops, the cranium-following helmets and the eye cuts on G's three heads, task
+/// S8a: spec 3.1.8, 3.1.12, D99, D100, D110, T40, Gate 2S). Every check is at rest, on the LOD0 meshes CPU-skinned
+/// (EnvelopeTests.cs's probe), in plan units.
 ///
 ///   * Covers enclose their part: every piece with `covers` encloses its base part on every head shape and build,
 ///     outside its own cuts: every vertex of the covered part lies inside the piece. A cut (CUT, k 0) is a hard subtract,
@@ -25,15 +27,31 @@ namespace Game1.Visual.Tests;
 ///     whose first surface is a rigid non-faction piece with the tabard right behind it) and no hem panel inside it (no
 ///     rigid vertex deeper than clearance.maxPenetration inside a tabard piece).
 ///
-/// Shipped-kit cases carry KitTuningSkip (W2c). Fixtures, unskipped, red as designed: revision 0's head offsets (the
-/// great helm and the knot anchored at the head.0 JOINT, the base of the skull, instead of the head blob's centre, D73)
-/// fail the enclosure and the hair rows; a hood with no face cut covers both eyes; a knee pad buried in the trousers; the
-/// Battle Master's tabard without its hide rules (D85). Green twins: a cap with its brow cut, a knot on the head anchor,
-/// the knee pad at standoff 0.020.
+/// REVISION 3. (1) The eye cuts on G's three heads (Gate 2S checks them through this file): every head piece with a
+/// cut (the deep hood, the soft cap, the open helm, the keeper's soft cap) worn alone on the shipped G's round, long and
+/// square heads leaves both eyes clear. It is unskipped: the cuts are carried to G by the canonical frame (D100 rule
+/// 3), a geometry rule S7a shipped and nobody tunes, and Gate 2S must see it with the tuning skips in place. (2) The
+/// race loops (spec 3.1.8, T40): every race but Planoman, on every build and head, wearing every family its fit admits
+/// and its role props: covers enclose, and so does every shell whose base is a race part that is not one of G's region
+/// parts (the Arval's cranium-following helmets, SH base=cranium: D99's protected teardrop), measured on the cranium's
+/// own vertices (the mesher's per-vertex part); the race's caps and open helms leave its eyes; no rigid part is buried.
+/// (3) Revision 0's head offsets re-typed for G (S7a's report: on G's smaller head the revision-2 numbers no longer sank
+/// the knot): the fixture carries revision 0's numbers to this body by the anchor ratio (D100 rule 3) and applies them
+/// at the head.0 joint, which is revision 0's error itself, so it fails on whatever head the kit draws.
 ///
-/// Mutations that turn this file red (scratchpad/w13/appendixA/W2d.md): test the covered vertices against the CUT piece
-/// (the face of every hood fails); look for the eyes along -x (the back of the head, always covered by a cap); count a
-/// rigid vertex as outside when it is merely outside the base body (the buried knee pad goes green).
+/// Shipped-kit cases: Planoman's carry KitTuningSkip (W2c), the races' RaceTuningSkip (W2e). Fixtures, unskipped, red
+/// as designed: revision 0's head offsets (the great helm and the knot anchored at the head.0 JOINT, the base of the
+/// skull, instead of the head blob's centre, D73) fail the enclosure and the hair rows; a hood with no face cut covers
+/// both eyes; a knee pad buried in the trousers; the Battle Master's tabard without its hide rules (D85); (revision 3,
+/// on S1a's toy race) a cranium helmet 0.012 inside the cranium does not enclose it. Green twins: a cap with its brow
+/// cut, a knot on the head anchor, the knee pad at standoff 0.020, the toy's own cranium helmet.
+///
+/// Mutations that turn this file red (scratchpad/w13/appendixA/W2d.md and S8a.md): test the covered vertices against
+/// the CUT piece (the face of every hood fails); look for the eyes along -x (the back of the head, always covered by a
+/// cap); count a rigid vertex as outside when it is merely outside the base body (the buried knee pad goes green);
+/// REVISION 3: measure a race-part shell against the base REGION of its joint instead of the part's own vertices (the
+/// cranium is head by its joint, and the head a cranium helmet never covers fails the toy's own helmet); apply revision
+/// 0's offsets at the head ANCHOR (the knot0 fixture stands out and goes green where it must be red).
 /// </summary>
 public class FitTests
 {
@@ -46,9 +64,16 @@ public class FitTests
     /// <summary>The shipped kit with every covers piece's cuts removed: the piece "before its cuts".</summary>
     private static readonly Lazy<PeopleWorld> Uncut = new(() => PeopleWorld.Fixture("uncut covers", UncutEdit));
 
+    /// <summary>Revision 3: the same of another world (a toy-race fixture's kit), one per world.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<PeopleWorld, PeopleWorld> UncutWorlds = new();
+
+    internal static PeopleWorld UncutOf(PeopleWorld w)
+        => ReferenceEquals(w, Shipped) ? Uncut.Value : UncutWorlds.GetValue(w, x => x.Derive($"uncut {x.Name}", UncutEdit));
+
     private static void UncutEdit(JsonObject j)
     {
-        foreach (var p in j["pieces"]!.AsArray().OfType<JsonObject>().Where(p => p["covers"] is not null))
+        // Revision 3: and every race-owned piece, whose shells on a race part are checked as a cover's are.
+        foreach (var p in j["pieces"]!.AsArray().OfType<JsonObject>().Where(p => p["covers"] is not null || p["race"] is not null))
         {
             var parts = p["parts"]!.AsArray();
             foreach (var cut in parts.OfType<JsonObject>().Where(f => (string?)f["form"] == "cut").ToArray()) parts.Remove(cut);
@@ -60,7 +85,14 @@ public class FitTests
     // ==================================================================================================================
 
     /// <summary>For each covers piece of a look (in its own uncut world): the largest signed distance of a covered
-    /// vertex to it (plan units; must be negative: inside).</summary>
+    /// vertex to it (plan units; must be negative: inside). Revision 3: also every shell (SH) whose base is a part that is
+    /// not one of G's region parts (a race's ctrl-loft cranium, D110), against that part's own vertices, read from the
+    /// mesher's per-vertex part (the cranium is "head" by its joint, and the head is not what a cranium helmet covers),
+    /// over the shell's SPAN and outside the part's FILLET into what it is joined to: a vertex whose nearest point on the
+    /// part's own spline (bind pose) lies before the span's start or past its end, or that the mesher's report places in
+    /// the smooth union's blend with the join target (PartsOfVertices.Fillet: the cranium's root bulging into the head by
+    /// up to k/4), is body the head's own piece covers, never this shell's, exactly as a cover is judged outside its
+    /// cuts.</summary>
     internal static List<(string Piece, string Part, double Worst)> Enclosure(PeopleWorld uncut, LookRecipe look)
     {
         var f = uncut.Assemble(look, 0);
@@ -69,13 +101,52 @@ public class FitTests
         for (var i = 0; i < pl.Count; i++)
         {
             var kp = pl.Kit(i);
-            if (kp.Covers is not { } part) continue;
-            var bvh = pl.PieceBvh(i);
-            var worst = double.NegativeInfinity;
-            foreach (var v in pl.RegionVertices(part)) worst = Math.Max(worst, bvh.Signed(pl.BasePoints[v]).Signed);
-            list.Add((kp.Id, part, worst / f.Unit));
+            var targets = new List<string>();
+            if (kp.Covers is { } covered) targets.Add(covered);
+            var spans = kp.Forms.Where(x => x.Kind == KitFormKind.Shell && PieceParts.Region(SidedBase(kp, x)).Region == PeopleVertexKind.Other)
+                          .ToDictionary(x => SidedBase(kp, x), x => (x.S0, x.S1));
+            targets.AddRange(spans.Keys.Where(b => !targets.Contains(b)));
+            foreach (var part in targets)
+            {
+                var bvh = pl.PieceBvh(i);
+                var verts = PieceParts.Region(part).Region != PeopleVertexKind.Other
+                    ? pl.RegionVertices(part).ToArray()
+                    : Enumerable.Range(0, f.BaseParts.Length).Where(v => f.BaseParts[v] == part && !f.BaseFillet[v] && WithinSpan(f, part, spans[part], v)).ToArray();
+                Assert.True(verts.Length > 0, $"{look.Race} {look.Build} {look.Head}: {kp.Id} encloses {part}, which has no vertex");
+                var worst = double.NegativeInfinity;
+                foreach (var v in verts) worst = Math.Max(worst, bvh.Signed(pl.BasePoints[v]).Signed);
+                list.Add((kp.Id, part, worst / f.Unit));
+            }
         }
         return list;
+    }
+
+    /// <summary>A shell's base part on the piece's own side. KitForm.Base keeps the AUTHORED name (both sides of a
+    /// ".X" piece share one authored form list), so bracer.light.L's "arm.X" is arm.L. PieceParts.Region knows only
+    /// ".R" and ".L", so an unresolved side-free base read as a non-region (race) part and the rows looked for the
+    /// vertices of a part named "arm.X", which no body has: Gate 2S's unskipped run aborted on every arm and foot shell
+    /// ("encloses arm.X, which has no vertex"). A one-sided piece keeps its base as written.</summary>
+    private static string SidedBase(KitPiece kp, KitForm x)
+        => kp.Side.Length > 0 ? x.Base.Replace(".X", "." + kp.Side, StringComparison.Ordinal) : x.Base;
+
+    /// <summary>Whether base vertex <paramref name="v"/> of a race loft part projects inside a shell's span on the part's
+    /// own spline (sampled at 400 points, bind pose, plan units): its nearest sample lies past the span's start (the first
+    /// sample stands for "behind the start" when the span starts at the loft's root, where the part is joined) and before
+    /// its end, unless the span runs to the loft's tip, whose cap the shell copies and encloses.</summary>
+    private static bool WithinSpan(Figure f, string part, (double S0, double S1) span, int v)
+    {
+        if (f.Base.Recipe.Parts.FirstOrDefault(x => x.Id == part) is not LoftDef loft) return true;
+        var spline = new BodyGeometry.BoneSpline(loft.Ctrl, loft.Frame, loft.Ref);
+        var q = f.Base.Lod(f.Lod).Positions[v] / f.Unit;
+        var best = 0;
+        var bestD = float.MaxValue;
+        for (var k = 0; k <= 400; k++)
+        {
+            var d = spline.PointAt(k / 400f).DistanceSquaredTo(q);
+            if (d < bestD) { bestD = d; best = k; }
+        }
+        var s = best / 400.0;
+        return s > span.S0 && (s < span.S1 || span.S1 >= 1.0);
     }
 
     /// <summary>For each eye: the fraction of its front-facing vertices (posed normal more than 60 degrees toward the
@@ -201,8 +272,35 @@ public class FitTests
         => w.EveryFamilyAlone().Where(o => which(w.Kit.Families[o.Slot][o.Family]));
 
     // ==================================================================================================================
-    // Shipped kit (KitTuningSkip)
+    // Shipped kit: G's eye cuts (unskipped), Planoman (KitTuningSkip) and the races (RaceTuningSkip)
     // ==================================================================================================================
+
+    /// <summary>The head pieces with a cut (spec 11.3 CutPiecesBuild's list less the crop, which covers no eye): the
+    /// deep hood's face, the soft cap's and the keeper's cap's brow, the open helm's face.</summary>
+    internal static readonly string[] CutHeadPieces = { "hood.deep", "cap.soft", "helm.open", "prop.softcap" };
+
+    /// <summary>
+    /// Revision 3, Gate 2S: "the head pieces' cuts open both eyes on all three G heads". Each cut head piece worn alone on
+    /// the shipped G (standard build) with each of its three heads leaves at least half of each eye's front-facing
+    /// vertices with a clear line forward. Unskipped (see the class summary): the cut sizes reach G through D100 rule 3,
+    /// which no tuning task owns.
+    /// </summary>
+    [Fact]
+    public void TheHeadPiecesCutsOpenBothEyesOnGsThreeHeads()
+    {
+        var w = Shipped;
+        var fails = new List<string>();
+        foreach (var head in PeopleKit.Heads)
+            foreach (var id in CutHeadPieces)
+            {
+                Assert.True(w.Kit.Pieces[id].Forms.Any(x => x.Kind == KitFormKind.Cut), $"{id} has no cut: the list is stale");
+                var (r, l) = EyesClear(w, w.Wear("standard", Array.Empty<Outfit>(), head, new[] { PeopleShipped.Worn(w.Kit.Pieces[id]) }));
+                var line = string.Create(CultureInfo.InvariantCulture, $"standard {head,-6} {id,-14} eyes clear R {r:0.00} L {l:0.00}");
+                _out.WriteLine(line);
+                if (r < 0.5 || l < 0.5) fails.Add(line + "  <- an eye covered");
+            }
+        Assert.True(fails.Count == 0, $"{fails.Count} cut head pieces cover an eye on G:\n" + string.Join("\n", fails));
+    }
 
     [Fact(Skip = PeopleTestGates.KitTuningSkip)]
     public void CoversEncloseTheirPart()
@@ -289,6 +387,116 @@ public class FitTests
         Assert.True(fails.Count == 0, $"{fails.Count} rigid pieces buried:\n" + string.Join("\n", fails));
     }
 
+    /// <summary>The worn-prop pieces every role preset can carry (npc-looks.json's presets), the props a race's fit decides
+    /// on (spec 3.1.12: replaced or asBuilt).</summary>
+    private static IReadOnlyList<string> WornProps(PeopleWorld w)
+        => w.Ctx.Npc.Presets.Values.SelectMany(p => p.Props.Values).Where(id => w.Kit.Pieces.ContainsKey(id)).Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+
+    /// <summary>
+    /// Revision 3 (spec 3.1.8, 3.1.12, T40): on every race but Planoman, every build and head, every family its fit
+    /// admits whose pieces carry a cover or a shell on a race part (at step 1 or 4), every step and variant, and each
+    /// worn prop alone (its fit's replacement worn in its place): every cover encloses its part and every race-part
+    /// shell its part (the Arval's cranium-following helmets enclose the teardrop).
+    /// </summary>
+    [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    public void EveryRaceCoverAndCraniumHelmetEncloses()
+    {
+        var shipped = Shipped;
+        var races = shipped.Races.Where(r => r != KitCatalog.Planoman).ToArray();
+        Assert.True(races.Length > 0, "the shipped kit holds no race but Planoman (S7b writes the four)");
+        var fails = new List<string>();
+        foreach (var race in races)
+            fails.AddRange(RaceEnclosures(UncutOf(shipped), race, all: true));
+        Assert.True(fails.Count == 0, $"{fails.Count} race covers or cranium shells do not enclose their part:\n" + string.Join("\n", fails));
+    }
+
+    /// <summary>The enclosure rows of one race (every build and head when <paramref name="all"/>, else the standard
+    /// build's first head); returns the failures and prints every row.</summary>
+    private List<string> RaceEnclosures(PeopleWorld uncut, string race, bool all)
+    {
+        var kit = uncut.Kit;
+        bool Encloses(IEnumerable<string> ids) => ids.Any(id => kit.Pieces[id].Covers is not null
+            || kit.Pieces[id].Forms.Any(x => x.Kind == KitFormKind.Shell && PieceParts.Region(SidedBase(kit.Pieces[id], x)).Region == PeopleVertexKind.Other));
+        var looks = new List<(string Name, LookRecipe Look)>();
+        var builds = all ? RaceTree.BuildsOf(kit, race).Keys.ToArray() : new[] { "standard" };
+        var heads = all ? RaceTree.HeadsOf(kit, race).ToArray() : new[] { RaceTree.HeadsOf(kit, race)[0] };
+        foreach (var build in builds)
+            foreach (var head in heads)
+            {
+                foreach (var o in uncut.EveryFamilyAlone(race))
+                {
+                    var (f, v) = uncut.Drawn(race, o);
+                    if (!Encloses(kit.PiecesFor(f, o.Step, v))) continue;
+                    looks.Add(($"{race} {build} {head} {o.Slot}.{o.Family} s{o.Step} v{o.Variant}", uncut.WearRace(race, build, new[] { o }, head)));
+                }
+                foreach (var prop in WornProps(uncut))
+                    looks.Add(($"{race} {build} {head} {prop}", uncut.WearRace(race, build, Array.Empty<Outfit>(), head, extra: new[] { PeopleShipped.Worn(kit.Pieces[prop]) })));
+            }
+        var rows = new List<(string, string, string, double)>[looks.Count];
+        Parallel.For(0, looks.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, k =>
+            rows[k] = Enclosure(uncut, looks[k].Look).Select(r => (looks[k].Name, r.Piece, r.Part, r.Worst)).ToList());
+        var fails = new List<string>();
+        foreach (var (name, piece, part, worst) in rows.SelectMany(r => r))
+        {
+            var line = string.Create(CultureInfo.InvariantCulture, $"{name,-48} {piece,-22} encloses {part,-8} worst {worst:+0.0000;-0.0000} plan");
+            _out.WriteLine(line);
+            if (!(worst < 0)) fails.Add(line + "  <- a vertex of the part outside");
+        }
+        return fails;
+    }
+
+    /// <summary>Revision 3 (T40): on every race but Planoman, every build and head, the caps and open helms it may wear
+    /// (after its map) and the worn hats, each alone, leave both of its eyes clear.</summary>
+    [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    public void EveryRaceCapAndOpenHelmLeavesTheEyes()
+    {
+        var w = Shipped;
+        var races = w.Races.Where(r => r != KitCatalog.Planoman).ToArray();
+        Assert.True(races.Length > 0, "the shipped kit holds no race but Planoman (S7b writes the four)");
+        var fails = new List<string>();
+        foreach (var race in races)
+            foreach (var build in RaceTree.BuildsOf(w.Kit, race).Keys)
+                foreach (var head in RaceTree.HeadsOf(w.Kit, race))
+                {
+                    var looks = w.EveryFamilyAlone(race).Where(o => o.Slot == "helmet")
+                        .Where(o => { var (f, v) = w.Drawn(race, o); return w.Kit.PiecesFor(f, 1, -1).Any(id => w.Kit.Pieces[id].Group is "cap" || id == "helm.open"); })
+                        .Select(o => ($"{o.Family} s{o.Step} v{o.Variant}", w.WearRace(race, build, new[] { o }, head))).ToList();
+                    foreach (var prop in new[] { "prop.softcap", "prop.strawhat" })
+                        looks.Add((prop, w.WearRace(race, build, Array.Empty<Outfit>(), head, extra: new[] { PeopleShipped.Worn(w.Kit.Pieces[prop]) })));
+                    foreach (var (name, look) in looks)
+                    {
+                        var (r, l) = EyesClear(w, look);
+                        var line = string.Create(CultureInfo.InvariantCulture, $"{race} {build} {head} {name,-24} eyes clear R {r:0.00} L {l:0.00}");
+                        _out.WriteLine(line);
+                        if (r < 0.5 || l < 0.5) fails.Add(line + "  <- an eye covered");
+                    }
+                }
+        Assert.True(fails.Count == 0, $"{fails.Count} race caps or open helms cover an eye:\n" + string.Join("\n", fails));
+    }
+
+    /// <summary>Revision 3 (T40): on every race but Planoman, every family its fit admits worn alone (standard build,
+    /// first head): no rigid piece is buried in the shells under it.</summary>
+    [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    public void NoRaceRigidPartIsBuried()
+    {
+        var w = Shipped;
+        var races = w.Races.Where(r => r != KitCatalog.Planoman).ToArray();
+        Assert.True(races.Length > 0, "the shipped kit holds no race but Planoman (S7b writes the four)");
+        var looks = races.SelectMany(race => w.EveryFamilyAlone(race)
+            .Select(o => ($"{race} {o.Slot}.{o.Family} s{o.Step} v{o.Variant}", w.WearRace(race, "standard", new[] { o })))).ToArray();
+        var rows = new List<(string, string, string, double)>[looks.Length];
+        Parallel.For(0, looks.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, k =>
+            rows[k] = Burial(w, looks[k].Item2).Select(r => (looks[k].Item1, r.Piece, r.Under, r.Outside)).ToList());
+        var fails = new List<string>();
+        foreach (var (name, piece, under, outside) in rows.SelectMany(r => r).Where(r => r.Item4 < 0.75))
+        {
+            var line = string.Create(CultureInfo.InvariantCulture, $"{name,-36} {piece,-22} over {under,-20} {outside:P0} outside");
+            _out.WriteLine(line);
+            if (outside < 0.5) fails.Add(line + "  <- buried");
+        }
+        Assert.True(fails.Count == 0, $"{fails.Count} race rigid pieces buried:\n" + string.Join("\n", fails));
+    }
+
     [Fact(Skip = PeopleTestGates.KitTuningSkip)]
     public void TheBattleMasterWearsTheTabardCleanly()
     {
@@ -307,17 +515,30 @@ public class FitTests
 
     /// <summary>Revision 0's head offsets (D73): the great helm and the knot anchored at the head.0 joint (the base of
     /// the skull) with their authored offsets. The helm no longer encloses the head and the knot sinks inside it. Twin:
-    /// a knot on the head anchor, 0.02 above the skull, stands out.</summary>
+    /// a knot on the head anchor, 0.02 above the skull, stands out.
+    ///
+    /// Revision 3 (S8a, S7a's report): revision 0 authored these numbers on revision 2's head (radii 0.090, 0.098,
+    /// 0.084: the helm's half extents R + (0.018, 0.022, 0.018) = (0.108, 0.120, 0.102), the knot 0.088 up), and typed
+    /// as they were they no longer sink the knot into G's smaller head. Its ERROR is the joint, not the numbers, so the
+    /// numbers are carried to the drawn head by D100 rule 3's anchor ratio (the round head's radii over the canonical
+    /// head's, read from the kit; 1 without a canon block) and placed at the joint, as revision 0 placed them: the fixture
+    /// then shows revision 0's mistake on whichever head the kit draws. The twin is unchanged (the builder maps its
+    /// anchored "R + 0.020" itself).</summary>
     [Fact]
     public void RevisionZerosHeadOffsetsFail()
     {
+        var shippedKit = Shipped.Kit;
+        var g = new RaceBody(RaceTree.Compose(shippedKit, KitCatalog.Planoman, "standard", "round")).Radii("head");
+        var canon = shippedKit.Canon is { } c ? c.Radii["head"] : g;
+        double kx = g.X / canon.X, ky = g.Y / canon.Y, kz = g.Z / canon.Z;
+        string N(double v) => v.ToString("0.######", CultureInfo.InvariantCulture);
         var w = PeopleWorld.Fixture("revision 0 head offsets", j =>
         {
-            // The round head's radii written out (R is defined only on a named anchor): h = R + (0.018, 0.022, 0.018).
-            PeopleWorld.AddPiece(j, """{ "id": "test.helm0", "slot": "HEAD", "layer": 4, "surface": "body", "group": "helm", "covers": "head", "parts": [ { "kind": "slab", "place": { "joint": "head.0", "off": [0.006, -0.004, 0] }, "half": [0.108, 0.120, 0.102], "bevel": 0.03, "taper": 0.04 } ] }""");
-            PeopleWorld.AddPiece(j, """{ "id": "test.knot0", "slot": "HEAD", "layer": 0, "surface": "hair", "group": "hair.top", "parts": [ { "kind": "blob", "place": { "joint": "head.0", "off": [-0.05, 0.088, 0] }, "radii": [0.032, 0.032, 0.032] } ] }""");
+            PeopleWorld.AddPiece(j, $$"""{ "id": "test.helm0", "slot": "HEAD", "layer": 4, "surface": "body", "group": "helm", "covers": "head", "parts": [ { "kind": "slab", "place": { "joint": "head.0", "off": [{{N(0.006 * kx)}}, {{N(-0.004 * ky)}}, 0] }, "half": [{{N(0.108 * kx)}}, {{N(0.120 * ky)}}, {{N(0.102 * kz)}}], "bevel": 0.03, "taper": 0.04 } ] }""");
+            PeopleWorld.AddPiece(j, $$"""{ "id": "test.knot0", "slot": "HEAD", "layer": 0, "surface": "hair", "group": "hair.top", "parts": [ { "kind": "blob", "place": { "joint": "head.0", "off": [{{N(-0.05 * kx)}}, {{N(0.088 * ky)}}, 0] }, "radii": [0.032, 0.032, 0.032] } ] }""");
             PeopleWorld.AddPiece(j, """{ "id": "test.knot", "slot": "HEAD", "layer": 0, "surface": "hair", "group": "hair.top", "parts": [ { "kind": "blob", "place": { "anchor": "head", "off": [-0.05, "R.y+0.020", 0] }, "radii": [0.032, 0.032, 0.032] } ] }""");
         });
+        _out.WriteLine(string.Create(CultureInfo.InvariantCulture, $"anchor ratio (G round over canonical): {kx:0.0000} {ky:0.0000} {kz:0.0000}"));
         var helm = Enclosure(w, w.Wear("standard", Array.Empty<Outfit>(), extra: new[] { PeopleShipped.Worn(w.Kit.Pieces["test.helm0"]) })).Single();
         _out.WriteLine($"helm at head.0: worst covered vertex {helm.Worst:+0.0000;-0.0000} plan");
         Assert.True(helm.Worst >= 0, "a helm anchored at the skull's base still enclosed the head");
@@ -378,5 +599,34 @@ public class FitTests
         var (through, rays, deepest, example) = Tabard(w, look);
         _out.WriteLine($"no hide rules: {through} of {rays} rays through the tabard; deepest rigid vertex inside it {deepest:0.0000} plan; {example}");
         Assert.True(through > 0 || deepest > w.Kit.Clearance.MaxPenetration, "the tabard without its hide rules passed");
+    }
+
+    /// <summary>
+    /// Revision 3 (T30's race half, T40: "a cranium-following Arval helmet encloses the cranium"), on S1a's toy race,
+    /// whose medium helmet draws as its race-only family helmet.toy.band (fit.family) and whose step 1, toy.band.cranium,
+    /// is a shell on the toy's ctrl-loft cranium (SH base=cranium, t 0.014): it encloses every vertex the mesher gives the
+    /// cranium over its span, outside its fillet into the head, on both toy heads; the same shell at t = -0.012 (inside the
+    /// cranium) does not. (The fillet is the smooth union's blend, where the body bulges up to k/4 past the loft: S4 found
+    /// this shell only 0.0007 tiles inside there, the Arval helmets' root W2e will look at, S4's records.)
+    /// </summary>
+    [Fact]
+    public void ACraniumHelmetEnclosesTheCranium()
+    {
+        var helmet = new[] { new Outfit("helmet", "medium", 1) };
+        double Worst(PeopleWorld w, string head)
+        {
+            var look = w.WearRace("toy", "standard", helmet, head);
+            Assert.Contains(look.Pieces, p => p.PieceId == "toy.band.cranium");
+            var row = Enclosure(UncutOf(w), look).Single(r => r.Piece == "toy.band.cranium");
+            Assert.Equal("cranium", row.Part);
+            _out.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{w.Name} {head}: toy.band.cranium over the cranium, worst {row.Worst:+0.0000;-0.0000} plan"));
+            return row.Worst;
+        }
+        var toy = PeopleWorld.Toy.Value;
+        foreach (var head in RaceTree.HeadsOf(toy.Kit, "toy"))
+            Assert.True(Worst(toy, head) < 0, $"the toy's cranium helmet leaves a cranium vertex outside on the {head} head");
+        var inner = PeopleWorld.ToyFixture("toy cranium shell 0.012 inside", j =>
+            PeopleWorld.PieceJson(j, "toy.band.cranium")["parts"]![0]!["t"] = -0.012);
+        Assert.True(Worst(inner, RaceTree.HeadsOf(inner.Kit, "toy")[0]) > 0, "a shell 0.012 inside the cranium enclosed it");
     }
 }

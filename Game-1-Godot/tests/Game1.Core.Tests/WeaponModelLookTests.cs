@@ -153,15 +153,18 @@ public class WeaponModelLookTests
         Assert.Contains(tool.Flair, f => f.Kind == "glint" && f.Word == "4" && f.Level == 0);
     }
 
-    /// <summary>The held mesh key (spec 4.1) carries the model, never the hand, grip or pose.</summary>
+    /// <summary>The held mesh key (spec 4.1) carries the model, never the hand, grip or pose. Typed at the shipped
+    /// kitVersion, 2 since S7a (spec 3.1: the heroic G); a held item is in tiles and the same on every body (O17), so
+    /// only the version field of its text moved.</summary>
     [Fact]
     public void HeldMeshKeyIsTheModel()
     {
         var a = new HeldLook("main", "sword_1h", 2, 0, "iron", "", "hilt:-0.12", false, "sword_1h");
-        Assert.Equal(a.MeshKey(1, false), (a with { Hand = "holster", Grip = "one" }).MeshKey(1, false));
-        Assert.NotEqual(a.MeshKey(1, false), (a with { Material = "steel" }).MeshKey(1, false));
-        Assert.NotEqual(a.MeshKey(1, false), (a with { Step = 3 }).MeshKey(1, false));
-        Assert.NotEqual(a.MeshKey(1, false), a.MeshKey(1, true));
-        Assert.Equal(LookHash.Fnv1a64("held|kit=1|sword_1h|2|0|iron||muted=0"), a.MeshKey(1, false));
+        Assert.Equal(a.MeshKey(2, false), (a with { Hand = "holster", Grip = "one" }).MeshKey(2, false));
+        Assert.NotEqual(a.MeshKey(2, false), (a with { Material = "steel" }).MeshKey(2, false));
+        Assert.NotEqual(a.MeshKey(2, false), (a with { Step = 3 }).MeshKey(2, false));
+        Assert.NotEqual(a.MeshKey(2, false), a.MeshKey(2, true));
+        Assert.NotEqual(a.MeshKey(1, false), a.MeshKey(2, false));
+        Assert.Equal(LookHash.Fnv1a64("held|kit=2|sword_1h|2|0|iron||muted=0"), a.MeshKey(2, false));
     }
 }

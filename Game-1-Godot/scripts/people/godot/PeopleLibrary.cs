@@ -27,6 +27,13 @@ namespace Game1.Godot;
 //     and in memory for the process's life (a piece is shared by every look that wears it, with the masks cut on it);
 //   * looks in memory by MeshKey, LRU, at most 48 resident, a look in use by a live body pinned;
 //   * held items in memory by their mesh key (spec 4.1), LRU 64.
+//
+// RACES (spec 5.5 "Caches (revision 3, S5)", 5.8, D90, D102). A look's Race selects its base body, so the base bodies are
+// keyed {race}.{build}.{head} in memory (a key, never a file name: on disk every mesh is keyed by its recipe hash, whose id
+// carries the race segment for the four non-Planoman races, D102, so a Planoman file keeps the name it had) and every piece
+// is built for the look's race, on that race's composed body and (race, build) lattice. The pose numbers a race changes -
+// its motion scales and its wings - are built here once per race (and per wing yield) and handed out by reference, because
+// the solver resolves a PeopleWings against its rig once per instance and would re-resolve a fresh copy every tick.
 
 /// <summary>
 /// THE PEOPLE LIBRARY (spec 5.5, D30): the one <see cref="Context"/> every look is computed against, and the caches that turn
@@ -113,6 +120,14 @@ public static class PeopleLibrary
     /// The boot prewarm's looks (spec 5.5): the player's look with nothing equipped, and for every role preset the look of the
     /// first seed (<c>"&lt;role&gt;:&lt;i&gt;"</c>, i from 0) whose variation index is 0, found through the role's own settlement-role
     /// (else template-name) word, as a village NPC of that role would be. Empty when the people are unavailable.
+    /// <para>
+    /// Revision 3 (spec 5.5, D93): those looks are Planoman, as every villager is while PEOPLE_RACE is unset, and NOTHING
+    /// else is warmed then: a run that names no race meshes no other race's body (spec 13: "0 while PEOPLE_RACE is unset").
+    /// While it is set (<see cref="PeopleRace.Current"/>, the one parser), the same role looks are added once more for every
+    /// race other than Planoman that the override can draw (<see cref="PeopleRace.RacesOf"/>: the one race, or under "mix"
+    /// every race of positive weight), with NpcFacts.Race set as BuildNpcs sets it (W5b), so each race's base bodies and
+    /// its features are meshed before its first villager asks for them.
+    /// </para>
     /// </summary>
     public static IReadOnlyList<LookRecipe> BootLooks()
     {
@@ -123,6 +138,7 @@ public static class PeopleLibrary
         var emblems = EmblemTable.Build(Array.Empty<string>(), Array.Empty<string>(), npc);
         string? WordFor(string source, string role)
             => npc.RoleRules.FirstOrDefault(r => r.Source == source)?.Map.FirstOrDefault(kv => kv.Value == role).Key;
+        var roleFacts = new List<NpcFacts>();
         foreach (var (role, preset) in npc.Presets.OrderBy(kv => kv.Key, StringComparer.Ordinal))
         {
             var settlement = WordFor("settlementRole", role);
@@ -131,12 +147,54 @@ public static class PeopleLibrary
             {
                 var seed = string.Create(CultureInfo.InvariantCulture, $"{role}:{i}");
                 if (LookHash.Pick(seed + ":v", Math.Max(1, preset.Variants)) != 0) continue;
-                looks.Add(NpcLook.For(new NpcFacts { Id = seed, LookSeed = seed, SettlementRole = settlement, TemplateName = template },
-                                      ctx, emblems, devMarkersOn: false));
+                var facts = new NpcFacts { Id = seed, LookSeed = seed, SettlementRole = settlement, TemplateName = template };
+                roleFacts.Add(facts);
+                looks.Add(NpcLook.For(facts, ctx, emblems, devMarkersOn: false));
                 break;
             }
         }
+        foreach (var race in PeopleRace.RacesOf(PeopleRace.Current, ctx.Kit))
+        {
+            if (race == KitCatalog.Planoman) continue;
+            foreach (var f in roleFacts)
+                looks.Add(NpcLook.For(new NpcFacts { Id = f.Id, LookSeed = f.LookSeed, SettlementRole = f.SettlementRole,
+                                                     TemplateName = f.TemplateName, Race = race },
+                                      ctx, emblems, devMarkersOn: false));
+        }
         return looks;
+    }
+
+    // =================================================================================================================
+    // A race's pose numbers (spec 5.7, 5.8 revision 3, D94)
+    // =================================================================================================================
+
+    /// <summary>
+    /// The people motion of a race (spec 5.8 revision 3): <c>RaceTree.MotionFor(kit, race)</c> (the root motion with the
+    /// race's stride, arm-swing and run-lean changes) in the solver's units, built once per race and shared, so every
+    /// body of a race hands the solver the same instance. Planoman's equals <c>PeopleMotion.From(kit.Motion)</c> number for
+    /// number, because MotionFor returns the root motion itself for a race with no scales. Null when the people are
+    /// unavailable.
+    /// </summary>
+    public static PeopleMotion? MotionFor(string race)
+    {
+        ArgumentNullException.ThrowIfNull(race);
+        var st = Ensure();
+        if (st.Context is not { } ctx) return null;
+        return st.Motions.GetOrAdd(race, r => PeopleMotion.From(RaceTree.MotionFor(ctx.Kit, r)));
+    }
+
+    /// <summary>
+    /// The wings of a look (spec 5.7's wing layer, 5.8 revision 3, D94): <see cref="PeopleRace.Wings"/> on the look's race
+    /// and its rest yield (the race's spread table; the yield on each blade's root), <see cref="PeopleWings.None"/> for a
+    /// wingless race. One instance per (race, yield), shared: the solver resolves a PeopleWings once per instance and
+    /// re-resolves only when the reference changes (S2), so a fresh copy per tick would cost a resolve per tick.
+    /// </summary>
+    public static PeopleWings WingsFor(LookRecipe look)
+    {
+        ArgumentNullException.ThrowIfNull(look);
+        var st = Ensure();
+        if (st.Context is not { } ctx) return PeopleWings.None;
+        return st.Wings.GetOrAdd((look.Race, look.WingOutDeg, look.WingBackDeg), k => PeopleRace.Wings(ctx.Kit, k.Race, k.Out, k.Back));
     }
 
     /// <summary>
@@ -298,8 +356,10 @@ public static class PeopleLibrary
         try
         {
             foreach (var n in look.Notices) Notice(st, n);
-            var baseMesh = GetBase(st, look.Build, look.Head);
-            var pieces = look.Pieces.Select(p => GetPiece(st, look.Build, look.Head, p, look.Muted)).ToArray();
+            // The look's race selects its base body and every piece is built for it (spec 5.5 revision 3): a piece of
+            // another race, build or head is refused by the assembler, so the two must agree, and they do by construction.
+            var baseMesh = GetBase(st, look.Race, look.Build, look.Head);
+            var pieces = look.Pieces.Select(p => GetPiece(st, look.Race, look.Build, look.Head, p, look.Muted)).ToArray();
             var arrays = new BodyArrays[3];
             for (var lod = 0; lod < 3; lod++)
             {
@@ -317,14 +377,14 @@ public static class PeopleLibrary
             {
                 Arrays = arrays, Rig = rig, BaseRecipe = baseMesh.Recipe, Rest = arrays[0].Rest,
                 Stats = arrays.Select(a => a.Stats).ToArray(), HeadRest = head, HeadJoint = headJoint,
-                Build = look.Build, Head = look.Head,
+                Race = look.Race, Build = look.Build, Head = look.Head,
             };
         }
         catch (Exception e)
         {
             var why = $"[people] look {look.MeshKey:x16} could not be built ({e.GetType().Name}: {e.Message}); the body keeps its capsule";
             Notice(st, why);
-            return new LookProduct { Failure = why, Build = look.Build, Head = look.Head };
+            return new LookProduct { Failure = why, Race = look.Race, Build = look.Build, Head = look.Head };
         }
     }
 
@@ -332,8 +392,8 @@ public static class PeopleLibrary
     {
         try
         {
-            var baseMesh = GetBase(st, look.Build, look.Head);
-            var pieces = look.Pieces.Select(p => GetPiece(st, look.Build, look.Head, p, look.Muted)).ToArray();
+            var baseMesh = GetBase(st, look.Race, look.Build, look.Head);
+            var pieces = look.Pieces.Select(p => GetPiece(st, look.Race, look.Build, look.Head, p, look.Muted)).ToArray();
             var arms = st.Assembler.ArmSubset(look, baseMesh, pieces, 0);
             foreach (var p in pieces) PersistMasks(st, p);
             PersistMasks(st, baseMesh);
@@ -346,40 +406,44 @@ public static class PeopleLibrary
         }
     }
 
-    /// <summary>The base body of a build and head: memory, else disk, else meshed at all three LODs and written.</summary>
-    private static BaseMesh GetBase(State st, string build, string head)
-        => st.Bases.GetOrAdd($"{build}.{head}", k => new Lazy<BaseMesh>(() => LoadBase(st, build, head, out _),
-                                                                         LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+    /// <summary>The base body of a race, build and head (spec 5.5 revision 3: keyed <c>{race}.{build}.{head}</c>): memory,
+    /// else disk, else meshed at all three LODs and written. A Planoman base reads and writes the very file it did before
+    /// revision 3 (its recipe id, and so its hash, carries no race segment, D102).</summary>
+    private static BaseMesh GetBase(State st, string race, string build, string head)
+        => st.Bases.GetOrAdd($"{race}.{build}.{head}", k => new Lazy<BaseMesh>(() => LoadBase(st, race, build, head, out _),
+                                                                                LazyThreadSafetyMode.ExecutionAndPublication)).Value;
 
-    private static BaseMesh LoadBase(State st, string build, string head, out string? cacheWarning)
+    private static BaseMesh LoadBase(State st, string race, string build, string head, out string? cacheWarning)
     {
         cacheWarning = null;
-        var recipe = st.Kit.BaseRecipe(build, head);
+        var recipe = st.Kit.BaseRecipe(race, build, head);
         if (!recipe.IsMiss && st.Disk is { } disk && disk.TryLoad(recipe.Hash, out cacheWarning) is { } hit)
         {
-            var m = new BaseMesh(build, head, recipe, st.Cfg, hit.Lods, hit.Kinds, hit.Bands, hit.Epsilon);
+            var m = new BaseMesh(race, build, head, recipe, st.Cfg, hit.Lods, hit.Kinds, hit.Bands, hit.Epsilon);
             Restore(st, m, hit);
             return m;
         }
         if (cacheWarning is not null) Notice(st, cacheWarning);
-        var meshed = st.Assembler.MeshBase(st.Kit, build, head);
+        var meshed = st.Assembler.MeshBase(st.Kit, race, build, head);
         Store(st, meshed);
         return meshed;
     }
 
     /// <summary>One worn piece: memory (keyed by its recipe hash and the look's piece record, so two looks wearing it share
-    /// the mesh and every mask cut on it), else disk, else meshed at all three LODs and written.</summary>
-    private static PieceMesh GetPiece(State st, string build, string head, LookPiece piece, bool muted)
+    /// the mesh and every mask cut on it), else disk, else meshed at all three LODs and written. Built for the look's race
+    /// (spec 5.5 revision 3: "pieces built per race"): the race is in the recipe id and so in the hash, so one key never
+    /// names two races' meshes, and a Planoman piece keeps the hash, and the file, it had.</summary>
+    private static PieceMesh GetPiece(State st, string race, string build, string head, LookPiece piece, bool muted)
     {
-        var built = st.Builder.Build(build, head, piece, muted);
+        var built = st.Builder.Build(race, build, head, piece, muted);
         foreach (var n in built.Notices) Notice(st, n);
         return st.Pieces.GetOrAdd((built.Recipe.Hash, piece, muted),
-                                  k => new Lazy<PieceMesh>(() => LoadPiece(st, build, head, piece, muted, built, out _),
+                                  k => new Lazy<PieceMesh>(() => LoadPiece(st, race, build, head, piece, muted, built, out _),
                                                            LazyThreadSafetyMode.ExecutionAndPublication)).Value;
     }
 
-    private static PieceMesh LoadPiece(State st, string build, string head, LookPiece piece, bool muted, PieceResult built,
-                                       out string? cacheWarning)
+    private static PieceMesh LoadPiece(State st, string race, string build, string head, LookPiece piece, bool muted,
+                                       PieceResult built, out string? cacheWarning)
     {
         cacheWarning = null;
         if (st.Disk is { } disk && disk.TryLoad(built.Recipe.Hash, out cacheWarning) is { } hit)
@@ -394,7 +458,7 @@ public static class PeopleLibrary
             return m;
         }
         if (cacheWarning is not null) Notice(st, cacheWarning);
-        var meshed = st.Assembler.MeshPiece(st.Builder, build, head, piece, muted);
+        var meshed = st.Assembler.MeshPiece(st.Builder, race, build, head, piece, muted);
         Store(st, meshed);
         return meshed;
     }
@@ -458,7 +522,7 @@ public static class PeopleLibrary
         var a = p.Arrays ?? throw new InvalidOperationException($"[people] look {slot.Key:x16}: arrays already released");
         var asset = new LookAsset
         {
-            MeshKey = slot.Key, Build = p.Build, Head = p.Head, BaseRecipe = p.BaseRecipe!, Rig = p.Rig!,
+            MeshKey = slot.Key, Race = p.Race, Build = p.Build, Head = p.Head, BaseRecipe = p.BaseRecipe!, Rig = p.Rig!,
             Lods = [PeopleAssets.ToLookMesh(a[0]), PeopleAssets.ToLookMesh(a[1]), PeopleAssets.ToLookMesh(a[2])],
             Skin = PeopleAssets.ToSkin(p.Rig!), Config = st.Cfg, Rest = p.Rest!, HeadRest = p.HeadRest, HeadJoint = p.HeadJoint,
             Stats = p.Stats!,
@@ -655,6 +719,9 @@ public static class PeopleLibrary
         public readonly ConcurrentDictionary<(ulong Hash, LookPiece Piece, bool Muted), Lazy<PieceMesh>> Pieces = new();
         public readonly ConcurrentDictionary<PeopleMesh, int> StoredMasks = new(ReferenceEqualityComparer.Instance);
         public readonly ConcurrentDictionary<string, byte> Noticed = new(StringComparer.Ordinal);
+        // A race's pose numbers, built once and shared by reference (see the file comment).
+        public readonly ConcurrentDictionary<string, PeopleMotion> Motions = new(StringComparer.Ordinal);
+        public readonly ConcurrentDictionary<(string Race, float Out, float Back), PeopleWings> Wings = new();
         // Guarded by the state's own lock.
         public readonly Dictionary<ulong, LookSlot> Looks = new();
         public readonly Dictionary<string, ArmsSlot> Arms = new(StringComparer.Ordinal);
@@ -692,6 +759,7 @@ public static class PeopleLibrary
         public BodyMeshStats[]? Stats;
         public Vector3 HeadRest;
         public int HeadJoint;
+        public required string Race;
         public required string Build;
         public required string Head;
         public string? Failure;
@@ -728,8 +796,8 @@ public static class PeopleLibrary
             var look = PlayerLook.For(new EquipmentManager(), default, ctx);
             if (look.Pieces.Count == 0) return Head + "RESULT FAIL the player's bare look has no piece to build";
             var piece = look.Pieces[0];
-            var built = st.Builder.Build(look.Build, look.Head, piece, look.Muted);
-            var fresh = st.Assembler.MeshPiece(st.Builder, look.Build, look.Head, piece, look.Muted);
+            var built = st.Builder.Build(look.Race, look.Build, look.Head, piece, look.Muted);
+            var fresh = st.Assembler.MeshPiece(st.Builder, look.Race, look.Build, look.Head, piece, look.Muted);
             var hash = built.Recipe.Hash;
             var path = disk.PathOf(hash);
             var note = disk.Store(hash, PeopleCacheEntry.Of(fresh));
@@ -748,7 +816,7 @@ public static class PeopleLibrary
             var deleted = reported && !File.Exists(path);
             // Then the path every look takes: a miss now, so LoadPiece meshes the piece and writes it again, and the rebuilt
             // file must load and decode to the very meshes a fresh build gives.
-            var reloaded = LoadPiece(st, look.Build, look.Head, piece, look.Muted, built, out var rebuildWarning);
+            var reloaded = LoadPiece(st, look.Race, look.Build, look.Head, piece, look.Muted, built, out var rebuildWarning);
             var again = disk.TryLoad(hash, out var againWarning);
             var rebuilt = rebuildWarning is null && again is not null && againWarning is null
                           && Enumerable.Range(0, 3).All(l => again.Lods[l].ComputeHash() == fresh.Lod(l).ComputeHash()

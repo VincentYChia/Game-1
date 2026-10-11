@@ -16,6 +16,10 @@ public sealed class LookAsset
 {
     /// <summary>The look's MeshKey (D55): everything baked into these meshes.</summary>
     public required ulong MeshKey;
+    /// <summary>Revision 3 (spec 5.5, 5.8; S5): the race whose base body this look was built on (the look's
+    /// <c>Race</c>), carried so a body can name the race its rig and pose numbers belong to without re-reading the
+    /// recipe: a Solteria asset's rig has the wing joints, every other race's has none.</summary>
+    public required string Race;
     public required string Build;
     public required string Head;
     /// <summary>The base body's recipe: the solver's recipe (sockets, gait, plan), because the rig is the base's (spec 5.5

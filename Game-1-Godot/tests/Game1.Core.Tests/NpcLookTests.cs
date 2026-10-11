@@ -21,6 +21,10 @@ namespace Game1.Core.Tests;
 /// - T28 no per-NPC entry: put an npc_id into npc-looks.json (a key or a value): NoNpcIsNamed.
 /// - T9: add any flair, the mark or an unmuted tint to a villager: VillagersAreMuted.
 /// - Tints: read the NPC's sprite_color: OneTintPerRole.
+/// - Revision 3 (S3, D93): T28's sixth source, race.source, is the word race and nothing else (NoNpcIsNamed: set it
+///   to "npc_id" and the source row goes red); with NpcFacts.Race null every NPC is Planoman and its look names no
+///   race (EveryNpcIsPlanomanWithoutARace: read the race from anything but the facts and the default, or write
+///   "|race=planoman" into the canonical text, and it goes red).
 /// </summary>
 public class NpcLookTests
 {
@@ -314,12 +318,63 @@ public class NpcLookTests
         Collect(npcLooks);
         Assert.Empty(words.Where(ids.Contains));
         Assert.All(Ctx.Npc.RoleRules, r => Assert.Contains(r.Source, NpcLooksConfig.RuleSources));
+        // Revision 3: the race block is the sixth source, the word race and nothing else (D93; gap #22 keeps it
+        // unread), and its default names a race, never an NPC (the word walk above already holds both values).
+        Assert.Equal(NpcLooksConfig.RaceSource, Ctx.Npc.Race.Source);
+        Assert.Equal("race", npcLooks["race"]!["source"]!.GetValue<string>());
+        Assert.Equal(KitCatalog.Planoman, Ctx.Npc.Race.Default);
+        var renamed = LookConfigTests.ShippedJson(NpcLooksConfig.FileName);
+        renamed["race"]!["source"] = "npc_id";
+        Assert.Contains(NpcLooksConfig.Parse(renamed.ToJsonString()).Notices, n => n.StartsWith("race.source:", StringComparison.Ordinal));
 
         // The lint can see a named NPC: the same file with one key set to an npc_id is caught.
         npcLooks["roleRules"]![1]!["map"]!["combat_trainer"] = "guard";
         words.Clear();
         Collect(npcLooks);
         Assert.Contains(words, ids.Contains);
+    }
+
+    /// <summary>
+    /// D93, gap #22: no NPC JSON carries a race, so NpcFacts.Race is null on every game path and every villager is
+    /// npc-looks.json's default, Planoman: every canonical NPC, every template and every preset's variants, whose
+    /// looks name no race and no accent (spec 4.1: the race is written for the four other races only) and equal the
+    /// look of the same facts with Race set to "planoman" outright. An unknown race is the default plus one notice.
+    /// </summary>
+    [Fact]
+    public void EveryNpcIsPlanomanWithoutARace()
+    {
+        var table = Table;
+        var facts = Npcs.Value.Npcs.Values.Select(NpcLook.FactsOf)
+            .Concat(new[] { "Villager", "Farmer", "Guard", "Merchant", "Scholar" }.Select((n, i) => Template(n, $"Ashford:{i}", "Korsheim")))
+            .Concat(Ctx.Npc.Presets.Keys.SelectMany(role => Enumerable.Range(0, 12).Select(i => FactsFor(role, $"Mere:{role}:{i}", "Grimwald"))))
+            .ToArray();
+        foreach (var f in facts)
+        {
+            Assert.Null(f.Race);
+            Assert.Equal(KitCatalog.Planoman, NpcLook.RaceOf(f, Ctx.Kit, Ctx.Npc));
+            var look = NpcLook.For(f, Ctx, table, false);
+            Assert.Equal(KitCatalog.Planoman, look.Race);
+            Assert.Equal(-1, look.AccentTone);
+            Assert.DoesNotContain("|race=", look.MeshText());
+            Assert.DoesNotContain("|accent=", look.MeshText());
+            Assert.Equal((0f, 0f), (look.WingOutDeg, look.WingBackDeg));
+            var named = NpcLook.For(new NpcFacts
+            {
+                Id = f.Id, SettlementRole = f.SettlementRole, TemplateName = f.TemplateName, Title = f.Title, Tags = f.Tags,
+                Services = f.Services, FactionPrimary = f.FactionPrimary, Nation = f.Nation, LookSeed = f.LookSeed,
+                Race = KitCatalog.Planoman,
+            }, Ctx, table, false);
+            Assert.Equal(look.FullText(), named.FullText());
+        }
+        // A word that names no race (never one of the five, so the row holds when S7b ships them) is unknown.
+        var elf = FactsFor("guard", "elf:1");
+        elf.Race = "elf";
+        var notices = new List<string>();
+        Assert.Equal(KitCatalog.Planoman, NpcLook.RaceOf(elf, Ctx.Kit, Ctx.Npc, notices));
+        Assert.Contains("[looks] race 'elf' is not a loaded race of humanoid-kit.json; drawn as planoman", notices);
+        var elfLook = NpcLook.For(elf, Ctx, table, false);
+        Assert.Contains(elfLook.Notices, n => n.Contains("race 'elf'"));
+        Assert.Equal(NpcLook.For(FactsFor("guard", "elf:1"), Ctx, table, false).MeshKey, elfLook.MeshKey);
     }
 
     private sealed class HsvClose : IEqualityComparer<(double, double, double)>
