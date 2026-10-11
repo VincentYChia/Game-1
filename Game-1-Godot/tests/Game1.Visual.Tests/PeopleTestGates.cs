@@ -59,5 +59,5 @@ public static class PeopleTestGates
     /// shipped half (S8b). Their machinery runs unskipped on S1a's toy-race fixture kit from S8a and S8b. W2e tunes the
     /// four races' numbers and sets this to null.
     /// </summary>
-    public const string? RaceTuningSkip = "tuned by W2e";
+    public const string? RaceTuningSkip = null;
 }
