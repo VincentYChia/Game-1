@@ -7,8 +7,8 @@
     "rules": "Materials read apart: CIELAB dE76 >= 15 within one mat class and >= 10 across classes, every albedo luma <= 0.40, and HSV value iron < steel < mithril with copper and bronze warm (MaterialPaletteTests). A material that fails edge contrast is darkened in value keeping its hue and separations, and recorded; W2c owns these values and the built-in copy."
   },
   "materials": {
-    "copper":       { "hex": "#874930", "mat": "metal" },
-    "bronze":       { "hex": "#6C5722", "mat": "metal" },
+    "copper":       { "hex": "#9A4A30", "mat": "metal" },
+    "bronze":       { "hex": "#604818", "mat": "metal" },
     "iron":         { "hex": "#3F3E3E", "mat": "metal" },
     "steel":        { "hex": "#3E5566", "mat": "metal" },
     "mithril":      { "hex": "#336D6D", "mat": "metal" },

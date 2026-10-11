@@ -36,7 +36,7 @@ public static class PeopleTestGates
     /// <see cref="RaceTuningSkip"/> instead, because W2c tunes Planoman's numbers and W2e the races', so one clearing
     /// must never unpark the other's cases.
     /// </summary>
-    public const string? KitTuningSkip = "tuned by W2c";
+    public const string? KitTuningSkip = null;
 
     /// <summary>
     /// [Fact(Skip = PeopleTestGates.ViewmodelTuningSkip)] on every SHIPPED-VIEWMODEL case of W4a's

@@ -367,8 +367,9 @@ public static class Program
     /// bodies, races in the kit's key order, each race's builds and heads in file order, named
     /// <c>base.&lt;race&gt;.&lt;build&gt;.&lt;head&gt;</c> with the recipe hash in the key column, as Planoman's; and, LAST, one
     /// look per race, <c>race.&lt;race&gt;</c>, with its MeshKey and the assembled LOD0 mesh hash (see <see cref="RaceLook"/>).
-    /// Spec 10.1 puts the race looks "after the looks": W2c's looks are not appended yet, so today they follow the race
-    /// bases directly, and W2c inserts its look lines in front of them. One count line, N = 9 + 15 + 5 = 29. Beside the
+    /// Spec 10.1 puts the race looks "after the looks": W2c inserts the Planoman looks (<see cref="PlanomanLooks"/>: the
+    /// shipped items, the shipped set, one look per family at every step, the role presets' variants) between the race
+    /// bases and the race looks. One count line, N = 9 + 15 + the Planoman looks + 5. Beside the
     /// hash lines, spec 13's revision-3 measurement rows, never counted and never part of a determinism claim: the race
     /// bases' <c>[peoplebuild]</c> lines and their cold total (<c>[peoplebuild] bases cold-total</c>), one
     /// <c>[peoplepiece]</c> line per race feature piece (its 3-LOD warm build against the piece row's 25 / 60 ms) and three
@@ -437,7 +438,11 @@ public static class Program
             foreach (var b in kit.BuildsOf(race))
                 foreach (var h in kit.HeadsOf(race))
                     bases.Add((race, b, h, $"base.{race}.{b}.{h}"));
-        Console.Out.WriteLine($"[peoplehash] count={bases.Count + races.Count}");
+        // W2c (spec 10.1): the Planoman looks join the fixed list between the bases and the race looks. Their NAMES are
+        // fixed here, before anything is meshed, from the kit and npc-looks.json alone, so the count line is printed
+        // first and a look that later fails to build is a short line a gate can count, never a shorter list.
+        var looks = PlanomanLooks(root, catalog);
+        Console.Out.WriteLine($"[peoplehash] count={bases.Count + looks.Count + races.Count}");
         var failed = 0;
         var warmed = false;
         var coldRaceMs = 0.0;
@@ -509,6 +514,24 @@ public static class Program
         {
             Console.Out.WriteLine($"[peopleerror] looks {e.GetType().Name}: {e.Message}");
         }
+        foreach (var (name, compose) in looks)
+        {
+            try
+            {
+                if (probe is null) throw new InvalidOperationException("the look machinery did not open (see the line above)");
+                var look = compose(probe);
+                var arrays = probe.Assemble(look);
+                Console.Out.WriteLine($"[peoplehash] {name} {look.MeshKey:x16} {arrays[0].ComputeHash():x16}");
+                Console.Out.WriteLine(VertsLine("[peoplebuild]", name, arrays, budget) + $" build={look.Build} head={look.Head} pieces={look.Pieces.Count}");
+                foreach (var n in look.Notices.Concat(arrays.SelectMany(a => a.Stats.Notices)).Distinct(StringComparer.Ordinal))
+                    Console.Out.WriteLine($"[peoplenotice] {name} {n}");
+            }
+            catch (Exception e)
+            {
+                Console.Out.WriteLine($"[peopleerror] {name} {e.GetType().Name}: {e.Message}");
+                failed++;
+            }
+        }
         foreach (var race in races)
         {
             var name = $"race.{race}";
@@ -529,7 +552,7 @@ public static class Program
             }
         }
         if (probe is not null) failed += RaceBudgetLines(probe, races, budget, threads);
-        Console.Out.WriteLine($"people={bases.Count + races.Count} failed={failed}");
+        Console.Out.WriteLine($"people={bases.Count + looks.Count + races.Count} failed={failed}");
         return failed == 0 ? ExitOk : ExitBodyFailure;
     }
 
@@ -694,6 +717,112 @@ public static class Program
             ArmSplayDeg = drawn.ArmSplayDeg, WingOutDeg = wingOut, WingBackDeg = wingBack, Pieces = finished, Held = drawn.Held,
             Flair = drawn.Flair, Mark = drawn.Mark, DevMarker = drawn.DevMarker, Notices = drawn.Notices,
         };
+    }
+
+    /// <summary>The shipped armor items (spec 3.1.9), one per row, in the table's order.</summary>
+    private static readonly (string Slot, string Item)[] ShippedArmor =
+    {
+        ("chestplate", "leather_tunic"), ("chestplate", "iron_chestplate"), ("helmet", "steel_helm"),
+        ("leggings", "steel_leggings"), ("boots", "iron_boots"), ("gauntlets", "iron_studded_gauntlets"),
+    };
+
+    /// <summary>
+    /// W2c (spec 10.1): the Planoman looks of the fixed list, in this order, each a name and how to compose it:
+    /// <c>look.item.&lt;itemId&gt;</c>, the six shipped armor items each worn alone; <c>look.shipped</c>, the full shipped set
+    /// (one item per slot, the heavier chest of the two, so the iron chest plate, as the shipped gear is played);
+    /// <c>look.&lt;slot&gt;.&lt;family&gt;.s&lt;step&gt;</c>, one look per Planoman family (a race-only family is the races'
+    /// and W2e's) at every step, as a D66 preview item through PlayerLook.For, so the variant is the one the item's own
+    /// id hashes to, exactly as ARMOR_LOADOUT would draw it; and <c>look.role.&lt;role&gt;.v&lt;v&gt;</c>, every role preset's
+    /// variants 0 to 3 (fewer where the preset has fewer), each the first seed "&lt;role&gt;:&lt;i&gt;" whose variation index is
+    /// v (BootLooks' rule), on a fixed nation so the guard's tabard and emblem are in the hash. WHY THE NAMES ARE BUILT
+    /// HERE, from the catalog and npc-looks.json only: the count line comes first, so the list must be known before a
+    /// single mesh exists, and a look that fails later prints an error in its place rather than shortening the list.
+    /// Every composition is pure (spec 4): items from the equipment database as the game boots it, preview items as
+    /// CombatWorld.Armor builds them, villagers through NpcLook.For.
+    /// </summary>
+    private static List<(string Name, Func<PeopleProbe, LookRecipe> Compose)> PlanomanLooks(string root, KitCatalog catalog)
+    {
+        var list = new List<(string, Func<PeopleProbe, LookRecipe>)>();
+        // The game's own two equipment files (CombatWorld boots exactly these), loaded once, on first use.
+        var equipment = new Lazy<EquipmentDatabase>(() =>
+        {
+            var db = new EquipmentDatabase();
+            foreach (var f in new[] { "items-tools-1.JSON", "items-smithing-2.JSON" })
+            {
+                var p = Path.Combine(root, "items.JSON", f);
+                if (File.Exists(p)) db.LoadFromFile(p);
+            }
+            return db;
+        });
+        EquipmentItem Item(string id) => equipment.Value.CreateEquipmentFromId(id)
+                                         ?? throw new InvalidOperationException($"'{id}' is not in the game's equipment files");
+        LookRecipe Wear(PeopleProbe probe, params (string Slot, EquipmentItem Item)[] items)
+        {
+            var eq = new EquipmentManager();
+            foreach (var (slot, item) in items) eq.Slots[slot] = item;
+            return PlayerLook.For(eq, new PlayerLookState(null), probe.Ctx);
+        }
+
+        foreach (var (slot, id) in ShippedArmor)
+            list.Add(($"look.item.{id}", p => Wear(p, (slot, Item(id)))));
+        list.Add(("look.shipped", p => Wear(p, ShippedArmor.Where(a => a.Item != "leather_tunic").Select(a => (a.Slot, Item(a.Item))).ToArray())));
+
+        foreach (var (slot, fams) in catalog.Families)
+            foreach (var (family, f) in fams)
+            {
+                if (f.Races.Count > 0) continue;
+                for (var step = 1; step <= 4; step++)
+                {
+                    var tier = step;
+                    list.Add(($"look.{slot}.{family}.s{step}", p => Wear(p, (slot, Preview(p.Ctx, slot, family, tier)))));
+                }
+            }
+
+        // The roles: npc-looks.json's presets in key order, aliases ("same") left out, as RoleLooks reads them.
+        var npc = PeopleConfigs.Load(root).Npc;
+        foreach (var (role, preset) in npc.Presets.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        {
+            if (preset.Variants <= 0) continue;
+            for (var v = 0; v < Math.Min(4, preset.Variants); v++)
+            {
+                var variant = v;
+                list.Add(($"look.role.{role}.v{v}", p => RoleLook(p.Ctx, role, variant)));
+            }
+        }
+        return list;
+    }
+
+    /// <summary>A D66 preview item exactly as CombatWorld.Armor's loadout builds one: the family's weight word from
+    /// gear-looks.json's familyFor, its base material (the preview default where the family is the item's own).</summary>
+    private static EquipmentItem Preview(LookContext ctx, string slot, string family, int tier)
+    {
+        var f = ctx.Kit.Families[slot][family];
+        var material = f.BaseMaterial == "item" ? ctx.Gear.PreviewDefaults.ItemMaterial : f.BaseMaterial;
+        var weight = ctx.Gear.FamilyFor.TryGetValue(slot, out var byWeight)
+            ? byWeight.Where(kv => kv.Value.Contains(family)).Select(kv => kv.Key).FirstOrDefault() : null;
+        return new EquipmentItem
+        {
+            ItemId = string.Create(CultureInfo.InvariantCulture, $"preview:{slot}:{family}:{tier}:{material}"),
+            Name = string.Create(CultureInfo.InvariantCulture, $"Preview {family} (T{tier} {material})"),
+            Tier = tier, Rarity = "common", Slot = slot, Defense = 0, ItemType = "armor", Subtype = family,
+            Tags = weight is null ? new List<string>() : new List<string> { weight },
+        };
+    }
+
+    /// <summary>One villager of a role at variation index <paramref name="v"/> (the first seed that draws it), through
+    /// the settlement-role word that names the role (else its template name), on the nation Korsheim, Planoman.</summary>
+    private static LookRecipe RoleLook(LookContext ctx, string role, int v)
+    {
+        var npc = ctx.Npc;
+        var preset = npc.Presets[role];
+        string? WordFor(string source) => npc.RoleRules.FirstOrDefault(r => r.Source == source)?.Map.FirstOrDefault(kv => kv.Value == role).Key;
+        var settlement = WordFor("settlementRole");
+        var template = settlement is null ? WordFor("templateName") : null;
+        var seed = Enumerable.Range(0, 400).Select(i => string.Create(CultureInfo.InvariantCulture, $"{role}:{i}"))
+                       .First(s => LookHash.Pick(s + ":v", Math.Max(1, preset.Variants)) == v);
+        var facts = new NpcFacts { Id = seed, LookSeed = seed, SettlementRole = settlement, TemplateName = template, Nation = "Korsheim" };
+        var emblems = EmblemTable.Build(new[] { "Korsheim" }, Array.Empty<string>(), npc);
+        return NpcLook.For(facts, ctx, emblems, devMarkersOn: false);
     }
 
     // Spec 13's piece row: 3 LODs, warm - target 25 ms, gate 60 ms, hard stop 120 ms.

@@ -63,8 +63,8 @@ public sealed class MaterialPaletteConfig
         // ~0.40 edge band the creature calibration found against the noon ground (section 3.4).
         Materials = new Dictionary<string, MaterialSwatch>(StringComparer.Ordinal)
         {
-            ["copper"] = new("#874930", "metal"),
-            ["bronze"] = new("#6C5722", "metal"),
+            ["copper"] = new("#9A4A30", "metal"),
+            ["bronze"] = new("#604818", "metal"),
             ["iron"] = new("#3F3E3E", "metal"),
             ["steel"] = new("#3E5566", "metal"),
             ["mithril"] = new("#336D6D", "metal"),

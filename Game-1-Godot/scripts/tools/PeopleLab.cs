@@ -13,7 +13,7 @@ namespace Game1.Godot;
 /// W4e, roles, player, motion and flair W5e). Revision 3 (task S6) adds the <c>races</c> set and re-captures <c>bases</c>
 /// on the heroic body G (the base row is G since S7a; the set's code did not have to change for it).
 ///
-/// Run: <c>PEOPLE_SHOT=&lt;dir outside the project&gt; [PEOPLE_SHOT_SET=bases|races|all] [PEOPLE_RACE=&lt;race&gt;|mix] python
+/// Run: <c>PEOPLE_SHOT=&lt;dir outside the project&gt; [PEOPLE_SHOT_SET=bases|races|families|materials|all] [PEOPLE_RACE=&lt;race&gt;|mix] python
 /// launch.py --scene PeopleLab --config Release</c>, windowed (the headless dummy renderer returns no image, CBS fact 13), on Godot 4.4.1. Then
 /// <c>python tools/people_sheet.py &lt;dir&gt;</c> turns the captures into sheets and <c>metrics.md</c>. Without
 /// PEOPLE_SHOT it is an interactive viewer of the same figures (arrows cycle them, the mouse orbits).
@@ -38,6 +38,12 @@ namespace Game1.Godot;
 /// figure's build, head, tones and layer options) and drawn by a <c>PersonBody</c> of kind Preview through PeopleLibrary,
 /// the game's own people path (S5's visible check). PEOPLE_RACE, read through <c>PeopleRace</c> (the one parser), narrows
 /// it: a race draws that race alone, "mix" every race the mix can land on, unset every race the kit holds (D93).
+///
+/// THE FAMILIES AND MATERIALS SETS (spec 12, W2c) draw through the same PersonBody path, each figure a Planoman preview
+/// look wearing families exactly as GearLook dresses a D66 preview item: every armor family at every step and variant
+/// with the distance rows' REGION masks (the triangles weighted most to the slot's joints, T4's distance half), the
+/// shoulder layouts' bare twins (T13), the chest families on the other builds (T11), and one plate figure per material
+/// (T3, T5, T33). people_sheet.py turns them into T2, T4, T5, T13 and T33's rows and blind-naming sheet #1.
 /// </summary>
 public partial class PeopleLab : Node3D
 {
@@ -69,7 +75,7 @@ public partial class PeopleLab : Node3D
     private static readonly (string Name, string? Owner)[] Sets =
     {
         ("bases", null), ("races", null),
-        ("families", "W2c"), ("materials", "W2c"), ("weapons", "W3e"), ("fp", "W4e"),
+        ("families", null), ("materials", null), ("weapons", "W3e"), ("fp", "W4e"),
         ("roles", "W5e"), ("player", "W5e"), ("motion", "W5e"), ("flair", "W5e"),
     };
 
@@ -194,7 +200,7 @@ public partial class PeopleLab : Node3D
         // The races set draws through PeopleLibrary (the game's people path), so it needs the library open: the six
         // configs through PeopleConfigs and the one LookContext. A set that does not draw races never opens it, so the
         // bases set runs exactly as W1d built it. Unavailable is a refusal, never a stage of placeholders (D54, D61).
-        if (_setName is "races" or "all")
+        if (_setName is "races" or "families" or "materials" or "all")
         {
             if (!PeopleLibrary.Available) { Refuse($"the people library is unavailable: {PeopleLibrary.Warning}"); return false; }
             _ctx = PeopleLibrary.Context;
@@ -570,6 +576,10 @@ public partial class PeopleLab : Node3D
             _raw["eyeHeight"] = EyeHeight;
             _raw["views"] = ViewsJson(Views(1.70f));
             var races = _ctx is not null && _setName is "races" or "all" ? RacesSet() : new List<RaceFig>();
+            // W2c: the families and materials sets draw through the same PersonBody path as the races set (a Planoman
+            // preview look, posed and swapped by the body itself), so they are captured by the same loop below.
+            if (_ctx is not null && _setName is "families" or "all") races.AddRange(FamiliesSet());
+            if (_ctx is not null && _setName is "materials" or "all") races.AddRange(MaterialsSet());
             if (_ctx is not null)
             {
                 // What the races figures were drawn under: the override (D93) and the race-set cameras (the turntable's
@@ -577,7 +587,7 @@ public partial class PeopleLab : Node3D
                 _raw["peopleRace"] = PeopleRace.Current ?? "unset";
                 _raw["raceTargetY"] = RaceTargetY;
                 var rv = new JsonObject();
-                foreach (var set in new[] { "t37", "contrast", "lod0", "lod1", "lod2", "wing" }) rv[set] = ViewsJson(RaceViews(set, 1.70f, 2.6f * 1.70f));
+                foreach (var set in new[] { "t37", "contrast", "lod0", "lod1", "lod2", "wing", "fam", "famlite", "mat" }) rv[set] = ViewsJson(RaceViews(set, 1.70f, 2.6f * 1.70f));
                 _raw["raceViews"] = rv;
             }
             _raw["figures"] = _rawFigures;
@@ -793,7 +803,12 @@ public partial class PeopleLab : Node3D
     private sealed record RaceFig(string Id, string Group, string Race, string Build, string Head, int Tone, int Accent,
                                   IReadOnlyDictionary<string, string>? Features, IReadOnlyList<string> OmitGroups, bool NoLayers,
                                   string Hair, IReadOnlyList<string> States, float Spread, int Lod, string ViewSet, bool Colour,
-                                  IReadOnlyList<(RaceFig Member, Vector3 Offset)>? Members = null);
+                                  IReadOnlyList<(RaceFig Member, Vector3 Offset)>? Members = null, string Set = "races",
+                                  IReadOnlyList<WornFamily>? Wear = null, string? ItemMaterial = null, string? RegionSlot = null);
+
+    /// <summary>W2c: one family worn by a families- or materials-set figure: its equipment slot, family, step (1-4) and
+    /// variant index into <c>KitFamily.VariantsAt(step)</c> (-1 where the step has none).</summary>
+    private sealed record WornFamily(string Slot, string Family, int Step, int Variant);
 
     /// <summary>A spawned races-set body: its root (at the figure's offset), the PersonBody under it and its pose input.</summary>
     private sealed class RaceBody
@@ -976,6 +991,154 @@ public partial class PeopleLab : Node3D
         return list;
     }
 
+    // =================================================================================================================
+    // The families and materials sets (task W2c; spec 12, T2, T3, T4, T5, T11, T13, T33)
+    // =================================================================================================================
+
+    /// <summary>
+    /// The joint set of each armor slot's REGION mask (spec 11.1 T4's distance half, D37's arm-subset rule over another
+    /// set): a region mask is the look's triangles whose three vertices are weighted most to one of these joints. Typed
+    /// here from the spec, as StepVisibilityTests types them for its headless replica, so the captures and the replica cut
+    /// one window.
+    /// </summary>
+    private static readonly Dictionary<string, string[]> RegionJoints = new(StringComparer.Ordinal)
+    {
+        ["chestplate"] = new[] { "spine.0", "spine.1", "spine.2", "neck.0", "arm.R.0", "arm.L.0", "leg.R.0", "leg.L.0" },
+        ["helmet"] = new[] { "neck.0", "head.0", "jaw.0" },
+        ["gauntlets"] = new[] { "arm.R.1", "arm.R.2", "arm.L.1", "arm.L.2" },
+        ["leggings"] = new[] { "leg.R.0", "leg.R.1", "leg.R.2", "leg.L.0", "leg.L.1", "leg.L.2" },
+        ["boots"] = new[] { "leg.R.1", "leg.R.2", "leg.L.1", "leg.L.2" },
+    };
+
+    /// <summary>The distance rows' views (spec 12: game14 and eye14, front and three-quarter, at the 1080-px frame); a
+    /// figure with a region slot gets a region mask in each.</summary>
+    private static readonly HashSet<string> DistanceViews = new(StringComparer.Ordinal) { "game14_front", "game14_tq", "eye14", "eye14_tq" };
+
+    /// <summary>
+    /// The families set (spec 12, W2c), every figure a Planoman preview look drawn by a PersonBody, bald (hair would
+    /// stand in for a hood or cap), in the player's underlayer tint:
+    /// <list type="number">
+    /// <item><b>empty</b>: nothing worn (T2's empty-chest-slot rows, D88);</item>
+    /// <item><b>family</b>: every family of every armor slot (a race-only family is W2e's), at every step and every
+    ///   variant, standard build: the thirteen views of the bases set plus the distance rows, colour and masks, and the
+    ///   region masks of the family's slot in the distance views (T2, T4 both halves, T1 sheet #1);</item>
+    /// <item><b>shoulderbare</b>: each shoulder layout's twin with its shoulder pieces left out (the robe's T3 mantle without
+    ///   its mantle), masks only: what T13's shoulder rows measure the layout against ("past the sleeve");</item>
+    /// <item><b>build</b>: every chest family at every step on the slim and broad builds, masks only (T11's sheet, D23).</item>
+    /// </list>
+    /// </summary>
+    private List<RaceFig> FamiliesSet()
+    {
+        var kit = _ctx!.Kit;
+        var list = new List<RaceFig>();
+        RaceFig Worn(string id, string group, IReadOnlyList<WornFamily> wear, string? region, string build = "standard",
+                     string views = "fam", bool colour = true, IReadOnlyList<string>? omit = null)
+            => Fig(id, group, KitCatalog.Planoman, build: build, omit: omit, views: views, colour: colour)
+               with { Set = "families", Wear = wear, RegionSlot = region };
+
+        list.Add(Worn("fam.empty", "empty", Array.Empty<WornFamily>(), "chestplate"));
+        foreach (var (slot, fams) in kit.Families)
+            foreach (var (name, fam) in fams)
+            {
+                if (fam.Races.Count > 0) continue;
+                for (var step = 1; step <= 4; step++)
+                {
+                    var n = fam.VariantsAt(step).Count;
+                    for (var v = n == 0 ? -1 : 0; v < Math.Max(n, 0); v++)
+                        list.Add(Worn($"fam.{slot}.{name}.s{step}.v{v}", "family", new[] { new WornFamily(slot, name, step, v) }, slot));
+                }
+            }
+
+        // T13's shoulder layouts (spec 11.1): light v1 and v2 (one pad), padded and mail (two pads), heavy at step 1
+        // (pauldrons) and step 4 (great pauldrons), the robe's step-3 mantle; light v0 is "none".
+        (string Family, int Step, int Variant, string Group)[] layouts =
+        {
+            ("light", 1, 1, "shoulder"), ("light", 1, 2, "shoulder"), ("padded", 1, -1, "shoulder"), ("mail", 1, -1, "shoulder"),
+            ("heavy", 1, 0, "shoulder"), ("heavy", 4, 0, "shoulder"), ("robes", 3, 0, "mantle"),
+        };
+        foreach (var (family, step, variant, group) in layouts)
+            list.Add(Worn($"fam.shoulder.{family}.s{step}.v{variant}.bare", "shoulderbare",
+                          new[] { new WornFamily("chestplate", family, step, variant) }, "chestplate", views: "famlite", colour: false,
+                          omit: new[] { group }));
+
+        foreach (var build in new[] { "slim", "broad" })
+            foreach (var (name, fam) in kit.Families["chestplate"].Where(kv => kv.Value.Races.Count == 0))
+                for (var step = 1; step <= 4; step++)
+                {
+                    var v = fam.VariantsAt(step).Count == 0 ? -1 : 0;
+                    list.Add(Worn($"fam.build.{build}.{name}.s{step}", "build", new[] { new WornFamily("chestplate", name, step, v) },
+                                  "chestplate", build: build, views: "famlite", colour: false));
+                }
+        return list;
+    }
+
+    /// <summary>
+    /// The materials set (spec 12, W2c): one plate figure in every material of material-palette.json (the heavy family
+    /// of every armor slot at step 1, every item-material surface in that material), seen in T5's contrast views at noon
+    /// and up close (T3: the outline never changes; T5: every material passes edge contrast; T33's lit row: every two
+    /// plate figures at least 10 apart in CIELAB at game14). A sword in every material is the held items' (W3e), whose
+    /// models do not exist yet; the sheet says so.
+    /// </summary>
+    private List<RaceFig> MaterialsSet()
+    {
+        var kit = _ctx!.Kit;
+        var plate = new[] { "helmet", "chestplate", "gauntlets", "leggings", "boots" }
+            .Select(slot => new WornFamily(slot, "heavy", 1, kit.Families[slot]["heavy"].VariantsAt(1).Count == 0 ? -1 : 0)).ToArray();
+        return _palette.Materials.Keys
+            .Select(m => Fig($"mat.{m}", "material", KitCatalog.Planoman, views: "mat") with { Set = "materials", Wear = plate, ItemMaterial = m })
+            .ToList();
+    }
+
+    /// <summary>
+    /// A region mask's mesh (spec 11.1 T4, D37's subset rule): the look's LOD0 triangles whose three vertices are each
+    /// weighted most to one of <paramref name="joints"/>, on the body's own skeleton and skin, drawn with the mask shader,
+    /// as a sibling of the body's mesh. WHY from the uploaded LOD0 surface and the same skin: the region then rides exactly
+    /// the pose the full mask was taken in, and is cut from what was drawn, not from a second assembly that could differ.
+    /// </summary>
+    private static MeshInstance3D RegionMesh(RaceBody b, IReadOnlyList<string> joints)
+    {
+        var asset = b.Body.Asset!;
+        var body = b.Body.MeshInstance!;
+        var arrays = asset.Lods[0].SurfaceGetArrays(0);
+        var verts = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+        var bones = arrays[(int)Mesh.ArrayType.Bones].AsInt32Array();
+        var weights = arrays[(int)Mesh.ArrayType.Weights].AsFloat32Array();
+        var index = arrays[(int)Mesh.ArrayType.Index].AsInt32Array();
+        var perVertex = verts.Length == 0 ? 4 : bones.Length / verts.Length;
+        var ids = asset.Rig.JointIds.ToList();
+        var set = joints.Select(j => ids.IndexOf(j)).Where(j => j >= 0).ToHashSet();
+        var inRegion = new bool[verts.Length];
+        for (var v = 0; v < verts.Length; v++)
+        {
+            var best = -1;
+            var w = -1f;
+            for (var k = 0; k < perVertex; k++)
+                if (weights[v * perVertex + k] > w) { w = weights[v * perVertex + k]; best = bones[v * perVertex + k]; }
+            inRegion[v] = set.Contains(best);
+        }
+        var kept = new List<int>();
+        for (var t = 0; t + 2 < index.Length; t += 3)
+            if (inRegion[index[t]] && inRegion[index[t + 1]] && inRegion[index[t + 2]])
+                kept.AddRange(new[] { index[t], index[t + 1], index[t + 2] });
+        var mesh = new ArrayMesh();
+        if (kept.Count > 0)
+        {
+            var outArrays = new global::Godot.Collections.Array();
+            outArrays.Resize((int)Mesh.ArrayType.Max);
+            outArrays[(int)Mesh.ArrayType.Vertex] = verts;
+            outArrays[(int)Mesh.ArrayType.Normal] = arrays[(int)Mesh.ArrayType.Normal];
+            outArrays[(int)Mesh.ArrayType.Bones] = bones;
+            outArrays[(int)Mesh.ArrayType.Weights] = weights;
+            outArrays[(int)Mesh.ArrayType.Index] = kept.ToArray();
+            mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, outArrays, null, null,
+                                      perVertex == 8 ? Mesh.ArrayFormat.FlagUse8BoneWeights : 0);
+        }
+        var mi = new MeshInstance3D { Name = "region", Mesh = mesh, Skin = asset.Skin, MaterialOverride = BodyShaders.Mask, Transform = body.Transform };
+        body.GetParent().AddChild(mi);
+        mi.Skeleton = mi.GetPathTo(b.Body.Skeleton!);
+        return mi;
+    }
+
     private static IEnumerable<Dictionary<string, string>> Product(List<(string Name, string[] Options)> axes, int i)
     {
         if (i == axes.Count) { yield return new Dictionary<string, string>(StringComparer.Ordinal); yield break; }
@@ -1032,6 +1195,33 @@ public partial class PeopleLab : Node3D
                                }).ToList();
             case "lineupSide":
                 return new List<View> { new("eye14_side", 90f, 0f, eye, 14f, true), new("game14_side", 90f, -18.3f, 72f, 14f, false) };
+            case "fam":
+                // W2c (spec 12 families): the bases set's thirteen views, then the distance rows' front and three-quarter
+                // views (eye14, yaw 0, is already among the thirteen).
+                // The close half's eye8 is read from the three-quarter and the back as well: a step that adds a piece
+                // on the back (the half-cape, a heel spur, an elbow cop) changes nothing a front view can see.
+                return Views(height).Concat(new View[]
+                {
+                    new("game14_front", 0f, -18.3f, 72f, 14f, false), new("game14_tq", 45f, -18.3f, 72f, 14f, false),
+                    new("eye14_tq", 45f, 0f, eye, 14f, true), new("eye8_tq", 45f, 0f, eye, 8f, true),
+                    new("eye8_back", 180f, 0f, eye, 8f, true),
+                }).ToList();
+            case "famlite":
+                // W2c: a figure measured, not reviewed in colour (the other builds' chests, the shoulder twins): T2's three
+                // views and the distance rows.
+                return new List<View>
+                {
+                    new("game14", 20f, -18.3f, 72f, 14f, false), new("game14_front", 0f, -18.3f, 72f, 14f, false),
+                    new("game14_tq", 45f, -18.3f, 72f, 14f, false), new("eye14", 0f, 0f, eye, 14f, true),
+                    new("eye14_tq", 45f, 0f, eye, 14f, true),
+                };
+            case "mat":
+                // W2c (spec 12 materials, T5, T33): T5's three contrast views at noon and the close view.
+                return new List<View>
+                {
+                    new("game8", 20f, -18.3f, 72f, 8f, false), new("game14", 20f, -18.3f, 72f, 14f, false),
+                    new("high14", 20f, -55f, 72f, 14f, false), new("eye8", 0f, 0f, eye, 8f, true),
+                };
             default: throw new ArgumentException($"no races view set '{set}'");
         }
     }
@@ -1069,6 +1259,24 @@ public partial class PeopleLab : Node3D
             pieces.AddRange(block.Always.SelectMany(KitCatalog.Expand).Select(id => KitPieceOf(kit, id, null)));
         }
         pieces.AddRange(f.States.SelectMany(KitCatalog.Expand).Select(id => KitPieceOf(kit, id, null)));
+        // W2c: the families a families- or materials-set figure wears, each family's pieces at its step and variant as
+        // GearLook lists them for a D66 preview item (spec 4.2, D66): the item's material is the figure's, else the
+        // family's base material (the preview default where the family is the item's own); a trim or hum surface bakes
+        // the item's material, every other surface the family's body material, a piece's fixed material wins.
+        float? chestSplay = null;
+        foreach (var w in f.Wear ?? Array.Empty<WornFamily>())
+        {
+            var fam = kit.Families[w.Slot][w.Family];
+            var item = f.ItemMaterial ?? (fam.BaseMaterial == "item" ? ctx.Gear.PreviewDefaults.ItemMaterial : fam.BaseMaterial);
+            var body = fam.BaseMaterial == "item" ? item : fam.BaseMaterial;
+            foreach (var id in kit.PiecesFor(fam, w.Step, w.Variant))
+            {
+                var kp = kit.Pieces[id];
+                var material = kp.Material ?? (kp.Surface is "trim" or "hum" ? item : kp.Surface == "hair" ? "" : body);
+                pieces.Add(new LookPiece(id, material, kp.Layer, kp.Slot, kp.Surface, kp.EquipSlot, ""));
+            }
+            if (w.Slot == "chestplate") chestSplay = (float)fam.ArmSplayDeg;
+        }
         if (f.OmitGroups.Count > 0)
             pieces = pieces.Where(p => kit.Pieces[p.PieceId].Group is not { } g || !f.OmitGroups.Contains(g)).ToList();
         var finished = CoreLookSteps.Finish(pieces, f.Race, f.Build, f.Head, ctx);
@@ -1077,7 +1285,7 @@ public partial class PeopleLab : Node3D
         {
             KitVersion = kit.KitVersion, Race = f.Race, Build = f.Build, Head = f.Head, SkinTone = f.Tone, AccentTone = f.Accent,
             HairTone = kit.Player.HairTone, UnderlayerTint = kit.Player.Underlayer, Muted = false,
-            ArmSplayDeg = PlayerLook.DefaultSplayDeg + (float)(block?.RestSplayAddDeg ?? 0), WingOutDeg = wingOut, WingBackDeg = wingBack,
+            ArmSplayDeg = (chestSplay ?? PlayerLook.DefaultSplayDeg) + (float)(block?.RestSplayAddDeg ?? 0), WingOutDeg = wingOut, WingBackDeg = wingBack,
             Pieces = finished, Held = Array.Empty<HeldLook>(), Flair = Array.Empty<FlairItem>(), Mark = false, DevMarker = false,
             Notices = Array.Empty<string>(),
         };
@@ -1192,13 +1400,13 @@ public partial class PeopleLab : Node3D
     /// </summary>
     private async Task CaptureRaceFigure(RaceFig f)
     {
-        var dir = Path.Combine(_shotDir, "races", f.Id);
+        var dir = Path.Combine(_shotDir, f.Set, f.Id);
         Directory.CreateDirectory(dir);
         string P(string name) => Path.Combine(dir, name + ".png");
         var errors = new JsonArray();
         var rec = new JsonObject
         {
-            ["set"] = "races", ["group"] = f.Group, ["race"] = f.Race, ["build"] = f.Build, ["head"] = f.Head, ["tone"] = f.Tone,
+            ["set"] = f.Set, ["group"] = f.Group, ["race"] = f.Race, ["build"] = f.Build, ["head"] = f.Head, ["tone"] = f.Tone,
             ["accent"] = f.Accent, ["hair"] = f.Hair, ["spread"] = f.Spread, ["lod"] = f.Lod, ["viewSet"] = f.ViewSet,
             ["noLayers"] = f.NoLayers, ["errors"] = errors,
         };
@@ -1210,6 +1418,17 @@ public partial class PeopleLab : Node3D
         }
         rec["omit"] = new JsonArray(f.OmitGroups.Select(g => (JsonNode?)g).ToArray());
         rec["states"] = new JsonArray(f.States.Select(s => (JsonNode?)s).ToArray());
+        if (f.Wear is not null)
+        {
+            // W2c: what the figure wears (each family's slot, step and variant), the item material and the joint set of
+            // its region masks, so the sheet groups and windows by the record, never by parsing the id.
+            rec["wear"] = new JsonArray(f.Wear.Select(w => (JsonNode?)new JsonObject
+            {
+                ["slot"] = w.Slot, ["family"] = w.Family, ["step"] = w.Step, ["variant"] = w.Variant,
+            }).ToArray());
+            rec["itemMaterial"] = f.ItemMaterial;
+            rec["region"] = f.RegionSlot;
+        }
         _rawFigures[f.Id] = rec;
 
         var kit = _ctx!.Kit;
@@ -1284,6 +1503,22 @@ public partial class PeopleLab : Node3D
                 Aim(Target(v), v);
                 await Shot(P("mask_" + v.Name));
                 shots.Add((JsonNode?)("mask_" + v.Name));
+            }
+            if (f.RegionSlot is { } regionSlot && f.Members is null)
+            {
+                // T4's distance half (spec 11.1, 12): the REGION mask of the figure in the four distance views - only the
+                // triangles whose three vertices are weighted most to a joint of the slot's set, drawn from the look's own
+                // LOD0 arrays on the body's own skeleton, so the region rides exactly the pose the full mask was taken in.
+                var region = RegionMesh(first, RegionJoints[regionSlot]);
+                first.Body.MeshInstance!.Visible = false;
+                foreach (var v in views.Where(v => DistanceViews.Contains(v.Name)))
+                {
+                    Aim(Target(v), v);
+                    await Shot(P("rmask_" + v.Name));
+                    shots.Add((JsonNode?)("rmask_" + v.Name));
+                }
+                first.Body.MeshInstance!.Visible = true;
+                region.QueueFree();
             }
             SetMaskModeRace(false, bodies);
             rec["shots"] = shots;
@@ -1379,6 +1614,8 @@ public partial class PeopleLab : Node3D
         if (_setName == "races" && _ctx is not null)
             _raceList = RacesSet().Where(f => f.Group is "layer" or "lineup" or "wings"
                                               || (f.Group == "tone" && f.Tone == RefTone(f.Race) && f.Build == PreviewIdentity(f.Race).Build)).ToList();
+        else if (_setName == "families" && _ctx is not null) _raceList = FamiliesSet().Where(f => f.Colour).ToList();
+        else if (_setName == "materials" && _ctx is not null) _raceList = MaterialsSet();
         else _list = Selected();
         if (ShownCount == 0) { Refuse("nothing to show"); return; }
         BuildStage(this);
