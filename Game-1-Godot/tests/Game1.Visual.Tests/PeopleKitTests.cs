@@ -250,9 +250,12 @@ public class PeopleKitTests
             }
         // S7a re-typed these from revision 2's (0.135, 0.042, 3.2) to G's (spec 3.1.1a, 3.1.2): armZ moves the shoulder
         // by its own z (hangCtrl[0].z = 0.1359), limb scales the fist (0.0415), and the square head's e is 3.0.
+        // Revision 4 (F1a, re-typing W2c's tuning, D162): W2c set the broad build's armZ to 1.02 (from 1.03), so the
+        // shoulder is 0.1359 x 1.02 = 0.138618; the legacy kit keeps it until AR8. The row still proves the mechanism
+        // (armZ scales the shoulder's z and nothing else): a build that stopped applying armZ, or applied it twice, is red.
         var broad = kit.BaseRow("broad", "square");
         var arm = broad["bones"]!.AsArray().First(b => (string?)b!["id"] == "arm.R")!["ctrl"]!.AsArray();
-        Assert.Equal(0.1359 * 1.03, arm[0]![2]!.GetValue<double>(), 9);
+        Assert.Equal(0.1359 * 1.02, arm[0]![2]!.GetValue<double>(), 9);
         var hand = broad["parts"]!.AsArray().First(p => (string?)p!["id"] == "hand.R")!["radii"]!.AsArray();
         Assert.Equal(0.0415 * 1.07, hand[0]!.GetValue<double>(), 9);
         var headPart = broad["parts"]!.AsArray().First(p => (string?)p!["id"] == "head")!;

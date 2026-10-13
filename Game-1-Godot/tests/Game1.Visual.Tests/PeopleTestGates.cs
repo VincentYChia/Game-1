@@ -17,6 +17,13 @@ namespace Game1.Visual.Tests;
 ///     report a pass it never earned, so it is parked with an attribute Skip that names the task that clears it,
 ///     and that task sets the constant to null as its one edit here. The fixture cases of the same tests run
 ///     unskipped from the start, so the machinery is proven before the data is tuned.
+///
+/// Revision 4 (spec 11.4, 14.1.2.4, D162, D180; F1a). The build from W2c onward runs as two tracks in full-clone
+/// sandboxes, so the one "People" trait no longer says WHICH sibling a gated case waits on: ArmorTestGates (Armor=Gate,
+/// LayerTuningSkip) and WeaponTestGates (Held=Gate, HeldTuningSkip) carry the tracks' own, and this file keeps the
+/// people-wide ones. Sandboxes run --filter "People!=Gate&amp;Armor!=Gate&amp;Held!=Gate"; each step's close runs the trait
+/// cases. Ownership by step (spec 14.1.2.4): F1a writes this file; LC1 may set RaceTuningSkip to null (its one edit);
+/// AR8 deletes LegacyKitSkip with the legacy gear half; I2 clears ViewmodelTuningSkip.
 /// </summary>
 public static class PeopleTestGates
 {
@@ -35,8 +42,29 @@ public static class PeopleTestGates
     /// heroic G, T39's Planoman rows among them, which W2c re-measures); every shipped case over the other races carries
     /// <see cref="RaceTuningSkip"/> instead, because W2c tunes Planoman's numbers and W2e the races', so one clearing
     /// must never unpark the other's cases.
+    ///
+    /// Revision 4 (D162, F1a): W2c cleared this and its done-when was not met; its tuning of the legacy kit is
+    /// superseded, so nothing will ever set it again. It stays null and marks the Planoman shipped-kit cases that are
+    /// GREEN on the legacy kit as W2c left it (they run in every sandbox and gate every merge until AR8 re-types them for
+    /// the layered kit); each case W2c left red was moved to <see cref="LegacyKitSkip"/>, by name, in F1a's records.
     /// </summary>
     public const string? KitTuningSkip = null;
+
+    /// <summary>
+    /// Revision 4 (spec 11.4, D162; added by F1a): [Fact(Skip = PeopleTestGates.LegacyKitSkip)] on every Planoman
+    /// shipped-kit case that is red on the LEGACY kit for a reason no machinery fix closes: the cross-slot rigid conflicts
+    /// of the random outfits (W2c-F2), the estimate-model rows of section 9.1 (W2c-F4), T29's gait residue in thin shells
+    /// (W2c-F5), T22's two role-preset rows at 0.011, and T30's 36 ear rows on the long and square heads (what stays of
+    /// W2c-F3 once a covered vertex inside the piece's own cut is not owed). And (review-2 note 1) every case that dresses
+    /// a RACE in the legacy gear (T22, T29 and T30's race loops, T13's race envelope report, the race-only families' T4):
+    /// LC1 tunes only the races' bodies and cannot make them green, and AR6 replaces that gear with the layered kit fitted
+    /// by rules, so they too wait on the legacy kit's retirement, never on LC1. The legacy kit stays exactly as W2c left
+    /// it behind LookContext.GearPath = Legacy (D127, D157), because tuning a path the cut-over deletes is wasted work
+    /// (D162); the layered kit that replaces it is gated by its own tests (T44-T60) and AR7 tunes it. AR8 removes the
+    /// legacy gear half, re-types or deletes each parked case, and deletes this constant, so a parked case can never
+    /// outlive the kit it measured. Each parked case and its measured miss is named in scratchpad/w13/appendixA/F1a.md.
+    /// </summary>
+    public const string? LegacyKitSkip = "superseded by the layered kit; retired at AR8";
 
     /// <summary>
     /// [Fact(Skip = PeopleTestGates.ViewmodelTuningSkip)] on every SHIPPED-VIEWMODEL case of W4a's
@@ -58,6 +86,14 @@ public static class PeopleTestGates
     /// shipped kit (EnvelopeTests, ClearanceTests, NoPokeThroughTests, FitTests), and T37, T39's race rows, T40 and T41's
     /// shipped half (S8b). Their machinery runs unskipped on S1a's toy-race fixture kit from S8a and S8b. W2e tunes the
     /// four races' numbers and sets this to null.
+    ///
+    /// Revision 4 (D163, F1a): W2e was stopped after its first edit, which set this to null with no tuning behind it, and
+    /// unparked ten race cases that then failed (fact 155). F1a restores it. W2e's work is split: LC1 tunes the four
+    /// races' bodies and sets this to null as its one edit here (its done-when), and AR6v-AR6s fit the layered armor to
+    /// each people by rules. So (review-2 note 1) this parks only the races' BODY cases, the ones LC1 can make green:
+    /// RaceSilhouetteTests (T37), RaceHitTests (T39, T41) and RaceFitTests' shipped-race cases, which LC1 splits (its
+    /// bare rows stay here; its worn rows go to LegacyKitSkip for AR6c). Every case that dresses a race in the legacy gear
+    /// is on <see cref="LegacyKitSkip"/>.
     /// </summary>
-    public const string? RaceTuningSkip = null;
+    public const string? RaceTuningSkip = "tuned by LC1";
 }

@@ -58,7 +58,10 @@ public class PlayerLookTests
         Assert.Contains(looks[0].Pieces, p => p.PieceId == "hair.crop" && p.Material == "");
         Assert.DoesNotContain(looks[1].Pieces, p => p.PieceId == "hair.crop");
         Assert.Equal(6f, looks[0].ArmSplayDeg);    // no chest: 6 degrees
-        Assert.Equal(10f, looks[1].ArmSplayDeg);   // the heavy chest's splay
+        // The heavy chest's splay. Revision 4 (F1a, re-typing W2c's tuning, D162): W2c's splay ladder is
+        // 6 / 6 / 8.5 / 10.5 / 12.5 (robes, light, padded, mail, heavy), so armour weight outruns build (T11); the
+        // legacy kit keeps it until AR8, and a heavy chest that stops reading the kit's splay is red.
+        Assert.Equal(12.5f, looks[1].ArmSplayDeg);
     }
 
     /// <summary>

@@ -716,10 +716,16 @@ public class KitCatalogTests
         Assert.Equal(g.HangCtrl, kit.HangCtrl);
         Assert.Equal(g.Heads, kit.Heads);
 
-        // Every other root table is revision 2's (S7a: no family re-design and no tuning).
+        // Every other root table is revision 2's (S7a: no family re-design and no tuning), but for one tuned key.
+        // Revision 4 (F1a, re-typing W2c's tuning, D162): W2c narrowed the arm spread of the two outer builds, slim
+        // 0.97 -> 0.98 and broad 1.03 -> 1.02, so armour weight outruns build at every height (T11, min ratio 2.29;
+        // scratchpad/w13/appendixA/W2c.md). The legacy kit stays as W2c left it until AR8, so armZ is typed here and the
+        // fit, legZ, limb and weight keep revision 2's: a build moving any other key, or armZ moving again, is red.
         var rev2 = KitCatalog.Parse(File.ReadAllText(FixturePath("humanoid-kit-rev2.json")));
+        var tunedArmZ = new Dictionary<string, double> { ["slim"] = 0.98, ["standard"] = 1.00, ["broad"] = 1.02 };
+        Assert.Equal(rev2.Builds.Keys.OrderBy(k => k, StringComparer.Ordinal), tunedArmZ.Keys.OrderBy(k => k, StringComparer.Ordinal));
         foreach (var (b, build) in rev2.Builds)
-            Assert.Equal((build.Fit, build.ArmZ, build.LegZ, build.Limb, build.Weight),
+            Assert.Equal((build.Fit, tunedArmZ[b], build.LegZ, build.Limb, build.Weight),
                          (kit.Builds[b].Fit, kit.Builds[b].ArmZ, kit.Builds[b].LegZ, kit.Builds[b].Limb, kit.Builds[b].Weight));
         Assert.Equal(rev2.SkinTones, kit.SkinTones);
         Assert.Equal(rev2.HairTones, kit.HairTones);

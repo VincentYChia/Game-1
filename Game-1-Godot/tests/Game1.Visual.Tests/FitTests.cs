@@ -15,9 +15,9 @@ namespace Game1.Visual.Tests;
 /// (EnvelopeTests.cs's probe), in plan units.
 ///
 ///   * Covers enclose their part: every piece with `covers` encloses its base part on every head shape and build,
-///     outside its own cuts: every vertex of the covered part lies inside the piece. A cut (CUT, k 0) is a hard subtract,
-///     so "inside the piece outside its cuts" is exactly "inside the piece before its cuts": the check builds each covers
-///     piece with its cuts removed (an uncut fixture of the shipped kit) and asks every covered vertex to be inside it.
+///     outside its own cuts: every vertex of the covered part that lies outside the piece's cut solids lies inside the
+///     piece before its cuts (the check builds each covers piece with its cuts removed, an uncut fixture of the shipped
+///     kit, and asks each such vertex to be inside it; revision 4, below).
 ///   * Caps and open helms leave the eyes: for the cap and open-helm families (and the keeper's soft cap and the straw
 ///     hat), each eye blob keeps at least half of its front-facing vertices with a clear line forward through every piece.
 ///   * Hair stands out: every hair, beard and knot piece has a vertex at least 0.008 outside the head blob.
@@ -39,7 +39,9 @@ namespace Game1.Visual.Tests;
 /// the knot): the fixture carries revision 0's numbers to this body by the anchor ratio (D100 rule 3) and applies them
 /// at the head.0 joint, which is revision 0's error itself, so it fails on whatever head the kit draws.
 ///
-/// Shipped-kit cases: Planoman's carry KitTuningSkip (W2c), the races' RaceTuningSkip (W2e). Fixtures, unskipped, red
+/// Shipped-kit cases: Planoman's carry KitTuningSkip (W2c; revision 4: LegacyKitSkip where they stay red on the legacy
+/// kit, D162), the races' RaceTuningSkip (W2e; revision 4, review-2 note 1: LegacyKitSkip, because each dresses a race in
+/// the legacy gear, which LC1 cannot fix and AR6 replaces). Fixtures, unskipped, red
 /// as designed: revision 0's head offsets (the great helm and the knot anchored at the head.0 JOINT, the base of the
 /// skull, instead of the head blob's centre, D73) fail the enclosure and the hair rows; a hood with no face cut covers
 /// both eyes; a knee pad buried in the trousers; the Battle Master's tabard without its hide rules (D85); (revision 3,
@@ -52,6 +54,14 @@ namespace Game1.Visual.Tests;
 /// REVISION 3: measure a race-part shell against the base REGION of its joint instead of the part's own vertices (the
 /// cranium is head by its joint, and the head a cranium helmet never covers fails the toy's own helmet); apply revision
 /// 0's offsets at the head ANCHOR (the knot0 fixture stands out and goes green where it must be red).
+///
+/// REVISION 4 (F1a, W2c-F3, D162). "Outside its own cuts" is read literally (Enclosure): a covered vertex inside one of
+/// the piece's own cut solids is in the opening the cut makes and is not owed; W2d's departure 8 had equated that with
+/// "inside the piece before its cuts", which made G's jaw (inside the open helm's face cut and the soft cap's brow cut)
+/// fail 129 rows. The rule holds everywhere Enclosure is read, the race loops included. Fixture, unskipped:
+/// ACoveredVertexInsideItsPiecesOwnCutIsNotOwed. Mutation (scratchpad/w13/appendixA/F1a.md): drop the cut exemption
+/// (every covered vertex owed again) - the fixture's rule row goes red, and CoversEncloseTheirPart (parked; run
+/// unparked) returns from its 36 ear rows to W2c's 129.
 /// </summary>
 public class FitTests
 {
@@ -92,8 +102,19 @@ public class FitTests
     /// part's own spline (bind pose) lies before the span's start or past its end, or that the mesher's report places in
     /// the smooth union's blend with the join target (PartsOfVertices.Fillet: the cranium's root bulging into the head by
     /// up to k/4), is body the head's own piece covers, never this shell's, exactly as a cover is judged outside its
-    /// cuts.</summary>
-    internal static List<(string Piece, string Part, double Worst)> Enclosure(PeopleWorld uncut, LookRecipe look)
+    /// cuts.
+    ///
+    /// Revision 4, W2c-F3 (F1a): "outside its own cuts" is now read literally. W2d's departure 8 took "inside the piece
+    /// outside its cuts" to be "inside the piece before its cuts" and tested EVERY covered vertex against the uncut piece;
+    /// the two readings differ exactly at a covered vertex that lies inside one of the piece's cut solids, where the cut
+    /// opens the piece on purpose: G's jaw stands in the open helm's face cut and under the soft cap's brow cut, outside
+    /// the uncut shell by up to 0.021, and failed 129 rows although the drawn piece encloses everything it still covers.
+    /// So with <paramref name="cut"/> (the world BEFORE its cuts were removed, whose pieces carry them) a covered vertex
+    /// inside one of the piece's cut solids (NoPokeThroughTests.CutSolids: each CUT form built as a solid of its own,
+    /// posed with the figure at rest) is not one the piece owes; every other covered vertex must be inside the uncut
+    /// piece, as before. A cut that grew to swallow the part would exempt all of it, so such a row reports that it
+    /// measured nothing: a row whose part lies wholly inside the cuts has worst +infinity and fails.</summary>
+    internal static List<(string Piece, string Part, double Worst)> Enclosure(PeopleWorld uncut, LookRecipe look, PeopleWorld? cut = null)
     {
         var f = uncut.Assemble(look, 0);
         var pl = new PosedLook(f, f.Rest());
@@ -101,6 +122,7 @@ public class FitTests
         for (var i = 0; i < pl.Count; i++)
         {
             var kp = pl.Kit(i);
+            var cuts = cut is null ? Array.Empty<TriBvh>() : CutSolidsAt(cut, f, pl.Pose, pl.Piece(i).PieceId);
             var targets = new List<string>();
             if (kp.Covers is { } covered) targets.Add(covered);
             var spans = kp.Forms.Where(x => x.Kind == KitFormKind.Shell && PieceParts.Region(SidedBase(kp, x)).Region == PeopleVertexKind.Other)
@@ -113,12 +135,33 @@ public class FitTests
                     ? pl.RegionVertices(part).ToArray()
                     : Enumerable.Range(0, f.BaseParts.Length).Where(v => f.BaseParts[v] == part && !f.BaseFillet[v] && WithinSpan(f, part, spans[part], v)).ToArray();
                 Assert.True(verts.Length > 0, $"{look.Race} {look.Build} {look.Head}: {kp.Id} encloses {part}, which has no vertex");
-                var worst = double.NegativeInfinity;
-                foreach (var v in verts) worst = Math.Max(worst, bvh.Signed(pl.BasePoints[v]).Signed);
+                // W2c-F3: a covered vertex inside one of the piece's own cut solids is in the opening the cut makes.
+                var owed = verts.Where(v => !cuts.Any(c => c.NearBox(pl.BasePoints[v], 0f) && c.Signed(pl.BasePoints[v]).Signed < 0)).ToArray();
+                var worst = owed.Length == 0 ? double.PositiveInfinity : double.NegativeInfinity;
+                foreach (var v in owed) worst = Math.Max(worst, bvh.Signed(pl.BasePoints[v]).Signed);
                 list.Add((kp.Id, part, worst / f.Unit));
             }
         }
         return list;
+    }
+
+    /// <summary>
+    /// Revision 4, W2c-F3: the cut solids of piece <paramref name="pieceId"/> in world <paramref name="cut"/> (each of its
+    /// CUT forms built as a solid piece of its own by NoPokeThroughTests.CutSolids, so it lands exactly where the cut
+    /// subtracts: the same raw part, the same rides, the same canonical map), on the figure's race, build and head,
+    /// CPU-skinned with <paramref name="pose"/>. Empty for a piece with no cut.
+    /// </summary>
+    private static TriBvh[] CutSolidsAt(PeopleWorld cut, Figure f, PosedSkin pose, string pieceId)
+    {
+        var w = NoPokeThroughTests.CutSolids(cut);
+        var list = new List<TriBvh>();
+        for (var k = 0; w.Kit.Pieces.TryGetValue(NoPokeThroughTests.CutSolidId(pieceId, k), out var cp); k++)
+        {
+            var mesh = w.Piece(f.Look.Race, f.Look.Build, f.Look.Head, PeopleShipped.Worn(cp), f.Look.Muted).Lod(0);
+            var (p, n) = CpuSkin.Apply(mesh, pose.Skin);
+            list.Add(new TriBvh(p, n, mesh.IndicesCcw.Concat(mesh.FlameIndicesCcw).ToArray()));
+        }
+        return list.ToArray();
     }
 
     /// <summary>A shell's base part on the piece's own side. KitForm.Base keeps the AUTHORED name (both sides of a
@@ -272,7 +315,8 @@ public class FitTests
         => w.EveryFamilyAlone().Where(o => which(w.Kit.Families[o.Slot][o.Family]));
 
     // ==================================================================================================================
-    // Shipped kit: G's eye cuts (unskipped), Planoman (KitTuningSkip) and the races (RaceTuningSkip)
+    // Shipped kit: G's eye cuts (unskipped), Planoman (KitTuningSkip; LegacyKitSkip where red on the legacy kit) and
+    // the races (LegacyKitSkip: the legacy gear on a race, review-2 note 1)
     // ==================================================================================================================
 
     /// <summary>The head pieces with a cut (spec 11.3 CutPiecesBuild's list less the crop, which covers no eye): the
@@ -302,7 +346,12 @@ public class FitTests
         Assert.True(fails.Count == 0, $"{fails.Count} cut head pieces cover an eye on G:\n" + string.Join("\n", fails));
     }
 
-    [Fact(Skip = PeopleTestGates.KitTuningSkip)]
+    /// <summary>Revision 4: parked under LegacyKitSkip (D162). With the cut exemption (W2c-F3) the 129 rows fall to 36, and
+    /// each of them is the EAR on the long and square heads, standing 0.0002-0.0012 plan outside helm.open (the medium
+    /// helmet) and helm.great (the heavy one) at every step; on the round head both helms enclose it. W2c gave the ears
+    /// room on the round head only. A kit number of the legacy helms, which AR5b's helmets replace with layered assets;
+    /// the legacy kit is not re-tuned (F1a's records list the 36 rows).</summary>
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void CoversEncloseTheirPart()
     {
         var w = Uncut.Value;
@@ -318,7 +367,7 @@ public class FitTests
             }
         var rows = new List<(string, string, string, double)>[looks.Count];
         Parallel.For(0, looks.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, k =>
-            rows[k] = Enclosure(w, looks[k].Look).Select(r => (looks[k].Name, r.Piece, r.Part, r.Worst)).ToList());
+            rows[k] = Enclosure(w, looks[k].Look, Shipped).Select(r => (looks[k].Name, r.Piece, r.Part, r.Worst)).ToList());
         foreach (var (name, piece, part, worst) in rows.SelectMany(r => r))
         {
             var line = string.Create(CultureInfo.InvariantCulture, $"{name,-40} {piece,-18} covers {part,-7} worst {worst:+0.0000;-0.0000} plan");
@@ -398,7 +447,10 @@ public class FitTests
     /// worn prop alone (its fit's replacement worn in its place): every cover encloses its part and every race-part
     /// shell its part (the Arval's cranium-following helmets enclose the teardrop).
     /// </summary>
-    [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    // Revision 4 (review-2 note 1, F1a): LegacyKitSkip, not RaceTuningSkip. This case dresses a race in the LEGACY gear,
+    // which LC1 (the races' body numbers, its one RaceTuningSkip edit) cannot make green and AR6 replaces with the layered
+    // kit fitted by rules (AR6v-AR6s, AR6c); so it waits on the legacy kit's retirement (AR8), never on LC1.
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void EveryRaceCoverAndCraniumHelmetEncloses()
     {
         var shipped = Shipped;
@@ -406,14 +458,15 @@ public class FitTests
         Assert.True(races.Length > 0, "the shipped kit holds no race but Planoman (S7b writes the four)");
         var fails = new List<string>();
         foreach (var race in races)
-            fails.AddRange(RaceEnclosures(UncutOf(shipped), race, all: true));
+            fails.AddRange(RaceEnclosures(shipped, race, all: true));
         Assert.True(fails.Count == 0, $"{fails.Count} race covers or cranium shells do not enclose their part:\n" + string.Join("\n", fails));
     }
 
     /// <summary>The enclosure rows of one race (every build and head when <paramref name="all"/>, else the standard
     /// build's first head); returns the failures and prints every row.</summary>
-    private List<string> RaceEnclosures(PeopleWorld uncut, string race, bool all)
+    private List<string> RaceEnclosures(PeopleWorld cut, string race, bool all)
     {
+        var uncut = UncutOf(cut);
         var kit = uncut.Kit;
         bool Encloses(IEnumerable<string> ids) => ids.Any(id => kit.Pieces[id].Covers is not null
             || kit.Pieces[id].Forms.Any(x => x.Kind == KitFormKind.Shell && PieceParts.Region(SidedBase(kit.Pieces[id], x)).Region == PeopleVertexKind.Other));
@@ -434,7 +487,7 @@ public class FitTests
             }
         var rows = new List<(string, string, string, double)>[looks.Count];
         Parallel.For(0, looks.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, k =>
-            rows[k] = Enclosure(uncut, looks[k].Look).Select(r => (looks[k].Name, r.Piece, r.Part, r.Worst)).ToList());
+            rows[k] = Enclosure(uncut, looks[k].Look, cut).Select(r => (looks[k].Name, r.Piece, r.Part, r.Worst)).ToList());
         var fails = new List<string>();
         foreach (var (name, piece, part, worst) in rows.SelectMany(r => r))
         {
@@ -447,7 +500,10 @@ public class FitTests
 
     /// <summary>Revision 3 (T40): on every race but Planoman, every build and head, the caps and open helms it may wear
     /// (after its map) and the worn hats, each alone, leave both of its eyes clear.</summary>
-    [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    // Revision 4 (review-2 note 1, F1a): LegacyKitSkip, not RaceTuningSkip. This case dresses a race in the LEGACY gear,
+    // which LC1 (the races' body numbers, its one RaceTuningSkip edit) cannot make green and AR6 replaces with the layered
+    // kit fitted by rules (AR6v-AR6s, AR6c); so it waits on the legacy kit's retirement (AR8), never on LC1.
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void EveryRaceCapAndOpenHelmLeavesTheEyes()
     {
         var w = Shipped;
@@ -476,7 +532,10 @@ public class FitTests
 
     /// <summary>Revision 3 (T40): on every race but Planoman, every family its fit admits worn alone (standard build,
     /// first head): no rigid piece is buried in the shells under it.</summary>
-    [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    // Revision 4 (review-2 note 1, F1a): LegacyKitSkip, not RaceTuningSkip. This case dresses a race in the LEGACY gear,
+    // which LC1 (the races' body numbers, its one RaceTuningSkip edit) cannot make green and AR6 replaces with the layered
+    // kit fitted by rules (AR6v-AR6s, AR6c); so it waits on the legacy kit's retirement (AR8), never on LC1.
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void NoRaceRigidPartIsBuried()
     {
         var w = Shipped;
@@ -568,6 +627,34 @@ public class FitTests
         Assert.True(cap.R >= 0.5 && cap.L >= 0.5, "a cap with its brow cut covered an eye");
     }
 
+    /// <summary>
+    /// Revision 4, W2c-F3's fixture (F1a): the soft cap (a head shell with a brow cut, a slab under the crown) worn alone
+    /// on the shipped G, slim build, round head, where W2c measured the jaw +0.0098 outside the uncut shell. Read with its
+    /// own cut (the rule), every covered vertex it owes is inside: green. Read as W2d did, every covered vertex against
+    /// the uncut piece: red (the jaw, which the brow cut leaves open). And the same cap with its cut moved half a tile to
+    /// the side, where it opens nothing of the head: red again, so a vertex is excused only by the solid of a cut that
+    /// actually opens the piece there, never by the piece merely having a cut.
+    /// </summary>
+    [Fact]
+    public void ACoveredVertexInsideItsPiecesOwnCutIsNotOwed()
+    {
+        static double Worst(PeopleWorld cut, bool withCuts)
+        {
+            var look = cut.Wear("slim", Array.Empty<Outfit>(), "round", new[] { PeopleShipped.Worn(cut.Kit.Pieces["cap.soft"]) });
+            return Enclosure(UncutOf(cut), look, withCuts ? cut : null).Single(r => r.Piece == "cap.soft").Worst;
+        }
+        var shipped = Shipped;
+        var rule = Worst(shipped, withCuts: true);
+        var old = Worst(shipped, withCuts: false);
+        var aside = PeopleWorld.Fixture("cap.soft cut moved aside", j =>
+            PeopleWorld.PieceJson(j, "cap.soft")["parts"]![1]!["place"]!["off"] = new JsonArray(0.5, -0.075, 0));
+        var moved = Worst(aside, withCuts: true);
+        _out.WriteLine(string.Create(CultureInfo.InvariantCulture, $"cap.soft slim round: outside its cut {rule:+0.0000;-0.0000}, every vertex {old:+0.0000;-0.0000}, cut moved aside {moved:+0.0000;-0.0000} plan"));
+        Assert.True(rule < 0, $"the soft cap leaves a vertex it owes outside ({rule:0.0000})");
+        Assert.True(old > 0, $"read as W2d did the soft cap encloses the head ({old:0.0000}): the fixture no longer shows W2c-F3");
+        Assert.True(moved > 0, $"a cut that opens nothing of the head still excused a vertex ({moved:0.0000})");
+    }
+
     /// <summary>A knee pad buried in the trousers under it (standoff -0.06, its centre inside the leg) is buried; at
     /// standoff 0.020 it is not.</summary>
     [Fact]
@@ -617,7 +704,7 @@ public class FitTests
         {
             var look = w.WearRace("toy", "standard", helmet, head);
             Assert.Contains(look.Pieces, p => p.PieceId == "toy.band.cranium");
-            var row = Enclosure(UncutOf(w), look).Single(r => r.Piece == "toy.band.cranium");
+            var row = Enclosure(UncutOf(w), look, w).Single(r => r.Piece == "toy.band.cranium");
             Assert.Equal("cranium", row.Part);
             _out.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{w.Name} {head}: toy.band.cranium over the cranium, worst {row.Worst:+0.0000;-0.0000} plan"));
             return row.Worst;

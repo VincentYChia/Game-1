@@ -558,7 +558,12 @@ public class PieceBuilderTests
         var tTop = Part(overBillow, 0) - Part(panel, 0);
         var back = -(Centre(Builder.Build("standard", "round", overBillow, false).Recipe) - Centre(Builder.Build("standard", "round", panel, false).Recipe)).X;
         _out.WriteLine($"robe.panel.BS.R over the billow: Param {overBillow.Param} (bare {panel.Param}), moved back {back:0.00000}");
-        Assert.True(hinge > 0.03, $"LookOutfit measured no bulge under the panel ({overBillow.Param} against bare {panel.Param})");
+        // Revision 4 (F1a, re-typing W2c's tuning, D162): W2c moved the back-shin panel's top below the knee (top 0.26),
+        // where the billow is narrower, so the bulge it hinges over is 0.025 (Param 0.039,0.045 over the billow against
+        // the bare panel's 0.000,0.020), under revision 3's floor of 0.03. The floor is now 0.02: a hinge that ignored the
+        // billow moves 0 (the bare panel's own crouch offset cancels in the difference), so the row still proves that
+        // LookOutfit measures what is under the panel; the legacy kit keeps W2c's panel until AR8.
+        Assert.True(hinge > 0.02, $"LookOutfit measured no bulge under the panel ({overBillow.Param} against bare {panel.Param})");
         Assert.True(Math.Abs(back - (hinge + tTop)) < 0.004, $"the panel moved {back} back for a hinge {hinge} plus t_top {tTop} beyond the bare panel's");
     }
 

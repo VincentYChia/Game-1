@@ -13,4 +13,17 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Game1.Core\Game1.Core.csproj" />
   </ItemGroup>
+  <!--
+    The two tracks' gate switches (PEOPLE_AND_GEAR_BUILD_SPEC revision 4, 11.4 and 14.1.2.6; review-2 note 2; F1a).
+    Armor=Gate / Held=Gate cases and the per-track tuning skips live in BOTH suites (AR1b's toy outfit and WE1's T61
+    cases are Core tests), so the two constant files are LINKED here from the Visual suite, never copied: one source,
+    so AR7c (LayerTuningSkip) and WE8 (HeldTuningSkip) each null one constant and both suites follow, and the sandbox
+    filter "People!=Gate&Armor!=Gate&Held!=Gate" reads the same trait names in both. They are plain constants in
+    namespace Game1.Visual.Tests and reference nothing of that project. PeopleTestGates is not linked: its switches
+    gate shipped-kit cases of the Visual suite only.
+  -->
+  <ItemGroup>
+    <Compile Include="..\Game1.Visual.Tests\ArmorTestGates.cs" Link="ArmorTestGates.cs" />
+    <Compile Include="..\Game1.Visual.Tests\WeaponTestGates.cs" Link="WeaponTestGates.cs" />
+  </ItemGroup>
 </Project>

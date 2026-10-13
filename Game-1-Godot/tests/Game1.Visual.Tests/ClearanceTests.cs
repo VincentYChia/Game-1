@@ -41,18 +41,32 @@ namespace Game1.Visual.Tests;
 /// once, at least 30 degrees from the shell's surface, and meet no rigid piece; a breach of any clause fails the look.
 /// Planoman has no members and no wings, so its rows are W2d's.
 ///
-/// Shipped-kit cases: Planoman's carry KitTuningSkip (W2c), the races' RaceTuningSkip (W2e). Fixtures, unskipped, red as
+/// Shipped-kit cases: Planoman's carry KitTuningSkip (W2c; revision 4: LegacyKitSkip where they stay red on the legacy
+/// kit, D162), the races' RaceTuningSkip (W2e; revision 4, review-2 note 1: LegacyKitSkip, because each dresses a race in
+/// the legacy gear, which LC1 cannot fix and AR6 replaces). Fixtures, unskipped, red as
 /// designed: a pad authored inside the sleeve under it (standoff -0.05) at rest; revision 0's back robe panel (one panel
 /// from y 0.52 to 0.12 on the thigh, no split at the knee, D83) in run8 - while the same panel is clear at rest, so the
 /// gait poses are what sees it; and (revision 3, on the toy race of S1a's fixture kit) a crest spine that leaves a hood
 /// 10 degrees from the hood's surface, which breaks the emerging rule, beside its twin leaving at 60 degrees, which keeps
 /// it. Green twin: the pad at standoff 0.030, clear in every hard pose.
 ///
+/// REVISION 4 (F1a, W2c-F1, D162). A tube's flat end caps are not measured against what is under it (TubeCaps: the cap
+/// discs of a solid ring cross the limb they ring by construction, and the drawn surface is the lateral one). Fixtures,
+/// unskipped: a tube on the forearm at t 0.02 clears its sleeve with its caps excluded and is red with them counted (the
+/// old rule), and the same tube at t -0.02 (its lateral surface inside the sleeve) is red with the caps excluded, so the
+/// exclusion never hides a buried tube. Parked under LegacyKitSkip on the legacy kit (D162; F1a's records name each
+/// miss): RandomOutfitsClear (W2c-F2: cross-slot rigid conflicts, a hide-rule decision the layered kit's derived hides
+/// and the owner's hide/replace answer settle, AR2a and AR7) and RolePresetsAndTheBattleMasterClear (the role presets'
+/// rows left at 0.011 once the caps are excluded).
+///
 /// Mutations that turn this file red (scratchpad/w13/appendixA/W2d.md and S8a.md): measure in the bind pose only (the
 /// rev-0 panel goes green in run8); drop the base body from what lies under a rigid piece (the rev-0 panel over a bare
 /// leg goes green); flip the signed distance's sign (every fixture inverts); REVISION 3: lower the emerging angle's floor
 /// from 30 to 5 degrees (RaceRigid.MinEmergeDeg) - the 10-degree spine passes the rule and its fixture goes red; measure
 /// the angle against the surface NORMAL instead of its tangent plane (acos for asin) - both spines swap verdicts.
+/// REVISION 4 (scratchpad/w13/appendixA/F1a.md): measure a tube's cap vertices against what is under it (W2c-F1's old
+/// rule) - the +0.02 ring fixture and EveryFamilyAloneClears (back to W2c's 137 rows) go red; class every vertex of a
+/// tube's loft a cap (so nothing of a buried tube would be measured) - the ring fixture goes red (210 of 210 vertices).
 /// </summary>
 public class ClearanceTests
 {
@@ -76,6 +90,65 @@ public class ClearanceTests
     /// <summary>How deep the points go inside a surface (plan units; 0 when none is inside).</summary>
     private static double Depth(Vector3[] pts, TriBvh into, float unit) => RaceRigid.Depth(pts, into, unit);
 
+    /// <summary>The cosine an end-cap vertex's bind normal makes with its end's outward axis, at least (45 degrees).</summary>
+    internal const double CapCos = 0.7071;
+
+    /// <summary>
+    /// Revision 4, W2c-F1 (F1a; spec 3.1.5 TB, 3.1.8): which vertices of each piece of a figure lie on a TUBE's flat end
+    /// caps (null for a piece with no tube form). A TB is a SOLID loft round its limb, its profile r_base(s) + t_outMax +
+    /// standoff + d(s), caps flat / flat (PieceBuilder.Tube): its lateral surface rings the limb and the sleeve on it,
+    /// but its two cap discs run from that surface in to the bone's own axis, so they cross the limb and every shell on it
+    /// in every pose, rest included, by construction. Measured as they were, the caps alone made 2,329 family-alone rows
+    /// and 954 role-preset rows of "a rigid part cuts into what is under it" (W2c's replica), none of which a player can
+    /// see: the disc is hidden inside the tube's own ring, and the drawn outside of the tube is its lateral surface.
+    /// So a cap vertex is not measured against what is UNDER the tube (the limb's region and the shells on it); its
+    /// lateral surface is, every vertex of it, so a tube authored inside its sleeve (a negative t) still fails. A cap
+    /// vertex is still measured against every rigid piece of another slot, both ways: a greave's cap inside a boot's
+    /// shin tube is a real conflict (W2c-F2) and stays one.
+    ///
+    /// A vertex is a cap vertex when, in BIND (the piece's own mesh at the figure's LOD, before skinning), it belongs to
+    /// one of the tube's loft parts (the mesher's per-vertex part, PartsOfVertices), its normal leans at least 45 degrees
+    /// toward one end's outward axis (CapCos: the flat disc's normal IS that axis; a lateral normal is radial, tilted only
+    /// by the profile's flare, under 15 degrees on every shipped tube), and it lies within half the tube's end radius of
+    /// that end's plane on the span side (a lateral vertex far up a curved tube, whose normal could lean toward an end's
+    /// axis, is not on the cap). The end, its axis and radius are read off the loft part itself (its spline over [T0, T1]
+    /// and its first and last profile keys), never re-derived from the kit.
+    /// </summary>
+    internal static bool[]?[] TubeCaps(Figure f) => TubeCapCache.GetValue(f, ComputeTubeCaps);
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Figure, bool[]?[]> TubeCapCache = new();
+
+    private static bool[]?[] ComputeTubeCaps(Figure f)
+    {
+        var caps = new bool[]?[f.Look.Pieces.Count];
+        for (var i = 0; i < caps.Length; i++)
+        {
+            if (!f.World.Kit.Pieces.TryGetValue(f.Look.Pieces[i].PieceId, out var kp) || !kp.Forms.Any(x => x.Kind == KitFormKind.Tube)) continue;
+            var mesh = f.Meshes[i].Lod(f.Lod);
+            var owners = f.PieceParts(i);
+            var recipe = f.World.PieceRecipe(f.Look, f.Look.Pieces[i]);
+            var mine = new bool[mesh.Positions.Length];
+            foreach (var loft in recipe.Parts.OfType<LoftDef>().Where(l => l.Op != PartOp.Subtract && l.Bone is null && l.CapStart == CapKind.Flat && l.CapEnd == CapKind.Flat))
+            {
+                var spline = new BodyGeometry.BoneSpline(loft.Ctrl, loft.Frame, loft.Ref);
+                // Each end: its centre on the axis, its OUTWARD axis (away from the span), and its smaller radius.
+                (Vector3 At, Vector3 Out, double R) End(float t, ProfileKey key, float sign)
+                    => (spline.PointAt(t), spline.TangentAt(t).Normalized() * sign, Math.Min(key.A, key.B));
+                var ends = new[] { End(loft.T0, loft.Prof[0], -1f), End(loft.T1, loft.Prof[^1], 1f) };
+                for (var v = 0; v < mine.Length; v++)
+                {
+                    if (owners[v] != loft.Id) continue;
+                    var p = mesh.Positions[v] / f.Unit;
+                    var n = mesh.Normals[v];
+                    foreach (var (at, outward, r) in ends)
+                        if (n.Dot(outward) >= CapCos && (p - at).Dot(outward) >= -r / 2) { mine[v] = true; break; }
+                }
+            }
+            caps[i] = mine;
+        }
+        return caps;
+    }
+
     /// <summary>Every (rigid, under) and cross-slot (rigid, rigid) depth of one figure in one pose, deepest first.</summary>
     internal static List<Pen> Penetrations(Figure f, PosedSkin pose) => Measure(f, pose).Pens;
 
@@ -91,9 +164,11 @@ public class ClearanceTests
         var raceOwn = RaceFeatures.PieceIds(f.World.Kit, f.Look.Race);
         var list = new List<Pen>();
         var rigid = Enumerable.Range(0, pl.Count).Where(i => PieceParts.IsRigid(pl.Piece(i)) && pl.Points(i).Length > 0).ToArray();
+        var caps = TubeCaps(f);
         foreach (var i in rigid)
         {
-            var pts = pl.Points(i);
+            // W2c-F1: a tube's flat end caps are not measured against what is under it (TubeCaps); every other vertex is.
+            var pts = caps[i] is { } cap ? pl.Points(i).Where((_, v) => !cap[v]).ToArray() : pl.Points(i);
             foreach (var (name, bvh) in pl.Under(i))
             {
                 var d = Depth(pts, bvh, unit);
@@ -183,7 +258,8 @@ public class ClearanceTests
     }
 
     // ==================================================================================================================
-    // Shipped kit: Planoman (KitTuningSkip) and the races (RaceTuningSkip)
+    // Shipped kit: Planoman (KitTuningSkip; LegacyKitSkip where red on the legacy kit) and the races (LegacyKitSkip: the
+    // legacy gear on a race, review-2 note 1)
     // ==================================================================================================================
 
     [Fact(Skip = PeopleTestGates.KitTuningSkip)]
@@ -195,7 +271,12 @@ public class ClearanceTests
         Assert.True(fails.Count == 0, $"{fails.Count} rigid parts cut into what is under them:\n" + string.Join("\n", fails));
     }
 
-    [Fact(Skip = PeopleTestGates.KitTuningSkip)]
+    /// <summary>Revision 4: parked under LegacyKitSkip (D162, W2c-F2). With the tube caps excluded (W2c-F1) the random
+    /// outfits still meet across slots: chest hem panels against the gauntlets at the hand in walk and run, the greave
+    /// against every boot's shin tube, collars against helmets, robe shin panels against boot tops. Those are hide-rule
+    /// decisions, not numbers; the owner's answer is "just hide/replace moving pieces" (D116), which the layered kit's
+    /// derived hides and semantic rules carry (AR2a, AR7), so the legacy kit is not re-tuned for them.</summary>
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void RandomOutfitsClear()
     {
         var w = Shipped;
@@ -207,7 +288,11 @@ public class ClearanceTests
         Assert.True(fails.Count == 0, $"{fails.Count} penetrations over the limit in the random outfits:\n" + string.Join("\n", fails));
     }
 
-    [Fact(Skip = PeopleTestGates.KitTuningSkip)]
+    /// <summary>Revision 4: parked under LegacyKitSkip (D162). With the tube caps excluded (W2c-F1) two rows stay, both one
+    /// cross-slot meeting at 0.0110 against the 0.010 limit: the guard's mail skirt hem (mail.skirthem.B.R) into his boot
+    /// cuff in run8 at phase 0.25, with and without the veteran bonus. It is W2c-F2's hem-against-boot conflict on one
+    /// preset, the layered kit's hide rules own it (AR2a, AR7), and the legacy kit is not re-tuned for it.</summary>
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void RolePresetsAndTheBattleMasterClear()
     {
         var w = Shipped;
@@ -219,7 +304,10 @@ public class ClearanceTests
 
     /// <summary>Spec 3.1.8 revision 3, T40: every race but Planoman wearing every family its fit admits, alone, on its
     /// standard build and first head, its wings (if any) at spread 0 and 1.</summary>
-    [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    // Revision 4 (review-2 note 1, F1a): LegacyKitSkip, not RaceTuningSkip. This case dresses a race in the LEGACY gear,
+    // which LC1 (the races' body numbers, its one RaceTuningSkip edit) cannot make green and AR6 replaces with the layered
+    // kit fitted by rules (AR6v-AR6s, AR6c); so it waits on the legacy kit's retirement (AR8), never on LC1.
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void EveryRaceFamilyAloneClears()
     {
         var w = Shipped;
@@ -233,7 +321,10 @@ public class ClearanceTests
 
     /// <summary>Spec 3.1.8 revision 3, T40: every role preset worn by every race (through the preview), variants 0-3,
     /// with and without the veteran bonus, emblems and worn props on.</summary>
-    [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    // Revision 4 (review-2 note 1, F1a): LegacyKitSkip, not RaceTuningSkip. This case dresses a race in the LEGACY gear,
+    // which LC1 (the races' body numbers, its one RaceTuningSkip edit) cannot make green and AR6 replaces with the layered
+    // kit fitted by rules (AR6v-AR6s, AR6c); so it waits on the legacy kit's retirement (AR8), never on LC1.
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void EveryRaceRolePresetClears()
     {
         var w = Shipped;
@@ -271,6 +362,42 @@ public class ClearanceTests
         var all = OverHardPoses(g).Where(p => p.Rigid == "pad.light.R").ToArray();
         foreach (var p in all.Take(5)) _out.WriteLine("clear: " + p);
         Assert.DoesNotContain(all, p => p.Depth > max);
+    }
+
+    /// <summary>
+    /// Revision 4, W2c-F1's fixture (F1a): a tube on the upper arm (span 0.15-0.40, riding arm.X.0, so the elbow is not
+    /// in it) worn alone on the bare standard body, at rest. At t +0.02 its lateral surface stands 0.026 off the arm and
+    /// clears it, while its flat cap discs, measured as the old rule measured them, are deeper inside the arm than
+    /// clearance.maxPenetration: green with the caps excluded, red counted (the mutation). At t -0.02 the lateral surface
+    /// is 0.014 inside the arm and it is red with the caps excluded: the exclusion never hides a buried tube. TubeCaps
+    /// names some of the ring's vertices and not all of them (the classification is neither "none" nor "every vertex").
+    /// </summary>
+    [Fact]
+    public void ATubesEndCapsAreNotCountedInsideTheLimbItRings()
+    {
+        PeopleWorld RingAt(string t) => PeopleWorld.Fixture($"ring t {t}", j => PeopleWorld.AddPiece(j,
+            $$"""{ "id": "test.ring.X", "slot": "UPPER_ARMS", "layer": 4, "surface": "body", "parts": [ { "form": "tube", "bone": "arm.X", "joint": "arm.X.0", "span": [0.15, 0.40], "t": [[0.15, {{t}}], [0.40, {{t}}]] } ] }"""));
+        (List<Pen> Lateral, double AllPoints, int Caps, int Total) Measure(PeopleWorld w)
+        {
+            var f = w.Assemble(w.Wear("standard", Array.Empty<Outfit>(), "round", new[] { PeopleShipped.Worn(w.Kit.Pieces["test.ring.R"]) }), 0);
+            var rest = f.Rest();
+            var pl = new PosedLook(f, rest);
+            var i = Enumerable.Range(0, pl.Count).Single(k => pl.Piece(k).PieceId == "test.ring.R");
+            var cap = TubeCaps(f)[i]!;
+            var all = pl.Under(i).Max(u => Depth(pl.Points(i), u.Bvh, f.Unit));
+            return (Penetrations(f, rest).Where(p => p.Rigid == "test.ring.R").ToList(), all, cap.Count(c => c), cap.Length);
+        }
+        var max = Shipped.Kit.Clearance.MaxPenetration;
+
+        var clear = Measure(RingAt("0.02"));
+        _out.WriteLine($"t +0.02: caps {clear.Caps} of {clear.Total} vertices; every vertex counted {clear.AllPoints:0.0000} deep; lateral: {(clear.Lateral.Count == 0 ? "clear" : clear.Lateral[0].ToString())}");
+        Assert.True(clear.Caps > 0 && clear.Caps < clear.Total, $"the ring's caps are {clear.Caps} of its {clear.Total} vertices");
+        Assert.True(clear.AllPoints > max, $"the ring's caps are only {clear.AllPoints:0.0000} inside the arm: the fixture no longer shows the old rule's miss");
+        Assert.DoesNotContain(clear.Lateral, p => p.Depth > max);
+
+        var buried = Measure(RingAt("-0.02"));
+        _out.WriteLine($"t -0.02: lateral: {(buried.Lateral.Count == 0 ? "clear" : buried.Lateral[0].ToString())}");
+        Assert.Contains(buried.Lateral, p => p.Other == "base.arm.R" && p.Depth > max);
     }
 
     /// <summary>Revision 0's back robe panel (one panel from y 0.52 down to 0.12, riding the thigh, with no panel split

@@ -39,6 +39,13 @@ namespace Game1.Visual.Tests;
 /// Mutations that turn this file red (scratchpad/w13/appendixA/W2d.md): skip the 2x2 opening (the whisker fixture goes
 /// green); take field_under against the base body only (the d 0.006 band reads 0.020 proud of the skin and
 /// goes green); flip the signed distance (the d 0.006 band goes green).
+///
+/// REVISION 4 (F1a, W2c-F6, D162). The two Planoman cases read only the families the player's race may wear
+/// (PlanomanFamilies: no `races` list); a race-only family is worn only on its own race, by both halves, in
+/// RaceOnlyFamiliesStepVisiblyOnTheirOwnRace (LegacyKitSkip, review-2 note 1: legacy gear on a race, which AR6 replaces;
+/// its fixture ARaceOnlyFamilyIsWornOnItsOwnRace runs unskipped on the toy race). Mutation
+/// (scratchpad/w13/appendixA/F1a.md): let PlanomanFamilies keep the race-only families (W2c's reading) - both Planoman
+/// cases go red on exactly the race rows.
 /// </summary>
 public class StepVisibilityTests
 {
@@ -86,8 +93,12 @@ public class StepVisibilityTests
         return map;
     }
 
-    /// <summary>The close half for one family: a row per added or replacing piece at every step and variant.</summary>
-    internal static List<CloseRow> CloseHalf(PeopleWorld w, string slot, string family)
+    /// <summary>The close half for one family: a row per added or replacing piece at every step and variant. Revision 4
+    /// (W2c-F6, F1a): worn by <paramref name="race"/> (Planoman, the player's race, unless named): the outfit is the
+    /// SOURCE family, dressed through the race's fit (PeopleWorld.WearRace; Planoman wears it as built), the pieces each
+    /// step adds are read from the family the race DRAWS (PeopleWorld.Drawn), and the body is posed at the look's own rest
+    /// (Figure.Rest, which for Planoman is the rest this half always used). A Planoman row is unchanged.</summary>
+    internal static List<CloseRow> CloseHalf(PeopleWorld w, string slot, string family, string race = KitCatalog.Planoman)
     {
         var rows = new List<CloseRow>();
         var f = w.Kit.Families[slot][family];
@@ -101,20 +112,26 @@ public class StepVisibilityTests
                 var before = f.VariantsAt(step - 1);
                 var vb = v < 0 ? -1 : before.ToList().FindIndex(x => x.Id == variants[v].Id);
                 if (vb < 0 && before.Count > 0) vb = 0;
-                var idsBefore = w.Kit.PiecesFor(f, step - 1, vb).ToHashSet(StringComparer.Ordinal);
-                var idsNow = w.Kit.PiecesFor(f, step, v);
+                var oNow = new Outfit(slot, family, step, v);
+                var oBefore = new Outfit(slot, family, step - 1, vb);
+                var (fNow, dvNow) = w.Drawn(race, oNow);
+                var (fBefore, dvBefore) = w.Drawn(race, oBefore);
+                var idsBefore = w.Kit.PiecesFor(fBefore, step - 1, dvBefore).ToHashSet(StringComparer.Ordinal);
+                var idsNow = w.Kit.PiecesFor(fNow, step, dvNow);
                 var added = idsNow.Where(id => !idsBefore.Contains(id)).ToArray();
                 if (added.Length == 0) continue;
-                var replaced = ReplacedBy(f, step);
-                var lookNow = w.Wear("standard", new[] { new Outfit(slot, family, step, v) });
-                var lookBefore = w.Wear("standard", new[] { new Outfit(slot, family, step - 1, vb) });
-                var now = new PosedLook(w.Assemble(lookNow, 0), w.Rest("standard", "round", lookNow.ArmSplayDeg));
-                var then = new PosedLook(w.Assemble(lookBefore, 0), w.Rest("standard", "round", lookBefore.ArmSplayDeg));
+                var replaced = ReplacedBy(fNow, step);
+                var lookNow = w.WearRace(race, "standard", new[] { oNow });
+                var lookBefore = w.WearRace(race, "standard", new[] { oBefore });
+                var figNow = w.Assemble(lookNow, 0);
+                var figThen = w.Assemble(lookBefore, 0);
+                var now = new PosedLook(figNow, figNow.Rest());
+                var then = new PosedLook(figThen, figThen.Rest());
                 var unit = now.Figure.Unit;
                 foreach (var id in added)
                 {
                     var i = lookNow.Pieces.ToList().FindIndex(p => p.PieceId == id);
-                    var famName = $"{slot}.{family}";
+                    var famName = race == KitCatalog.Planoman ? $"{slot}.{family}" : $"{race} {slot}.{family}";
                     if (i < 0) { rows.Add(new CloseRow(famName, step, vName, id, "hidden", double.NegativeInfinity, floor)); continue; }
                     var pts = now.Points(i);
                     if (pts.Length == 0) { rows.Add(new CloseRow(famName, step, vName, id, "empty", double.NegativeInfinity, floor)); continue; }
@@ -140,13 +157,14 @@ public class StepVisibilityTests
         return rows;
     }
 
+    /// <summary>Every family the player's race may wear (a race-only family is the race's: W2c-F6, below).</summary>
     [Fact(Skip = PeopleTestGates.KitTuningSkip)]
     public void EveryStepAddsAVisiblePiece()
     {
         var w = Shipped;
-        var fams = w.Kit.Families.SelectMany(kv => kv.Value.Keys.Select(n => (kv.Key, n))).ToArray();
+        var fams = PlanomanFamilies(w);
         var all = new List<CloseRow>[fams.Length];
-        Parallel.For(0, fams.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, k => all[k] = CloseHalf(w, fams[k].Key, fams[k].n));
+        Parallel.For(0, fams.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, k => all[k] = CloseHalf(w, fams[k].Slot, fams[k].Family));
         var rows = all.SelectMany(r => r).ToArray();
         foreach (var r in rows) _out.WriteLine(r.ToString());
         var bad = rows.Where(r => !r.Ok).ToArray();
@@ -292,10 +310,11 @@ public class StepVisibilityTests
 
     /// <summary>Rows (a) and (b) of one family, compared between two steps (a: 2 against 3; b: 1 against 4), in both
     /// views at game14's scale.</summary>
-    internal static DistanceRow Distance(PeopleWorld w, string slot, string family)
+    internal static DistanceRow Distance(PeopleWorld w, string slot, string family, string race = KitCatalog.Planoman)
     {
         var f = w.Kit.Families[slot][family];
-        Figure At(int step) => w.Assemble(w.Wear("standard", new[] { new Outfit(slot, family, step, f.VariantsAt(step).Count == 0 ? -1 : 0) }), 0);
+        // Revision 4 (W2c-F6): worn by the race (Planoman unless named) through its fit, as CloseHalf is.
+        Figure At(int step) => w.Assemble(w.WearRace(race, "standard", new[] { new Outfit(slot, family, step, f.VariantsAt(step).Count == 0 ? -1 : 0) }), 0);
         var fig = new[] { At(1), At(2), At(3), At(4) };
         var joints = RegionJoints[slot];
         double Bracket(Figure a, Figure b, double yaw)
@@ -328,19 +347,98 @@ public class StepVisibilityTests
             }
             return union == 0 ? 1.0 : inter / (double)union;
         }
-        return new DistanceRow($"{slot}.{family}", Bracket(fig[1], fig[2], 0), Bracket(fig[1], fig[2], 45), Iou(fig[0], fig[3], 0), Iou(fig[0], fig[3], 45));
+        return new DistanceRow(race == KitCatalog.Planoman ? $"{slot}.{family}" : $"{race} {slot}.{family}", Bracket(fig[1], fig[2], 0), Bracket(fig[1], fig[2], 45), Iou(fig[0], fig[3], 0), Iou(fig[0], fig[3], 45));
     }
 
+    /// <summary>Every family the player's race may wear (a race-only family is the race's: W2c-F6, below).</summary>
     [Fact(Skip = PeopleTestGates.KitTuningSkip)]
     public void ThirdStepChangesTheOutline()
     {
         var w = Shipped;
-        var fams = w.Kit.Families.SelectMany(kv => kv.Value.Keys.Select(n => (kv.Key, n))).ToArray();
+        var fams = PlanomanFamilies(w);
         var rows = new DistanceRow[fams.Length];
-        Parallel.For(0, fams.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, k => rows[k] = Distance(w, fams[k].Key, fams[k].n));
+        Parallel.For(0, fams.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, k => rows[k] = Distance(w, fams[k].Slot, fams[k].Family));
         foreach (var r in rows) _out.WriteLine(r.ToString());
         var bad = rows.Where(r => !r.BracketOk).ToArray();
         Assert.True(bad.Length == 0, $"{bad.Length} families whose step 3 does not change the outline at game14:\n" + string.Join("\n", bad.Select(r => r.ToString())));
+    }
+
+    /// <summary>
+    /// Revision 4, W2c-F6 (F1a): the families the player's race may wear, as (slot, family): every family with no
+    /// `races` list (spec 3.1.7, 3.1.12). A race-only family is reached only through its race's fit.family map; worn on
+    /// Planoman its race pieces build as nothing on G (they are authored on the race's own body), so W2c's two cases read
+    /// "+0.0000, NOT VISIBLE" for every step of the ten race-only families: 39 close rows and 9 bracket rows that measured
+    /// a body the family is never drawn on. PeopleWorld.EveryFamilyAlone draws the same line for every other T-test.
+    /// </summary>
+    internal static (string Slot, string Family)[] PlanomanFamilies(PeopleWorld w)
+        => w.Kit.Families.SelectMany(kv => kv.Value.Where(f => f.Value.Races.Count == 0).Select(f => (kv.Key, f.Key))).ToArray();
+
+    /// <summary>Revision 4, W2c-F6: every race-only family with each loaded race that owns it, as (race, slot, family).</summary>
+    internal static (string Race, string Slot, string Family)[] RaceOnlyFamilies(PeopleWorld w)
+        => w.Kit.Families.SelectMany(kv => kv.Value.Where(f => f.Value.Races.Count > 0)
+                .SelectMany(f => f.Value.Races.Where(r => w.Kit.Races.TryGetValue(r, out var b) && b.InvalidReason is null).Select(r => (r, kv.Key, f.Key))))
+            .ToArray();
+
+    /// <summary>
+    /// Revision 4, W2c-F6 (F1a): "race-only families are worn only on their own race". Both halves of T4 for every
+    /// race-only family, worn by each race that owns it (standard build, the race's first head, its default features),
+    /// through its fit, posed at that race's rest: the close half (every added piece visibleStep proud) and the distance
+    /// replica's bracket. It dresses the four races in the legacy race-only gear, which AR6 replaces with layered gear
+    /// fitted by rules, so it waits on the legacy kit's retirement (LegacyKitSkip, review-2 note 1), never on LC1.
+    /// </summary>
+    /// <summary>
+    /// Revision 4, W2c-F6's fixture (F1a), unskipped, on S1a's toy-race kit, whose one race-only family is the helmet
+    /// toy.band (races ["toy"], a cranium band growing a rim, a fin and a gem by step): the partition puts it in
+    /// RaceOnlyFamilies with its race and never in PlanomanFamilies, and every other family the other way; worn on its own
+    /// race the close half finds the fin and the gem standing visibly proud, while worn on Planoman (W2c's reading) every
+    /// added piece reads exactly 0 proud, the symptom of the 39 shipped rows: a body the family is never drawn on.
+    /// </summary>
+    [Fact]
+    public void ARaceOnlyFamilyIsWornOnItsOwnRace()
+    {
+        var w = PeopleWorld.Toy.Value;
+        var player = PlanomanFamilies(w);
+        var race = RaceOnlyFamilies(w);
+        Assert.Equal(new[] { ("toy", "helmet", "toy.band") }, race);
+        Assert.DoesNotContain(("helmet", "toy.band"), player);
+        Assert.Equal(w.Kit.Families.Sum(kv => kv.Value.Count), player.Length + race.Length);
+        var rows = CloseHalf(w, "helmet", "toy.band", "toy");
+        var far = Distance(w, "helmet", "toy.band", "toy");
+        foreach (var r in rows) _out.WriteLine(r.ToString());
+        _out.WriteLine(far.ToString());
+        Assert.Equal(new[] { "toy.band.rim", "toy.band.fin", "toy.band.gem" }, rows.Select(r => r.Piece));
+        Assert.StartsWith("toy helmet.toy.band", far.Family, StringComparison.Ordinal);
+        // On its own race the fin and the gem stand visibly proud (the rim is a band narrower than a lattice cell on the
+        // toy and meshes empty, W1c flag 1: a fact of the toy's data, not of this rule, so it is not asserted).
+        Assert.All(rows.Where(r => r.Piece != "toy.band.rim"), r => Assert.True(r.Ok, $"{r}: not visible on its own race"));
+        // W2c's reading, the same family worn on Planoman: every added piece reads exactly 0 proud, because the race's
+        // pieces are authored on the race's body and measure nothing on G (the 39 shipped rows W2c-F6 reported).
+        var wrong = CloseHalf(w, "helmet", "toy.band");
+        foreach (var r in wrong) _out.WriteLine("on planoman (W2c's reading): " + r);
+        Assert.Equal(rows.Select(r => r.Piece), wrong.Select(r => r.Piece));
+        Assert.All(wrong, r => Assert.Equal(0.0, r.Proud));
+    }
+
+    // Revision 4 (review-2 note 1, F1a): LegacyKitSkip, not RaceTuningSkip. This case dresses a race in the LEGACY gear,
+    // which LC1 (the races' body numbers, its one RaceTuningSkip edit) cannot make green and AR6 replaces with the layered
+    // kit fitted by rules (AR6v-AR6s, AR6c); so it waits on the legacy kit's retirement (AR8), never on LC1.
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
+    public void RaceOnlyFamiliesStepVisiblyOnTheirOwnRace()
+    {
+        var w = Shipped;
+        var fams = RaceOnlyFamilies(w);
+        Assert.True(fams.Length > 0, "the shipped kit holds no race-only family (S7c writes them)");
+        var close = new List<CloseRow>[fams.Length];
+        var far = new DistanceRow[fams.Length];
+        Parallel.For(0, fams.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, k =>
+        {
+            close[k] = CloseHalf(w, fams[k].Slot, fams[k].Family, fams[k].Race);
+            far[k] = Distance(w, fams[k].Slot, fams[k].Family, fams[k].Race);
+        });
+        foreach (var r in close.SelectMany(r => r)) _out.WriteLine(r.ToString());
+        foreach (var r in far) _out.WriteLine(r.ToString());
+        var bad = close.SelectMany(r => r).Where(r => !r.Ok).Select(r => r.ToString()).Concat(far.Where(r => !r.BracketOk).Select(r => r.ToString())).ToArray();
+        Assert.True(bad.Length == 0, $"{bad.Length} race-only step rows not visible on their own race:\n" + string.Join("\n", bad));
     }
 
     /// <summary>

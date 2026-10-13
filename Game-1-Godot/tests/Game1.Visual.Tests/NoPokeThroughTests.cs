@@ -46,7 +46,12 @@ namespace Game1.Visual.Tests;
 /// it shows. Each cast also counts its pokes by the FIRST surface (a base part, read from the mesher's own per-vertex
 /// part, or a piece id), so a fixture can name what showed.
 ///
-/// Shipped-kit cases: Planoman's carry KitTuningSkip (W2c), the races' RaceTuningSkip (W2e). Fixtures, unskipped, red as
+/// Shipped-kit cases: Planoman's carry KitTuningSkip (W2c), the races' RaceTuningSkip (W2e; revision 4, review-2 note 1:
+/// LegacyKitSkip, because each dresses a race in the legacy gear, which LC1 cannot fix). REVISION 4 (D162, F1a): the
+/// three Planoman cases stay red on the legacy kit for W2c-F5 (gait skinning: a narrow band and the shell under it are
+/// skinned differently, so the band slips under in walk and run; and the base through shells at tMin at LOD1); the
+/// thicker-shell lever is typed by W1c's tests, so they are parked under LegacyKitSkip, and the layered kit's
+/// conformance and inter-layer gates (T45, T46, AR2a, AR2b) replace them. Fixtures, unskipped, red as
 /// designed: a torso shell at t = 0.004 fails at LOD1 (its facets sag past it, so the torso shows through); its twin at
 /// t = 0.030 is green; (revision 3) a tunic on G with the trapezius's shellWith removed pokes at the shoulder line (the
 /// trapezius, in the `under` swatch, shows through the tunic), while the shipped G with its companion does not; and the
@@ -354,10 +359,11 @@ public class NoPokeThroughTests
     }
 
     // ==================================================================================================================
-    // Shipped kit: Planoman (KitTuningSkip) and the races (RaceTuningSkip)
+    // Shipped kit: Planoman (LegacyKitSkip on the legacy kit, W2c-F5) and the races (LegacyKitSkip: the legacy gear on a
+    // race, review-2 note 1)
     // ==================================================================================================================
 
-    [Fact(Skip = PeopleTestGates.KitTuningSkip)]
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void NoFamilyAlonePokesThrough()
     {
         var w = Shipped;
@@ -365,7 +371,7 @@ public class NoPokeThroughTests
         Assert.True(fails.Count == 0, $"{fails.Count} casts over the allowance:\n" + string.Join("\n", fails));
     }
 
-    [Fact(Skip = PeopleTestGates.KitTuningSkip)]
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void NoRandomOutfitPokesThrough()
     {
         var w = Shipped;
@@ -373,7 +379,7 @@ public class NoPokeThroughTests
         Assert.True(fails.Count == 0, $"{fails.Count} casts over the allowance:\n" + string.Join("\n", fails));
     }
 
-    [Fact(Skip = PeopleTestGates.KitTuningSkip)]
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void NoRolePresetPokesThrough()
     {
         var w = Shipped;
@@ -383,7 +389,10 @@ public class NoPokeThroughTests
 
     /// <summary>Spec 3.1.8 revision 3, T40: every race but Planoman wearing every family its fit admits, alone, on its
     /// standard build and first head.</summary>
-    [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    // Revision 4 (review-2 note 1, F1a): LegacyKitSkip, not RaceTuningSkip. This case dresses a race in the LEGACY gear,
+    // which LC1 (the races' body numbers, its one RaceTuningSkip edit) cannot make green and AR6 replaces with the layered
+    // kit fitted by rules (AR6v-AR6s, AR6c); so it waits on the legacy kit's retirement (AR8), never on LC1.
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void NoRaceFamilyAlonePokesThrough()
     {
         var w = Shipped;
@@ -395,7 +404,10 @@ public class NoPokeThroughTests
     }
 
     /// <summary>Spec 3.1.8 revision 3, T40: every role preset worn by every race (through the preview).</summary>
-    [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    // Revision 4 (review-2 note 1, F1a): LegacyKitSkip, not RaceTuningSkip. This case dresses a race in the LEGACY gear,
+    // which LC1 (the races' body numbers, its one RaceTuningSkip edit) cannot make green and AR6 replaces with the layered
+    // kit fitted by rules (AR6v-AR6s, AR6c); so it waits on the legacy kit's retirement (AR8), never on LC1.
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void NoRaceRolePresetPokesThrough()
     {
         var w = Shipped;

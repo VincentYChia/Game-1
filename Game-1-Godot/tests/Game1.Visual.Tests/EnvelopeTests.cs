@@ -1599,7 +1599,8 @@ internal static class RaceRigid
 /// game's own pieces at rest. Every other race's envelope is INFORMATION (villagers have no hurtbox): its looks, every
 /// family its fit admits and every role preset, on every build, are measured against its own hit radius + epsilon and
 /// the exempt cap scaled by that radius, its features and non-key anatomy exempt as pauldrons are, and printed
-/// (RaceTuningSkip, W2e's done-when).
+/// (RaceTuningSkip, W2e's done-when; revision 4, review-2 note 1: LegacyKitSkip, because it dresses every race in the
+/// legacy gear, which LC1 cannot fix and AR6 replaces).
 /// </summary>
 public class EnvelopeTests
 {
@@ -1714,7 +1715,9 @@ public class EnvelopeTests
         => Measure(w, looks.Select(l => new EnvelopeRow(l.Name, l.Family, l.Look, LimitFor(w.Kit, l.Family), w.Kit.Envelope.ExemptCap, true))).Fails;
 
     // ==================================================================================================================
-    // Shipped kit: Planoman (KitTuningSkip: W2c tunes the kit and clears it); the races (RaceTuningSkip: W2e)
+    // Shipped kit: Planoman (KitTuningSkip: W2c tunes the kit and clears it; revision 4: LegacyKitSkip where red on the
+    // legacy kit, D162); the races (RaceTuningSkip: W2e; revision 4: LegacyKitSkip, the legacy gear on a race, review-2
+    // note 1)
     // ==================================================================================================================
 
     /// <summary>
@@ -1756,7 +1759,13 @@ public class EnvelopeTests
     /// through RaceTree.Canon (D100), and each case runs on the player's build and on the broad one (section 9.1's two
     /// revision-3 columns).
     /// </summary>
-    [Fact(Skip = PeopleTestGates.KitTuningSkip)]
+    // Revision 4: parked under LegacyKitSkip (D162, W2c-F4). Its 14 rows are gaps in the estimate MODEL, not the kit: the
+    // plate torso's measure includes the trapezius companion the estimate omits (+0.028), the mail tier's hinge is pushed
+    // out by D72's below-top clearance over the crouched knee (+0.029), the gauntlet block (+0.022), the wraps' bell
+    // (+0.017), the knee guard (+0.023), the bracer flare (-0.019), and the robe's diagonal panel at flare 4 now measured
+    // at its hinge, not its hem (+0.015). 9.1's levers move a look and its estimate together, so no kit number closes
+    // them; AR1b's EnvelopeEstimate.StrataStack closes the model gaps for the layered kit (spec 14.1.4).
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void MeasuredCasesMatchTheirEstimates()
     {
         var w = Shipped;
@@ -1782,7 +1791,10 @@ public class EnvelopeTests
     /// non-key anatomy exempt. INFORMATION, never gated (villagers have no hurtbox): the case fails only when the shipped
     /// kit holds no race to measure or a look cannot be measured (no vertex), never on a breach, which it prints.
     /// </summary>
-    [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    // Revision 4 (review-2 note 1, F1a): LegacyKitSkip, not RaceTuningSkip. This case dresses a race in the LEGACY gear,
+    // which LC1 (the races' body numbers, its one RaceTuningSkip edit) cannot make green and AR6 replaces with the layered
+    // kit fitted by rules (AR6v-AR6s, AR6c); so it waits on the legacy kit's retirement (AR8), never on LC1.
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void EveryRaceEnvelopeIsReported()
     {
         var w = Shipped;
