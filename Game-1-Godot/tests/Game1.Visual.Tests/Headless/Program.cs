@@ -21,13 +21,14 @@ namespace Game1.Visual.Headless;
 /// Nothing here asserts; the assertions live in the tests, so a failure is reported by the test
 /// runner and not by a console message nobody reads.
 /// </summary>
-public static class Program
+public static partial class Program
 {
     private const int ExitOk = 0;
     private const int ExitBadUsage = 64;
     private const int ExitNoContent = 65;
     private const int ExitUnboundFound = 66;
     private const int ExitBodyFailure = 67;
+    private const int ExitRegistryBroken = 68;   // people registry: a fixture duplicate was accepted (F1b)
 
     // The bodies mode's minimum warm-up, in milliseconds of building (see Bodies): long enough for the tiered
     // JIT's call-counting delay and background tier-1 compile of the mesher's hot loops to finish before the
@@ -81,7 +82,12 @@ public static class Program
 
     private static int Usage()
     {
-        Console.Error.WriteLine("usage: <bound|unbound|skills|bodies|bodies-all|people [--threads <n>]>");
+        // The people part comes from the registry (F1b), so a partial's new sub-mode or flag is in the usage without an
+        // edit here; a registry that cannot be built says so instead.
+        string people;
+        try { people = BuildPeopleModes().UsageText(); }
+        catch (InvalidOperationException e) { people = $"people (registry broken: {e.Message})"; }
+        Console.Error.WriteLine($"usage: <bound|unbound|skills|bodies|bodies-all|{people}>");
         return ExitBadUsage;
     }
 
@@ -339,12 +345,324 @@ public static class Program
         return failed == 0 ? ExitOk : ExitBodyFailure;
     }
 
+    // =================================================================================================================
+    // The people mode's registry (people spec 14.1.2.5, D180; F1b)
+    // =================================================================================================================
+
+    // WHY A REGISTRY. Until F1b, People() accepted only --threads and printed "[peopleerror] argument ... is not
+    // --threads" for anything else (fact 174), so every later mode (armor-dump AR1b, held-dump WE2h, --legacy-bytes F2f,
+    // --gear layered, --held composed, --fit none) would have edited this file, in parallel sandboxes whose merges refuse
+    // a file outside their task's globs. Now each partial adds its sub-modes and flags through its own registration hook
+    // (Program.People.Armor.cs, .Weapons.cs, .Details.cs), this file never changes for them, and a name registered twice
+    // is refused when the registry is built: `people` then runs nothing and says which two owners claimed the name.
+    // C# allows one implementation per partial method, so each partial has a hook of its own (the spec's single
+    // `RegisterPeopleModes` is these three), each declared here and implemented in its file.
+    static partial void RegisterPeopleModesArmor(PeopleModes modes);
+    static partial void RegisterPeopleModesWeapons(PeopleModes modes);
+    static partial void RegisterPeopleModesDetails(PeopleModes modes);
+
+    /// <summary>The people mode's registry as this build ships it: the default <c>hash</c> sub-mode (the fixed
+    /// [peoplehash] list, W1d through W2c), the <c>registry</c> self-check, the <c>--threads</c> flag, then each partial's
+    /// own rows. Throws InvalidOperationException on a duplicate name.</summary>
+    private static PeopleModes BuildPeopleModes()
+    {
+        var m = new PeopleModes();
+        m.Mode(PeopleModes.DefaultMode, "Program.cs (W1d, S6, W2c)",
+               "the fixed [peoplehash] list: the base bodies, the Planoman looks and one look per race (spec 10.1)", PeopleHash);
+        m.Mode("registry", "Program.cs (F1b)",
+               "the registry's own check: every registered sub-mode and flag, and a fixture duplicate that must be refused",
+               PeopleRegistryCheck);
+        // A mistyped argument must not quietly run the default: a "--thread 1" run that printed 8-thread hashes would
+        // make the 1-against-8 comparison compare 8 with 8 and pass for the wrong reason. So a value is validated here,
+        // and an unknown flag is refused by the parser, never ignored.
+        m.Flag("--threads", "Program.cs (W1d)", "the mesher's MaxDegreeOfParallelism, n >= 1 (default 8)", "<n>",
+               v => int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n >= 1);
+        m.Flag("--run-default", "Program.cs (F1b)",
+               "registry only: also run the default [peoplehash] list with and without fixture registrations and compare every line",
+               modes: new[] { "registry" });
+        // Review-2 note N4: from here on a flag that applies to the default run must bring its own run, which REPLACES the
+        // default run and prints its own [peoplehash] count line; nothing a partial registers can add a line to, or change
+        // a line of, the default [peoplehash] list the gates compare (T84), until a cut-over (AR8, WE9) moves it on purpose.
+        m.SealDefaultRun();
+        RegisterPeopleModesArmor(m);
+        RegisterPeopleModesWeapons(m);
+        RegisterPeopleModesDetails(m);
+        return m;
+    }
+
+    /// <summary>
+    /// <c>people</c>: parses its arguments through the registry and runs the chosen sub-mode. A duplicate registration,
+    /// an unknown sub-mode or flag, a flag that does not apply to the sub-mode, a missing or invalid value, or a stray
+    /// positional argument is a <c>[peopleerror]</c> line and the usage exit (64), never a silently different run.
+    /// </summary>
+    private static int People(string root, VisualRows rows, string[] args)
+    {
+        PeopleModes modes;
+        try { modes = BuildPeopleModes(); }
+        catch (InvalidOperationException e)
+        {
+            Console.Error.WriteLine($"[peopleerror] registry {e.Message}");
+            return ExitBadUsage;
+        }
+        if (!modes.TryParse(args, root, rows, out var run, out var error))
+        {
+            Console.Error.WriteLine($"[peopleerror] argument {error}");
+            return Usage();
+        }
+        return run!.Runner(run);
+    }
+
+    /// <summary>
+    /// <c>people registry</c> (F1b, D180): prints every registered sub-mode and flag with its owner, then proves the
+    /// duplicate guard on a fixture: a scratch registry given one name twice must refuse the second, naming both
+    /// owners (a registry that lets a second registration shadow the first would let two tracks claim one mode, and only
+    /// one would ever run). Then review-2 note N4: fixture registrations leave the default run's runner and flags
+    /// unchanged, a partial's flag on the default run without its own run is refused, a flag with its own run replaces the
+    /// default run, and with <c>--run-default</c> the default [peoplehash] list is run under both registries and compared
+    /// line for line. Exit 0 when every check holds, 68 otherwise.
+    /// </summary>
+    private static int PeopleRegistryCheck(PeopleRun run)
+    {
+        var modes = BuildPeopleModes();
+        foreach (var r in modes.Modes)
+            Console.Out.WriteLine($"[peoplemode] {r.Name}{(r.Name == PeopleModes.DefaultMode ? " (default)" : "")} owner={r.Owner}" +
+                                  $"{(r.Positional ? " positional" : "")}: {r.Help}");
+        foreach (var f in modes.Flags)
+            Console.Out.WriteLine($"[peopleflag] {f.Name}{(f.Value is null ? "" : " " + f.Value)} owner={f.Owner} " +
+                                  $"modes={(f.Modes is null ? "all" : string.Join(",", f.Modes))}: {f.Help}");
+        var refused = new List<string>();
+        foreach (var (kind, first, second) in new (string, Action<PeopleModes>, Action<PeopleModes>)[]
+                 {
+                     ("mode", r => r.Mode("slice", "armor (fixture)", "", _ => 0), r => r.Mode("slice", "weapons (fixture)", "", _ => 0)),
+                     ("flag", r => r.Flag("--fit", "armor (fixture)", "", "<x>"), r => r.Flag("--fit", "weapons (fixture)", "", "<x>")),
+                     ("mode against flag", r => r.Flag("--gear", "armor (fixture)", "", "<x>"), r => r.Mode("--gear", "weapons (fixture)", "", _ => 0)),
+                 })
+        {
+            var fixture = new PeopleModes();
+            first(fixture);
+            try
+            {
+                second(fixture);
+                Console.Out.WriteLine($"[peopleregistry] fixture duplicate {kind}: ACCEPTED (the guard is broken)");
+            }
+            catch (InvalidOperationException e)
+            {
+                // Refused, and the message names both owners, so the reader knows which two partials to reconcile.
+                var named = e.Message.Contains("armor (fixture)", StringComparison.Ordinal)
+                            && e.Message.Contains("weapons (fixture)", StringComparison.Ordinal);
+                if (named) refused.Add(kind);
+                Console.Out.WriteLine($"[peopleregistry] fixture duplicate {kind}: refused{(named ? "" : " WITHOUT NAMING BOTH OWNERS")} ({e.Message})");
+            }
+        }
+        // Review-2 note N4: fixture registrations of every kind a partial may add (a sub-mode, a flag that owns its run, a
+        // flag for that sub-mode only) leave the default run exactly as it was: the same runner and the same flags for
+        // `people` and `people --threads 8`; and a partial's flag on the default run without a run of its own is refused.
+        var withFixtures = BuildPeopleModes();
+        withFixtures.Mode("fixture-dump", "armor (fixture)", "", _ => 0);
+        withFixtures.Flag("--fixture-layered", "armor (fixture)", "", run: _ => 0);
+        withFixtures.Flag("--fixture-only", "weapons (fixture)", "", modes: new[] { "fixture-dump" });
+        var unchanged = 0;
+        foreach (var args in new[] { Array.Empty<string>(), new[] { "--threads", "8" } })
+        {
+            var a = modes.TryParse(args, run.Root, run.Rows, out var plain, out _);
+            var b = withFixtures.TryParse(args, run.Root, run.Rows, out var fixtured, out _);
+            var same = a && b && plain!.Runner.Method == fixtured!.Runner.Method && plain.Mode.Name == fixtured.Mode.Name
+                       && plain.Flags.OrderBy(kv => kv.Key).SequenceEqual(fixtured.Flags.OrderBy(kv => kv.Key));
+            if (same) unchanged++;
+            Console.Out.WriteLine($"[peopleregistry] default run 'people {string.Join(" ", args)}' with fixture registrations: " +
+                                  (same ? "unchanged" : "CHANGED"));
+        }
+        var sealedOk = false;
+        try { withFixtures.Flag("--fixture-adds-lines", "weapons (fixture)", "", modes: null); }
+        catch (InvalidOperationException e)
+        {
+            sealedOk = true;
+            Console.Out.WriteLine($"[peopleregistry] a partial's flag on the default run without its own run: refused ({e.Message})");
+        }
+        if (!sealedOk) Console.Out.WriteLine("[peopleregistry] a partial's flag on the default run without its own run: ACCEPTED (note N4 broken)");
+        var replaced = withFixtures.TryParse(new[] { "--fixture-layered" }, run.Root, run.Rows, out var layered, out _)
+                       && layered!.Runner.Method != ((Func<PeopleRun, int>)PeopleHash).Method;
+        Console.Out.WriteLine($"[peopleregistry] a flag with its own run replaces the default run: {(replaced ? "yes" : "NO")}");
+        var defaultOk = true;
+        if (run.Has("--run-default"))
+        {
+            // The behavioural half: run the default list under both registries and compare every [peoplehash] line.
+            static List<string> Hashes(Func<PeopleRun, int> runner, PeopleRun r)
+            {
+                var keep = Console.Out;
+                var buffer = new StringWriter();
+                Console.SetOut(buffer);
+                try { runner(r); }
+                finally { Console.SetOut(keep); }
+                return buffer.ToString().Split('\n').Select(l => l.TrimEnd('\r')).Where(l => l.StartsWith("[peoplehash] ", StringComparison.Ordinal)).ToList();
+            }
+            modes.TryParse(Array.Empty<string>(), run.Root, run.Rows, out var p0, out _);
+            withFixtures.TryParse(Array.Empty<string>(), run.Root, run.Rows, out var p1, out _);
+            var h0 = Hashes(p0!.Runner, p0);
+            var h1 = Hashes(p1!.Runner, p1);
+            defaultOk = h0.Count > 1 && h0.SequenceEqual(h1);
+            Console.Out.WriteLine($"[peopleregistry] default run executed twice: {h0.Count} and {h1.Count} [peoplehash] lines, " +
+                                  $"{(defaultOk ? "byte-equal" : "DIFFERENT")} ({(h0.Count > 0 ? h0[0] : "none")})");
+        }
+        var ok = refused.Count == 3 && unchanged == 2 && sealedOk && replaced && defaultOk;
+        Console.Out.WriteLine($"[peopleregistry] modes={modes.Modes.Count} flags={modes.Flags.Count} duplicate-fixtures-refused={refused.Count}/3 " +
+                              $"RESULT {(ok ? "PASS" : "FAIL")}");
+        return ok ? ExitOk : ExitRegistryBroken;
+    }
+
+    /// <summary>
+    /// The people mode's sub-modes and flags (spec 14.1.2.5, D180). A sub-mode is the first argument when it does not
+    /// start with "--" (none: <see cref="DefaultMode"/>); a flag is "--name", with one value when it declares one, and
+    /// applies to the sub-modes it lists (null: every sub-mode). One namespace for both: a mode and a flag cannot share
+    /// a name either. Registration order is kept, so the usage and the registry listing are stable.
+    /// </summary>
+    internal sealed class PeopleModes
+    {
+        public const string DefaultMode = "hash";
+
+        public sealed record ModeRow(string Name, string Owner, string Help, Func<PeopleRun, int> Run, bool Positional);
+
+        public sealed record FlagRow(string Name, string Owner, string Help, string? Value, Func<string, bool>? Valid,
+                                     IReadOnlyList<string>? Modes, Func<PeopleRun, int>? Run);
+
+        private bool _defaultSealed;
+
+        /// <summary>Called once the core rows are in (review-2 note N4): any later flag that applies to the default sub-mode
+        /// must own its run.</summary>
+        public void SealDefaultRun() => _defaultSealed = true;
+
+        private readonly List<ModeRow> _modes = new();
+        private readonly List<FlagRow> _flags = new();
+
+        public IReadOnlyList<ModeRow> Modes => _modes;
+        public IReadOnlyList<FlagRow> Flags => _flags;
+
+        /// <summary>Adds a sub-mode. <paramref name="positional"/>: it takes bare words after its name (WE2h's
+        /// <c>held-dump compose us=...</c>); otherwise a bare word is an error.</summary>
+        public void Mode(string name, string owner, string help, Func<PeopleRun, int> run, bool positional = false)
+        {
+            Claim(name, owner);
+            _modes.Add(new ModeRow(name, owner, help, run, positional));
+        }
+
+        /// <summary>Adds a flag. <paramref name="value"/>: its value's name ("&lt;n&gt;") when it takes one, null for a
+        /// switch; <paramref name="valid"/> checks the value; <paramref name="modes"/> lists the sub-modes it applies to
+        /// (null: every sub-mode), so a flag given to a sub-mode that would ignore it is refused, not dropped.</summary>
+        public void Flag(string name, string owner, string help, string? value = null, Func<string, bool>? valid = null,
+                         IReadOnlyList<string>? modes = null, Func<PeopleRun, int>? run = null)
+        {
+            if (!name.StartsWith("--", StringComparison.Ordinal))
+                throw new InvalidOperationException($"flag '{name}' (by {owner}) does not start with --");
+            Claim(name, owner);
+            if (_defaultSealed && run is null && (modes is null || modes.Contains(DefaultMode)))
+                throw new InvalidOperationException($"flag '{name}' (by {owner}) would change the default [peoplehash] run: a partial's " +
+                                                    "flag on the default run must own its run, printing its own count line (review-2 note N4)");
+            _flags.Add(new FlagRow(name, owner, help, value, valid, modes, run));
+        }
+
+        private void Claim(string name, string owner)
+        {
+            var prior = _modes.FirstOrDefault(m => m.Name == name)?.Owner ?? _flags.FirstOrDefault(f => f.Name == name)?.Owner;
+            if (prior is not null)
+                throw new InvalidOperationException($"'{name}' is registered twice: by {prior} and by {owner} (spec 14.1.2.5: one name, one owner)");
+        }
+
+        /// <summary>Parses <paramref name="args"/> (what follows "people"). A later value of a repeated flag wins, as
+        /// the old parser's did.</summary>
+        public bool TryParse(string[] args, string root, VisualRows rows, out PeopleRun? run, out string error)
+        {
+            run = null;
+            error = "";
+            var i = 0;
+            ModeRow? mode;
+            if (args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal))
+            {
+                mode = _modes.FirstOrDefault(m => m.Name == args[0]);
+                if (mode is null)
+                {
+                    error = $"'{args[0]}' is not a people sub-mode ({string.Join("|", _modes.Select(m => m.Name))}) or a flag";
+                    return false;
+                }
+                i = 1;
+            }
+            else mode = _modes.First(m => m.Name == DefaultMode);
+            var flags = new Dictionary<string, string?>(StringComparer.Ordinal);
+            var words = new List<string>();
+            for (; i < args.Length; i++)
+            {
+                var a = args[i];
+                if (!a.StartsWith("--", StringComparison.Ordinal))
+                {
+                    if (!mode.Positional)
+                    {
+                        error = $"'{a}' is not a flag, and people {mode.Name} takes no other argument";
+                        return false;
+                    }
+                    words.Add(a);
+                    continue;
+                }
+                var flag = _flags.FirstOrDefault(f => f.Name == a);
+                if (flag is null)
+                {
+                    error = $"'{a}' is not a people flag ({string.Join(", ", _flags.Select(f => f.Value is null ? f.Name : $"{f.Name} {f.Value}"))})";
+                    return false;
+                }
+                if (flag.Modes is { } only && !only.Contains(mode.Name))
+                {
+                    error = $"'{a}' does not apply to people {mode.Name} (only {string.Join(", ", only)})";
+                    return false;
+                }
+                if (flag.Value is null) { flags[a] = null; continue; }
+                if (i + 1 >= args.Length || (flag.Valid is { } valid && !valid(args[i + 1])))
+                {
+                    error = $"'{a}' needs {flag.Value}: {flag.Help}" + (i + 1 < args.Length ? $" (got '{args[i + 1]}')" : "");
+                    return false;
+                }
+                flags[a] = args[++i];
+            }
+            // A flag that owns its run replaces the sub-mode's run (note N4); two such flags in one run are ambiguous.
+            var owning = _flags.Where(f => f.Run is not null && flags.ContainsKey(f.Name)).ToList();
+            if (owning.Count > 1)
+            {
+                error = $"{string.Join(" and ", owning.Select(f => $"'{f.Name}'"))} each replace the run; give one";
+                return false;
+            }
+            run = new PeopleRun { Root = root, Rows = rows, Mode = mode, Flags = flags, Words = words, Runner = owning.Count == 1 ? owning[0].Run! : mode.Run };
+            return true;
+        }
+
+        /// <summary>The usage text's people part, from the registry.</summary>
+        public string UsageText()
+            => "people [" + string.Join("|", _modes.Select(m => m.Name)) + "] ["
+               + string.Join("] [", _flags.Select(f => f.Value is null ? f.Name : $"{f.Name} {f.Value}")) + "]";
+    }
+
+    /// <summary>One parsed <c>people</c> run: the content, the rows, the sub-mode, its flags and its bare words.</summary>
+    internal sealed class PeopleRun
+    {
+        public required string Root { get; init; }
+        public required VisualRows Rows { get; init; }
+        public required PeopleModes.ModeRow Mode { get; init; }
+        /// <summary>What runs: the sub-mode's run, or the one flag given that owns its run (review-2 note N4).</summary>
+        public required Func<PeopleRun, int> Runner { get; init; }
+        public required IReadOnlyDictionary<string, string?> Flags { get; init; }
+        public required IReadOnlyList<string> Words { get; init; }
+
+        public bool Has(string flag) => Flags.ContainsKey(flag);
+
+        public string? Value(string flag) => Flags.TryGetValue(flag, out var v) ? v : null;
+
+        /// <summary>--threads, validated by the parser; 8, spec 13's count, when absent.</summary>
+        public int Threads => Value("--threads") is { } t ? int.Parse(t, NumberStyles.Integer, CultureInfo.InvariantCulture) : 8;
+    }
+
     // people (spec 13): the base body's build budget, 3 LODs, warm median of 3 - target 120 ms, gate 200 ms.
     private const double PeopleBuildTargetMs = 120;
     private const double PeopleBuildGateMs = 200;
 
     /// <summary>
-    /// <c>people [--threads &lt;n&gt;]</c> (people spec 10.1, 13, task W1d): the people base bodies - 3 builds x 3 heads,
+    /// <c>people [hash] [--threads &lt;n&gt;]</c> (people spec 10.1, 13, task W1d; the registry's default sub-mode since
+    /// F1b, its arguments parsed by <see cref="PeopleModes"/>): the people base bodies - 3 builds x 3 heads,
     /// <c>PeopleKit.BaseRecipe</c> exactly as the game and PeopleLab build them - each resolved, meshed at all three
     /// LODs, hashed and timed. Waves 2 and 3 append their looks and held items to the same fixed list (spec 10.1).
     ///
@@ -388,23 +706,9 @@ public static class Program
     /// three printed. The lattice is measured once per build by the first base body that needs it and cached by the
     /// kit, so it is never inside a timed build: what is timed is the body's own three LODs, the cost spec 13 budgets.
     /// </summary>
-    private static int People(string root, VisualRows rows, string[] args)
+    private static int PeopleHash(PeopleRun people)
     {
-        var threads = 8;
-        for (var i = 0; i < args.Length; i++)
-        {
-            if (args[i] == "--threads" && i + 1 < args.Length
-                && int.TryParse(args[i + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n >= 1)
-            {
-                threads = n;
-                i++;
-                continue;
-            }
-            // A mistyped argument must not quietly run the default: a "--thread 1" run that printed 8-thread hashes
-            // would make the 1-against-8 comparison compare 8 with 8 and pass for the wrong reason.
-            Console.Error.WriteLine($"[peopleerror] argument '{args[i]}' is not --threads <n> with n >= 1");
-            return Usage();
-        }
+        var (root, rows, threads) = (people.Root, people.Rows, people.Threads);
 
         BodyConfig? cfg;
         KitCatalog? catalog;
@@ -599,37 +903,10 @@ public static class Program
         }
     }
 
-    /// <summary>
-    /// The two look steps a race look is finished by, which Core keeps internal (<c>LookOutfit.Finish</c> on a race,
-    /// <c>LookRace.WingYield</c>), reached by name. WHY reflection rather than a copy: spec 4.4's rule is ONE
-    /// implementation of the race's replacements, hide rules, placement parameters and sort, so a look this probe hashes
-    /// is exactly a look the game would compose; a second copy here could drift and still print a stable hash. The
-    /// visual suite reaches the same two methods the same way (EnvelopeTests' CoreLooks); a renamed method is an
-    /// exception naming it, never a silently different look. PeopleLab's races set does the same.
-    /// </summary>
-    private static class CoreLookSteps
-    {
-        private static readonly Assembly Core = typeof(LookContext).Assembly;
-        private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
-
-        private static MethodInfo Method(string type, string name, int parameters)
-            => Core.GetType(type, throwOnError: true)!.GetMethods(Any).SingleOrDefault(m => m.Name == name && m.GetParameters().Length == parameters)
-               ?? throw new InvalidOperationException($"{type}.{name} with {parameters} parameters is gone; the race look steps have one implementation (spec 4.4)");
-
-        private static readonly Lazy<MethodInfo> FinishM = new(() => Method("Game1.Core.Looks.LookOutfit", "Finish", 6));
-        private static readonly Lazy<MethodInfo> WingYieldM = new(() => Method("Game1.Core.Looks.LookRace", "WingYield", 2));
-
-        /// <summary>LookOutfit.Finish(candidates, race, build, ctx, head, slotMaterials: null).</summary>
-        public static IReadOnlyList<LookPiece> Finish(IEnumerable<LookPiece> pieces, string race, string build, string head, LookContext ctx)
-            => (IReadOnlyList<LookPiece>)FinishM.Value.Invoke(null, new object?[] { pieces.ToList(), race, build, ctx, head, null })!;
-
-        /// <summary>LookRace.WingYield(block, finished): the wings' rest turn while a listed piece is worn.</summary>
-        public static (float Out, float Back) WingYield(KitRace? block, IReadOnlyList<LookPiece> finished)
-        {
-            var t = (ValueTuple<float, float>)WingYieldM.Value.Invoke(null, new object?[] { block, finished })!;
-            return (t.Item1, t.Item2);
-        }
-    }
+    // CoreLookSteps (the reflection calls of LookOutfit.Finish and LookRace.WingYield, fact 160) and the Planoman-look
+    // and role lines (PlanomanLooks, Preview, RoleLook) are in Program.People.Armor.cs since F1b: the armor track keeps
+    // the reflection calls in step with LookOutfit.Finish (AR1b) and re-types the Planoman looks (AR8). The race lines
+    // below still call CoreLookSteps; a partial class shares its members across files.
 
     /// <summary>A race's block for the look steps: null for Planoman (G restates nothing, D90), as LookRace.Block reads it.</summary>
     private static KitRace? BlockOf(KitCatalog kit, string race)
@@ -717,112 +994,6 @@ public static class Program
             ArmSplayDeg = drawn.ArmSplayDeg, WingOutDeg = wingOut, WingBackDeg = wingBack, Pieces = finished, Held = drawn.Held,
             Flair = drawn.Flair, Mark = drawn.Mark, DevMarker = drawn.DevMarker, Notices = drawn.Notices,
         };
-    }
-
-    /// <summary>The shipped armor items (spec 3.1.9), one per row, in the table's order.</summary>
-    private static readonly (string Slot, string Item)[] ShippedArmor =
-    {
-        ("chestplate", "leather_tunic"), ("chestplate", "iron_chestplate"), ("helmet", "steel_helm"),
-        ("leggings", "steel_leggings"), ("boots", "iron_boots"), ("gauntlets", "iron_studded_gauntlets"),
-    };
-
-    /// <summary>
-    /// W2c (spec 10.1): the Planoman looks of the fixed list, in this order, each a name and how to compose it:
-    /// <c>look.item.&lt;itemId&gt;</c>, the six shipped armor items each worn alone; <c>look.shipped</c>, the full shipped set
-    /// (one item per slot, the heavier chest of the two, so the iron chest plate, as the shipped gear is played);
-    /// <c>look.&lt;slot&gt;.&lt;family&gt;.s&lt;step&gt;</c>, one look per Planoman family (a race-only family is the races'
-    /// and W2e's) at every step, as a D66 preview item through PlayerLook.For, so the variant is the one the item's own
-    /// id hashes to, exactly as ARMOR_LOADOUT would draw it; and <c>look.role.&lt;role&gt;.v&lt;v&gt;</c>, every role preset's
-    /// variants 0 to 3 (fewer where the preset has fewer), each the first seed "&lt;role&gt;:&lt;i&gt;" whose variation index is
-    /// v (BootLooks' rule), on a fixed nation so the guard's tabard and emblem are in the hash. WHY THE NAMES ARE BUILT
-    /// HERE, from the catalog and npc-looks.json only: the count line comes first, so the list must be known before a
-    /// single mesh exists, and a look that fails later prints an error in its place rather than shortening the list.
-    /// Every composition is pure (spec 4): items from the equipment database as the game boots it, preview items as
-    /// CombatWorld.Armor builds them, villagers through NpcLook.For.
-    /// </summary>
-    private static List<(string Name, Func<PeopleProbe, LookRecipe> Compose)> PlanomanLooks(string root, KitCatalog catalog)
-    {
-        var list = new List<(string, Func<PeopleProbe, LookRecipe>)>();
-        // The game's own two equipment files (CombatWorld boots exactly these), loaded once, on first use.
-        var equipment = new Lazy<EquipmentDatabase>(() =>
-        {
-            var db = new EquipmentDatabase();
-            foreach (var f in new[] { "items-tools-1.JSON", "items-smithing-2.JSON" })
-            {
-                var p = Path.Combine(root, "items.JSON", f);
-                if (File.Exists(p)) db.LoadFromFile(p);
-            }
-            return db;
-        });
-        EquipmentItem Item(string id) => equipment.Value.CreateEquipmentFromId(id)
-                                         ?? throw new InvalidOperationException($"'{id}' is not in the game's equipment files");
-        LookRecipe Wear(PeopleProbe probe, params (string Slot, EquipmentItem Item)[] items)
-        {
-            var eq = new EquipmentManager();
-            foreach (var (slot, item) in items) eq.Slots[slot] = item;
-            return PlayerLook.For(eq, new PlayerLookState(null), probe.Ctx);
-        }
-
-        foreach (var (slot, id) in ShippedArmor)
-            list.Add(($"look.item.{id}", p => Wear(p, (slot, Item(id)))));
-        list.Add(("look.shipped", p => Wear(p, ShippedArmor.Where(a => a.Item != "leather_tunic").Select(a => (a.Slot, Item(a.Item))).ToArray())));
-
-        foreach (var (slot, fams) in catalog.Families)
-            foreach (var (family, f) in fams)
-            {
-                if (f.Races.Count > 0) continue;
-                for (var step = 1; step <= 4; step++)
-                {
-                    var tier = step;
-                    list.Add(($"look.{slot}.{family}.s{step}", p => Wear(p, (slot, Preview(p.Ctx, slot, family, tier)))));
-                }
-            }
-
-        // The roles: npc-looks.json's presets in key order, aliases ("same") left out, as RoleLooks reads them.
-        var npc = PeopleConfigs.Load(root).Npc;
-        foreach (var (role, preset) in npc.Presets.OrderBy(kv => kv.Key, StringComparer.Ordinal))
-        {
-            if (preset.Variants <= 0) continue;
-            for (var v = 0; v < Math.Min(4, preset.Variants); v++)
-            {
-                var variant = v;
-                list.Add(($"look.role.{role}.v{v}", p => RoleLook(p.Ctx, role, variant)));
-            }
-        }
-        return list;
-    }
-
-    /// <summary>A D66 preview item exactly as CombatWorld.Armor's loadout builds one: the family's weight word from
-    /// gear-looks.json's familyFor, its base material (the preview default where the family is the item's own).</summary>
-    private static EquipmentItem Preview(LookContext ctx, string slot, string family, int tier)
-    {
-        var f = ctx.Kit.Families[slot][family];
-        var material = f.BaseMaterial == "item" ? ctx.Gear.PreviewDefaults.ItemMaterial : f.BaseMaterial;
-        var weight = ctx.Gear.FamilyFor.TryGetValue(slot, out var byWeight)
-            ? byWeight.Where(kv => kv.Value.Contains(family)).Select(kv => kv.Key).FirstOrDefault() : null;
-        return new EquipmentItem
-        {
-            ItemId = string.Create(CultureInfo.InvariantCulture, $"preview:{slot}:{family}:{tier}:{material}"),
-            Name = string.Create(CultureInfo.InvariantCulture, $"Preview {family} (T{tier} {material})"),
-            Tier = tier, Rarity = "common", Slot = slot, Defense = 0, ItemType = "armor", Subtype = family,
-            Tags = weight is null ? new List<string>() : new List<string> { weight },
-        };
-    }
-
-    /// <summary>One villager of a role at variation index <paramref name="v"/> (the first seed that draws it), through
-    /// the settlement-role word that names the role (else its template name), on the nation Korsheim, Planoman.</summary>
-    private static LookRecipe RoleLook(LookContext ctx, string role, int v)
-    {
-        var npc = ctx.Npc;
-        var preset = npc.Presets[role];
-        string? WordFor(string source) => npc.RoleRules.FirstOrDefault(r => r.Source == source)?.Map.FirstOrDefault(kv => kv.Value == role).Key;
-        var settlement = WordFor("settlementRole");
-        var template = settlement is null ? WordFor("templateName") : null;
-        var seed = Enumerable.Range(0, 400).Select(i => string.Create(CultureInfo.InvariantCulture, $"{role}:{i}"))
-                       .First(s => LookHash.Pick(s + ":v", Math.Max(1, preset.Variants)) == v);
-        var facts = new NpcFacts { Id = seed, LookSeed = seed, SettlementRole = settlement, TemplateName = template, Nation = "Korsheim" };
-        var emblems = EmblemTable.Build(new[] { "Korsheim" }, Array.Empty<string>(), npc);
-        return NpcLook.For(facts, ctx, emblems, devMarkersOn: false);
     }
 
     // Spec 13's piece row: 3 LODs, warm - target 25 ms, gate 60 ms, hard stop 120 ms.

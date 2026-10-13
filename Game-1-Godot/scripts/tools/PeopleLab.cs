@@ -44,6 +44,18 @@ namespace Game1.Godot;
 /// with the distance rows' REGION masks (the triangles weighted most to the slot's joints, T4's distance half), the
 /// shoulder layouts' bare twins (T13), the chest families on the other builds (T11), and one plate figure per material
 /// (T3, T5, T33). people_sheet.py turns them into T2, T4, T5, T13 and T33's rows and blind-naming sheet #1.
+///
+/// REVISION 4 SPLITS THE LAB BY OWNER (spec 14.1.2.4-14.1.2.5, D156, D180; task F1b). Armor and weapons are built in
+/// parallel sandboxes, a file has one owner per step, and a merge refuses any change outside its task's globs, so the one
+/// set table both tracks would have edited is now a registry (<see cref="LabSets"/>) that each partial fills through its
+/// own hook: PeopleLab.Races.cs (the bases and races sets; lane C), PeopleLab.Armor.cs (families and materials; the armor
+/// track), PeopleLab.Weapons.cs (the weapons track) and PeopleLab.Details.cs (the details set, F2e). This file keeps the
+/// stage, the cameras, the capture loops, the figure machinery every set draws through and the examine driver, and does
+/// not change when a track adds a set. A name registered twice is refused before anything is drawn. F1b also adds two
+/// cameras: <b>eye4</b> (a first-person player 4 tiles from a person: the LOD-H rows and the gap close-ups) and
+/// <b>fp42</b> (an item alone where first person holds it, 0.42 tiles out, in first person's 16:9 frame, until the
+/// viewmodel exists, I1; an item the frame cuts is a warning). No set's captures change: the cameras are used only by
+/// the sets that ask for them.
 /// </summary>
 public partial class PeopleLab : Node3D
 {
@@ -51,7 +63,14 @@ public partial class PeopleLab : Node3D
     // game14, 68.5 at eye14). A square frame of that height keeps the vertical scale of a 1920 x 1080 screen, which is
     // what a vertical FOV fixes, so the bases set is captured at the scale the later distance rows are.
     internal const int Px = 1080;
-    private const float Dt = 1f / 60f;                 // project.godot pins physics at 60 ticks/s
+
+    // An item view's frame (fp42, F1b's second pass): first person's own screen, 16:9 at the same 1080-px height. The
+    // camera keeps its height (Godot's KEEP_HEIGHT), so the eye lens of 58.72 degrees vertical is 90 degrees horizontal
+    // only in a 16:9 frame. The square frame above would show just its centre square (58.72 degrees each way): the first
+    // pass did that, and cut the hilt (guard, grip, pommel, where a tier's fittings are read) off at the right edge.
+    // Only the item views use it, so no body set's captures change.
+    internal const int ItemPxW = Px * 16 / 9;   // 1920
+    private const float Dt = 1f / 60f;               // project.godot pins physics at 60 ticks/s
 
     // The rest pose: the solver's people rest layer lowers the arms from the bind (D78) on its first posed tick; a
     // few more ticks let anything the solver eases (the idle's weight shift starts from its phase) reach the same
@@ -70,14 +89,12 @@ public partial class PeopleLab : Node3D
 
     private static readonly int[] TurnYaws = { 0, 45, 90, 135, 180, 225, 270, 315 };
 
-    // Every set name spec 12 defines, and the task that builds it. A set that is not built yet is a loud refusal, never
-    // a silently shorter run: a review that asked for "families" and got "bases" would read as if it had passed.
-    private static readonly (string Name, string? Owner)[] Sets =
-    {
-        ("bases", null), ("races", null),
-        ("families", null), ("materials", null), ("weapons", "W3e"), ("fp", "W4e"),
-        ("roles", "W5e"), ("player", "W5e"), ("motion", "W5e"), ("flair", "W5e"),
-    };
+    // Every set name spec 12 defines lives in the registry (LabSets, below), filled by each partial's hook: a built set
+    // with its figures, or a PENDING name with the task that builds it. A set that is not built yet is a loud refusal,
+    // never a silently shorter run: a review that asked for "families" and got "bases" would read as if it had passed.
+    private LabSets _sets = null!;
+    private LabSet? _set;               // the set PEOPLE_SHOT_SET names; null for "all"
+    private string? _setFilter;         // "<set>:<filter>" (examine:<source>); null without one
 
     private string _root = "";
     private BodyConfig _cfg = null!;
@@ -120,8 +137,11 @@ public partial class PeopleLab : Node3D
     }
 
     /// <summary>A camera (spec 12's table). Orbit views sit on a sphere about the figure's mid-height target; eye views
-    /// stand at EyeHeight and look level, as a first-person player standing <see cref="Dist"/> tiles away.</summary>
-    private sealed record View(string Name, float Yaw, float Pitch, float Fov, float Dist, bool Eye);
+    /// stand at EyeHeight and look level, as a first-person player standing <see cref="Dist"/> tiles away.
+    /// <para><see cref="Item"/> (F1b, fp42): the camera frames an ITEM alone where first person holds it (the item's
+    /// grip at its origin, its +X along its length: the held items' frame, spec 3.3's grip); Yaw and Pitch are then the
+    /// rest pose's (viewmodel.json), Dist the anchor's depth (see <see cref="Fp42Item"/>).</para></summary>
+    private sealed record View(string Name, float Yaw, float Pitch, float Fov, float Dist, bool Eye, bool Item = false);
 
     public override void _Ready()
     {
@@ -153,17 +173,52 @@ public partial class PeopleLab : Node3D
             _shotDir = full;
         }
 
-        var setEnv = env("PEOPLE_SHOT_SET");
-        _setName = string.IsNullOrEmpty(setEnv) ? "all" : setEnv;
-        if (_setName != "all" && !Sets.Any(s => s.Name == _setName))
+        // The registry first (F1b, D180): every partial's sets, each name once. A duplicate, or a duplicate guard that no
+        // longer refuses its fixture, stops the lab before anything is loaded or drawn: one set silently shadowing
+        // another would capture a set nobody asked for under a name the review trusts.
+        try
         {
-            Refuse($"PEOPLE_SHOT_SET='{_setName}' is not one of {string.Join("|", Sets.Select(s => s.Name))}|all (spec 12)");
+            LabSets.SelfTest();
+            _sets = BuildSets();
+        }
+        catch (InvalidOperationException e)
+        {
+            Refuse($"the set registry: {e.Message}");
             return;
         }
-        if (Sets.FirstOrDefault(s => s.Name == _setName).Owner is { } owner)
+        GD.Print($"[peoplelab] registry: sets {string.Join(" ", _sets.Built.Select(x => x.Name))}; pending " +
+                 $"{string.Join(" ", _sets.Pending.Select(x => $"{x.Name}({x.Owner})"))}; examination sources " +
+                 $"{(_sets.Examine.Count == 0 ? "none" : string.Join(" ", _sets.Examine.Select(x => x.Source)))}; " +
+                 "the duplicate fixture is refused");
+
+        var setEnv = env("PEOPLE_SHOT_SET");
+        _setName = string.IsNullOrEmpty(setEnv) ? "all" : setEnv;
+        if (_setName != "all")
         {
-            Refuse($"PEOPLE_SHOT_SET='{_setName}' is not built yet: task {owner} adds it to PeopleLab (spec 14)");
-            return;
+            // "<set>[:<filter>]": only a set that declares a filter takes one (examine:<source>), so a set name can never
+            // be half-matched and run something else.
+            var colon = _setName.IndexOf(':');
+            var name = colon < 0 ? _setName : _setName[..colon];
+            _setFilter = colon < 0 ? null : _setName[(colon + 1)..];
+            _set = _sets.Built.FirstOrDefault(x => x.Name == name);
+            if (_set is null)
+            {
+                if (_sets.Pending.FirstOrDefault(x => x.Name == name) is { } pending)
+                    Refuse($"PEOPLE_SHOT_SET='{_setName}' is not built yet: task {pending.Owner} adds it to PeopleLab (spec 14)");
+                else
+                    Refuse($"PEOPLE_SHOT_SET='{_setName}' is not one of {string.Join("|", _sets.Names)}|all (spec 12)");
+                return;
+            }
+            if (_setFilter is not null && _set.Filter is null)
+            {
+                Refuse($"PEOPLE_SHOT_SET='{_setName}': the set '{name}' takes no ':<filter>'");
+                return;
+            }
+            if (_set.Filter?.Invoke(_setFilter) is { } filterError)
+            {
+                Refuse($"PEOPLE_SHOT_SET='{_setName}': {filterError}");
+                return;
+            }
         }
 
         var root = ContentPaths.TryGetContentRoot();
@@ -200,7 +255,8 @@ public partial class PeopleLab : Node3D
         // The races set draws through PeopleLibrary (the game's people path), so it needs the library open: the six
         // configs through PeopleConfigs and the one LookContext. A set that does not draw races never opens it, so the
         // bases set runs exactly as W1d built it. Unavailable is a refusal, never a stage of placeholders (D54, D61).
-        if (_setName is "races" or "families" or "materials" or "all")
+        // Which sets need it is each set's own registration (UsesLibrary); "all" opens it when any of its sets does.
+        if (Drawn().Any(x => x.UsesLibrary))
         {
             if (!PeopleLibrary.Available) { Refuse($"the people library is unavailable: {PeopleLibrary.Warning}"); return false; }
             _ctx = PeopleLibrary.Context;
@@ -226,35 +282,169 @@ public partial class PeopleLab : Node3D
     // The sets
     // =================================================================================================================
 
+    /// <summary>The sets this run draws, in registration order: the one PEOPLE_SHOT_SET names, or every set registered
+    /// <see cref="LabSet.InAll"/> for "all" (W1d's bases, S6's races, W2c's families and materials, as before the
+    /// registry: the races partial registers before the armor partial, so "all" keeps its order).</summary>
+    private IEnumerable<LabSet> Drawn() => _set is not null ? new[] { _set } : _sets.Built.Where(x => x.InAll);
+
+    /// <summary>The bare base-body figures of the drawn sets (the bases set's raw-recipe path).</summary>
+    private List<FigureSpec> Selected() => Drawn().Where(x => x.Bases is not null).SelectMany(x => x.Bases!()).ToList();
+
+    // =================================================================================================================
+    // The set registry (people spec 14.1.2.5, D156, D180; task F1b)
+    // =================================================================================================================
+
+    // C# allows one implementation per partial method, so each partial file has a hook of its own (the spec's single
+    // `RegisterSets(...)` is these four), each declared here and implemented in its file. The hooks run in this order,
+    // which is the order of "all" (bases, races, families, materials) and of metrics_raw.json's raceViews.
+    partial void RegisterRacesSets(LabSets sets);
+    partial void RegisterArmorSets(LabSets sets);
+    partial void RegisterWeaponsSets(LabSets sets);
+    partial void RegisterDetailsSets(LabSets sets);
+
     /// <summary>
-    /// The bases set (spec 12): 3 builds x 3 heads x 5 skin tones, in the kit's canonical orders, wearing only the
-    /// painted underlayer. The underlayer tint is the player's (<c>player.underlayer</c>): roles bring their own tints in
-    /// W5e, and the bare figure is the player's body until then. The shoe is <c>material-palette.json leather</c>, the
-    /// leather spec 5.5 substitutes for a bare foot.
+    /// The registry as this build ships it. Here: the names spec 12 and 12.1 define whose task has not built them yet
+    /// (pending: a loud refusal naming the task, superseded when that task registers the set in its partial, so no task
+    /// has to edit this file to build its set), the "full" view set every figure may use, and the examine driver (F1b's,
+    /// fed by every track's examination rows). Then each partial's hook. Throws InvalidOperationException on a duplicate.
     /// </summary>
-    private List<FigureSpec> BasesSet()
+    private LabSets BuildSets()
     {
-        var list = new List<FigureSpec>();
-        var under = _kitCatalog.Player.Underlayer;
-        var shoe = _palette.Materials.TryGetValue("leather", out var leather) ? leather.Hex : null;
-        if (shoe is null)
+        var sets = new LabSets();
+        const string here = "PeopleLab.cs";
+        foreach (var (name, task) in new[]
+                 {
+                     ("details", "F2e"), ("layers", "AR4h"), ("slice-armor", "AR4h"), ("slice-held", "WE2h"), ("weapons", "WE7"),
+                     ("fp", "I2 (W4e)"), ("roles", "I7 (W5e)"), ("player", "I7 (W5e)"), ("motion", "I7 (W5e)"), ("flair", "I7 (W5e)"),
+                 })
+            sets.AddPending(name, task, here);
+        sets.ViewSet("full", here + " (W1d)", (height, _) => Views(height));
+        sets.ViewSet(ExamineWorn, here + " (F1b)", (_, _) => ExamineViews(held: false));
+        sets.ViewSet(ExamineHeld, here + " (F1b)", (_, _) => ExamineViews(held: true));
+        sets.Add(new LabSet
         {
-            // A missing leather is a visible miss (D21), never a plausible stand-in colour.
-            Warn("[peoplelab] material-palette.json has no 'leather'; the shoe is drawn in the MISS magenta");
-            shoe = _palette.Flair.Miss;
-        }
-        foreach (var build in PeopleKit.Builds)
-            foreach (var head in PeopleKit.Heads)
-                for (var t = 0; t < _kitCatalog.SkinTones.Count; t++)
-                    list.Add(new FigureSpec($"{build}.{head}.t{t}", "bases", build, head, t, _kitCatalog.SkinTones[t], under, shoe));
-        return list;
+            Name = "examine", Owner = here + " (F1b)", UsesLibrary = true, Figures = ExamineSet, Filter = ExamineFilter,
+            // Not in "all": an examination sheet is a task's own review (D160), never part of a whole-lab capture, so a
+            // track's rows never lengthen another task's "all" run.
+            InAll = false,
+        });
+        RegisterRacesSets(sets);
+        RegisterArmorSets(sets);
+        RegisterWeaponsSets(sets);
+        RegisterDetailsSets(sets);
+        return sets;
     }
 
-    private List<FigureSpec> Selected() => _setName switch
+    /// <summary>One registered set. <see cref="Bases"/>: bare base-body figures (the raw-recipe path, the bases set);
+    /// <see cref="Figures"/>: looks drawn by PersonBody; <see cref="Viewer"/>: the interactive viewer's list (null: the
+    /// figures); <see cref="UsesLibrary"/>: opens PeopleLibrary; <see cref="InAll"/>: drawn by "all";
+    /// <see cref="Filter"/>: checks "&lt;set&gt;:&lt;filter&gt;" (its argument is null without one) and returns an error or
+    /// null, or is null when the set takes no filter.</summary>
+    private sealed class LabSet
     {
-        "bases" or "all" => BasesSet(),
-        _ => new List<FigureSpec>(),
-    };
+        public required string Name { get; init; }
+        public required string Owner { get; init; }
+        public bool InAll { get; init; }
+        public bool UsesLibrary { get; init; }
+        public Func<List<FigureSpec>>? Bases { get; init; }
+        public Func<List<RaceFig>>? Figures { get; init; }
+        public Func<List<RaceFig>>? Viewer { get; init; }
+        public Func<string?, string?>? Filter { get; init; }
+    }
+
+    /// <summary>A set name spec 12 defines whose task (<see cref="Owner"/>) has not built it yet.</summary>
+    private sealed record PendingSet(string Name, string Owner, string RegisteredBy);
+
+    /// <summary>A named list of cameras, built for a figure's height and turntable distance. <see cref="Record"/>: listed in
+    /// metrics_raw.json's raceViews (the races and armor figures' sets, as before the registry).</summary>
+    private sealed record ViewSetRow(string Name, string Owner, Func<float, float, List<View>> Build, bool Record);
+
+    /// <summary>
+    /// One examination row (spec 12.1, D160; the examine driver's input): a <see cref="Subject"/> (an outfit, a family, a
+    /// held class) at one <see cref="Tier"/>, its whole <see cref="Look"/>, composed by the track's own look functions, and
+    /// its composed <see cref="Sentence"/> (`people armor-dump` / `held-dump`'s, D126, D150), shown beside every picture
+    /// so the reviewer sees which shared assets the item is made of. <see cref="Item"/>: for a held subject, a spawner of
+    /// the item alone in the held frame (grip at the origin, +X along the item), captured at fp42.
+    /// </summary>
+    private sealed record ExamineRow(string Subject, int Tier, Func<LookContext, LookRecipe> Look,
+                                     Func<LookContext, LookRecipe, string> Sentence, Func<Node3D>? Item = null);
+
+    /// <summary>A content task's examination rows, registered by its partial (PeopleLab.Armor.cs, PeopleLab.Weapons.cs).</summary>
+    private sealed record ExamineSourceRow(string Source, string Owner, Func<LookContext, IReadOnlyList<ExamineRow>> Rows);
+
+    /// <summary>
+    /// The registry the partials fill. Every name is claimed once per table (sets with pending names, view sets,
+    /// examination sources); a second claim throws InvalidOperationException naming both owners, so two tracks can never
+    /// both register one set (revision 4's first plan gave `slice` to both, RV4R-58) and have one capture silently stand
+    /// in for the other. A real registration supersedes a pending name: that is how a task builds a set spec 12 already
+    /// named, without editing this file. Registration order is kept everywhere.
+    /// </summary>
+    private sealed class LabSets
+    {
+        private readonly List<LabSet> _built = new();
+        private readonly List<PendingSet> _pending = new();
+        private readonly List<ViewSetRow> _views = new();
+        private readonly List<ExamineSourceRow> _examine = new();
+
+        public IReadOnlyList<LabSet> Built => _built;
+        public IReadOnlyList<PendingSet> Pending => _pending;
+        public IReadOnlyList<ViewSetRow> Views => _views;
+        public IReadOnlyList<ExamineSourceRow> Examine => _examine;
+        public IEnumerable<string> Names => _built.Select(x => x.Name).Concat(_pending.Select(x => x.Name));
+
+        private static InvalidOperationException Twice(string what, string name, string first, string second)
+            => new($"{what} '{name}' is registered twice: by {first} and by {second} (spec 14.1.2.5: one name, one owner)");
+
+        public void Add(LabSet set)
+        {
+            if (_built.FirstOrDefault(x => x.Name == set.Name) is { } prior) throw Twice("set", set.Name, prior.Owner, set.Owner);
+            _pending.RemoveAll(x => x.Name == set.Name);
+            _built.Add(set);
+        }
+
+        public void AddPending(string name, string task, string registeredBy)
+        {
+            if (_built.FirstOrDefault(x => x.Name == name) is { } built) throw Twice("set", name, built.Owner, registeredBy);
+            if (_pending.FirstOrDefault(x => x.Name == name) is { } pending) throw Twice("set", name, pending.RegisteredBy, registeredBy);
+            _pending.Add(new PendingSet(name, task, registeredBy));
+        }
+
+        public void ViewSet(string name, string owner, Func<float, float, List<View>> build, bool record = false)
+        {
+            if (_views.FirstOrDefault(x => x.Name == name) is { } prior) throw Twice("view set", name, prior.Owner, owner);
+            _views.Add(new ViewSetRow(name, owner, build, record));
+        }
+
+        public void ExamineSource(string source, string owner, Func<LookContext, IReadOnlyList<ExamineRow>> rows)
+        {
+            if (_examine.FirstOrDefault(x => x.Source == source) is { } prior) throw Twice("examination source", source, prior.Owner, owner);
+            _examine.Add(new ExamineSourceRow(source, owner, rows));
+        }
+
+        public List<View> ViewsOf(string name, float height, float turnDist)
+            => (_views.FirstOrDefault(x => x.Name == name) ?? throw new ArgumentException($"no races view set '{name}'")).Build(height, turnDist);
+
+        /// <summary>
+        /// The duplicate guard's own test, run before every registry is built (D180's duplicate-name test): a fixture
+        /// registry is given one set name by two owners, and the second claim must be refused naming both. If the guard
+        /// ever stops refusing, the lab refuses to start: a guard that only looks like one is worse than none.
+        /// </summary>
+        public static void SelfTest()
+        {
+            var fixture = new LabSets();
+            fixture.Add(new LabSet { Name = "slice", Owner = "armor (fixture)" });
+            try
+            {
+                fixture.Add(new LabSet { Name = "slice", Owner = "weapons (fixture)" });
+            }
+            catch (InvalidOperationException e) when (e.Message.Contains("armor (fixture)", StringComparison.Ordinal)
+                                                      && e.Message.Contains("weapons (fixture)", StringComparison.Ordinal))
+            {
+                return;
+            }
+            throw new InvalidOperationException("the duplicate guard accepted the fixture set 'slice' registered by two owners (or refused it without naming both)");
+        }
+    }
 
     // =================================================================================================================
     // Figures
@@ -477,6 +667,284 @@ public partial class PeopleLab : Node3D
         return v;
     }
 
+    // =================================================================================================================
+    // Revision 4's two cameras and the examine driver (spec 12.1, D160; task F1b)
+    // =================================================================================================================
+
+    private const string ExamineWorn = "examine";       // the examine view sets' names (registered in BuildSets)
+    private const string ExamineHeld = "examineHeld";
+
+    /// <summary>The sides an examination row is read from (spec 12.1: front, three-quarter and back).</summary>
+    private static readonly (string Name, float Yaw)[] ExamineSides = { ("front", 0f), ("tq", 45f), ("back", 180f) };
+
+    /// <summary>
+    /// <b>eye4</b> (spec 12.1, F1b): the eye cameras' lens (90 h = 58.72 v, level, from 1.55 above the ground) at 4 tiles,
+    /// a first-person player inspecting another person up close: the LOD-H rows and the gap close-ups. At 4 tiles the
+    /// frame is 4.5 tiles tall, so a standing figure is whole in it, feet to crown, from any side.
+    /// </summary>
+    private static View Eye4(string side, float yaw) => new($"eye4_{side}", yaw, 0f, VerticalFov(EyeFovH), 4f, true);
+
+    /// <summary>
+    /// The examination sheet's cameras (spec 12.1: "each family or class it owns at tiers 1-4, at eye4, eye8, game14 and
+    /// eye14, front, three-quarter and back (held items also at fp42)"): the read ladder from the close read (eye4) to
+    /// play distance (game14, eye14), so one sheet shows the detail up close and the bracket at distance.
+    /// </summary>
+    private List<View> ExamineViews(bool held)
+    {
+        var eye = VerticalFov(EyeFovH);
+        var v = new List<View>();
+        v.AddRange(ExamineSides.Select(s => Eye4(s.Name, s.Yaw)));
+        v.AddRange(ExamineSides.Select(s => new View($"eye8_{s.Name}", s.Yaw, 0f, eye, 8f, true)));
+        v.AddRange(ExamineSides.Select(s => new View($"game14_{s.Name}", s.Yaw, -18.3f, 72f, 14f, false)));
+        v.AddRange(ExamineSides.Select(s => new View($"eye14_{s.Name}", s.Yaw, 0f, eye, 14f, true)));
+        if (held) v.Add(Fp42().View);
+        return v;
+    }
+
+    private (View View, Vector3 Hand)? _fp42;
+
+    /// <summary>
+    /// <b>fp42</b> (spec 12.1, F1b): an item alone where first person holds it, until the viewmodel exists (I1 replaces it
+    /// with the real viewmodel frame). 90 horizontal (the FOV slider's default, D3: 58.72 vertical, rendered into the 16:9
+    /// frame <see cref="ItemPxW"/> x <see cref="Px"/>, first person's own screen), the rest hand from viewmodel.json's
+    /// anchor table at 90 (0.21 right, 0.146 down, 0.42 forward: "0.42 tiles") plus the sword_1h rest key's hand offset,
+    /// the item turned by that key's pitch and yaw. Read from the file, lazily (only a set with an item view loads it), so
+    /// a tuned viewmodel.json is the frame the sheet shows; a missing file warns and the built-in copy runs.
+    /// </summary>
+    private (View View, Vector3 Hand) Fp42()
+    {
+        if (_fp42 is { } done) return done;
+        var (vm, warning, _) = ViewmodelConfig.Load(_root);
+        if (warning is not null) Warn($"[peoplelab] {ViewmodelConfig.FileName}: {warning} (fp42 uses the built-in copy)");
+        var (rig, hand) = vm.AnchorAt(EyeFovH);
+        PoseKey? rest = vm.Poses.TryGetValue("sword_1h", out var cls) && cls.Keys.TryGetValue("rest", out var key) ? key : null;
+        if (rest is null) Warn($"[peoplelab] {ViewmodelConfig.FileName}: no poses.sword_1h.rest; fp42 holds the item level and straight");
+        var h = new Vector3((float)(rig.X + hand.X + (rest?.Hand.X ?? 0)), (float)(rig.Y + hand.Y + (rest?.Hand.Y ?? 0)),
+                            (float)(rig.Z + hand.Z + (rest?.Hand.Z ?? 0)));
+        var view = new View("fp42", (float)(rest?.Yaw ?? 0), (float)(rest?.Pitch ?? 0), VerticalFov(EyeFovH), h.Z, false, Item: true);
+        _fp42 = (view, h);
+        return (view, h);
+    }
+
+    /// <summary>
+    /// The camera of an item view: a first-person eye, level, 1.55 tiles over the stage origin (fact 3), looking down
+    /// world -Z. The camera stays level and the ITEM is turned, as in play (the first capture turned the camera instead,
+    /// which tilted the horizon by the rest pitch, and stood it on the ground).
+    /// </summary>
+    private static Transform3D Fp42Camera => new(Basis.Identity, new Vector3(0f, EyeHeight, 0f));
+
+    /// <summary>
+    /// Where first person holds the item, in the world: <see cref="Fp42Camera"/> times the item's frame in the camera. In
+    /// the rig's frame (viewmodel.json, spec 3.6: x right, y up, z forward) the grip sits at the rest hand and the item's
+    /// +X points up by the rest pitch and out to the right by the rest yaw: d = (sin yaw cos pitch, sin pitch,
+    /// cos yaw cos pitch). Godot's camera looks down its own -Z, so a rig point (x, y, z) is camera-local (x, y, -z). The
+    /// item's +Y is the camera's up made square to +X, so the blade's flat faces the player as a held sword's does.
+    /// </summary>
+    private Transform3D Fp42Item(View v)
+    {
+        var hand = Fp42().Hand;
+        var p = Mathf.DegToRad(v.Pitch);
+        var y = Mathf.DegToRad(v.Yaw);
+        var x = new Vector3(MathF.Sin(y) * MathF.Cos(p), MathF.Sin(p), -MathF.Cos(y) * MathF.Cos(p));
+        var up = (Vector3.Up - x * x.Dot(Vector3.Up)).Normalized();
+        return Fp42Camera * new Transform3D(new Basis(x, up, x.Cross(up)), new Vector3(hand.X, hand.Y, -hand.Z));
+    }
+
+    /// <summary>Places the camera for an item view (fp42): the level eye of <see cref="Fp42Camera"/>, at the view's lens.
+    /// The item itself is placed by <see cref="CaptureItemViews"/> at <see cref="Fp42Item"/>.</summary>
+    private void AimItem(View v)
+    {
+        _cam.Fov = v.Fov;
+        _cam.GlobalTransform = Fp42Camera;
+    }
+
+    /// <summary>
+    /// Where an item view draws the grip, beside framing target 1 (spec 6.4: first person's rest hand at height-normalised
+    /// (0.50, -0.62)). The item views render into the 16:9 frame (<see cref="ItemPxW"/> x <see cref="Px"/>), where a
+    /// height-normalised x is NDC x itself (x_h = NDC_x * aspect / (16/9), spec 6.4) and y is NDC y (screen down), so a
+    /// pixel is (1 + NDC) W / 2 across and (1 + NDC) H / 2 down: target 1 is (1440, 874.8). A grip more than 0.05 from the
+    /// target (target 1's own tolerance) warns: the camera is not where first person's would be, and the sheet's fp42 row
+    /// would mislead. The record carries the frame, so a sheet never has to guess which frame a pixel is in.
+    /// </summary>
+    private JsonObject ProjectItem(string figure, View v)
+    {
+        var grip = _cam.UnprojectPosition(Fp42Item(v).Origin);
+        var target = new Vector2((1f + 0.50f) * ItemPxW / 2f, (1f + 0.62f) * Px / 2f);
+        var dxh = (grip.X - target.X) / (ItemPxW / 2f);
+        var dy = (grip.Y - target.Y) / (Px / 2f);
+        var off = MathF.Sqrt(dxh * dxh + dy * dy);
+        if (off > 0.05f) Warn($"[peoplelab] {figure}: fp42's grip projects {off:0.000} (height-normalised) from framing target 1, over 0.05");
+        return new JsonObject
+        {
+            ["frame"] = new JsonArray(ItemPxW, Px), ["grip"] = Px2(grip), ["gripTarget"] = Px2(target), ["gripOff"] = Num(off),
+        };
+    }
+
+    /// <summary>
+    /// Which edges of an item view's frame its mask touches (the item's coverage over half in a pixel of the outermost row
+    /// or column). WHY: the grip check above passes whenever the hand is in place, even with half the item outside the
+    /// frame, and the first pass's square frame did exactly that silently: the guard and the grip ran off the right edge
+    /// while the grip sat 0.002 from its target. An item cut by the frame cannot be examined (the hilt is where a tier's
+    /// fittings read: "more elaborate fittings", spec 12.1, CP1 #9), so the miss is a warning, which people_sheet.py
+    /// prints as a metrics.md problem. Returns the touched edges in a fixed order (left, top, right, bottom); empty when
+    /// the item lies wholly inside the frame.
+    /// </summary>
+    private static List<string> EdgesTouched(Image mask)
+    {
+        var w = mask.GetWidth();
+        var h = mask.GetHeight();
+        bool Hit(int x, int y) => mask.GetPixel(x, y).R > 0.5f;
+        bool Column(int x) { for (var y = 0; y < h; y++) if (Hit(x, y)) return true; return false; }
+        bool Row(int y) { for (var x = 0; x < w; x++) if (Hit(x, y)) return true; return false; }
+        var edges = new List<string>();
+        if (Column(0)) edges.Add("left");
+        if (Row(0)) edges.Add("top");
+        if (Column(w - 1)) edges.Add("right");
+        if (Row(h - 1)) edges.Add("bottom");
+        return edges;
+    }
+
+    /// <summary>
+    /// "examine" and "examine:&lt;source&gt;": the registered examination sources (spec 12.1). None registered, or an
+    /// unknown source, is a refusal before anything is drawn: an examination run that drew nothing would read as a
+    /// review that passed.
+    /// </summary>
+    private string? ExamineFilter(string? filter)
+    {
+        if (_sets.Examine.Count == 0)
+            return "no examination source is registered yet: each content task registers its rows in its partial (spec 12.1, D160)";
+        if (filter is not null && _sets.Examine.All(x => x.Source != filter))
+            return $"no examination source '{filter}' (registered: {string.Join(", ", _sets.Examine.Select(x => x.Source))})";
+        return null;
+    }
+
+    /// <summary>
+    /// The examine set (D160, spec 12.1; F1b's driver): every row of every registered source (or of the one source the
+    /// filter names), each a figure wearing the row's look, named <c>exam.&lt;source&gt;.&lt;subject&gt;.t&lt;tier&gt;</c>,
+    /// with the composed sentence, the source, subject and tier and its views in its record, for people_sheet.py's
+    /// examine sheet (one row per tier, the sentence beside the pictures). A row whose look or sentence cannot be made is
+    /// still a figure, carrying its error: a row that vanished would read as one examined.
+    /// </summary>
+    private List<RaceFig> ExamineSet()
+    {
+        var ctx = _ctx!;
+        var list = new List<RaceFig>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var source in _sets.Examine.Where(x => _setFilter is null || x.Source == _setFilter))
+        {
+            IReadOnlyList<ExamineRow> rows;
+            try { rows = source.Rows(ctx); }
+            catch (Exception e)
+            {
+                Warn($"[peoplelab] examine: source '{source.Source}' ({source.Owner}) gave no rows: {e.GetType().Name}: {e.Message}");
+                continue;
+            }
+            foreach (var row in rows)
+            {
+                var id = $"exam.{source.Source}.{row.Subject}.t{row.Tier}";
+                if (!seen.Add(id))
+                {
+                    Warn($"[peoplelab] examine: '{id}' is registered twice by {source.Owner}; the second is not drawn");
+                    continue;
+                }
+                var viewSet = row.Item is null ? ExamineWorn : ExamineHeld;
+                LookRecipe? look = null;
+                string sentence;
+                try
+                {
+                    look = row.Look(ctx);
+                    sentence = row.Sentence(ctx, look);
+                }
+                catch (Exception e)
+                {
+                    sentence = "";
+                    Warn($"[peoplelab] examine: {id}: {(look is null ? "look" : "sentence")} not composed: {e.GetType().Name}: {e.Message}");
+                }
+                var record = new JsonObject
+                {
+                    ["source"] = source.Source, ["subject"] = row.Subject, ["tier"] = row.Tier, ["sentence"] = sentence,
+                    ["views"] = new JsonArray(RaceViews(viewSet, 1.70f, 2.6f * 1.70f).Select(v => (JsonNode?)v.Name).ToArray()),
+                };
+                var composed = look;
+                var fig = composed is null
+                    ? Fig(id, "examine", KitCatalog.Planoman, views: viewSet)
+                      with { Look = _ => throw new InvalidOperationException("the row's look was not composed (see the warnings)") }
+                    : new RaceFig(id, "examine", composed.Race, composed.Build, composed.Head, composed.SkinTone, composed.AccentTone,
+                                  null, Array.Empty<string>(), false, "none", Array.Empty<string>(), 0f, 0, viewSet, true)
+                      with { Look = _ => composed };
+                list.Add(fig with { Set = "examine", Record = record, Item = row.Item });
+            }
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// A figure's item views (fp42): the bodies hidden, the item spawned alone where first person holds it (Fp42Item), each
+    /// view in colour and as a mask (the item's meshes drawn with the mask material) in the 16:9 frame (ItemPxW x Px), each
+    /// mask checked for an item cut by the frame (EdgesTouched), then the item freed, the square frame restored and the
+    /// bodies shown again. After the body's own views, so a set without an item view captures what it did before F1b.
+    /// </summary>
+    private async Task CaptureItemViews(RaceFig f, List<RaceBody> bodies, List<View> views, JsonArray shots, JsonObject proj,
+                                        JsonArray errors, Func<string, string> path)
+    {
+        if (f.Item is null)
+        {
+            Line(errors, $"{f.Id}: view set '{f.ViewSet}' frames an item, and the figure names none");
+            return;
+        }
+        Node3D item;
+        try { item = f.Item(); }
+        catch (Exception e)
+        {
+            Line(errors, $"{f.Id}: the item was not built: {e.GetType().Name}: {e.Message}");
+            return;
+        }
+        _stage.AddChild(item);
+        foreach (var b in bodies) b.Root.Visible = false;
+        var meshes = item.FindChildren("*", nameof(MeshInstance3D), true, false).OfType<MeshInstance3D>().ToList();
+        if (item is MeshInstance3D self) meshes.Add(self);
+        var own = meshes.ToDictionary(m => m, m => m.MaterialOverride);
+        // First person's own screen for the item views (ItemPxW: 16:9, so the lens is 90 degrees horizontal); the body
+        // views' square frame comes back in the finally below, before the next figure draws.
+        _vp!.Size = new Vector2I(ItemPxW, Px);
+        try
+        {
+            SetMaskMode(false, null);
+            foreach (var v in views)
+            {
+                item.Transform = Fp42Item(v);
+                Aim(Vector3.Zero, v);
+                proj[v.Name] = ProjectItem(f.Id, v);
+                if (!f.Colour) continue;
+                await Shot(path(v.Name));
+                shots.Add((JsonNode?)v.Name);
+            }
+            SetMaskMode(true, null);
+            foreach (var m in meshes) m.MaterialOverride = BodyShaders.Mask;
+            foreach (var v in views)
+            {
+                item.Transform = Fp42Item(v);
+                Aim(Vector3.Zero, v);
+                var mask = await Shot(path("mask_" + v.Name));
+                shots.Add((JsonNode?)("mask_" + v.Name));
+                var edges = EdgesTouched(mask);
+                if (proj[v.Name] is JsonObject rec)
+                    rec["edges"] = new JsonArray(edges.Select(e => (JsonNode?)e).ToArray());
+                if (edges.Count > 0)
+                    Warn($"[peoplelab] {f.Id}: {v.Name}'s item runs off the frame at the {string.Join(", ", edges)} edge(s); " +
+                         "part of the item cannot be examined (the hilt reads a tier's fittings, spec 12.1)");
+            }
+        }
+        finally
+        {
+            _vp!.Size = new Vector2I(Px, Px);
+            foreach (var (m, material) in own) m.MaterialOverride = material;
+            SetMaskMode(false, null);
+            item.Visible = false;
+            item.QueueFree();
+            foreach (var b in bodies) b.Root.Visible = true;
+        }
+    }
     /// <summary>
     /// Places the camera. Orbit: on a sphere about <paramref name="target"/>, yaw 0 the figure's front (a body faces +X
     /// at facing 0), a negative pitch looking down (BodyLab's Aim). Eye: at EyeHeight, <c>Dist</c> tiles out along the
@@ -484,6 +952,11 @@ public partial class PeopleLab : Node3D
     /// </summary>
     private void Aim(Vector3 target, View v)
     {
+        if (v.Item)
+        {
+            AimItem(v);
+            return;
+        }
         var y = Mathf.DegToRad(v.Yaw);
         _cam.Fov = v.Fov;
         if (v.Eye)
@@ -575,11 +1048,13 @@ public partial class PeopleLab : Node3D
             _raw["sunFraction"] = NoonFraction;
             _raw["eyeHeight"] = EyeHeight;
             _raw["views"] = ViewsJson(Views(1.70f));
-            var races = _ctx is not null && _setName is "races" or "all" ? RacesSet() : new List<RaceFig>();
-            // W2c: the families and materials sets draw through the same PersonBody path as the races set (a Planoman
-            // preview look, posed and swapped by the body itself), so they are captured by the same loop below.
-            if (_ctx is not null && _setName is "families" or "all") races.AddRange(FamiliesSet());
-            if (_ctx is not null && _setName is "materials" or "all") races.AddRange(MaterialsSet());
+            // Every drawn set's PersonBody figures, in registration order (races, then W2c's families and materials, which
+            // draw through the same PersonBody path as the races set: a Planoman preview look, posed and swapped by the
+            // body itself), so they are captured by the same loop below.
+            var races = new List<RaceFig>();
+            if (_ctx is not null)
+                foreach (var set in Drawn())
+                    if (set.Figures is { } figuresOf) races.AddRange(figuresOf());
             if (_ctx is not null)
             {
                 // What the races figures were drawn under: the override (D93) and the race-set cameras (the turntable's
@@ -587,7 +1062,7 @@ public partial class PeopleLab : Node3D
                 _raw["peopleRace"] = PeopleRace.Current ?? "unset";
                 _raw["raceTargetY"] = RaceTargetY;
                 var rv = new JsonObject();
-                foreach (var set in new[] { "t37", "contrast", "lod0", "lod1", "lod2", "wing", "fam", "famlite", "mat" }) rv[set] = ViewsJson(RaceViews(set, 1.70f, 2.6f * 1.70f));
+                foreach (var set in _sets.Views.Where(v => v.Record)) rv[set.Name] = ViewsJson(RaceViews(set.Name, 1.70f, 2.6f * 1.70f));
                 _raw["raceViews"] = rv;
             }
             _raw["figures"] = _rawFigures;
@@ -727,11 +1202,15 @@ public partial class PeopleLab : Node3D
     {
         var o = new JsonObject();
         foreach (var v in views)
-            o[v.Name] = new JsonObject
+        {
+            var row = new JsonObject
             {
                 ["yaw"] = v.Yaw, ["pitch"] = v.Pitch, ["fov"] = Num(v.Fov), ["dist"] = v.Name.StartsWith("turn_") ? (JsonNode?)"2.6 x apex" : Num(v.Dist),
                 ["eye"] = v.Eye,
             };
+            if (v.Item) row["item"] = true;   // fp42 (F1b) says so; no other view's record changes
+            o[v.Name] = row;
+        }
         return o;
     }
 
@@ -749,14 +1228,15 @@ public partial class PeopleLab : Node3D
     private static string Hex(Color c) => $"#{(int)Math.Round(c.R * 255):X2}{(int)Math.Round(c.G * 255):X2}{(int)Math.Round(c.B * 255):X2}";
 
     // =================================================================================================================
-    // The races set (revision 3, task S6; spec 12, D90-D110, T36-T41)
+    // Looks drawn by PersonBody (revision 3, task S6, for the races set; every set after the bases draws this way)
     // =================================================================================================================
 
-    // THE RACES SET draws every figure through the game's own people path - PeopleLibrary builds the look (base body,
-    // pieces, masks, assembly) and a PersonBody(Preview) attaches it, poses it with the race's motion and wings and
-    // swaps its LOD by camera distance - so what the sheets measure is what a preview villager is (S5's visible check: a
-    // PersonBody of every race, drawn). The bases set above keeps W1d's raw-recipe path: it is the bare body before any
-    // look, and its captures stay comparable with W1d's.
+    // THE RACES SET (PeopleLab.Races.cs) draws every figure through the game's own people path - PeopleLibrary builds the
+    // look (base body, pieces, masks, assembly) and a PersonBody(Preview) attaches it, poses it with the race's motion and
+    // wings and swaps its LOD by camera distance - so what the sheets measure is what a preview villager is (S5's visible
+    // check: a PersonBody of every race, drawn). The families, materials and examine sets draw through the same machinery
+    // below. The bases set keeps W1d's raw-recipe path: it is the bare body before any look, and its captures stay
+    // comparable with W1d's.
 
     /// <summary>The orbit target of every races-set game, high and eye-adjacent view: 0.45 of Planoman's 1.70, ONE point
     /// for every figure, so two races in one view are seen by the very same camera (a Nerrus is not looked at from a
@@ -764,33 +1244,10 @@ public partial class PeopleLab : Node3D
     /// own height, as the bases set does, because it frames one figure.</summary>
     private const float RaceTargetY = 0.45f * 1.70f;
 
-    /// <summary>The camera distances at which spec 12 (D109) reads the name features at LOD0, LOD1 and LOD2.</summary>
-    private static readonly int[] LodDistances = { 14, 28, 56 };
-
     /// <summary>The camera distance PersonBody is told while posing a figure at a forced LOD (spec 5.8's player ladder,
     /// which a Preview body reads: A0 to 20 tiles, A1 to 48, A2 to 90, 10% hysteresis): the middle of each band, so the
     /// body's own LOD logic, not a lab override, picks the mesh.</summary>
     private static readonly float[] LodPoseDistance = { 0f, 30f, 60f };
-
-    /// <summary>
-    /// T36's list (spec 11.2): per race, the detail layers whose rung is game14 or eye14 (spec 3.1.11's "first reads at"
-    /// column, which no data key carries, so it is typed here from the spec, as RaceSilhouetteTests types it), whether
-    /// Planoman's hair varies, and the look STATES that read at play distance besides the layers (the Nerrus visor, D105).
-    /// Every race's head shapes vary too (the Versyn muzzle is a head). Planoman 12 x 3 builds = 36, Versyn 18 x 3 = 54,
-    /// Arval 2 x 3 = 6, Nerrus 3 x 3 = 9, Solteria 8 x 3 = 24 (T37's counts).
-    /// </summary>
-    private static readonly Dictionary<string, (string[] Layers, bool Hair, string[] States)> Rungs = new(StringComparer.Ordinal)
-    {
-        ["planoman"] = (Array.Empty<string>(), true, Array.Empty<string>()),
-        ["versyn"] = (new[] { "trailers", "crest" }, false, Array.Empty<string>()),
-        ["arval"] = (new[] { "ears" }, false, Array.Empty<string>()),
-        ["nerrus"] = (new[] { "crown" }, false, new[] { "nerrus.visor" }),
-        ["solteria"] = (new[] { "head", "ears", "veil" }, false, Array.Empty<string>()),
-    };
-
-    /// <summary>The owner's lineup order (`Line up v3.png`, left to right), so the lab's lineup sits beside the art figure
-    /// for figure.</summary>
-    private static readonly string[] LineupOrder = { "versyn", "arval", "planoman", "solteria", "nerrus" };
 
     /// <summary>
     /// One races-set figure. <see cref="Features"/>: a detail layer's option by layer name (others at their default);
@@ -799,16 +1256,27 @@ public partial class PeopleLab : Node3D
     /// <see cref="States"/>: piece ids worn on top (the Nerrus visor, D105); <see cref="Lod"/>: the LOD the body is posed
     /// at (its PersonBody picks it from the camera distance); <see cref="ViewSet"/>: which cameras (see RaceViews);
     /// <see cref="Members"/>: a group shot (the lineup), each member a figure of its own placed at its offset.
+    /// <para>What a set adds, through generic fields so this file names no set's own types (F1b, spec 14.1.2.5):
+    /// <see cref="Worn"/>: pieces the set dresses the figure in (and the chest's splay), added after the race's own
+    /// pieces and states; <see cref="Record"/>: keys copied into the figure's metrics_raw.json record after its states;
+    /// <see cref="Region"/>: a REGION mask (T4's distance half) cut in some of its views; <see cref="Look"/>: the whole
+    /// look, composed by the set (an examination row's); <see cref="Item"/>: the held item a view with
+    /// <see cref="View.Item"/> frames alone (fp42).</para>
     /// </summary>
     private sealed record RaceFig(string Id, string Group, string Race, string Build, string Head, int Tone, int Accent,
                                   IReadOnlyDictionary<string, string>? Features, IReadOnlyList<string> OmitGroups, bool NoLayers,
                                   string Hair, IReadOnlyList<string> States, float Spread, int Lod, string ViewSet, bool Colour,
                                   IReadOnlyList<(RaceFig Member, Vector3 Offset)>? Members = null, string Set = "races",
-                                  IReadOnlyList<WornFamily>? Wear = null, string? ItemMaterial = null, string? RegionSlot = null);
+                                  Func<LookContext, WornGear>? Worn = null, JsonObject? Record = null, RegionMask? Region = null,
+                                  Func<LookContext, LookRecipe>? Look = null, Func<Node3D>? Item = null);
 
-    /// <summary>W2c: one family worn by a families- or materials-set figure: its equipment slot, family, step (1-4) and
-    /// variant index into <c>KitFamily.VariantsAt(step)</c> (-1 where the step has none).</summary>
-    private sealed record WornFamily(string Slot, string Family, int Step, int Variant);
+    /// <summary>What a set dresses a figure in: its pieces (each a look candidate, finished with the race's own) and the
+    /// chest's splay, or null to keep the bare one.</summary>
+    private sealed record WornGear(IReadOnlyList<LookPiece> Pieces, float? ChestSplay);
+
+    /// <summary>A REGION mask (spec 11.1 T4's distance half): the look's triangles weighted most to <see cref="Joints"/>,
+    /// captured in each of <see cref="Views"/> after the figure's own masks.</summary>
+    private sealed record RegionMask(IReadOnlyList<string> Joints, IReadOnlySet<string> Views);
 
     /// <summary>A spawned races-set body: its root (at the figure's offset), the PersonBody under it and its pose input.</summary>
     private sealed class RaceBody
@@ -819,17 +1287,6 @@ public partial class PeopleLab : Node3D
         public required PersonBody Body;
         public PoseInput Input;
         public int Ticks;
-    }
-
-    /// <summary>The races the set draws (D93, spec 3.6 revision 3): unset PEOPLE_RACE draws every race the kit holds and
-    /// did not refuse (Planoman first, then the races block's order); a race draws that race alone; "mix" every race the
-    /// mix can land on (positive weight). Read through PeopleRace, the one parser, never the variable.</summary>
-    private static List<string> RacesDrawn(KitCatalog kit)
-    {
-        if (PeopleRace.Current is { } mode) return PeopleRace.RacesOf(mode, kit).ToList();
-        var races = kit.Races.Where(kv => kv.Value.InvalidReason is null).Select(kv => kv.Key).ToList();
-        if (!races.Contains(KitCatalog.Planoman)) races.Insert(0, KitCatalog.Planoman);
-        return races;
     }
 
     private static KitRace? BlockOf(KitCatalog kit, string race)
@@ -865,229 +1322,9 @@ public partial class PeopleLab : Node3D
                            omit ?? Array.Empty<string>(), noLayers, hair, states ?? Array.Empty<string>(), spread, lod, views, colour);
     }
 
-    /// <summary>
-    /// Spec 12's races set, in the order it is captured:
-    /// <list type="number">
-    /// <item><b>tone</b>: every race x build x head x skin tone, bare (the painted underlayer only) with its default
-    ///   features, its accent paired as a villager's (the turntable, game8, game14, high14, eye8, eye14 and masks): T38's
-    ///   figures and the build and head strips;</item>
-    /// <item><b>layer</b>: every detail layer option at the standard build (each other layer at its default), every head
-    ///   shape and every state (the Nerrus visor), and Planoman's hair forms;</item>
-    /// <item><b>combo</b>: T36's list on every build (T37's figures: Versyn 54, Nerrus 9, Solteria 24, Arval 6, Planoman
-    ///   36), masks at game14 and eye14 from the front, three-quarter, side and back; colour at the standard build;</item>
-    /// <item><b>accent</b>: every accent tone on the default features (game8, game14, high14), and one figure with no
-    ///   detail layer, whose mask is subtracted to find where the features are (T38's accent rows);</item>
-    /// <item><b>lod</b>: each race's default figure with and without its piece-borne name features, posed at LOD0, LOD1
-    ///   and LOD2 and seen at 14, 28 and 56 tiles from four sides (D109, T40);</item>
-    /// <item><b>wings</b>: the Solteria at WingSpread01 0 and 1, front and side (D94, T41);</item>
-    /// <item><b>lineup</b>: the five side by side in the owner's order (eye14, game14 and the turntable).</item>
-    /// </list>
-    /// </summary>
-    private List<RaceFig> RacesSet()
-    {
-        var kit = _ctx!.Kit;
-        var races = RacesDrawn(kit);
-        var list = new List<RaceFig>();
-
-        foreach (var race in races)
-            foreach (var build in RaceTree.BuildsOf(kit, race).Keys)
-                foreach (var head in RaceTree.HeadsOf(kit, race))
-                    for (var t = 0; t < SkinRamp(kit, race).Count; t++)
-                        list.Add(Fig($"tone.{race}.{build}.{head}.t{t}", "tone", race, build, head, t));
-
-        foreach (var race in races)
-        {
-            var block = BlockOf(kit, race);
-            if (block is null)
-            {
-                foreach (var hair in kit.Hair.Keys) list.Add(Fig($"layer.{race}.hair={hair}", "layer", race, hair: hair));
-                continue;
-            }
-            foreach (var (name, layer) in block.Features)
-                foreach (var option in layer.Options.Keys)
-                    list.Add(Fig($"layer.{race}.{name}={option}", "layer", race,
-                                 features: new Dictionary<string, string>(StringComparer.Ordinal) { [name] = option }));
-            var heads = RaceTree.HeadsOf(kit, race);
-            if (heads.Count > 1)
-                foreach (var head in heads) list.Add(Fig($"layer.{race}.head={head}", "layer", race, head: head));
-            foreach (var state in Rungs.GetValueOrDefault(race).States ?? Array.Empty<string>())
-                list.Add(Fig($"layer.{race}.state={state}", "layer", race, states: new[] { state }));
-        }
-
-        foreach (var race in races)
-        {
-            if (!Rungs.TryGetValue(race, out var rung)) rung = (Array.Empty<string>(), false, Array.Empty<string>());
-            var block = BlockOf(kit, race);
-            var axes = rung.Layers.Where(l => block is not null && block.Features.ContainsKey(l))
-                                  .Select(l => (Name: l, Options: block!.Features[l].Options.Keys.ToArray())).ToList();
-            foreach (var missing in rung.Layers.Where(l => block is null || !block.Features.ContainsKey(l)))
-                Warn($"[peoplelab] races: race '{race}' has no detail layer '{missing}' (T36's list); its combinations leave it out");
-            var hairs = rung.Hair ? kit.Hair.Keys.ToArray() : new[] { "none" };
-            foreach (var build in RaceTree.BuildsOf(kit, race).Keys)
-                foreach (var head in RaceTree.HeadsOf(kit, race))
-                {
-                    var colour = build == PreviewIdentity(race).Build;
-                    foreach (var choice in Product(axes, 0))
-                        foreach (var hair in hairs)
-                        {
-                            var label = $"combo.{race}.{build}.{head}" + string.Concat(choice.Select(c => $".{c.Key}={c.Value}"))
-                                        + (rung.Hair ? $".hair={hair}" : "");
-                            list.Add(Fig(label, "combo", race, build, head, features: choice, hair: hair, views: "t37", colour: colour));
-                        }
-                    foreach (var state in rung.States)
-                        list.Add(Fig($"combo.{race}.{build}.{head}.state={state}", "combo", race, build, head,
-                                     states: new[] { state }, views: "t37", colour: colour));
-                }
-        }
-
-        foreach (var race in races)
-        {
-            var block = BlockOf(kit, race);
-            if (block?.Tones is not { } tones || tones.Accent.Count == 0) continue;
-            for (var a = 0; a < tones.Accent.Count; a++)
-            {
-                var skin = tones.AccentFrom == "skin" ? Math.Min(a, tones.Skin.Count - 1) : RefTone(race);
-                list.Add(Fig($"accent.{race}.a{a}", "accent", race, tone: skin, accent: a, views: "contrast"));
-            }
-            list.Add(Fig($"accent.{race}.bare", "accent", race, noLayers: true, views: "contrast", colour: false));
-        }
-
-        foreach (var race in races.Where(r => BlockOf(kit, r) is not null))
-        {
-            var block = BlockOf(kit, race)!;
-            var groups = block.NameFeature.SelectMany(set => set).Where(m => m.StartsWith("group:", StringComparison.Ordinal))
-                                          .Select(m => m["group:".Length..]).Distinct(StringComparer.Ordinal).ToArray();
-            for (var lod = 0; lod < 3; lod++)
-            {
-                list.Add(Fig($"lod.{race}.with.L{lod}", "lod", race, lod: lod, views: "lod" + lod));
-                // A name feature that is base anatomy (the Arval teardrop, the Solteria blades: "part:" members) cannot be
-                // taken off a shipped body (T40 removes it from a test-only row, never here), so only piece-borne name
-                // features get a "without" figure; the sheet says which.
-                if (groups.Length > 0)
-                    list.Add(Fig($"lod.{race}.without.L{lod}", "lod", race, omit: groups, lod: lod, views: "lod" + lod, colour: false));
-            }
-        }
-
-        if (races.Contains("solteria") && BlockOf(kit, "solteria") is not null)
-            foreach (var s in new[] { 0f, 1f })
-                list.Add(Fig($"wings.solteria.s{s:0}", "wings", "solteria", spread: s, views: "wing"));
-
-        var lined = LineupOrder.Where(races.Contains).Concat(races.Where(r => !LineupOrder.Contains(r))).ToList();
-        if (lined.Count > 1)
-        {
-            // Two group shots. Front: the members along z, every body facing +x; a camera on +x looking back at them has
-            // -z on its right (its basis x is up x back = -z), so the first in the owner's order stands at the largest z
-            // and reads leftmost, as in the art. Side: the members along x, every one in profile to a camera on +z, whose
-            // right is +x, so the first stands at the smallest x. One body width and a little apart, never overlapping.
-            const float gap = 1.25f;
-            float At(int i) => gap * (i - 0.5f * (lined.Count - 1));
-            var front = lined.Select((r, i) => (Fig($"lineup.{r}", "lineup", r), new Vector3(0f, 0f, -At(i)))).ToList();
-            var side = lined.Select((r, i) => (Fig($"lineup.{r}", "lineup", r), new Vector3(At(i), 0f, 0f))).ToList();
-            list.Add(new RaceFig("lineup", "lineup", "lineup", "", "", 0, -1, null, Array.Empty<string>(), false, "none",
-                                 Array.Empty<string>(), 0f, 0, "lineup", true, front));
-            list.Add(new RaceFig("lineup.side", "lineup", "lineup", "", "", 0, -1, null, Array.Empty<string>(), false, "none",
-                                 Array.Empty<string>(), 0f, 0, "lineupSide", true, side));
-        }
-        return list;
-    }
-
     // =================================================================================================================
-    // The families and materials sets (task W2c; spec 12, T2, T3, T4, T5, T11, T13, T33)
+    // Region masks and view sets (the families and materials sets themselves are in PeopleLab.Armor.cs since F1b)
     // =================================================================================================================
-
-    /// <summary>
-    /// The joint set of each armor slot's REGION mask (spec 11.1 T4's distance half, D37's arm-subset rule over another
-    /// set): a region mask is the look's triangles whose three vertices are weighted most to one of these joints. Typed
-    /// here from the spec, as StepVisibilityTests types them for its headless replica, so the captures and the replica cut
-    /// one window.
-    /// </summary>
-    private static readonly Dictionary<string, string[]> RegionJoints = new(StringComparer.Ordinal)
-    {
-        ["chestplate"] = new[] { "spine.0", "spine.1", "spine.2", "neck.0", "arm.R.0", "arm.L.0", "leg.R.0", "leg.L.0" },
-        ["helmet"] = new[] { "neck.0", "head.0", "jaw.0" },
-        ["gauntlets"] = new[] { "arm.R.1", "arm.R.2", "arm.L.1", "arm.L.2" },
-        ["leggings"] = new[] { "leg.R.0", "leg.R.1", "leg.R.2", "leg.L.0", "leg.L.1", "leg.L.2" },
-        ["boots"] = new[] { "leg.R.1", "leg.R.2", "leg.L.1", "leg.L.2" },
-    };
-
-    /// <summary>The distance rows' views (spec 12: game14 and eye14, front and three-quarter, at the 1080-px frame); a
-    /// figure with a region slot gets a region mask in each.</summary>
-    private static readonly HashSet<string> DistanceViews = new(StringComparer.Ordinal) { "game14_front", "game14_tq", "eye14", "eye14_tq" };
-
-    /// <summary>
-    /// The families set (spec 12, W2c), every figure a Planoman preview look drawn by a PersonBody, bald (hair would
-    /// stand in for a hood or cap), in the player's underlayer tint:
-    /// <list type="number">
-    /// <item><b>empty</b>: nothing worn (T2's empty-chest-slot rows, D88);</item>
-    /// <item><b>family</b>: every family of every armor slot (a race-only family is W2e's), at every step and every
-    ///   variant, standard build: the thirteen views of the bases set plus the distance rows, colour and masks, and the
-    ///   region masks of the family's slot in the distance views (T2, T4 both halves, T1 sheet #1);</item>
-    /// <item><b>shoulderbare</b>: each shoulder layout's twin with its shoulder pieces left out (the robe's T3 mantle without
-    ///   its mantle), masks only: what T13's shoulder rows measure the layout against ("past the sleeve");</item>
-    /// <item><b>build</b>: every chest family at every step on the slim and broad builds, masks only (T11's sheet, D23).</item>
-    /// </list>
-    /// </summary>
-    private List<RaceFig> FamiliesSet()
-    {
-        var kit = _ctx!.Kit;
-        var list = new List<RaceFig>();
-        RaceFig Worn(string id, string group, IReadOnlyList<WornFamily> wear, string? region, string build = "standard",
-                     string views = "fam", bool colour = true, IReadOnlyList<string>? omit = null)
-            => Fig(id, group, KitCatalog.Planoman, build: build, omit: omit, views: views, colour: colour)
-               with { Set = "families", Wear = wear, RegionSlot = region };
-
-        list.Add(Worn("fam.empty", "empty", Array.Empty<WornFamily>(), "chestplate"));
-        foreach (var (slot, fams) in kit.Families)
-            foreach (var (name, fam) in fams)
-            {
-                if (fam.Races.Count > 0) continue;
-                for (var step = 1; step <= 4; step++)
-                {
-                    var n = fam.VariantsAt(step).Count;
-                    for (var v = n == 0 ? -1 : 0; v < Math.Max(n, 0); v++)
-                        list.Add(Worn($"fam.{slot}.{name}.s{step}.v{v}", "family", new[] { new WornFamily(slot, name, step, v) }, slot));
-                }
-            }
-
-        // T13's shoulder layouts (spec 11.1): light v1 and v2 (one pad), padded and mail (two pads), heavy at step 1
-        // (pauldrons) and step 4 (great pauldrons), the robe's step-3 mantle; light v0 is "none".
-        (string Family, int Step, int Variant, string Group)[] layouts =
-        {
-            ("light", 1, 1, "shoulder"), ("light", 1, 2, "shoulder"), ("padded", 1, -1, "shoulder"), ("mail", 1, -1, "shoulder"),
-            ("heavy", 1, 0, "shoulder"), ("heavy", 4, 0, "shoulder"), ("robes", 3, 0, "mantle"),
-        };
-        foreach (var (family, step, variant, group) in layouts)
-            list.Add(Worn($"fam.shoulder.{family}.s{step}.v{variant}.bare", "shoulderbare",
-                          new[] { new WornFamily("chestplate", family, step, variant) }, "chestplate", views: "famlite", colour: false,
-                          omit: new[] { group }));
-
-        foreach (var build in new[] { "slim", "broad" })
-            foreach (var (name, fam) in kit.Families["chestplate"].Where(kv => kv.Value.Races.Count == 0))
-                for (var step = 1; step <= 4; step++)
-                {
-                    var v = fam.VariantsAt(step).Count == 0 ? -1 : 0;
-                    list.Add(Worn($"fam.build.{build}.{name}.s{step}", "build", new[] { new WornFamily("chestplate", name, step, v) },
-                                  "chestplate", build: build, views: "famlite", colour: false));
-                }
-        return list;
-    }
-
-    /// <summary>
-    /// The materials set (spec 12, W2c): one plate figure in every material of material-palette.json (the heavy family
-    /// of every armor slot at step 1, every item-material surface in that material), seen in T5's contrast views at noon
-    /// and up close (T3: the outline never changes; T5: every material passes edge contrast; T33's lit row: every two
-    /// plate figures at least 10 apart in CIELAB at game14). A sword in every material is the held items' (W3e), whose
-    /// models do not exist yet; the sheet says so.
-    /// </summary>
-    private List<RaceFig> MaterialsSet()
-    {
-        var kit = _ctx!.Kit;
-        var plate = new[] { "helmet", "chestplate", "gauntlets", "leggings", "boots" }
-            .Select(slot => new WornFamily(slot, "heavy", 1, kit.Families[slot]["heavy"].VariantsAt(1).Count == 0 ? -1 : 0)).ToArray();
-        return _palette.Materials.Keys
-            .Select(m => Fig($"mat.{m}", "material", KitCatalog.Planoman, views: "mat") with { Set = "materials", Wear = plate, ItemMaterial = m })
-            .ToList();
-    }
 
     /// <summary>
     /// A region mask's mesh (spec 11.1 T4, D37's subset rule): the look's LOD0 triangles whose three vertices are each
@@ -1139,92 +1376,13 @@ public partial class PeopleLab : Node3D
         return mi;
     }
 
-    private static IEnumerable<Dictionary<string, string>> Product(List<(string Name, string[] Options)> axes, int i)
-    {
-        if (i == axes.Count) { yield return new Dictionary<string, string>(StringComparer.Ordinal); yield break; }
-        foreach (var o in axes[i].Options)
-            foreach (var rest in Product(axes, i + 1))
-            {
-                var d = new Dictionary<string, string>(StringComparer.Ordinal) { [axes[i].Name] = o };
-                foreach (var kv in rest) d[kv.Key] = kv.Value;
-                yield return d;
-            }
-    }
-
     /// <summary>
-    /// The cameras of a view set (spec 12's table and T37's eight views). full: the bases set's thirteen (spec 12);
-    /// t37: game14 (FOV 72, pitch -18.3) and eye14 (90 h, level, 1.55 up), each from the front (yaw 0, the figure's face),
-    /// three-quarter (45), side (90) and back (180); contrast: T5's game8, game14 and high14; lodN: the game camera from
-    /// the four sides at LOD N's distances (LOD0 at 14, 28 and 56, so LOD1 and LOD2 compare against LOD0 at their own
-    /// scale, D109); wing: the turntable front and side and game14 and eye14 front and side; lineup: eye14 front,
-    /// game14 (yaw 20) and front, and the turntable about the group; lineupSide: eye14 and game14 from the side, the
-    /// members standing in a row across that camera.
+    /// The cameras of a view set, by name, from the registry (F1b): "full" (the bases set's thirteen, spec 12) and the
+    /// examine sets' are registered here, the races figures' in PeopleLab.Races.cs (t37, contrast, lod0-2, wing, lineup,
+    /// lineupSide) and the armor figures' in PeopleLab.Armor.cs (fam, famlite, mat), each case unchanged. An unknown
+    /// name throws, naming it, as the old switch's default did.
     /// </summary>
-    private static List<View> RaceViews(string set, float height, float turnDist)
-    {
-        var eye = VerticalFov(EyeFovH);
-        (string Name, float Yaw)[] sides = { ("front", 0f), ("tq", 45f), ("side", 90f), ("back", 180f) };
-        switch (set)
-        {
-            case "full": return Views(height);
-            case "t37":
-                return sides.Select(s => new View($"game14_{s.Name}", s.Yaw, -18.3f, 72f, 14f, false))
-                            .Concat(sides.Select(s => new View($"eye14_{s.Name}", s.Yaw, 0f, eye, 14f, true))).ToList();
-            case "contrast":
-                return new List<View> { new("game8", 20f, -18.3f, 72f, 8f, false), new("game14", 20f, -18.3f, 72f, 14f, false),
-                                        new("high14", 20f, -55f, 72f, 14f, false) };
-            case "lod0": case "lod1": case "lod2":
-            {
-                var lod = set[3] - '0';
-                var dists = lod == 0 ? LodDistances : new[] { LodDistances[lod] };
-                return dists.SelectMany(d => sides.Select(s => new View($"lod{lod}_d{d}_{s.Name}", s.Yaw, -18.3f, 72f, d, false))).ToList();
-            }
-            case "wing":
-                return new List<View>
-                {
-                    new("turn_000", 0f, -8f, 60f, turnDist, false), new("turn_090", 90f, -8f, 60f, turnDist, false),
-                    new("game14_front", 0f, -18.3f, 72f, 14f, false), new("game14_side", 90f, -18.3f, 72f, 14f, false),
-                    new("eye14_front", 0f, 0f, eye, 14f, true), new("eye14_side", 90f, 0f, eye, 14f, true),
-                };
-            case "lineup":
-                return TurnYaws.Select(y => new View($"turn_{y:000}", y, -8f, 60f, turnDist, false))
-                               .Concat(new View[]
-                               {
-                                   new("eye14_front", 0f, 0f, eye, 14f, true), new("game14", 20f, -18.3f, 72f, 14f, false),
-                                   new("game14_front", 0f, -18.3f, 72f, 14f, false),
-                               }).ToList();
-            case "lineupSide":
-                return new List<View> { new("eye14_side", 90f, 0f, eye, 14f, true), new("game14_side", 90f, -18.3f, 72f, 14f, false) };
-            case "fam":
-                // W2c (spec 12 families): the bases set's thirteen views, then the distance rows' front and three-quarter
-                // views (eye14, yaw 0, is already among the thirteen).
-                // The close half's eye8 is read from the three-quarter and the back as well: a step that adds a piece
-                // on the back (the half-cape, a heel spur, an elbow cop) changes nothing a front view can see.
-                return Views(height).Concat(new View[]
-                {
-                    new("game14_front", 0f, -18.3f, 72f, 14f, false), new("game14_tq", 45f, -18.3f, 72f, 14f, false),
-                    new("eye14_tq", 45f, 0f, eye, 14f, true), new("eye8_tq", 45f, 0f, eye, 8f, true),
-                    new("eye8_back", 180f, 0f, eye, 8f, true),
-                }).ToList();
-            case "famlite":
-                // W2c: a figure measured, not reviewed in colour (the other builds' chests, the shoulder twins): T2's three
-                // views and the distance rows.
-                return new List<View>
-                {
-                    new("game14", 20f, -18.3f, 72f, 14f, false), new("game14_front", 0f, -18.3f, 72f, 14f, false),
-                    new("game14_tq", 45f, -18.3f, 72f, 14f, false), new("eye14", 0f, 0f, eye, 14f, true),
-                    new("eye14_tq", 45f, 0f, eye, 14f, true),
-                };
-            case "mat":
-                // W2c (spec 12 materials, T5, T33): T5's three contrast views at noon and the close view.
-                return new List<View>
-                {
-                    new("game8", 20f, -18.3f, 72f, 8f, false), new("game14", 20f, -18.3f, 72f, 14f, false),
-                    new("high14", 20f, -55f, 72f, 14f, false), new("eye8", 0f, 0f, eye, 8f, true),
-                };
-            default: throw new ArgumentException($"no races view set '{set}'");
-        }
-    }
+    private List<View> RaceViews(string set, float height, float turnDist) => _sets.ViewsOf(set, height, turnDist);
 
     /// <summary>
     /// The look of one figure, composed as PlayerLook composes a preview race (spec 4.4 revision 3) but with the build,
@@ -1237,6 +1395,9 @@ public partial class PeopleLab : Node3D
     private LookRecipe ComposeLook(RaceFig f)
     {
         var ctx = _ctx!;
+        // An examination row (spec 12.1) composes its whole look itself, through the track's own look functions: the
+        // lab draws exactly what the row's sentence describes.
+        if (f.Look is { } compose) return compose(ctx);
         var kit = ctx.Kit;
         var block = BlockOf(kit, f.Race);
         var pieces = new List<LookPiece>();
@@ -1259,23 +1420,14 @@ public partial class PeopleLab : Node3D
             pieces.AddRange(block.Always.SelectMany(KitCatalog.Expand).Select(id => KitPieceOf(kit, id, null)));
         }
         pieces.AddRange(f.States.SelectMany(KitCatalog.Expand).Select(id => KitPieceOf(kit, id, null)));
-        // W2c: the families a families- or materials-set figure wears, each family's pieces at its step and variant as
-        // GearLook lists them for a D66 preview item (spec 4.2, D66): the item's material is the figure's, else the
-        // family's base material (the preview default where the family is the item's own); a trim or hum surface bakes
-        // the item's material, every other surface the family's body material, a piece's fixed material wins.
+        // What the figure's set dresses it in (W2c's families and materials: PeopleLab.Armor.cs's LegacyWear), after the
+        // race's own pieces and states, and the chest's splay in place of the bare one.
         float? chestSplay = null;
-        foreach (var w in f.Wear ?? Array.Empty<WornFamily>())
+        if (f.Worn is { } worn)
         {
-            var fam = kit.Families[w.Slot][w.Family];
-            var item = f.ItemMaterial ?? (fam.BaseMaterial == "item" ? ctx.Gear.PreviewDefaults.ItemMaterial : fam.BaseMaterial);
-            var body = fam.BaseMaterial == "item" ? item : fam.BaseMaterial;
-            foreach (var id in kit.PiecesFor(fam, w.Step, w.Variant))
-            {
-                var kp = kit.Pieces[id];
-                var material = kp.Material ?? (kp.Surface is "trim" or "hum" ? item : kp.Surface == "hair" ? "" : body);
-                pieces.Add(new LookPiece(id, material, kp.Layer, kp.Slot, kp.Surface, kp.EquipSlot, ""));
-            }
-            if (w.Slot == "chestplate") chestSplay = (float)fam.ArmSplayDeg;
+            var gear = worn(ctx);
+            pieces.AddRange(gear.Pieces);
+            chestSplay = gear.ChestSplay;
         }
         if (f.OmitGroups.Count > 0)
             pieces = pieces.Where(p => kit.Pieces[p.PieceId].Group is not { } g || !f.OmitGroups.Contains(g)).ToList();
@@ -1418,17 +1570,10 @@ public partial class PeopleLab : Node3D
         }
         rec["omit"] = new JsonArray(f.OmitGroups.Select(g => (JsonNode?)g).ToArray());
         rec["states"] = new JsonArray(f.States.Select(s => (JsonNode?)s).ToArray());
-        if (f.Wear is not null)
-        {
-            // W2c: what the figure wears (each family's slot, step and variant), the item material and the joint set of
-            // its region masks, so the sheet groups and windows by the record, never by parsing the id.
-            rec["wear"] = new JsonArray(f.Wear.Select(w => (JsonNode?)new JsonObject
-            {
-                ["slot"] = w.Slot, ["family"] = w.Family, ["step"] = w.Step, ["variant"] = w.Variant,
-            }).ToArray());
-            rec["itemMaterial"] = f.ItemMaterial;
-            rec["region"] = f.RegionSlot;
-        }
+        // The set's own keys (W2c: what the figure wears, its item material and region slot; examine: the source,
+        // subject, tier, sentence and views), so the sheet groups and windows by the record, never by parsing the id.
+        // Cloned: a node has one parent, and the figure's record template may be captured again (the viewer).
+        foreach (var (key, value) in f.Record ?? new JsonObject()) rec[key] = value?.DeepClone();
         _rawFigures[f.Id] = rec;
 
         var kit = _ctx!.Kit;
@@ -1482,7 +1627,10 @@ public partial class PeopleLab : Node3D
             var width = members.Count > 1 ? members.Max(m => MathF.Max(MathF.Abs(m.Item2.Z), MathF.Abs(m.Item2.X))) * 2f + 1.5f : 0f;
             // A square frame at FOV 60 is 1.15 x its distance across: the group's width fits at 0.95 x it.
             var turnDist = MathF.Max(2.6f * top, 0.95f * width);
-            var views = RaceViews(f.ViewSet, top, turnDist);
+            var all = RaceViews(f.ViewSet, top, turnDist);
+            // The body's views; the item views (fp42) frame the held item alone and are captured after them, so a set
+            // without one captures exactly what it did before F1b.
+            var views = all.Where(v => !v.Item).ToList();
             var shots = new JsonArray();
             var proj = new JsonObject();
             Vector3 Target(View v) => new(0f, v.Name.StartsWith("turn_", StringComparison.Ordinal) ? 0.45f * top : RaceTargetY, 0f);
@@ -1504,14 +1652,14 @@ public partial class PeopleLab : Node3D
                 await Shot(P("mask_" + v.Name));
                 shots.Add((JsonNode?)("mask_" + v.Name));
             }
-            if (f.RegionSlot is { } regionSlot && f.Members is null)
+            if (f.Region is { } regionMask && f.Members is null)
             {
                 // T4's distance half (spec 11.1, 12): the REGION mask of the figure in the four distance views - only the
                 // triangles whose three vertices are weighted most to a joint of the slot's set, drawn from the look's own
                 // LOD0 arrays on the body's own skeleton, so the region rides exactly the pose the full mask was taken in.
-                var region = RegionMesh(first, RegionJoints[regionSlot]);
+                var region = RegionMesh(first, regionMask.Joints);
                 first.Body.MeshInstance!.Visible = false;
-                foreach (var v in views.Where(v => DistanceViews.Contains(v.Name)))
+                foreach (var v in views.Where(v => regionMask.Views.Contains(v.Name)))
                 {
                     Aim(Target(v), v);
                     await Shot(P("rmask_" + v.Name));
@@ -1521,6 +1669,8 @@ public partial class PeopleLab : Node3D
                 region.QueueFree();
             }
             SetMaskModeRace(false, bodies);
+            if (all.Where(v => v.Item).ToList() is { Count: > 0 } itemViews)
+                await CaptureItemViews(f, bodies, itemViews, shots, proj, errors, P);
             rec["shots"] = shots;
             GD.Print($"[peoplelab] {f.Id}: {string.Join(" ", bodies.Select(b => $"{b.Look.Race}.{b.Look.Build}.{b.Look.Head} key={b.Look.MeshKey:x16} lod{(int)b.Body.Lod}"))}");
         }
@@ -1611,11 +1761,10 @@ public partial class PeopleLab : Node3D
 
     private void StartInteractive()
     {
-        if (_setName == "races" && _ctx is not null)
-            _raceList = RacesSet().Where(f => f.Group is "layer" or "lineup" or "wings"
-                                              || (f.Group == "tone" && f.Tone == RefTone(f.Race) && f.Build == PreviewIdentity(f.Race).Build)).ToList();
-        else if (_setName == "families" && _ctx is not null) _raceList = FamiliesSet().Where(f => f.Colour).ToList();
-        else if (_setName == "materials" && _ctx is not null) _raceList = MaterialsSet();
+        // The named set's viewer list (races: its layers, lineup, wings and reference tones; families: its colour figures),
+        // else its figures; "all" and the bases set show the bases, as before the registry.
+        if (_set?.Viewer is { } viewer && _ctx is not null) _raceList = viewer();
+        else if (_set?.Figures is { } figures && _ctx is not null) _raceList = figures();
         else _list = Selected();
         if (ShownCount == 0) { Refuse("nothing to show"); return; }
         BuildStage(this);

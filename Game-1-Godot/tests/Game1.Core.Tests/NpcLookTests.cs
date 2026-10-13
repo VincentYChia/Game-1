@@ -25,8 +25,13 @@ namespace Game1.Core.Tests;
 ///   to "npc_id" and the source row goes red); with NpcFacts.Race null every NPC is Planoman and its look names no
 ///   race (EveryNpcIsPlanomanWithoutARace: read the race from anything but the facts and the default, or write
 ///   "|race=planoman" into the canonical text, and it goes red).
+///
+/// SPLIT BY OWNER (people spec 14.1.2.5, D180; F1b): this file keeps the shared fixtures and helpers and every case
+/// that is neither worn gear nor a held item, and is frozen after F1; TheBattleMasterWearsHisEmblem is in
+/// NpcLookTests.Armor.cs (re-typed by AR8) and PropsHaveMaterials in NpcLookTests.Held.cs (re-typed by WE9), so the two
+/// cut-overs never write one file.
 /// </summary>
-public class NpcLookTests
+public partial class NpcLookTests
 {
     private readonly ITestOutputHelper _out;
 
@@ -205,67 +210,6 @@ public class NpcLookTests
         // The transform does something: a saturated colour comes out capped.
         Assert.True(LookColor.FromHex(RoleTints.Mute("#FF0000", Ctx.Npc.Muted)).ToHsv().S <= 0.45 + 1e-9);
         Assert.Equal(0.55 * 0.40, LookColor.FromHex(RoleTints.Mute(LookColor.FromHsv(30, 0.40, 0.5).ToHex(), Ctx.Npc.Muted)).ToHsv().S, 2);
-    }
-
-    /// <summary>DAT-11: every held prop names a real material; every worn prop wears its own fixed material; every
-    /// role shows its distinct prop (D75).</summary>
-    [Fact]
-    public void PropsHaveMaterials()
-    {
-        foreach (var (id, prop) in Ctx.Weapons.Props)
-        {
-            Assert.False(string.IsNullOrEmpty(prop.Material), id);
-            Assert.NotEqual("unknown", prop.Material);
-            Assert.True(Ctx.Palette.Materials.ContainsKey(prop.Material), $"{id}: {prop.Material}");
-        }
-        var table = Table;
-        foreach (var (role, preset) in Ctx.Npc.Presets)
-        {
-            var look = NpcLook.For(FactsFor(role, "p"), Ctx, table, false);
-            Assert.Empty(look.Notices);
-            Assert.All(look.Held, h => Assert.True(Ctx.Palette.Materials.ContainsKey(h.Material) && h.Material != "unknown", $"{role} {h}"));
-            foreach (var (where, propId) in preset.Props)
-                if (where is "main" or "off") Assert.Contains(look.Held, h => h.Family == propId && h.Hand == where && h.PoseClass == "prop");
-                else Assert.Contains(look.Pieces, p => p.PieceId == propId && p.Material != "unknown");
-        }
-        // The keeper's apron comes with its flaps.
-        var keeper = NpcLook.For(new NpcFacts { Id = "k", LookSeed = "k", SettlementRole = "Keeper" }, Ctx, table, false);
-        Assert.Contains(keeper.Pieces, p => p.PieceId == "prop.apron.flap.R");
-        Assert.Contains(keeper.Pieces, p => p.PieceId == "prop.apron.flap.L");
-        // The guard's spear: the preset's class, step and material, held in both hands at its default.
-        var guard = NpcLook.For(new NpcFacts { Id = "g", LookSeed = "g", SettlementRole = "Guard" }, Ctx, table, false);
-        Assert.Equal(new[] { new HeldLook("main", "spear", 1, 0, "iron", "", "spaced:-0.45", false, "spear") }, guard.Held);
-    }
-
-    /// <summary>The Battle Master (combat_trainer: guard, veteran, the guild:hubtown_militia emblem): a step-3 chest
-    /// under the tabard, the tabard hiding the front hems and the chest-front pieces (D85), his emblem front and
-    /// back, and a step-2 helm, leggings and boots, where the veteran bonus shows.</summary>
-    [Fact]
-    public void TheBattleMasterWearsHisEmblem()
-    {
-        var table = Table;
-        var facts = NpcLook.FactsOf(Npcs.Value.Npcs["combat_trainer"]);
-        var look = NpcLook.For(facts, Ctx, table, false);
-        foreach (var p in look.Pieces) _out.WriteLine($"{p.Layer} {p.Slot,-10} {p.PieceId,-26} {p.Material,-14} '{p.Param}'");
-        Assert.Empty(look.Notices);
-        var i = table.IndexOf("guild:hubtown_militia");
-        var shape = Ctx.Npc.Emblems.Shapes[i];
-        Assert.Contains(look.Pieces, p => p.PieceId == "faction.tabard" && p.Material == $"tabard.{i}");
-        Assert.Contains(look.Pieces, p => p.PieceId == "faction.tabard.flap.R" && p.Material == $"tabard.{i}");
-        Assert.Contains(look.Pieces, p => p.PieceId == $"faction.emblem.{shape}" && p.Material == $"emblem.{i}");
-        Assert.Contains(look.Pieces, p => p.PieceId == $"faction.emblem.{shape}.back" && p.Material == $"emblem.{i}");
-        foreach (var hidden in new[] { "padded.lacing", "mail.breast", "padded.skirt.F.R", "mail.skirt.F.R", "mail.tier.30.R", "padded.skirt.D.R" })
-            Assert.DoesNotContain(look.Pieces, p => p.PieceId == hidden);
-        // Veteran: chest step 3 (2 + 1), helm, leggings and boots step 2 (1 + 1).
-        Assert.Contains(look.Pieces, p => p.PieceId is "padded.puff.R" or "mail.tippet.R");
-        Assert.Contains(look.Pieces, p => p.PieceId == "helm.open.rim");
-        Assert.Contains(look.Pieces, p => p.PieceId == "trousers.kneeband.R");
-        Assert.Contains(look.Pieces, p => p.PieceId == "boot.band.R");
-        // The emblem sits on the tabard's chest, its seat reading the chest shell under it.
-        Assert.NotEqual("", look.Pieces.Single(p => p.PieceId == $"faction.emblem.{shape}").Param);
-        // A frontier village guard wears no tabard.
-        var frontier = NpcLook.For(Template("Guard", "f:1", "frontier"), Ctx, table, false);
-        Assert.DoesNotContain(frontier.Pieces, p => p.PieceId.StartsWith("faction.", StringComparison.Ordinal));
     }
 
     /// <summary>D8: npc-looks.json names no NPC: no key or value of it equals an npc_id of any NPC file the game
