@@ -143,15 +143,36 @@ public static partial class DetailBuilder
         public IReadOnlyList<FieldAnchor> Published { get; init; } = [];
     }
 
-    /// <summary>A look's budget share for one host (spec 3.7.7, 13.1): vertices allowed at LOD0, LOD1 and LOD2. Over it,
-    /// modules step down their ladders in the spec's order until it fits.</summary>
-    public sealed record BudgetShare(int Lod0, int Lod1, int Lod2);
+    /// <summary>A look's budget share for one host (spec 3.7.7, 13.1): vertices allowed at LOD0, LOD1 and LOD2, and at
+    /// the two detail levels when a share applies there. Over it, modules step down their ladders in the spec's order
+    /// until it fits.</summary>
+    public sealed record BudgetShare(int Lod0, int Lod1, int Lod2)
+    {
+        /// <summary>
+        /// The share at LOD-H (people; LOD-V reads the same ladder column), or null when no LOD-H share applies.
+        ///
+        /// WHY (RF's review). Probe 7's fallback chain (spec 5.12.10) names "the per-share degrade at LOD-H" as the lever
+        /// after the LOD-H vertex gate, and F1c's API.md section 10 names this record as the member it touches, but the
+        /// record held only the three shared levels: the lever had no field, and building it later would have been a
+        /// joint window on a frozen file. The DETAIL emitters lift their caps on the <c>.h</c> variants (BlobMax,
+        /// SlabMax, RingMax), so a host's LOD-H detail cost is its own number, not LOD0's. Init-only, so the positional
+        /// record and every placement that builds one are unchanged; <see cref="DetailOut.Vertices"/> reports the same
+        /// member (null when the host was not built at LOD-H).
+        /// </summary>
+        public int? LodH { get; init; }
+
+        /// <summary>The share at held V (the viewmodel item; <c>budgets.V</c> of the held extension), or null when no V
+        /// share applies. Held items degrade symmetrically or not at all (spec 3.7.7), and this is the level the held
+        /// V budget (target 6,000, gate 8,000) is held at.</summary>
+        public int? V { get; init; }
+    }
 
     /// <summary>
     /// What one host's details came to: every instance (in call order, then run order: deterministic, T53), the DETAIL
     /// parts and INK records flattened in that same order, how many instances the keep-outs skipped (typed by the
     /// tests), the degrade steps taken (each one <c>[details] degraded ...</c> line), the notices (one per miss), and the
-    /// estimated vertices per level after degrading.
+    /// estimated vertices per level after degrading (LOD0-LOD2, plus <see cref="BudgetShare.LodH"/> or
+    /// <see cref="BudgetShare.V"/> when the host was built at that level).
     /// </summary>
     public sealed record DetailOut(string HostId, IReadOnlyList<ModuleInstance> Instances, IReadOnlyList<JsonObject> Parts,
                                    IReadOnlyList<InkRegion> Ink, int SkippedByKeepOut, IReadOnlyList<string> Degraded,

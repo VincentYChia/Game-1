@@ -157,11 +157,20 @@ public sealed record GlyphReserve(string Name, double S0, double S1, double Thet
 public sealed record KeepOutRows(IReadOnlyList<GlyphReserve> GlyphReserves, double FeaturePad);
 
 /// <summary>
-/// <c>levels</c> (spec 5.12.1; RV4-R34): the people detail levels. LOD-H is resident within <see cref="HTiles"/> for the
-/// player and the nearest <see cref="HResident"/> - 1 people; its cell is LOD0's / <see cref="HCellDiv"/>; LOD-V's is
-/// LOD0's / <see cref="VArmCellDiv"/>. Here, not in humanoid-kit.json, which lane C owns until JC1.
+/// <c>levels</c> (spec 5.12.1, 5.12.9; RV4-R34): the people detail levels. LOD-H is resident for the player and the
+/// nearest <see cref="HResident"/> - 1 people: a person enters the ranking within <see cref="HTiles"/>, leaves it beyond
+/// <see cref="HLeaveTiles"/>, and loses a ranked slot only to a newcomer <see cref="HStealTiles"/> nearer (LodHRanking,
+/// F2f). Its cell is LOD0's / <see cref="HCellDiv"/>; LOD-V's is LOD0's / <see cref="VArmCellDiv"/>. Here, not in
+/// humanoid-kit.json, which lane C owns until JC1.
+///
+/// WHY THE HYSTERESIS IS IN THE FILE (RF's review, API.md section 9 item 11). Spec 5.12.9 gives the leave distance (7)
+/// and the steal margin (0.5) in prose only; written at LodHRanking's call site they would be a second, hidden home
+/// for the people levels' numbers (D53: every number in config; "one key per fact"), and the leave distance a literal
+/// derived from <see cref="HTiles"/> that a tuned hTiles would silently drag along. F2a's lint: hLeaveTiles is at least
+/// hTiles and hStealTiles is not negative (LodHRanking throws on both as well).
 /// </summary>
-public sealed record DetailLevels(double HTiles, int HCellDiv, int VArmCellDiv, int HResident);
+public sealed record DetailLevels(double HTiles, int HCellDiv, int VArmCellDiv, int HResident, double HLeaveTiles,
+                                  double HStealTiles);
 
 /// <summary><c>budgets</c> (D176): at most this many pattern evaluations per fragment (one border or band, one field)
 /// and this many INK region records per look.</summary>

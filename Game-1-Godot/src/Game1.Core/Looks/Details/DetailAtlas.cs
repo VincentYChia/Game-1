@@ -64,4 +64,49 @@ public static class DetailAtlas
     /// each preceded by its length, the PeopleCacheKey convention.</summary>
     public static ulong Hash(byte[][] layers)
         => throw new NotImplementedException("DetailAtlas.Hash is F2d's (people spec 14.1.3.1); F1c froze its signature");
+
+    // ---- the filtered response: one law for the fade, the mips and the LOD1 bake (RF's review) -----------------
+    //
+    // WHY THESE THREE MEMBERS. Spec 3.7.2 and 5.12 say every pattern is MEAN-PRESERVING and that "the roughness its mip
+    // tail implies is what LOD1 bakes, so the LOD0 -> LOD1 swap at 20 tiles changes nothing visible", but no API member
+    // computed that roughness and no task baked it. FP's probe 5 then showed what an unshared law costs: its footprint
+    // fade returned the faded ring slopes as an ad-hoc roughness constant and read 10-20 luma brighter than the unfaded
+    // mail at range, and from 8 tiles the fade leaves no ring at all, so the mid-range "this is mail" must ride a
+    // carrier that survives filtering: the cavity tone and the Toksvig roughness of the filtered pattern. Three users
+    // need that one number in parallel - F2e's DetailFragment (the analytic fade and the atlas mip variance, in GLSL),
+    // F2d's assembly (the LOD1 and LOD2 bake, in C#) and the details sheet that checks the swap - so the law is written
+    // once, here, and F2e's shader mirrors these exact expressions (as it mirrors SurfaceChart's unpacks).
+
+    /// <summary>What a field pattern converges to where its period is under a pixel (the 1x1 mip of an atlas layer, or
+    /// the analytic mean): the ambient <paramref name="Occlusion"/> its cavities imply (1 = none) and the
+    /// <paramref name="SlopeVariance"/> its averaged normal has lost (Toksvig). Its albedo value modulation is 1 by
+    /// construction (the mean-preserving rule), so it has no value field.</summary>
+    public readonly record struct TailResponse(float Occlusion, float SlopeVariance);
+
+    /// <summary>
+    /// The tail of one field pattern (F2d): for an atlas layer (<see cref="PatternRow.Atlas"/>), read from its 1x1 mip in
+    /// <paramref name="layers"/> - B as the occlusion, the shortened RG gradient through <see cref="SlopeVarianceOf"/>;
+    /// for an analytic pattern, from the row's contrast by the analytic mean the shader's fade removes. <c>plain</c> is
+    /// (1, 0). F2d's assembly bakes it at LOD1 and LOD2 on a piece with Tier above 0 (CUSTOM0.g through
+    /// <see cref="ToksvigRoughness"/>, COLOR.a by min); a legacy piece is never touched, so the legacy bytes hold.
+    /// </summary>
+    public static TailResponse TailOf(PatternRow row, byte[][] layers)
+        => throw new NotImplementedException("DetailAtlas.TailOf is F2d's (people spec 14.1.3.1); RF froze its signature");
+
+    /// <summary>The slope variance an averaged surface-gradient length implies (Toksvig: a gradient that cancels
+    /// under filtering keeps its lost energy as variance). <paramref name="averagedLength"/> is the length of the
+    /// filtered RG gradient over its unfiltered length, 0-1. F2d writes the expression; F2e's shader mirrors it.</summary>
+    public static float SlopeVarianceOf(float averagedLength)
+        => throw new NotImplementedException("DetailAtlas.SlopeVarianceOf is F2d's (people spec 14.1.3.1); RF froze its signature");
+
+    /// <summary>
+    /// THE one Toksvig law (F2d writes it; F2e's DetailFragment mirrors it in GLSL): the perceptual roughness a surface of
+    /// <paramref name="roughness"/> shows when <paramref name="slopeVariance"/> of its normal detail has been filtered
+    /// away. Every user goes through it: the footprint fade of an analytic term (the faded amplitude's variance), an
+    /// atlas sample (its mip's <see cref="SlopeVarianceOf"/>) and the LOD1/LOD2 bake (<see cref="TailOf"/>), so a mail
+    /// shell reads the same roughness through the fade, at 20 tiles on LOD0 and on LOD1. Monotone, 0 variance returns
+    /// <paramref name="roughness"/> unchanged, and the result never exceeds 1.
+    /// </summary>
+    public static float ToksvigRoughness(float roughness, float slopeVariance)
+        => throw new NotImplementedException("DetailAtlas.ToksvigRoughness is F2d's (people spec 14.1.3.1); RF froze its signature");
 }

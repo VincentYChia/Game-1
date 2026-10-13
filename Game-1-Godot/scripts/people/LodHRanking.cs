@@ -37,15 +37,16 @@ public sealed class LodHRanking
     public int Resident { get; }
     /// <summary>A person within this distance may enter the ranking (<c>levels.hTiles</c>, 6 shipped).</summary>
     public float EnterTiles { get; }
-    /// <summary>A ranked person leaves beyond this distance (7 in spec 5.12.9: <c>hTiles</c> + 1).</summary>
+    /// <summary>A ranked person leaves beyond this distance (<c>levels.hLeaveTiles</c>, 7 shipped).</summary>
     public float LeaveTiles { get; }
-    /// <summary>A newcomer takes a ranked person's slot only when this much nearer (0.5 tiles in spec 5.12.9).</summary>
+    /// <summary>A newcomer takes a ranked person's slot only when this much nearer (<c>levels.hStealTiles</c>, 0.5
+    /// shipped).</summary>
     public float StealMarginTiles { get; }
 
     /// <summary>
-    /// A ranking with no one in it yet. The four numbers are the caller's: <paramref name="resident"/> and
-    /// <paramref name="enterTiles"/> from gear-details.json's <c>levels</c>; the leave distance and the steal margin are
-    /// spec 5.12.9's 7 and 0.5 tiles, which the <c>levels</c> block does not carry (recorded in F1c's API.md for RF).
+    /// A ranking with no one in it yet. All four numbers come from gear-details.json's <c>levels</c> (<c>hResident</c>,
+    /// <c>hTiles</c>, <c>hLeaveTiles</c>, <c>hStealTiles</c>; RF's review, API.md section 9 item 11), so the caller
+    /// passes <c>cfg.Levels</c> through and writes no number of its own.
     /// Inconsistent numbers throw: a leave distance inside the enter distance would rank and drop a person every frame.
     /// </summary>
     public LodHRanking(int resident, float enterTiles, float leaveTiles, float stealMarginTiles)

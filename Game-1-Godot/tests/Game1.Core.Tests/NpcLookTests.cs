@@ -27,9 +27,9 @@ namespace Game1.Core.Tests;
 ///   "|race=planoman" into the canonical text, and it goes red).
 ///
 /// SPLIT BY OWNER (people spec 14.1.2.5, D180; F1b): this file keeps the shared fixtures and helpers and every case
-/// that is neither worn gear nor a held item, and is frozen after F1; TheBattleMasterWearsHisEmblem is in
-/// NpcLookTests.Armor.cs (re-typed by AR8) and PropsHaveMaterials in NpcLookTests.Held.cs (re-typed by WE9), so the two
-/// cut-overs never write one file.
+/// that is neither worn gear nor a held item, and is frozen after F1; TheBattleMasterWearsHisEmblem and
+/// WornPropsHaveMaterials are in NpcLookTests.Armor.cs (re-typed by AR8) and PropsHaveMaterials in NpcLookTests.Held.cs
+/// (re-typed by WE9), so the two cut-overs never write one file (SC-F1 split the props case by owner, review-2 note N5).
 /// </summary>
 public partial class NpcLookTests
 {

@@ -52,9 +52,10 @@ namespace Game1.Visual.Tests;
 ///
 /// REVISION 4 (F1a, W2c-F1, D162). A tube's flat end caps are not measured against what is under it (TubeCaps: the cap
 /// discs of a solid ring cross the limb they ring by construction, and the drawn surface is the lateral one). Fixtures,
-/// unskipped: a tube on the forearm at t 0.02 clears its sleeve with its caps excluded and is red with them counted (the
-/// old rule), and the same tube at t -0.02 (its lateral surface inside the sleeve) is red with the caps excluded, so the
-/// exclusion never hides a buried tube. Parked under LegacyKitSkip on the legacy kit (D162; F1a's records name each
+/// unskipped: a tube on the upper arm of the bare body at t 0.02 clears the arm with its caps excluded and is red with
+/// them counted (the old rule: its caps 0.0277 deep), and the same tube at t -0.02 (its lateral surface 0.0130 inside
+/// the arm) is red with the caps excluded, so the exclusion never hides a buried tube. Parked under LegacyKitSkip on
+/// the legacy kit (D162; F1a's records name each
 /// miss): RandomOutfitsClear (W2c-F2: cross-slot rigid conflicts, a hide-rule decision the layered kit's derived hides
 /// and the owner's hide/replace answer settle, AR2a and AR7) and RolePresetsAndTheBattleMasterClear (the role presets'
 /// rows left at 0.011 once the caps are excluded).
@@ -366,10 +367,10 @@ public class ClearanceTests
 
     /// <summary>
     /// Revision 4, W2c-F1's fixture (F1a): a tube on the upper arm (span 0.15-0.40, riding arm.X.0, so the elbow is not
-    /// in it) worn alone on the bare standard body, at rest. At t +0.02 its lateral surface stands 0.026 off the arm and
-    /// clears it, while its flat cap discs, measured as the old rule measured them, are deeper inside the arm than
-    /// clearance.maxPenetration: green with the caps excluded, red counted (the mutation). At t -0.02 the lateral surface
-    /// is 0.014 inside the arm and it is red with the caps excluded: the exclusion never hides a buried tube. TubeCaps
+    /// in it) worn alone on the bare standard body, at rest. At t +0.02 its lateral surface clears the arm, while its
+    /// flat cap discs, measured as the old rule measured them, are deeper inside the arm than clearance.maxPenetration
+    /// (0.0277 in F1a's run): green with the caps excluded, red counted (the mutation). At t -0.02 the lateral surface
+    /// is 0.0130 inside the arm and it is red with the caps excluded: the exclusion never hides a buried tube. TubeCaps
     /// names some of the ring's vertices and not all of them (the classification is neither "none" nor "every vertex").
     /// </summary>
     [Fact]

@@ -380,13 +380,6 @@ public class StepVisibilityTests
             .ToArray();
 
     /// <summary>
-    /// Revision 4, W2c-F6 (F1a): "race-only families are worn only on their own race". Both halves of T4 for every
-    /// race-only family, worn by each race that owns it (standard build, the race's first head, its default features),
-    /// through its fit, posed at that race's rest: the close half (every added piece visibleStep proud) and the distance
-    /// replica's bracket. It dresses the four races in the legacy race-only gear, which AR6 replaces with layered gear
-    /// fitted by rules, so it waits on the legacy kit's retirement (LegacyKitSkip, review-2 note 1), never on LC1.
-    /// </summary>
-    /// <summary>
     /// Revision 4, W2c-F6's fixture (F1a), unskipped, on S1a's toy-race kit, whose one race-only family is the helmet
     /// toy.band (races ["toy"], a cranium band growing a rim, a fin and a gem by step): the partition puts it in
     /// RaceOnlyFamilies with its race and never in PlanomanFamilies, and every other family the other way; worn on its own
@@ -419,6 +412,13 @@ public class StepVisibilityTests
         Assert.All(wrong, r => Assert.Equal(0.0, r.Proud));
     }
 
+    /// <summary>
+    /// Revision 4, W2c-F6 (F1a): "race-only families are worn only on their own race". Both halves of T4 for every
+    /// race-only family, worn by each race that owns it (standard build, the race's first head, its default features),
+    /// through its fit, posed at that race's rest: the close half (every added piece visibleStep proud) and the distance
+    /// replica's bracket. It dresses the four races in the legacy race-only gear, which AR6 replaces with layered gear
+    /// fitted by rules, so it waits on the legacy kit's retirement (LegacyKitSkip, review-2 note 1), never on LC1.
+    /// </summary>
     // Revision 4 (review-2 note 1, F1a): LegacyKitSkip, not RaceTuningSkip. This case dresses a race in the LEGACY gear,
     // which LC1 (the races' body numbers, its one RaceTuningSkip edit) cannot make green and AR6 replaces with the layered
     // kit fitted by rules (AR6v-AR6s, AR6c); so it waits on the legacy kit's retirement (AR8), never on LC1.

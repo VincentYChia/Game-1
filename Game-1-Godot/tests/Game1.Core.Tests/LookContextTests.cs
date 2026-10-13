@@ -39,7 +39,7 @@ public class LookContextTests
         Modules = new Dictionary<string, ModuleRow>(StringComparer.Ordinal),
         TrimKits = new Dictionary<string, TrimKit>(StringComparer.Ordinal),
         KeepOuts = new KeepOutRows([], 0.010),
-        Levels = new DetailLevels(6, 2, 4, 8),
+        Levels = new DetailLevels(6, 2, 4, 8, 7, 0.5),
         Budgets = new DetailBudgets(2, 16),
         Idioms = new Dictionary<string, IdiomRow>(StringComparer.Ordinal),
         TagDetails = [],
