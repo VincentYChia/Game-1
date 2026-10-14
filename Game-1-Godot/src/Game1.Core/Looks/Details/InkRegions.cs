@@ -78,10 +78,170 @@ public static class InkRegions
     /// line (T101): degrade, never delete; a table still over is the caller's gate failure (T52), never a silent drop.
     /// </summary>
     public static (IReadOnlyList<InkRegion> Table, IReadOnlyList<string> Degraded) Build(IEnumerable<InkRegion> wanted, int cap)
-        => throw new NotImplementedException("InkRegions.Build is F2d's (people spec 14.1.3.1); F1c froze its signature");
+    {
+        var (table, degraded, _) = Build(wanted, cap, out _);
+        return (table, degraded);
+    }
+
+    /// <summary>
+    /// <see cref="Build(IEnumerable{InkRegion}, int)"/>, also saying where each wanted record went: <paramref name="map"/>[i]
+    /// is the index in the table of the record that now draws wanted record i (itself, its merged copy or its stepped
+    /// copy). So a piece's own region indices (SurfaceChart's, into the piece's records) are re-pointed into the look's
+    /// table exactly, and "every vertex's region index names a record" (T101) holds by construction: no wanted record is
+    /// ever without a home. <c>Over</c> is true when the table is still longer than <paramref name="cap"/> after every
+    /// step (the caller's T52 gate failure; the table is returned whole, never truncated).
+    ///
+    /// THE STEPS, in order, each step printed as one line:
+    /// <list type="number">
+    /// <item>Exact duplicates merge silently (the same record wanted twice is one record: two pieces of one look asking
+    ///   for one rope band are one band).</item>
+    /// <item>While over the cap, the LAST ornament field record (a record whose pattern is a motif; field patterns are
+    ///   what a surface IS, never ornament, and never step) steps down to a band; when no ornament field is left, the last
+    ///   ornament band steps down to a border. The last first, because the wanted order is the look's priority order (the
+    ///   pieces in look order, each piece's records in its emitter's order), so the least important ornament yields first.
+    ///   After each step the stepped record merges into another record of the same kind, motif, role, period, contrast
+    ///   and inset (their chart bounds united), which is what makes a step free a slot: two field diapers stepped to bands
+    ///   of one motif draw as one band record.</item>
+    /// <item>When no ornament field or band is left, ornament borders that draw alike (one motif, role, period, contrast
+    ///   and inset) merge into one record over their united bounds, the last into the earliest, one printed line each
+    ///   (<c>border-&gt;merged</c>): a border is drawn round its edge at z = inset, so one record of pearls serves every rim
+    ///   that wanted pearls. That is a degrade too - the rims now share one record - but nothing stops drawing.</item>
+    /// <item>When nothing can step or merge further, the table is over: <c>Over</c> is true and no record is dropped.</item>
+    /// </list>
+    /// A merged record takes the UNION of its sources' chart bounds, whether or not they overlap, and every vertex that
+    /// pointed at either source points at it. The bounds are compared across meshes (the base and each piece have their
+    /// own part charts, concatenated into one wanted list), so after a merge a band can draw over the united v-range on
+    /// every mesh that uses it, wider than its own piece asked for. That is the price of freeing a slot without dropping
+    /// a drawing, and it is never silent: each merge prints its <c>[details] degraded</c> line. An emitter that wants a
+    /// record kept exact (AR2b's armor trims, WE2a's held ornament) places it EARLY in the wanted list, because the
+    /// steps take the last ornament first, AND gives it a drawing no later record shares (its own period, contrast or
+    /// inset), because a merge widens the earlier record it lands in as well as the later one.
+    /// Deterministic: a pure function of the wanted list's order and contents.
+    /// </summary>
+    public static (IReadOnlyList<InkRegion> Table, IReadOnlyList<string> Degraded, bool Over) Build(
+        IEnumerable<InkRegion> wanted, int cap, out int[] map)
+    {
+        ArgumentNullException.ThrowIfNull(wanted);
+        if (cap is < 0 or > MaxRecords)
+            throw new ArgumentOutOfRangeException(nameof(cap), cap, $"an INK region table holds at most {MaxRecords} records (D176's 4-bit index)");
+        var input = wanted.ToList();
+        var table = new List<InkRegion>(input.Count);
+        map = new int[input.Count];
+        // Step 1: exact duplicates are one record.
+        for (var i = 0; i < input.Count; i++)
+        {
+            Validate(input[i]);
+            var at = table.IndexOf(input[i]);
+            if (at < 0) { at = table.Count; table.Add(input[i]); }
+            map[i] = at;
+        }
+        var degraded = new List<string>();
+        // Step 2: ornament steps down, last first, merging after each step.
+        while (table.Count > cap)
+        {
+            var victim = LastOrnament(table, "field");
+            if (victim < 0) victim = LastOrnament(table, "band");
+            if (victim < 0)
+            {
+                if (!MergeLastBorder(table, map, degraded)) break;
+                continue;
+            }
+            var r = table[victim];
+            var to = r.Kind == "field" ? "band" : "border";
+            degraded.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"[details] degraded engrave.{r.PatternOrMotif}@[{r.U0:0.###}..{r.U1:0.###},{r.V0:0.###}..{r.V1:0.###}] {r.Kind}->{to}"));
+            var stepped = r with { Kind = to };
+            table[victim] = stepped;
+            var into = -1;
+            for (var j = 0; j < table.Count; j++)
+                if (j != victim && SameDrawing(table[j], stepped)) { into = j; break; }
+            if (into < 0) continue;
+            var keep = Math.Min(into, victim);
+            var gone = Math.Max(into, victim);
+            table[keep] = Union(table[into], stepped);
+            table.RemoveAt(gone);
+            for (var i = 0; i < map.Length; i++)
+            {
+                if (map[i] == gone) map[i] = keep;
+                else if (map[i] > gone) map[i]--;
+            }
+        }
+        return (table, degraded, table.Count > cap);
+    }
+
+    /// <summary>A record whose words are not in the closed vocabularies is refused where it is made, never packed as a
+    /// code the shader would read as another pattern (a miss is loud, D21).</summary>
+    private static void Validate(InkRegion r)
+    {
+        ArgumentNullException.ThrowIfNull(r);
+        if (KindCode(r.Kind) < 0) throw new ArgumentException($"INK region kind '{r.Kind}' is not one of {string.Join(", ", GearGrammar.InkRegionKinds)} (D176)");
+        if (PatternCode(r.PatternOrMotif) < 0) throw new ArgumentException($"INK region pattern '{r.PatternOrMotif}' is neither a field pattern nor a motif (spec 3.7.6)");
+        if (RoleCode(r.Role) < 0) throw new ArgumentException($"INK region role '{r.Role}' is not an ink role (spec 3.7.4)");
+    }
+
+    /// <summary>Step 3: the last ornament border that draws like an earlier one merges into it. False when none does.</summary>
+    private static bool MergeLastBorder(List<InkRegion> table, int[] map, List<string> degraded)
+    {
+        for (var i = table.Count - 1; i > 0; i--)
+        {
+            var r = table[i];
+            if (r.Kind != "border" || GearGrammar.IndexOf(GearGrammar.Motifs, r.PatternOrMotif) < 0) continue;
+            for (var j = 0; j < i; j++)
+            {
+                if (!SameDrawing(table[j], r)) continue;
+                degraded.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"[details] degraded engrave.{r.PatternOrMotif}@[{r.U0:0.###}..{r.U1:0.###},{r.V0:0.###}..{r.V1:0.###}] border->merged"));
+                table[j] = Union(table[j], r);
+                table.RemoveAt(i);
+                for (var k = 0; k < map.Length; k++)
+                {
+                    if (map[k] == i) map[k] = j;
+                    else if (map[k] > i) map[k]--;
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int LastOrnament(List<InkRegion> table, string kind)
+    {
+        for (var i = table.Count - 1; i >= 0; i--)
+            if (table[i].Kind == kind && GearGrammar.IndexOf(GearGrammar.Motifs, table[i].PatternOrMotif) >= 0) return i;
+        return -1;
+    }
+
+    private static bool SameDrawing(InkRegion a, InkRegion b)
+        => a.Kind == b.Kind && a.PatternOrMotif == b.PatternOrMotif && a.Role == b.Role && a.Period == b.Period
+           && a.Contrast == b.Contrast && a.Inset == b.Inset;
+
+    private static InkRegion Union(InkRegion a, InkRegion b)
+        => a with { U0 = Math.Min(a.U0, b.U0), U1 = Math.Max(a.U1, b.U1), V0 = Math.Min(a.V0, b.V0), V1 = Math.Max(a.V1, b.V1) };
 
     /// <summary>The table packed into <see cref="MaxRecords"/> x <see cref="FloatsPerRecord"/> floats in the layout
     /// above; unused records are all zero (kind 0 with zero bounds covers nothing).</summary>
     public static float[] Pack(IReadOnlyList<InkRegion> table)
-        => throw new NotImplementedException("InkRegions.Pack is F2d's (people spec 14.1.3.1); F1c froze its signature");
+    {
+        ArgumentNullException.ThrowIfNull(table);
+        if (table.Count > MaxRecords)
+            throw new ArgumentException($"an INK region table of {table.Count} records does not fit the {MaxRecords} a look carries (T52); degrade it first (Build)", nameof(table));
+        var f = new float[MaxRecords * FloatsPerRecord];
+        for (var i = 0; i < table.Count; i++)
+        {
+            var r = table[i];
+            Validate(r);
+            var o = i * FloatsPerRecord;
+            f[o + OffU0] = r.U0;
+            f[o + OffU1] = r.U1;
+            f[o + OffV0] = r.V0;
+            f[o + OffV1] = r.V1;
+            f[o + OffKind] = KindCode(r.Kind);
+            f[o + OffPattern] = PatternCode(r.PatternOrMotif);
+            f[o + OffRole] = RoleCode(r.Role);
+            f[o + OffPeriod] = r.Period;
+            f[o + OffContrast] = r.Contrast;
+            f[o + OffInset] = r.Inset;
+        }
+        return f;
+    }
 }

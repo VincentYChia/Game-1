@@ -93,6 +93,143 @@ public abstract class PeopleMesh
         => lod is >= 0 and <= 2 && Lods[lod] is { } a
             ? a
             : throw new ArgumentException($"{Recipe.EnemyId} has no LOD{lod} meshed; mesh it before assembling at that LOD", nameof(lod));
+
+    // ---- revision 4 (F2d; spec 5.12.1, 5.12.3, 5.12.4): the detail levels, the topology and the surface inputs ------
+
+    /// <summary>
+    /// The levels a people mesh may hold, by their <c>lods</c> mask letters (GearGrammar.MaskLetters), in LEVEL-INDEX
+    /// order: "0", "1" and "2" are the three slots of <see cref="Lods"/> (index 0-2, exactly as before), "h" is LOD-H
+    /// (cell / 2, index 3) and "v" is LOD-V (cell / 4, index 4). One index space, so a mask key, a chart and an
+    /// assembly name a level the same way everywhere; LOD0-LOD2 keep their old indices, so every legacy key and byte
+    /// stays where it was.
+    /// </summary>
+    public static readonly IReadOnlyList<string> LevelLetters = ["0", "1", "2", "h", "v"];
+
+    /// <summary>The level index of a level letter (0-4), or an exception naming the letters a people mesh has.</summary>
+    public static int LevelIndex(string level)
+    {
+        var i = GearGrammar.IndexOf(LevelLetters, level ?? "");
+        return i >= 0 ? i : throw new ArgumentException($"'{level}' is not a people level; the levels are {string.Join(", ", LevelLetters)} (spec 5.12.1)", nameof(level));
+    }
+
+    /// <summary>
+    /// One detail level's mesh (LOD-H or LOD-V): the one-level VARIANT recipe it was meshed from (F2c's <c>.h</c> or
+    /// <c>.v</c> recipe, its own hash, so a mask it casts is keyed apart from LOD0's), its arrays, the kind and band bytes
+    /// per vertex and its measured facet error, exactly the fields a LOD0 slot holds (spec 5.12.1: "a separate cache
+    /// entry with its own hash").
+    /// </summary>
+    public sealed record LevelSlot(BodyRecipe Recipe, BodyArrays Arrays, byte[] Kinds, byte[] Bands, float Epsilon);
+
+    private readonly ConcurrentDictionary<string, LevelSlot> _detailLevels = new(StringComparer.Ordinal);
+
+    /// <summary>The arrays at a level letter: "0"-"2" are <see cref="Lod(int)"/>; "h" and "v" are the detail slots
+    /// (review 2: "PeopleMesh.Lod accepts h and v"), or an exception naming the level that was never meshed.</summary>
+    public BodyArrays Lod(string level) => LevelArrays(LevelIndex(level));
+
+    /// <summary>The LOD-H or LOD-V slot, or null when that level was never meshed.</summary>
+    public LevelSlot? LevelOf(string level)
+        => level is "h" or "v" ? _detailLevels.GetValueOrDefault(level) : throw new ArgumentException($"'{level}' is not a detail level (h or v)", nameof(level));
+
+    /// <summary>Fills the LOD-H or LOD-V slot, once (LookAssembler.MeshLevel). A second fill is refused: a level is a
+    /// pure function of its variant recipe, so a different second mesh would be a caller's bug, never a refresh.</summary>
+    public void SetLevel(string level, LevelSlot slot)
+    {
+        ArgumentNullException.ThrowIfNull(slot);
+        if (level is not ("h" or "v")) throw new ArgumentException($"'{level}' is not a detail level (h or v); LOD0-LOD2 come with the mesh", nameof(level));
+        if (slot.Kinds.Length != slot.Arrays.Positions.Length || slot.Bands.Length != slot.Arrays.Positions.Length)
+            throw new ArgumentException($"{Recipe.EnemyId} {level}: the kind and band bytes must have one entry per vertex (spec 5.5)", nameof(slot));
+        if (!_detailLevels.TryAdd(level, slot))
+            throw new InvalidOperationException($"{Recipe.EnemyId} already holds a level-{level} mesh");
+    }
+
+    internal BodyArrays LevelArrays(int li) => li <= 2 ? Lod(li) : Slot(li).Arrays;
+    internal byte[] LevelKinds(int li) => li <= 2 ? Kinds[li]! : Slot(li).Kinds;
+    internal byte[] LevelBands(int li) => li <= 2 ? Bands[li]! : Slot(li).Bands;
+    internal float LevelEpsilon(int li) => li <= 2 ? Epsilon[li] : Slot(li).Epsilon;
+    internal BodyRecipe LevelRecipe(int li) => li <= 2 ? Recipe : Slot(li).Recipe;
+
+    private LevelSlot Slot(int li)
+    {
+        if (li is < 0 or > 4) throw new ArgumentOutOfRangeException(nameof(li), li, "a people level index is 0-4");
+        var letter = LevelLetters[li];
+        return _detailLevels.TryGetValue(letter, out var s)
+            ? s
+            : throw new ArgumentException($"{Recipe.EnemyId} has no level-{letter} mesh; mesh its variant (LookAssembler.MeshLevel) before assembling at that level");
+    }
+
+    private readonly ConcurrentDictionary<string, PeopleMeshTopology> _topology = new(StringComparer.Ordinal);
+
+    /// <summary>The mesher's per-vertex side of a level (which part owns each vertex, the second part, d1 and d2,
+    /// where DETAIL starts and the cell), recorded when the level is meshed; null when it was not (a mesh read back
+    /// from the disk cache), in which case the chart re-meshes once to recover it.</summary>
+    public PeopleMeshTopology? TopologyOf(string level) => _topology.GetValueOrDefault(level);
+
+    internal void SetTopology(string level, PeopleMeshTopology topology) => _topology.TryAdd(level, topology);
+
+    private readonly ConcurrentDictionary<string, DetailInputs> _inputs = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The surface inputs of one level, handed in by whoever placed the detail (the armor and held builders, AR2b's
+    /// exposure; F2b's DetailBuilder records): the asset's published EDGE polylines in this mesh's frame (at most
+    /// SurfaceChart.MaxEdgesPerAsset) and the INK region records this mesh wants at this level. A legacy kit piece has
+    /// neither, and draws no edge band and no region. Set before the level's chart is first built (the chart is cached
+    /// with the mesh, spec 5.12.4); a later set is refused rather than silently ignored.
+    /// </summary>
+    public void SetDetailInputs(string level, IReadOnlyList<SurfaceChart.EdgeLine> edges, IReadOnlyList<InkRegion> records)
+    {
+        ArgumentNullException.ThrowIfNull(edges);
+        ArgumentNullException.ThrowIfNull(records);
+        LevelIndex(level);
+        if (Charts.Keys.Any(k => k.Level == level))
+            throw new InvalidOperationException($"{Recipe.EnemyId} level {level}: its chart is already built; hand the detail inputs in before the first assembly");
+        _inputs[level] = new DetailInputs(edges, records);
+    }
+
+    /// <summary>The level's surface inputs (none for a legacy piece).</summary>
+    public DetailInputs InputsOf(string level) => _inputs.GetValueOrDefault(level) ?? DetailInputs.None;
+
+    /// <summary>
+    /// The charts built for this mesh (LookAssembler.ChartOf fills it), by level letter AND the detail library the
+    /// assembler read: a chart's family bytes, pattern period and finish depend on that library, so two assemblers with
+    /// two libraries (the game has one; tests and the headless probe build several) can never be served each other's
+    /// chart from a mesh they share. The library is compared by reference: a library is immutable once loaded, and a
+    /// reload is a new object, so a reloaded library re-charts instead of reading a stale family.
+    /// </summary>
+    internal ConcurrentDictionary<(string Level, GearDetailsConfig? Library), Lazy<LookAssembler.ChartEntry>> Charts { get; } = new(ChartKeyComparer.Instance);
+
+    private sealed class ChartKeyComparer : IEqualityComparer<(string Level, GearDetailsConfig? Library)>
+    {
+        public static readonly ChartKeyComparer Instance = new();
+        public bool Equals((string Level, GearDetailsConfig? Library) a, (string Level, GearDetailsConfig? Library) b)
+            => string.Equals(a.Level, b.Level, StringComparison.Ordinal) && ReferenceEquals(a.Library, b.Library);
+        public int GetHashCode((string Level, GearDetailsConfig? Library) k)
+            => HashCode.Combine(StringComparer.Ordinal.GetHashCode(k.Level), k.Library is null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(k.Library));
+    }
+}
+
+/// <summary>The mesher's per-vertex side of one meshed level of a people mesh (spec 5.12.3; BodyMesher.MeshReport's
+/// arrays, copied out): the owning part, the second-nearest MASS part (-1 for none and for DETAIL), d1 and d2 in plan
+/// units (NaN on DETAIL), the first DETAIL vertex and the level's cell in plan units.</summary>
+public sealed record PeopleMeshTopology(int[] VertexPart, int[] VertexSecond, float[] D1, float[] D2, int MassVertexCount, float CellPlan);
+
+/// <summary>A level's surface inputs (<see cref="PeopleMesh.SetDetailInputs"/>).</summary>
+public sealed record DetailInputs(IReadOnlyList<SurfaceChart.EdgeLine> Edges, IReadOnlyList<InkRegion> Records)
+{
+    public static DetailInputs None { get; } = new([], []);
+}
+
+/// <summary>
+/// The people assembly's switches (spec 5.12.4, 5.12.6; review 2 RV4R2-15). <see cref="LegacyBytes"/> is F2d's
+/// legacy-bytes switch: the assembly with the finish rewrite and the channels left out, whose <c>Core.ComputeHash()</c>
+/// F2f's <c>people --legacy-bytes</c> prints (T83), so a layered look's un-rewritten bytes stay comparable.
+/// <see cref="Exposure"/> names, per mesh, the published edges Core's coverage algebra found exposed (AR2b, D177); left
+/// null, every edge a mesh publishes is exposed (a lone asset on a stand: nothing covers its edges).
+/// </summary>
+public sealed record PeopleAssemblyOptions
+{
+    public static PeopleAssemblyOptions Default { get; } = new();
+    public bool LegacyBytes { get; init; }
+    public Func<PeopleMesh, IReadOnlySet<string>>? Exposure { get; init; }
 }
 
 /// <summary>A base body (spec 5.1): one race, build and head, the innermost layer (0) of every look.</summary>
@@ -198,6 +335,15 @@ public sealed class LookAssembler
     private readonly ConcurrentDictionary<string, byte> _noticed = new(StringComparer.Ordinal);
     private readonly ParallelOptions _par;
 
+    /// <summary>
+    /// Revision 4 (F2d): the shared detail library (gear-details.json and its extensions; PeopleConfigs.Details), which
+    /// the people assembly reads for a tiered piece's finish (FinishRow), its field pattern (surfaces, patterns) and
+    /// tail, a legacy piece's surface family (byMaterial) and the look's INK region cap. Null for a caller that
+    /// predates the library: a legacy look then assembles exactly as before, and a tiered piece or an unmapped family
+    /// is a notice, never a guess.
+    /// </summary>
+    public GearDetailsConfig? Details { get; init; }
+
     public LookAssembler(KitCatalog kit, BodyConfig cfg, MaterialPaletteConfig palette, MutedRule muted,
                          IReadOnlyDictionary<string, int> slotCodes, ParallelOptions? par = null)
     {
@@ -242,12 +388,10 @@ public sealed class LookAssembler
         var recipe = kit.BaseRecipe(race, build, head);
         if (recipe.IsMiss)
             throw new InvalidOperationException($"{PeopleKit.BaseId(race, build, head)} resolved to MISS ({recipe.MissReason}); a look needs its base body");
-        var (arrays, kinds, bands, eps) = MeshAll(recipe, lods, report => (v, part) =>
-        {
-            var kind = BaseKindOf(part);
-            return ((byte)kind, BandIndex(BandOfRegion(kind)));
-        });
-        return new BaseMesh(race, build, head, recipe, Config, arrays, kinds, bands, eps);
+        var (arrays, kinds, bands, eps, topology) = MeshAll(recipe, lods, _ => BaseClassifier());
+        var mesh = new BaseMesh(race, build, head, recipe, Config, arrays, kinds, bands, eps);
+        if (topology is { } t) mesh.SetTopology("0", t);
+        return mesh;
     }
 
     /// <summary>
@@ -273,20 +417,68 @@ public sealed class LookAssembler
         Kit.Pieces.TryGetValue(piece.PieceId, out var kp);
         var masks = built.InvalidReason is null && kp is { InvalidReason: null, Forms.Count: > 0 }
                     && kp.Forms.All(f => f.Kind is KitFormKind.Shell or KitFormKind.Band);
+        var (arrays, kinds, bands, eps, topology) = MeshAll(built.Recipe, lods, _ => PieceClassifier(piece));
+        var mesh = new PieceMesh(piece, muted, masks, FirstPersonOf(piece), built.Recipe, Config, arrays, kinds, bands, eps);
+        if (topology is { } t) mesh.SetTopology("0", t);
+        return mesh;
+    }
+
+    /// <summary>A base vertex's kind and band: its part's region (<see cref="BaseKindOf"/>) and that region's band.</summary>
+    private Func<int, PartDef, (byte Kind, byte Band)> BaseClassifier() => (v, part) =>
+    {
+        var kind = BaseKindOf(part);
+        return ((byte)kind, BandIndex(BandOfRegion(kind)));
+    };
+
+    /// <summary>A piece vertex's kind and band: its part's swatch, and the piece's slot band (HEAD for hair).</summary>
+    private Func<int, PartDef, (byte Kind, byte Band)> PieceClassifier(LookPiece piece)
+    {
         var slotBand = BandIndex(piece.Slot);
         var headBand = BandIndex("HEAD");
-        var (arrays, kinds, bands, eps) = MeshAll(built.Recipe, lods, report => (v, part) =>
+        return (v, part) =>
         {
             var kind = SurfaceOf(part.Swatch);
             return ((byte)kind, kind == PeopleVertexKind.Hair ? headBand : slotBand);
-        });
-        return new PieceMesh(piece, muted, masks, FirstPersonOf(piece), built.Recipe, Config, arrays, kinds, bands, eps);
+        };
     }
 
-    private (BodyArrays?[], byte[]?[], byte[]?[], float[]) MeshAll(
+    /// <summary>
+    /// Revision 4 (spec 5.12.1; F2d): meshes one DETAIL LEVEL of a base body or piece - LOD-H ("h") or LOD-V ("v") -
+    /// from its one-level variant recipe (F2c's <c>PeopleKit.BaseRecipe(race, build, head, level)</c> or the
+    /// <c>PieceBuilder</c> level overload: <c>PieceLevels = 1</c>, the first cell c0/2 or c0/4, the same lattice origins),
+    /// and fills <paramref name="mesh"/>'s slot with its arrays, the same kind and band bytes the LOD0 mesh carries, its
+    /// facet error and its topology. The variant recipe is meshed at its first (only) cell; its own hash keys the masks
+    /// it casts and receives at that level, so a LOD-H mask is never served a LOD0 one.
+    /// </summary>
+    public void MeshLevel(PeopleMesh mesh, string level, BodyRecipe variant)
+    {
+        ArgumentNullException.ThrowIfNull(mesh);
+        ArgumentNullException.ThrowIfNull(variant);
+        if (level is not ("h" or "v")) throw new ArgumentException($"'{level}' is not a detail level (h or v)", nameof(level));
+        if (variant.IsMiss) throw new InvalidOperationException($"{variant.EnemyId} resolved to MISS ({variant.MissReason}); a level needs its variant");
+        var classify = mesh is PieceMesh pm ? PieceClassifier(pm.Piece) : BaseClassifier();
+        var a = BodyMesher.Build(variant, Config, 0, _par, out var report);
+        var k = new byte[a.Positions.Length];
+        var b = new byte[a.Positions.Length];
+        for (var v = 0; v < k.Length; v++)
+        {
+            var part = report.VertexPart[v];
+            (k[v], b[v]) = part >= 0 && part < variant.Parts.Length ? classify(v, variant.Parts[part]) : ((byte)PeopleVertexKind.Other, NoBand);
+        }
+        var eps = FacetError(a, BodyMesher.MassField(variant, Config, false));
+        mesh.SetLevel(level, new PeopleMesh.LevelSlot(variant, a, k, b, eps));
+        mesh.SetTopology(level, TopologyOf(report));
+    }
+
+    private static PeopleMeshTopology TopologyOf(BodyMesher.MeshReport report)
+        => new((int[])report.VertexPart.Clone(), (int[])report.VertexSecond.Clone(), (float[])report.VertexD1.Clone(),
+               (float[])report.VertexD2.Clone(), report.MassVertexCount, report.Cell);
+
+    private (BodyArrays?[], byte[]?[], byte[]?[], float[], PeopleMeshTopology?) MeshAll(
         BodyRecipe recipe, IReadOnlyList<int>? lods,
         Func<BodyMesher.MeshReport, Func<int, PartDef, (byte Kind, byte Band)>> classify)
     {
+        PeopleMeshTopology? topology = null;
         var arrays = new BodyArrays?[3];
         var kinds = new byte[]?[3];
         var bands = new byte[]?[3];
@@ -309,8 +501,11 @@ public sealed class LookAssembler
             kinds[lod] = k;
             bands[lod] = b;
             eps[lod] = FacetError(a, field);
+            // LOD0 is the one level of the three that carries people channels (spec 5.12.4); its topology is kept for
+            // the chart, which reads it lazily on the first channel assembly. LOD1 and LOD2 keep today's layout.
+            if (lod == 0) topology = TopologyOf(report);
         }
-        return (arrays, kinds, bands, eps);
+        return (arrays, kinds, bands, eps, topology);
     }
 
     /// <summary>
@@ -360,15 +555,26 @@ public sealed class LookAssembler
     {
         ArgumentNullException.ThrowIfNull(outer);
         ArgumentNullException.ThrowIfNull(inner);
-        var key = PieceBuilder.MaskKey(outer.Recipe.Hash, lod, MaskVersion);
-        return inner.Masks.GetOrAdd(key, _ => CutMask(outer, inner, lod));
+        if (lod is < 0 or > 2) inner.Lod(lod);   // the old message for an LOD that is not one of the three
+        return MaskAt(outer, inner, lod);
+    }
+
+    /// <summary>
+    /// <see cref="MaskOf"/> at a LEVEL INDEX (0-2 the three LODs, exactly as before; 3 LOD-H and 4 LOD-V, F2d): keyed by
+    /// the outer shell's recipe hash AT THAT LEVEL (its one-level variant's for LOD-H and LOD-V, a different hash), the
+    /// level index and the rule's version, so a LOD-H mask and a LOD0 mask can never be served for each other.
+    /// </summary>
+    internal ulong[] MaskAt(PieceMesh outer, PeopleMesh inner, int li)
+    {
+        var key = PieceBuilder.MaskKey(outer.LevelRecipe(li).Hash, li, MaskVersion);
+        return inner.Masks.GetOrAdd(key, _ => CutMask(outer, inner, li));
     }
 
     private ulong[] CutMask(PieceMesh outer, PeopleMesh inner, int lod)
     {
-        var a = inner.Lod(lod);
-        outer.Lod(lod);   // the outer shell must have been meshed at this LOD: its eps is measured on that mesh
-        var eps = outer.Epsilon[lod];
+        var a = inner.LevelArrays(lod);
+        outer.LevelArrays(lod);   // the outer shell must have been meshed at this LOD: its eps is measured on that mesh
+        var eps = outer.LevelEpsilon(lod);
         var tris = TriangleList(a);
         var bits = new ulong[(tris.Length / 3 + 63) / 64];
         if (!float.IsFinite(eps)) return bits;
@@ -413,7 +619,8 @@ public sealed class LookAssembler
     {
         var ordered = InLookOrder(look, baseMesh, pieces);
         var list = new List<string>();
-        var arrays = Build(look, baseMesh, ordered, ordered, lod, list, armsOnly: false, out sources);
+        if (lod is < 0 or > 2) baseMesh.Lod(lod);   // the old message for an LOD that is not one of the three
+        var arrays = Build(look, baseMesh, ordered, ordered, lod, list, armsOnly: false, finish: true, out sources);
         var budgets = Kit.Budgets.LookVerts;
         if (lod < budgets.Count && arrays.Positions.Length > budgets[lod])
             list.Add(string.Create(CultureInfo.InvariantCulture,
@@ -436,7 +643,8 @@ public sealed class LookAssembler
     {
         var ordered = InLookOrder(look, baseMesh, pieces);
         var shown = ordered.Where(p => p.FirstPerson).ToArray();
-        var arrays = Build(look, baseMesh, shown, shown, lod, new List<string>(), armsOnly: true, out var local);
+        if (lod is < 0 or > 2) baseMesh.Lod(lod);
+        var arrays = Build(look, baseMesh, shown, shown, lod, new List<string>(), armsOnly: true, finish: true, out var local);
         // Build numbers the pieces it drew; map them back to their place in the look.
         var index = shown.Select(p => ordered.ToList().IndexOf(p)).ToArray();
         sources = new AssemblySources(local.Mesh.Select(m => m < 0 ? -1 : index[m]).ToArray(), local.Vertex);
@@ -466,7 +674,9 @@ public sealed class LookAssembler
         // Revision 3: a piece's recipe id names its race (for the four non-Planoman races), build and head, so a piece of
         // another race - built on another body and lattice - can never be concatenated here either.
         var prefix = PieceBuilder.RecipePrefix(look.Race, look.Build);
-        static string Key(LookPiece p) => $"{p.PieceId}@{p.Material}#{p.Param}";
+        // A tiered piece's key names its tier, stratum and ply too (F2d): two layered pieces that differ only there are
+        // two meshes. An untiered piece's key is exactly the old one.
+        static string Key(LookPiece p) => p.Tier > 0 ? $"{p.PieceId}@{p.Material}#{p.Param}#t{p.Tier}:{p.Stratum}:{p.Ply}" : $"{p.PieceId}@{p.Material}#{p.Param}";
         var byKey = new Dictionary<string, PieceMesh>(StringComparer.Ordinal);
         foreach (var m in pieces) byKey.TryAdd(Key(m.Piece), m);
         var ordered = new List<PieceMesh>(look.Pieces.Count);
@@ -486,10 +696,18 @@ public sealed class LookAssembler
         return ordered;
     }
 
+    /// <summary>
+    /// The assembly proper, at a LEVEL INDEX <paramref name="lod"/> (0-2 the three LODs; 3 LOD-H and 4 LOD-V, F2d). With
+    /// <paramref name="finish"/> it also writes the finish of every TIERED piece (spec 5.12.6; <see cref="FinishOf"/>):
+    /// CUSTOM0.g, CUSTOM0.b and CUSTOM1.a from FinishRow.For(shading class, tier) on the piece's body, trim and hum
+    /// vertices (the surfaces baked in its material; hair, void, faction and miss vertices keep their bytes), and at
+    /// LOD1 and LOD2 the field pattern's tail (API.md B4). An untiered piece is never touched, so a legacy look
+    /// assembles byte for byte as before whatever <paramref name="finish"/> says (T83).
+    /// </summary>
     private BodyArrays Build(LookRecipe look, BaseMesh baseMesh, IReadOnlyList<PieceMesh> drawn, IReadOnlyList<PieceMesh> maskers,
-                             int lod, List<string> notices, bool armsOnly, out AssemblySources sources)
+                             int lod, List<string> notices, bool armsOnly, bool finish, out AssemblySources sources)
     {
-        var baseArrays = baseMesh.Lod(lod);
+        var baseArrays = baseMesh.LevelArrays(lod);
         var parts = new List<(PeopleMesh Mesh, PieceMesh? Piece, ulong[] Removed)>
         {
             (baseMesh, null, Removed(baseMesh, 0, maskers, lod)),
@@ -510,7 +728,7 @@ public sealed class LookAssembler
         var maps = new int[parts.Count][];
         for (var m = 0; m < parts.Count; m++)
         {
-            var a = parts[m].Mesh.Lod(lod);
+            var a = parts[m].Mesh.LevelArrays(lod);
             var removed = parts[m].Removed;
             var map = new int[a.Positions.Length];
             Array.Fill(map, -1);
@@ -539,13 +757,17 @@ public sealed class LookAssembler
         float buildMs = 0f;
         var clamps = new List<string>();
         var meshNotices = new List<string>();
+        var finishOf = new FinishBytes?[parts.Count];
+        if (finish)
+            for (var m = 1; m < parts.Count; m++)
+                if (parts[m].Piece is { Piece.Tier: > 0 } tiered) finishOf[m] = FinishOf(tiered.Piece, lod, notices);
 
         for (var m = 0; m < parts.Count; m++)
         {
             var (mesh, piece, _) = parts[m];
-            var a = mesh.Lod(lod);
-            var kinds = mesh.Kinds[lod]!;
-            var bandIx = mesh.Bands[lod]!;
+            var a = mesh.LevelArrays(lod);
+            var kinds = mesh.LevelKinds(lod);
+            var bandIx = mesh.LevelBands(lod);
             var map = maps[m];
             for (var v = 0; v < map.Length; v++)
             {
@@ -570,6 +792,15 @@ public sealed class LookAssembler
                 // mask) is already right: 1.0 on hum swatches, 0 elsewhere (spec 5.2).
                 c0[o * 4 + 3] = piece is not null && kind is PeopleVertexKind.Body or PeopleVertexKind.Trim or PeopleVertexKind.Hum
                     ? slotCodeOf[piece] : (byte)0;
+                // Spec 5.12.6 (F2d): a tiered piece's finish is written here, never meshed, on the surfaces baked in its
+                // material; at LOD1 and LOD2 its field pattern's tail rides the same bytes (API.md B4).
+                if (finishOf[m] is { } fin && kind is PeopleVertexKind.Body or PeopleVertexKind.Trim or PeopleVertexKind.Hum)
+                {
+                    c0[o * 4 + 1] = fin.Rough;
+                    c0[o * 4 + 2] = fin.Spec;
+                    c1[o * 4 + 3] = fin.Metal;
+                    if (fin.Ao < c.A) col[o] = new Color(c.R, c.G, c.B, fin.Ao);
+                }
             }
             foreach (var i in kept[m].Solid) solidOut.Add(map[i]);
             foreach (var i in kept[m].Flame) { flameOut.Add(map[i]); flameVerts.Add(map[i]); }
@@ -633,11 +864,11 @@ public sealed class LookAssembler
     /// if ANY present outer shell removes it).</summary>
     private ulong[] Removed(PeopleMesh inner, int innerLayer, IReadOnlyList<PieceMesh> maskers, int lod)
     {
-        var a = inner.Lod(lod);
+        var a = inner.LevelArrays(lod);
         var bits = new ulong[(TriangleCount(a) + 63) / 64];
         foreach (var p in Maskers(maskers, innerLayer))
         {
-            var m = MaskOf(p, inner, lod);
+            var m = MaskAt(p, inner, lod);
             for (var i = 0; i < bits.Length; i++) bits[i] |= m[i];
         }
         return bits;
@@ -712,6 +943,446 @@ public sealed class LookAssembler
         => Kit.Pieces.TryGetValue(p.PieceId, out var kp)
             ? kp.FirstPerson
             : p.Slot is "UPPER_ARMS" or "FOREARMS" or "HANDS" or "WRIST" or "FINGER" || p.PieceId == "placeholder.wrist";
+
+    // =================================================================================================================
+    // Revision 4 (F2d): the finish at assembly, the people assembly and its channels (spec 5.12.3-5.12.6; D168, D176,
+    // D177; review 2 RV4R2-15, RV4R2-16; API.md R1-R3, B4)
+    // =================================================================================================================
+    //
+    // WHY ASSEMBLY AND NOT MESHING. Everything here is a function of a piece that is already meshed and cached: the
+    // finish is per (shading class, tier), the chart per (piece, level), the exposure per look (which other slots cover
+    // an edge, D177), the region table per look (D176). So a tier change, a helmet swap or a new ornament record costs
+    // a rewrite of bytes, never a re-mesh, and the mesher - shared with every enemy - is not touched (spec 10.7).
+
+    /// <summary>One tiered piece's finish bytes at one level (CUSTOM0.g, CUSTOM0.b, CUSTOM1.a) and the ambient floor its
+    /// field pattern's tail bakes into COLOR.a at LOD1 and LOD2 (1 elsewhere: no bake).</summary>
+    private readonly record struct FinishBytes(byte Rough, byte Spec, byte Metal, float Ao);
+
+    /// <summary>The detail atlas, built once per process on first use (a tiered piece at LOD1 or LOD2 reads its tail).
+    /// A pure function of DetailAtlas.Version, so every assembler shares one.</summary>
+    private static readonly Lazy<byte[][]> AtlasLayers = new(() => DetailAtlas.Build(DetailAtlas.Version), LazyThreadSafetyMode.ExecutionAndPublication);
+
+    /// <summary>
+    /// A tiered piece's finish (spec 5.12.6): FinishRow.For(the shading class of its material, its tier) - polish as
+    /// roughness, specular and metal, never albedo (C8, C9). At LOD1 and LOD2 (API.md B4) the roughness also takes the
+    /// Toksvig term of its field pattern's tail (DetailAtlas.TailOf through ToksvigRoughness, the one law the shader's
+    /// fade uses), and COLOR.a the tail's occlusion by min, rescaled to the lite path's albedo-multiplied AO
+    /// (albedo x mix(1, a, ao_strength), so an AO of 1 - (1 - occlusion) / ao_strength darkens it exactly by the tail's
+    /// occlusion): the LOD0 to LOD1 swap at 20 tiles then changes nothing visible. A piece with no library, an unknown
+    /// material or an unmapped pattern is a notice and keeps its meshed bytes: a finish is never guessed.
+    /// </summary>
+    private FinishBytes? FinishOf(LookPiece piece, int li, List<string> notices)
+    {
+        if (Details is null)
+        {
+            notices.Add($"[people] piece {piece.PieceId} is tier {piece.Tier} but the assembler has no gear-details library; its finish is left as meshed (spec 5.12.6)");
+            return null;
+        }
+        if (!Palette.Materials.TryGetValue(piece.Material, out var swatch))
+        {
+            notices.Add($"[people] piece {piece.PieceId} is tier {piece.Tier} in material '{piece.Material}', which material-palette.json does not hold; its finish is left as meshed (D21)");
+            return null;
+        }
+        var (rough, spec, metal) = FinishRow.For(swatch.Mat, piece.Tier, Details);
+        var ao = 1f;
+        if (li is 1 or 2 && FieldPatternOf(piece, notices) is { } row)
+        {
+            var tail = DetailAtlas.TailOf(row, AtlasLayers.Value);
+            rough = DetailAtlas.ToksvigRoughness(rough, tail.SlopeVariance);
+            var k = Config.Mesher.Ao.Strength;
+            ao = k > 0f ? Math.Clamp(1f - (1f - tail.Occlusion) / k, 0f, 1f) : 1f;
+        }
+        return new FinishBytes(BodyMesher.Unorm8(rough), BodyMesher.Unorm8(spec), BodyMesher.Unorm8(metal), ao);
+    }
+
+    /// <summary>The finish bytes a tiered piece's body, trim and hum vertices take at LOD0 (the class and tier row through
+    /// FinishRow; no tail): what the finish rewrite writes, for the typed class x tier test and the sheets.</summary>
+    public (byte Rough, byte Spec, byte Metal)? FinishBytesOf(LookPiece piece)
+    {
+        ArgumentNullException.ThrowIfNull(piece);
+        if (piece.Tier <= 0) return null;
+        var f = FinishOf(piece, 0, new List<string>());
+        return f is { } b ? (b.Rough, b.Spec, b.Metal) : null;
+    }
+
+    /// <summary>
+    /// The SURFACE FAMILY of a piece (SurfaceChart.SubClasses; RF's fix 1, the total mapping of API.md section 9 item
+    /// 10): a <c>mail</c> stratum is <c>mail</c> whatever its metal (spec 3.7.10's byMaterial note); a faction tabard or
+    /// emblem is <c>cloth</c>; a piece with no material is hair, <c>fur</c>; every other piece reads byMaterial of its
+    /// material. Null when the library is missing or holds no row (the chart then packs the marked family 15 and the
+    /// shader draws the miss, D21).
+    /// </summary>
+    public string? PieceFamily(LookPiece piece)
+    {
+        ArgumentNullException.ThrowIfNull(piece);
+        if (piece.Stratum == "mail") return "mail";
+        if (piece.Material.StartsWith("tabard.", StringComparison.Ordinal) || piece.Material.StartsWith("emblem.", StringComparison.Ordinal))
+            return "cloth";
+        if (piece.Material.Length == 0) return "fur";
+        return Details is not null && Details.ByMaterial.TryGetValue(piece.Material, out var family) ? family : null;
+    }
+
+    /// <summary>
+    /// The families of the race anatomy colours that are MATERIALS rather than skin (API.md section 9 item 10: claws and
+    /// nails are horn, the Solteria armature and gilt are metal, the veil is cloth), keyed by the base palette's swatch
+    /// word. Every other fixed anatomy swatch is a miss here, so a new race colour must be given a family before its
+    /// vertices read as anything (SurfaceFamiliesAreTotal walks every swatch the shipped kit bakes).
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string> AnatomyFamilies = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["claw"] = "horn", ["nail"] = "horn", ["armature"] = "metal", ["gilt"] = "metal", ["veil"] = "cloth",
+    };
+
+    /// <summary>The field pattern row of a tiered piece: its family's surface ladder at its tier (Q3's one substitutive
+    /// row, spec 3.7.8), or null with a notice when the library has no such ladder or pattern.</summary>
+    private PatternRow? FieldPatternOf(LookPiece piece, List<string> notices)
+    {
+        if (Details is null || piece.Tier <= 0) return null;
+        var family = PieceFamily(piece);
+        if (family is null || !Details.Surfaces.TryGetValue(family, out var ladder) || ladder.Count < piece.Tier)
+        {
+            notices.Add($"[people] piece {piece.PieceId}: no surface ladder for family '{family}' at tier {piece.Tier}; no field pattern is drawn or baked (D21)");
+            return null;
+        }
+        if (!Details.Patterns.TryGetValue(ladder[piece.Tier - 1], out var row))
+        {
+            notices.Add($"[people] piece {piece.PieceId}: surfaces.{family} names pattern '{ladder[piece.Tier - 1]}', which patterns does not hold (D21)");
+            return null;
+        }
+        return row;
+    }
+
+    /// <summary>A level letter as the grammar's level (h LOD-H, v LOD-V: a people mesh's v is the arm level, never the
+    /// held item's V, which HeldBuilder owns).</summary>
+    public static GearGrammar.DetailLevel DetailLevelOf(string level) => level switch
+    {
+        "0" => GearGrammar.DetailLevel.Lod0,
+        "1" => GearGrammar.DetailLevel.Lod1,
+        "2" => GearGrammar.DetailLevel.Lod2,
+        "h" => GearGrammar.DetailLevel.LodH,
+        "v" => GearGrammar.DetailLevel.LodV,
+        _ => throw new ArgumentException($"'{level}' is not a people level; the levels are {string.Join(", ", PeopleMesh.LevelLetters)}", nameof(level)),
+    };
+
+    /// <summary>
+    /// THE PEOPLE ASSEMBLY (spec 5.12.4; review 2: "the side arrays and the table carried in PeopleArrays beside today's
+    /// Assemble, which keeps returning BodyArrays"): the look at one level, as the channel carrier. Core is the very
+    /// assembly <see cref="Assemble(LookRecipe, BaseMesh, IReadOnlyList{PieceMesh}, int)"/> makes (the finish of every
+    /// tiered piece written, the legacy pieces untouched); at V, LOD-H, LOD-V and LOD0 the side arrays follow:
+    /// <list type="bullet">
+    /// <item>each mesh's chart (<see cref="ChartOf"/>, cached with the mesh) copied vertex for vertex through the
+    ///   assembly's own source map, so a removed triangle's vertices never reach it;</item>
+    /// <item>CUSTOM2.z, the signed distance to the nearest EXPOSED edge (D177): the exposure is the look's
+    ///   (<see cref="PeopleAssemblyOptions.Exposure"/>), never the piece's, so a helmet swap rewrites a float and
+    ///   re-meshes nothing (T99);</item>
+    /// <item>the look's INK region table (D176): every mesh's records in look order (base first, then the pieces), merged
+    ///   and degraded by InkRegions.Build to the library's cap, each step one <c>[details] degraded</c> notice, and each
+    ///   vertex's region indices re-pointed into it;</item>
+    /// <item>CUSTOM3.b, the convexity post-pass (one fixed step, every level; spec 5.12.4);</item>
+    /// <item>the theta-seam split (SurfaceChart.SplitSeam), which appends the vertices it copies after every assembled
+    ///   one, so Core's vertex count can grow by the seam rings.</item>
+    /// </list>
+    /// LOD1 and LOD2 carry no side arrays (their Core has the tail bake). <see cref="PeopleAssemblyOptions.LegacyBytes"/>
+    /// leaves out the rewrite and the channels: its Core is byte for byte today's assembly (T83).
+    /// </summary>
+    public PeopleArrays AssemblePeople(LookRecipe look, BaseMesh baseMesh, IReadOnlyList<PieceMesh> pieces, string level,
+                                       out IReadOnlyList<string> notices, PeopleAssemblyOptions? options = null)
+    {
+        options ??= PeopleAssemblyOptions.Default;
+        var li = PeopleMesh.LevelIndex(level);
+        var ordered = InLookOrder(look, baseMesh, pieces);
+        var list = new List<string>();
+        var core = Build(look, baseMesh, ordered, ordered, li, list, armsOnly: false, finish: !options.LegacyBytes, out var sources);
+        var budgets = Kit.Budgets.LookVerts;
+        if (li <= 2 && li < budgets.Count && core.Positions.Length > budgets[li])
+            list.Add(string.Create(CultureInfo.InvariantCulture,
+                $"[people] look {look.MeshKey:x16} LOD{li} has {core.Positions.Length} vertices, over its budget {budgets[li]}"));
+        PeopleArrays result = options.LegacyBytes || SurfaceChart.PrecisionOf(DetailLevelOf(level)) is null
+            ? new PeopleArrays { Core = WithNotices(core, list), Level = level }
+            : Channels(look, baseMesh, ordered, core, sources, level, options, list);
+        notices = list.Where(n => _noticed.TryAdd(n, 0)).ToArray();
+        return result;
+    }
+
+    private PeopleArrays Channels(LookRecipe look, BaseMesh baseMesh, IReadOnlyList<PieceMesh> ordered, BodyArrays core,
+                                  AssemblySources sources, string level, PeopleAssemblyOptions options, List<string> list)
+    {
+        var dl = DetailLevelOf(level);
+        var precision = SurfaceChart.PrecisionOf(dl)!.Value;
+        var bind = SurfaceChart.CarriesBind(dl);
+        var per = precision == SurfaceChart.ChannelPrecision.Float ? 16 : 8;
+        var meshes = new PeopleMesh[ordered.Count + 1];
+        meshes[0] = baseMesh;
+        for (var i = 0; i < ordered.Count; i++) meshes[i + 1] = ordered[i];
+        var entries = meshes.Select(m => EntryOf(m, level)).ToArray();
+        foreach (var e in entries) list.AddRange(e.Notices);
+
+        // CUSTOM2.z per mesh, from the look's exposure.
+        var z = new float[meshes.Length][];
+        for (var m = 0; m < meshes.Length; m++)
+        {
+            var ch = entries[m].Chart;
+            var exposed = options.Exposure?.Invoke(meshes[m]) ?? new HashSet<string>(ch.EdgeNames, StringComparer.Ordinal);
+            z[m] = SurfaceChart.ExposedZ(ch, exposed, entries[m].CellTiles);
+        }
+
+        // The look's INK region table, and where each mesh's own records went in it.
+        var wanted = new List<InkRegion>();
+        var offsets = new int[meshes.Length];
+        for (var m = 0; m < meshes.Length; m++)
+        {
+            offsets[m] = wanted.Count;
+            wanted.AddRange(meshes[m].InputsOf(level).Records);
+        }
+        var cap = Math.Min(InkRegions.MaxRecords, Details?.Budgets.InkRegionsPerLook ?? InkRegions.MaxRecords);
+        var (table, degraded, over) = InkRegions.Build(wanted, cap, out var map);
+        list.AddRange(degraded);
+        if (over)
+            list.Add(string.Create(CultureInfo.InvariantCulture,
+                $"[details] look {look.MeshKey:x16} level {level} needs {table.Count} INK regions after every step, over its cap {cap} (T52)"));
+        var regions = table.Count > InkRegions.MaxRecords ? table.Take(InkRegions.MaxRecords).ToArray() : table;
+        int Remap(int m, int local)
+        {
+            if (local < 0) return -1;
+            var g = map[offsets[m] + local];
+            return g < regions.Count ? g : -1;
+        }
+
+        var total = core.Positions.Length;
+        var c2 = new byte[total * per];
+        var c3 = new byte[total * 4];
+        var uv = bind ? new float[total * 2] : [];
+        var uv2 = bind ? new float[total * 2] : [];
+        var tangent = new float[total * 4];
+        var wrap = new float[total];
+        for (var o = 0; o < total; o++)
+        {
+            var m = sources.Mesh[o] + 1;
+            var v = sources.Vertex[o];
+            var ch = entries[m].Chart;
+            Array.Copy(ch.Custom2, v * per, c2, o * per, per);
+            SurfaceChart.WriteC2(c2, precision, o, 2, z[m][v]);
+            var border = SurfaceChart.ReadC2(ch.Custom2, precision, v, 3);
+            SurfaceChart.WriteC2(c2, precision, o, 3, Remap(m, border >= 0 ? (int)border : -1));
+            var field = ch.Custom3[v * 4];
+            var fieldAt = field == InkRegions.NoRegionByte ? -1 : Remap(m, field);
+            c3[o * 4] = fieldAt < 0 ? InkRegions.NoRegionByte : (byte)fieldAt;
+            c3[o * 4 + 1] = ch.Custom3[v * 4 + 1];
+            c3[o * 4 + 2] = entries[m].Convexity[v];
+            c3[o * 4 + 3] = ch.Custom3[v * 4 + 3];
+            if (bind)
+            {
+                uv[o * 2] = ch.Uv[v * 2];
+                uv[o * 2 + 1] = ch.Uv[v * 2 + 1];
+                uv2[o * 2] = ch.Uv2[v * 2];
+                uv2[o * 2 + 1] = ch.Uv2[v * 2 + 1];
+            }
+            Array.Copy(ch.Tangent, v * 4, tangent, o * 4, 4);
+            wrap[o] = ch.WrapU[v];
+        }
+        var split = SurfaceChart.SplitSeam(core, precision, c2, c3, uv, uv2, tangent, wrap);
+        return new PeopleArrays
+        {
+            Core = WithNotices(split.Arrays, list),
+            Custom2 = split.Custom2,
+            Custom3 = split.Custom3,
+            Uv = split.Uv,
+            Uv2 = split.Uv2,
+            Tangent = split.Tangent,
+            Regions = regions,
+            Level = level,
+        };
+    }
+
+    /// <summary>One mesh's chart at one level, with what the assembly reads beside it: the level's cell in tiles (the
+    /// clamp of CUSTOM2.z), the convexity byte per vertex and the notices the chart raised (an unmapped family).</summary>
+    public sealed record ChartEntry(SurfaceChart.PieceChart Chart, float CellTiles, byte[] Convexity, IReadOnlyList<string> Notices);
+
+    /// <summary>The chart of <paramref name="mesh"/> at <paramref name="level"/> (V, LOD-H, LOD-V or LOD0), built once
+    /// and cached with the mesh (spec 5.12.4: "cached with the piece"), so a village sharing a shirt charts it once.</summary>
+    public SurfaceChart.PieceChart ChartOf(PeopleMesh mesh, string level) => EntryOf(mesh, level).Chart;
+
+    /// <summary>The convexity bytes of <paramref name="mesh"/> at <paramref name="level"/> (CUSTOM3.b; cached with the chart).</summary>
+    public byte[] ConvexityOf(PeopleMesh mesh, string level) => EntryOf(mesh, level).Convexity;
+
+    internal ChartEntry EntryOf(PeopleMesh mesh, string level)
+    {
+        ArgumentNullException.ThrowIfNull(mesh);
+        var li = PeopleMesh.LevelIndex(level);
+        var dl = DetailLevelOf(level);
+        if (SurfaceChart.PrecisionOf(dl) is null)
+            throw new ArgumentException($"level {level} carries no people channels (spec 5.12.4: only V, LOD-H, LOD-V and LOD0)", nameof(level));
+        return mesh.Charts.GetOrAdd((level, Details), _ => new Lazy<ChartEntry>(() => BuildEntry(mesh, level, li, dl), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+    }
+
+    private ChartEntry BuildEntry(PeopleMesh mesh, string level, int li, GearGrammar.DetailLevel dl)
+    {
+        var arrays = mesh.LevelArrays(li);
+        var recipe = mesh.LevelRecipe(li);
+        var notes = new List<string>();
+        var topo = mesh.TopologyOf(level) ?? Remeshed(mesh, level, li, recipe, arrays);
+        if (topo.VertexPart.Length != arrays.Positions.Length)
+            throw new InvalidOperationException($"{recipe.EnemyId} level {level}: its topology has {topo.VertexPart.Length} vertices for {arrays.Positions.Length}");
+        var locals = PartLocals(recipe, arrays, topo);
+        var side = new SurfaceChart.MeshSide(locals, topo.VertexPart, topo.VertexSecond, topo.D1, topo.D2, topo.MassVertexCount);
+        var used = topo.VertexPart.Distinct().OrderBy(i => i).ToArray();
+        if (used.Length > 0 && (used[0] < 0 || used[^1] >= recipe.Parts.Length))
+            throw new InvalidOperationException($"{recipe.EnemyId} level {level}: a vertex names part {used[0]}, outside the recipe's {recipe.Parts.Length}");
+        var traces = SurfaceChart.AxisTraces(arrays, side, used);
+        var piece = (mesh as PieceMesh)?.Piece;
+        var tier = piece?.Tier ?? 0;
+        var basePeriod = 0.0;
+        if (piece is { Tier: > 0 } && Details is not null && FieldPatternOf(piece, notes) is { Period: > 0 } row)
+            basePeriod = TierQuality.Pitch(row.Period, piece.Tier, Details) * recipe.Unit;
+        var asset = piece?.PieceId ?? "base";
+        var parts = used.Select(pi =>
+        {
+            var def = recipe.Parts[pi];
+            var trace = traces[pi];
+            return new SurfaceChart.ChartPart(pi, def.Id, asset, trace.Length,
+                                              def.Kind == PartKind.Membrane ? 0 : trace.MeanCircumference, basePeriod,
+                                              def.Kind is PartKind.Blob or PartKind.Slab);
+        }).ToArray();
+        var cellTiles = topo.CellPlan * recipe.Unit;
+        var inputs = mesh.InputsOf(level);
+        var chart = SurfaceChart.Build(arrays, side, parts, inputs.Edges, inputs.Records, dl, cellTiles,
+                                       piece is null ? "skin" : PieceFamily(piece) ?? "", tier);
+
+        // The family per vertex (CUSTOM3.g's low four bits): a base body and a piece are not one material throughout.
+        var families = FamiliesOf(mesh, li, arrays, topo, recipe);
+        var marked = 0;
+        for (var v = 0; v < families.Length; v++)
+        {
+            var sub = SurfaceChart.SubClassOf(families[v]);
+            if (sub == SurfaceChart.MarkedSubClass && (PeopleVertexKind)mesh.LevelKinds(li)[v] != PeopleVertexKind.Miss) marked++;
+            chart.Custom3[v * 4 + 1] = SurfaceChart.PackSubClassTier(sub, tier);
+        }
+        if (marked > 0)
+            notes.Add($"[people] {recipe.EnemyId} level {level}: {marked} vertices have no surface family (drawn as the miss, D21)");
+        return new ChartEntry(chart, cellTiles, ConvexityBytes(mesh, arrays, topo, recipe.Unit), notes);
+    }
+
+    /// <summary>A mesh read back without its topology (the disk cache keeps the arrays, not the mesher's report) is
+    /// meshed once more to recover it; the arrays must come back identical, or the cached mesh is not this recipe's.</summary>
+    private PeopleMeshTopology Remeshed(PeopleMesh mesh, string level, int li, BodyRecipe recipe, BodyArrays arrays)
+    {
+        var a = BodyMesher.Build(recipe, Config, li <= 2 ? li : 0, _par, out var report);
+        if (a.ComputeHash() != arrays.ComputeHash())
+            throw new InvalidOperationException($"{recipe.EnemyId} level {level}: re-meshing for its topology gave other arrays; the cached mesh is stale");
+        var t = TopologyOf(report);
+        mesh.SetTopology(level, t);
+        return t;
+    }
+
+    /// <summary>
+    /// Every vertex's part-local coordinates (spec 5.12.3; BodyGeometry.PartLocal), from the recipe's own geometry: each
+    /// part baked as the mesher bakes it (MASS or DETAIL, at the level's cell) and asked where the vertex sits on it
+    /// (Shape.Local at the vertex's position in plan units) - the very call the mesher's paint pass makes for regions
+    /// and skin weights, so the chart, the regions and the weights agree on where a vertex is. F2c's non-hashed
+    /// <c>MeshReport.PartLocal</c> exports the same numbers from inside the mesher; until a caller hands those in, this
+    /// derives them from the recipe, which every people mesh carries.
+    /// </summary>
+    private BodyGeometry.PartLocal[] PartLocals(BodyRecipe recipe, BodyArrays arrays, PeopleMeshTopology topo)
+    {
+        var splines = new Dictionary<string, BodyGeometry.BoneSpline>(StringComparer.Ordinal);
+        foreach (var b in recipe.Bones) splines[b.Id] = new BodyGeometry.BoneSpline(b.Ctrl, b.Frame, b.RmfRef);
+        var n = arrays.Positions.Length;
+        var shapes = new Dictionary<(int Part, bool Detail), BodyGeometry.Shape>();
+        for (var v = 0; v < n; v++)
+        {
+            var key = (topo.VertexPart[v], v >= topo.MassVertexCount);
+            if (!shapes.ContainsKey(key)) shapes[key] = BodyGeometry.Bake(recipe.Parts[key.Item1], splines, topo.CellPlan, key.Item2);
+        }
+        var locals = new BodyGeometry.PartLocal[n];
+        var unit = recipe.Unit;
+        Parallel.For(0, n, _par, v => locals[v] = shapes[(topo.VertexPart[v], v >= topo.MassVertexCount)].Local(arrays.Positions[v] / unit));
+        return locals;
+    }
+
+    /// <summary>
+    /// The surface family of every vertex of a mesh (API.md section 9 item 10, "F2d's mapping is total"):
+    /// <list type="bullet">
+    /// <item>a base body's key-swatch vertex reads its DOMINANT key: skin <c>skin</c>, the painted underlayer
+    ///   <c>cloth</c> (spec 5.12.7 gives the linen underlayer its own sheen, which a skin byte would deny it) and the
+    ///   painted shoe <c>leather</c>; an eye <c>skin</c>; a fixed anatomy colour its <see cref="AnatomyFamilies"/>
+    ///   family;</item>
+    /// <item>a piece's body, trim, hum and void vertices read the piece's family (<see cref="PieceFamily"/>), hair
+    ///   <c>fur</c>, a feature's skin and accent <c>skin</c>, a fixed race colour its anatomy family, the faction tabard
+    ///   and emblem <c>cloth</c>, and the miss stays the miss.</item>
+    /// </list>
+    /// "" (unmapped) packs the marked family and is counted into a notice.
+    /// </summary>
+    private string[] FamiliesOf(PeopleMesh mesh, int li, BodyArrays arrays, PeopleMeshTopology topo, BodyRecipe recipe)
+    {
+        var n = arrays.Positions.Length;
+        var kinds = mesh.LevelKinds(li);
+        var families = new string[n];
+        string Anatomy(string swatch) => AnatomyFamilies.TryGetValue(swatch, out var f) ? f : "";
+        if (mesh is BaseMesh b)
+        {
+            var sub = new Substitutes(this, b.Recipe, "#000000", "#000000", "#000000", "#000000");
+            for (var v = 0; v < n; v++)
+            {
+                var kind = (PeopleVertexKind)kinds[v];
+                if (kind == PeopleVertexKind.Eye) { families[v] = "skin"; continue; }
+                if (kind == PeopleVertexKind.Other) { families[v] = Anatomy(recipe.Parts[topo.VertexPart[v]].Swatch); continue; }
+                var (ws, wu, wf) = sub.Weights(arrays.Colors[v]);
+                families[v] = ws >= wu && ws >= wf ? "skin" : wu >= wf ? "cloth" : "leather";
+            }
+            return families;
+        }
+        var piece = ((PieceMesh)mesh).Piece;
+        var pieceFamily = PieceFamily(piece) ?? "";
+        var kitSwatch = Kit.Pieces.TryGetValue(piece.PieceId, out var kp) ? kp.Swatch : null;
+        // A fixed race colour is named by its part's swatch, or (a piece baked "fixed") by the kit piece's own swatch.
+        string FixedFamily(string partSwatch)
+            => AnatomyFamilies.ContainsKey(partSwatch) ? Anatomy(partSwatch) : kitSwatch is { } k ? Anatomy(k) : "";
+        for (var v = 0; v < n; v++)
+        {
+            families[v] = (PeopleVertexKind)kinds[v] switch
+            {
+                PeopleVertexKind.Hair => "fur",
+                PeopleVertexKind.Skin or PeopleVertexKind.Accent => "skin",
+                PeopleVertexKind.Fixed => FixedFamily(recipe.Parts[topo.VertexPart[v]].Swatch),
+                PeopleVertexKind.Tabard or PeopleVertexKind.Emblem => "cloth",
+                PeopleVertexKind.Miss => "",
+                _ => pieceFamily,
+            };
+        }
+        return families;
+    }
+
+    /// <summary>
+    /// CUSTOM3.b for every vertex (spec 5.12.4): a MASS vertex's convexity from the piece's own MASS field by the 7-point
+    /// Laplacian at the one fixed step (SurfaceChart.ConvexityByte), so LOD-H and LOD0 agree at coincident points; a
+    /// DETAIL vertex's (a rigid part of its own, not in the MASS field) from its one-ring of normals
+    /// (SurfaceChart.DetailConvexityByte), the same curvature measured on the mesh it was emitted as.
+    /// </summary>
+    private byte[] ConvexityBytes(PeopleMesh mesh, BodyArrays arrays, PeopleMeshTopology topo, float unit)
+    {
+        var n = arrays.Positions.Length;
+        var conv = new byte[n];
+        var field = mesh.Field;
+        var mass = Math.Min(topo.MassVertexCount, n);
+        Parallel.For(0, mass, _par, v => conv[v] = SurfaceChart.ConvexityByte(field, arrays.Positions[v], unit));
+        if (mass < n)
+        {
+            var ring = new List<int>[n - mass];
+            for (var i = 0; i < ring.Length; i++) ring[i] = new List<int>();
+            void Tri(int a, int b, int c)
+            {
+                foreach (var (x, y) in new[] { (a, b), (b, c), (c, a), (b, a), (c, b), (a, c) })
+                    if (x >= mass && !ring[x - mass].Contains(y)) ring[x - mass].Add(y);
+            }
+            for (var i = 0; i + 2 < arrays.IndicesCcw.Length; i += 3) Tri(arrays.IndicesCcw[i], arrays.IndicesCcw[i + 1], arrays.IndicesCcw[i + 2]);
+            for (var i = 0; i + 2 < arrays.FlameIndicesCcw.Length; i += 3) Tri(arrays.FlameIndicesCcw[i], arrays.FlameIndicesCcw[i + 1], arrays.FlameIndicesCcw[i + 2]);
+            for (var v = mass; v < n; v++)
+                conv[v] = SurfaceChart.DetailConvexityByte(arrays.Positions[v], arrays.Normals[v],
+                                                           ring[v - mass].Select(u => (arrays.Positions[u], arrays.Normals[u])), unit);
+        }
+        return conv;
+    }
+
 
     // =================================================================================================================
     // Key substitution (spec 5.5 step 2, D19, D20, D71)

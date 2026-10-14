@@ -61,5 +61,25 @@ public sealed class PeopleArrays
     /// byte from one array to the next can never hash the same. Equal across processes and across 1 and 8 threads.
     /// </summary>
     public ulong ComputePeopleHash()
-        => throw new NotImplementedException("PeopleArrays.ComputePeopleHash is F2d's (people spec 14.1.3.1, review-2 note N7); F1c froze its signature");
+    {
+        var h = 14695981039346656037UL;
+        void Byte(byte b) { h ^= b; h *= 1099511628211UL; }
+        void Int(int x) { Byte((byte)x); Byte((byte)(x >> 8)); Byte((byte)(x >> 16)); Byte((byte)(x >> 24)); }
+        void Floats(float[] a) { Int(a.Length); foreach (var f in a) Int(BitConverter.SingleToInt32Bits(f)); }
+        var core = Core.ComputeHash();
+        for (var i = 0; i < 8; i++) Byte((byte)(core >> (8 * i)));
+        Int(Custom2.Length);
+        foreach (var b in Custom2) Byte(b);
+        Int(Custom3.Length);
+        foreach (var b in Custom3) Byte(b);
+        Floats(Uv);
+        Floats(Uv2);
+        Floats(Tangent);
+        // The table as the shader receives it (InkRegions.Pack: 16 records x 12 floats, unused records zero), behind
+        // its length like every side array, so an empty table and a table of zero records hash alike only because they
+        // ARE alike on the GPU.
+        Floats(InkRegions.Pack(Regions));
+        foreach (var c in Level) { Byte((byte)c); Byte((byte)(c >> 8)); }
+        return h;
+    }
 }

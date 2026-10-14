@@ -15,9 +15,46 @@ namespace Game1.Core.Looks;
 /// selects the glint slot code baked into the piece's vertices.</para>
 /// <para><see cref="Param"/>: "" or the placement parameters that change the piece's geometry (spec 5.4), each
 /// "0.000" invariant, joined by ","; see <see cref="LookOutfit"/> for what each form contributes.</para>
+/// <para>Revision 4 (spec 5.12.6, review 2 RV4R2-16; F2d): <see cref="Tier"/>, <see cref="Stratum"/> and
+/// <see cref="Ply"/>, the three facts a LAYERED (or composed) piece carries and a legacy kit piece does not.</para>
 /// </summary>
 public sealed record LookPiece(string PieceId, string Material, int Layer, string Slot, string Surface,
-                               string EquipSlot, string Param);
+                               string EquipSlot, string Param)
+{
+    /// <summary>
+    /// The gear tier the piece was composed at, 1-4 (spec 3.7.8: tier is quality), or 0 for an UNTIERED piece - every
+    /// legacy kit piece until AR8 retires the legacy path. Assembly reads it for the finish row (spec 5.12.6: the
+    /// finish is written per (shading class, tier), never meshed) and packs it into CUSTOM3.g with the tiered flag
+    /// (SurfaceChart.PackSubClassTier); a piece with Tier 0 keeps today's bytes exactly, so the legacy
+    /// <c>[peoplehash]</c> lines hold (T83).
+    ///
+    /// WHY AN INIT PROPERTY AND NOT A POSITIONAL FIELD. Every legacy constructor call (the kit's own pieces, the race
+    /// replacements, every test fixture) is then untouched and reads Tier 0, and the canonical text below names the
+    /// three only when Tier is above 0, so no legacy look's MeshText, MeshKey or Hash moves (review 2: "written into the
+    /// canonical text only when Tier &gt; 0"). The tier that selects the finish row is therefore in the look's MeshKey
+    /// exactly when it changes a byte.
+    /// </summary>
+    public int Tier { get; init; }
+
+    /// <summary>The stratum of a layered piece (one of GearGrammar.Strata: body, under, soft, mail, rigid, over, trim,
+    /// worn; spec 3.8.2), "" on a legacy piece. A <c>mail</c> stratum reads the <c>mail</c> surface family whatever its
+    /// metal (spec 3.7.10 byMaterial's note), so it reaches the per-vertex family byte.</summary>
+    public string Stratum { get; init; } = "";
+
+    /// <summary>The ply inside the stratum (0 the innermost), so two assets of one stratum (a breastplate and its
+    /// plackart) order and key apart; 0 on a legacy piece.</summary>
+    public int Ply { get; init; }
+
+    /// <summary>
+    /// The piece's entry in the look's canonical text (spec 4.1): <c>id@material#equipSlot#param</c>, and for a tiered
+    /// piece <c>#t&lt;tier&gt;:&lt;stratum&gt;:&lt;ply&gt;</c> after it. One writer, so MeshText and every cache key that
+    /// names a piece agree on where the tier goes.
+    /// </summary>
+    public string KeyText()
+        => Tier > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"{PieceId}@{Material}#{EquipSlot}#{Param}#t{Tier}:{Stratum}:{Ply}")
+            : $"{PieceId}@{Material}#{EquipSlot}#{Param}";
+}
 
 /// <summary>
 /// One flair entry (D51; players only). Anchor "main" | "off" | "armor" | "accessory"; Kind "glyph" | "glint" |
@@ -86,7 +123,7 @@ public sealed class LookRecipe
     public string MeshText()
         => string.Create(CultureInfo.InvariantCulture,
                $"kit={KitVersion}{(NamesRace ? "|race=" + Race : "")}|build={Build}|head={Head}|skin={SkinTone}{(NamesRace ? "|accent=" + AccentTone.ToString(CultureInfo.InvariantCulture) : "")}|hair={HairTone}|under={UnderlayerTint}|muted={(Muted ? 1 : 0)}")
-           + "|pieces=" + string.Join(",", Pieces.Select(p => $"{p.PieceId}@{p.Material}#{p.EquipSlot}#{p.Param}"));
+           + "|pieces=" + string.Join(",", Pieces.Select(p => p.KeyText()));
 
     /// <summary><see cref="MeshText"/> plus the splay, the wings' rest yield (revision 3, only when it is not zero,
     /// so a wingless look's text is unchanged), the held items, the flair, the mark and the dev marker. The wing yield

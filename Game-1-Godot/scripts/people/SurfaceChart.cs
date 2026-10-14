@@ -175,12 +175,116 @@ public static class SurfaceChart
     /// <param name="Uv2">The bind-space z and the octahedral bind normal; empty on LOD0.</param>
     /// <param name="Tangent">The grain direction and its sign, xyzw per vertex.</param>
     public sealed record PieceChart(int VertexCount, ChannelPrecision Precision, byte[] Custom2, byte[] Custom3, float[] Uv,
-                                    float[] Uv2, float[] Tangent, IReadOnlyList<string> EdgeNames, float[] EdgeDistances);
+                                    float[] Uv2, float[] Tangent, IReadOnlyList<string> EdgeNames, float[] EdgeDistances)
+    {
+        /// <summary>
+        /// Per vertex, the u length over which its part's chart wraps once round the section (N x basePeriod, or the
+        /// mean circumference where the asset has no field period), 0 on an open part (a membrane). F2d's addition
+        /// beside the frozen positional shape (init-only, so no construction elsewhere changes): the theta-seam split
+        /// at assembly (<see cref="SplitSeam"/>) reads it to know, for a triangle whose u spans more than half of it,
+        /// that the span is the wrap and not the surface. Never uploaded.
+        /// </summary>
+        public float[] WrapU { get; init; } = [];
+    }
+
+    /// <summary>The seam band in plan units: a MASS vertex whose two nearest parts' distances differ by less than this
+    /// fades its pattern toward the mean (CUSTOM3.a below 255). LOD0's cell (0.0221 plan, fact 120), held fixed at every
+    /// level, so a seam fades over the same width on LOD-H and LOD0 and does not pop at the 6-tile swap.</summary>
+    public const float SeamBandPlan = 0.0221f;
+
+    /// <summary>cos(15 degrees): on LOD0 a blob's or slab's latitude-longitude chart fades its pattern to the mean where
+    /// |local x| (the sine of the latitude about the part's own axis) is above this, within <see cref="PoleFadeDeg"/>
+    /// of either pole. Written as its value so no cosine is evaluated at run time.</summary>
+    public const float PoleFadeSine = 0.9659258f;
+
+    /// <summary>The convexity that saturates CUSTOM3.b, in plan units^-1 (curvature in PLAN space, so one plate reads one
+    /// byte on every race whatever its tiles-per-plan Unit): what <see cref="ConvexityByte"/>'s fixed step reads on a
+    /// sphere of radius 0.016 plan (two LOD-H cells). That sphere's true mean-curvature sum is 2 / 0.016 = 125, but the
+    /// step (0.008 plan) is half its radius, so the 7-point stencil under-reads it: 2 / R x 0.944 at a point on a
+    /// stencil axis (118.03), up to 2 / R x 1.12 between the axes. The saturation is that least reading, rounded down, so
+    /// EVERY point of the 0.016 sphere is a full byte (LookAssemblerTests.ConvexitySaturatesInPlanSpaceOnEveryRace).
+    /// Anything tighter (a rolled hem, a shell's cut edge, a rivet's rim) is a full fake bevel; a 0.03 dome reads about
+    /// 0.56 of it; a limb (2 / 0.25 = 8) reads within nine steps of flat, which is what a fake bevel should do there.</summary>
+    public const float ConvexitySaturationPerPlan = 118f;
+
+    /// <summary>
+    /// CUSTOM3.b at one MASS vertex (spec 5.12.4): the mean curvature of the piece's own field, by the 7-point Laplacian
+    /// at ONE FIXED STEP of <see cref="ConvexityStepPlan"/> plan at every level (6 extra field evaluations), normalised by
+    /// the gradient length the same six give - so a pseudo-distance (a blob's superellipsoid field, whose gradient is not
+    /// 1) gives the byte an exact distance gives at the same curvature, and LOD-H and LOD0 agree at coincident points
+    /// whatever their cells (T98). 128 is flat, above convex. <paramref name="fieldTiles"/> takes and returns tiles (the
+    /// people mesh's Field), <paramref name="unit"/> is tiles per plan unit.
+    /// </summary>
+    public static byte ConvexityByte(Func<Vector3, float> fieldTiles, Vector3 pTiles, float unit)
+    {
+        ArgumentNullException.ThrowIfNull(fieldTiles);
+        var h = ConvexityStepPlan * unit;
+        double F(float dx, float dy, float dz) => fieldTiles(pTiles + new Vector3(dx, dy, dz));
+        var f0 = F(0, 0, 0);
+        double xp = F(h, 0, 0), xm = F(-h, 0, 0), yp = F(0, h, 0), ym = F(0, -h, 0), zp = F(0, 0, h), zm = F(0, 0, -h);
+        var lap = (xp + xm + yp + ym + zp + zm - 6 * f0) / ((double)h * h);
+        double gx = (xp - xm) / (2.0 * h), gy = (yp - ym) / (2.0 * h), gz = (zp - zm) / (2.0 * h);
+        var g = Math.Sqrt(gx * gx + gy * gy + gz * gz);
+        if (!(g > 1e-9) || !double.IsFinite(lap)) return FlatConvexity;
+        return ConvexityFromCurvature(lap / g, unit);
+    }
+
+    /// <summary>
+    /// CUSTOM3.b at one DETAIL vertex: the same mean-curvature sum measured on the emitted mesh, as twice the mean over
+    /// its one-ring of (n_v - n_u) . (p_v - p_u) / |p_v - p_u|^2 (on a sphere of radius R every term is 1 / R, so a DETAIL
+    /// boss and a MASS dome of one radius give one byte). A crease's split normals share a face, so a creased edge reads
+    /// flat here: its bevel is geometry (the crease-loop emitter), not this byte.
+    /// </summary>
+    public static byte DetailConvexityByte(Vector3 p, Vector3 n, IEnumerable<(Vector3 P, Vector3 N)> ring, float unit)
+    {
+        ArgumentNullException.ThrowIfNull(ring);
+        double sum = 0;
+        var count = 0;
+        foreach (var (q, m) in ring)
+        {
+            var dp = p - q;
+            var l2 = (double)dp.LengthSquared();
+            if (!(l2 > 1e-18)) continue;
+            sum += (n - m).Dot(dp) / l2;
+            count++;
+        }
+        return count == 0 ? FlatConvexity : ConvexityFromCurvature(2 * sum / count, unit);
+    }
+
+    /// <summary>A mean-curvature sum in tiles^-1 as the CUSTOM3.b byte: per plan unit, over
+    /// <see cref="ConvexitySaturationPerPlan"/>, clamped to -1..1, mapped round 128. Curvature is an inverse length, so a
+    /// sum in tiles^-1 becomes plan units^-1 by MULTIPLYING by the Unit (tiles per plan unit): a sphere of radius r plan
+    /// is r x Unit tiles, its sum 2 / (r x Unit) tiles^-1, and x Unit gives back 2 / r. Dividing instead would make the
+    /// byte scale as 1 / Unit^2, so the same plate would read a weaker bevel on a larger race.</summary>
+    public static byte ConvexityFromCurvature(double perTile, float unit)
+    {
+        var c = Math.Clamp(perTile * unit / ConvexitySaturationPerPlan, -1.0, 1.0);
+        return (byte)Math.Clamp(128 + (int)Math.Floor(127 * c + 0.5), 1, 255);
+    }
+
+    /// <summary>Bins along a part's own axis for its length, circumference and tangent estimates (spec 5.12.3): the
+    /// centroid of each bin's vertices traces the part's spine, so its polyline length is the part's length and the
+    /// mean distance of a bin's vertices from its centroid is the section's radius. Sixteen bins resolve a forearm's
+    /// taper and a torso's waist without one bin ever holding a single ring.</summary>
+    public const int AxisBins = 16;
 
     /// <summary>N = round(mean circumference / basePeriod), at least 1: the one repeat count of an (asset, part)
     /// (spec 5.12.3, RV4R-25).</summary>
     public static int RepeatCount(double meanCircumference, double basePeriod)
-        => throw new NotImplementedException("SurfaceChart.RepeatCount is F2d's (people spec 14.1.3.1); F1c froze its signature");
+    {
+        if (!(basePeriod > 0) || !(meanCircumference > 0)) return 1;
+        return Math.Max(1, (int)Math.Floor(meanCircumference / basePeriod + 0.5));
+    }
+
+    /// <summary>The u length one wrap of a part spans: N x basePeriod (so the field pattern meets itself exactly at the
+    /// seam), or the mean circumference itself where the asset has no field period (a plain or legacy surface: u is
+    /// then the true arc length round the section). 0 for an open part (mean circumference 0).</summary>
+    public static double WrapOf(ChartPart part)
+    {
+        ArgumentNullException.ThrowIfNull(part);
+        if (!(part.MeanCircumference > 0)) return 0;
+        return part.BasePeriod > 0 ? RepeatCount(part.MeanCircumference, part.BasePeriod) * part.BasePeriod : part.MeanCircumference;
+    }
 
     /// <summary>
     /// The chart of one meshed piece at one level (<paramref name="cell"/> its cell in tiles): u, v, the tangent, the
@@ -195,7 +299,394 @@ public static class SurfaceChart
     public static PieceChart Build(BodyArrays arrays, MeshSide side, IReadOnlyList<ChartPart> parts, IReadOnlyList<EdgeLine> edges,
                                    IReadOnlyList<InkRegion> table, GearGrammar.DetailLevel level, float cell,
                                    string surfaceFamily, int tier)
-        => throw new NotImplementedException("SurfaceChart.Build is F2d's (people spec 14.1.3.1); F1c froze its signature");
+    {
+        ArgumentNullException.ThrowIfNull(arrays);
+        ArgumentNullException.ThrowIfNull(side);
+        ArgumentNullException.ThrowIfNull(parts);
+        ArgumentNullException.ThrowIfNull(edges);
+        ArgumentNullException.ThrowIfNull(table);
+        ArgumentNullException.ThrowIfNull(surfaceFamily);
+        var precision = PrecisionOf(level)
+            ?? throw new ArgumentException($"level {level} carries no people channels (spec 5.12.4: only V, LOD-H, LOD-V and LOD0)", nameof(level));
+        var n = arrays.Positions.Length;
+        if (side.PartLocal.Count != n || side.VertexPart.Length != n || side.VertexSecond.Length != n
+            || side.VertexD1.Length != n || side.VertexD2.Length != n)
+            throw new ArgumentException($"the mesh side has {side.PartLocal.Count} part-local coordinates for {n} vertices; it must be the same mesh", nameof(side));
+        if (edges.Count > MaxEdgesPerAsset)
+            throw new ArgumentException($"{edges.Count} published edges; an asset keeps distances to at most {MaxEdgesPerAsset} (spec 5.12.4)", nameof(edges));
+        if (!(cell > 0f)) throw new ArgumentOutOfRangeException(nameof(cell), cell, "the level's cell is positive (tiles)");
+        if (table.Count >= InkRegions.NoRegionByte)
+            throw new ArgumentException($"{table.Count} INK records on one piece; a region index is a byte below {InkRegions.NoRegionByte}", nameof(table));
+
+        var byIndex = new Dictionary<int, ChartPart>();
+        foreach (var p in parts)
+            if (!byIndex.TryAdd(p.PartIndex, p))
+                throw new ArgumentException($"part index {p.PartIndex} ({p.PartId}) is charted twice", nameof(parts));
+
+        var bind = CarriesBind(level);
+        var lod0 = level == GearGrammar.DetailLevel.Lod0;
+        var c2 = new byte[n * Stride * (precision == ChannelPrecision.Float ? 4 : 2)];
+        var c3 = new byte[n * Stride];
+        var uv = bind ? new float[n * 2] : [];
+        var uv2 = bind ? new float[n * 2] : [];
+        var tangent = new float[n * Stride];
+        var wrap = new float[n];
+        var us = new double[n];
+        var vs = new double[n];
+        var g = PackSubClassTier(SubClassOf(surfaceFamily), tier);
+        var farZ = EdgeClampCells * cell;
+
+        // u, v, the wrap, the region indices, the seam weight and the bind channels: each a function of its own vertex.
+        for (var v = 0; v < n; v++)
+        {
+            var pi = side.VertexPart[v];
+            if (!byIndex.TryGetValue(pi, out var part))
+                throw new ArgumentException($"vertex {v} belongs to part {pi}, which the chart was not given (a chart is never guessed)", nameof(parts));
+            var l = side.PartLocal[v];
+            var t = AxisParam(l);
+            var w = WrapOf(part);
+            us[v] = w > 0 ? Theta01(l) * w : OpenU(l) * Math.Max(part.Length, 0);
+            vs[v] = t * Math.Max(part.Length, 0);
+            wrap[v] = (float)w;
+
+            var field = (byte)InkRegions.NoRegionByte;
+            var border = InkRegions.NoRegionFloat;
+            for (var r = 0; r < table.Count; r++)
+            {
+                var rec = table[r];
+                if (us[v] < rec.U0 || us[v] > rec.U1 || vs[v] < rec.V0 || vs[v] > rec.V1) continue;
+                if (rec.Kind == "field") { if (field == InkRegions.NoRegionByte) field = (byte)r; }
+                else if (border < 0) border = r;
+            }
+
+            var seam = SeamWeight(side, v);
+            if (lod0 && part.BindSpace) seam = Math.Min(seam, PoleWeight(l));
+
+            WriteC2(c2, precision, v, (float)us[v], (float)vs[v], farZ, border);
+            c3[v * 4] = field;
+            c3[v * 4 + 1] = g;
+            c3[v * 4 + 2] = FlatConvexity;
+            c3[v * 4 + 3] = BodyMesher.Unorm8(seam);
+            if (bind && part.BindSpace)
+            {
+                var pos = arrays.Positions[v];
+                uv[v * 2] = pos.X;
+                uv[v * 2 + 1] = pos.Y;
+                uv2[v * 2] = pos.Z;
+                uv2[v * 2 + 1] = PackOctahedral(arrays.Normals[v]);
+            }
+        }
+
+        // The grain (the along-bone direction in the surface plane) and its handedness, per part.
+        WriteTangents(arrays, side, byIndex, us, wrap, tangent);
+
+        // The signed distance of every vertex to every published edge, vertex-major, cached with the piece.
+        var names = new string[edges.Count];
+        for (var e = 0; e < edges.Count; e++) names[e] = edges[e].Name;
+        var dist = new float[n * edges.Count];
+        for (var v = 0; v < n; v++)
+            for (var e = 0; e < edges.Count; e++)
+                dist[v * edges.Count + e] = SignedEdgeDistance(arrays.Positions[v], arrays.Normals[v], edges[e].Points);
+
+        return new PieceChart(n, precision, c2, c3, uv, uv2, tangent, names, dist) { WrapU = wrap };
+    }
+
+    /// <summary>The part's own axis parameter in [0, 1]: (local x + 1) / 2. A loft's local x is 2s - 1, so this is its
+    /// arc fraction s; a blob's, slab's and facet's is its normalised local x, the axis their latitude is measured
+    /// from; a membrane's is 2s - 1 along its spars. One expression for every kind, so no kind can be charted by a
+    /// different rule.</summary>
+    public static double AxisParam(BodyGeometry.PartLocal l) => Math.Clamp((l.L.X + 1.0) * 0.5, 0.0, 1.0);
+
+    /// <summary>The angle round the part's axis as a fraction of a turn, [0, 1): atan2(local z, local y), measured from
+    /// the section's N axis (theta 0, spec 3.2) toward B. A loft's local y and z are the section's normalised axes, so
+    /// this is the eccentric angle of its ellipse, which spaces a pattern evenly round any section; a blob's and slab's
+    /// are its normalised local y and z about its x axis. A mirrored part's negated local z runs it the other way, which
+    /// is the handedness the tangent's w carries (rule R1).</summary>
+    public static double Theta01(BodyGeometry.PartLocal l)
+    {
+        double y = l.L.Y, z = l.L.Z;
+        if (y == 0 && z == 0) return 0;
+        var a = Math.Atan2(z, y) / (2 * Math.PI);
+        return a < 0 ? a + 1 : a;
+    }
+
+    /// <summary>An open part's u parameter in [0, 1] (a membrane's local y, 2v - 1, across its sheet).</summary>
+    private static double OpenU(BodyGeometry.PartLocal l) => Math.Clamp((l.L.Y + 1.0) * 0.5, 0.0, 1.0);
+
+    /// <summary>The seam weight (spec 5.12.3): 1 inside a part, falling to 0 where the vertex's two nearest MASS parts
+    /// are equally near (d1 = d2, the boundary of a shell and its shellWith companion, a fillet), over
+    /// <see cref="SeamBandPlan"/>. A DETAIL vertex (one part, d1 NaN) and a MASS vertex with no second part are 1.</summary>
+    public static float SeamWeight(MeshSide side, int v)
+    {
+        ArgumentNullException.ThrowIfNull(side);
+        if (v >= side.MassVertexCount || side.VertexSecond[v] < 0) return 1f;
+        var d1 = side.VertexD1[v];
+        var d2 = side.VertexD2[v];
+        if (!float.IsFinite(d1) || !float.IsFinite(d2)) return 1f;
+        return Math.Clamp(Math.Abs(d2 - d1) / SeamBandPlan, 0f, 1f);
+    }
+
+    /// <summary>The pole fade of a blob's or slab's LOD0 chart: 1 below 75 degrees of latitude, falling linearly to 0 at
+    /// the pole (the spangenhelm's point, the crown, the end of the hand), where every longitude meets.</summary>
+    public static float PoleWeight(BodyGeometry.PartLocal l)
+    {
+        var s = Math.Abs(l.L.X);
+        if (s <= PoleFadeSine) return 1f;
+        return Math.Clamp((1f - s) / (1f - PoleFadeSine), 0f, 1f);
+    }
+
+    private static void WriteC2(byte[] c2, ChannelPrecision precision, int v, float u, float vv, float z, float w)
+    {
+        if (precision == ChannelPrecision.Float)
+        {
+            var o = v * 16;
+            BitConverter.TryWriteBytes(c2.AsSpan(o, 4), u);
+            BitConverter.TryWriteBytes(c2.AsSpan(o + 4, 4), vv);
+            BitConverter.TryWriteBytes(c2.AsSpan(o + 8, 4), z);
+            BitConverter.TryWriteBytes(c2.AsSpan(o + 12, 4), w);
+        }
+        else
+        {
+            var o = v * 8;
+            BitConverter.TryWriteBytes(c2.AsSpan(o, 2), BitConverter.HalfToUInt16Bits((Half)u));
+            BitConverter.TryWriteBytes(c2.AsSpan(o + 2, 2), BitConverter.HalfToUInt16Bits((Half)vv));
+            BitConverter.TryWriteBytes(c2.AsSpan(o + 4, 2), BitConverter.HalfToUInt16Bits((Half)z));
+            BitConverter.TryWriteBytes(c2.AsSpan(o + 6, 2), BitConverter.HalfToUInt16Bits((Half)w));
+        }
+    }
+
+    /// <summary>CUSTOM2 component <paramref name="c"/> (0 u, 1 v, 2 z, 3 w) of vertex <paramref name="v"/>, read back from
+    /// its upload bytes in either precision: the tests' and the assembler's one reader.</summary>
+    public static float ReadC2(byte[] c2, ChannelPrecision precision, int v, int c)
+    {
+        ArgumentNullException.ThrowIfNull(c2);
+        return precision == ChannelPrecision.Float
+            ? BitConverter.ToSingle(c2, v * 16 + c * 4)
+            : (float)BitConverter.UInt16BitsToHalf(BitConverter.ToUInt16(c2, v * 8 + c * 2));
+    }
+
+    /// <summary>Writes CUSTOM2 component <paramref name="c"/> of vertex <paramref name="v"/> in either precision.</summary>
+    public static void WriteC2(byte[] c2, ChannelPrecision precision, int v, int c, float value)
+    {
+        ArgumentNullException.ThrowIfNull(c2);
+        if (precision == ChannelPrecision.Float) BitConverter.TryWriteBytes(c2.AsSpan(v * 16 + c * 4, 4), value);
+        else BitConverter.TryWriteBytes(c2.AsSpan(v * 8 + c * 2, 2), BitConverter.HalfToUInt16Bits((Half)value));
+    }
+
+    /// <summary>
+    /// The grain and its sign (spec 5.12.3; rule R1). Per part: the vertices are binned along the part's own axis
+    /// (<see cref="AxisBins"/>), each bin's centroid traced, and a vertex's grain is the centroid path's direction at its
+    /// axis parameter, projected into the plane of its normal (the along-bone direction in the surface: the brushing of
+    /// plate, the run of quilting, the frame ANISOTROPY_FLOW needs). Where that projection vanishes (a blob's pole looks
+    /// straight down its axis) the grain is the normal crossed with the part's axis turned a quarter, a fixed choice
+    /// that never depends on the vertex order. The sign w is ONE per part: the sign of the area-weighted agreement
+    /// between cross(N, T) (Godot's binormal for w = +1) and the chart's own u direction over the part's triangles that
+    /// do not straddle the theta seam; a mirrored .L part, whose u runs the other way, takes the other sign.
+    /// </summary>
+    private static void WriteTangents(BodyArrays arrays, MeshSide side, Dictionary<int, ChartPart> parts, double[] us,
+                                      float[] wrap, float[] tangent)
+    {
+        var n = arrays.Positions.Length;
+        var axis = AxisTraces(arrays, side, parts.Keys);
+        for (var v = 0; v < n; v++)
+        {
+            var dir = axis[side.VertexPart[v]].DirectionAt(AxisParam(side.PartLocal[v]));
+            var nrm = arrays.Normals[v];
+            var t = dir - nrm * dir.Dot(nrm);
+            if (t.LengthSquared() < 1e-12f)
+            {
+                var side2 = Math.Abs(nrm.X) < 0.9f ? new Vector3(1, 0, 0) : new Vector3(0, 0, 1);
+                t = nrm.Cross(side2);
+            }
+            t = t.Normalized();
+            tangent[v * 4] = t.X;
+            tangent[v * 4 + 1] = t.Y;
+            tangent[v * 4 + 2] = t.Z;
+        }
+
+        var agree = new Dictionary<int, double>();
+        void Tri(int a, int b, int c)
+        {
+            var part = side.VertexPart[a];
+            if (side.VertexPart[b] != part || side.VertexPart[c] != part) return;
+            var w = wrap[a];
+            if (w > 0 && Math.Max(us[a], Math.Max(us[b], us[c])) - Math.Min(us[a], Math.Min(us[b], us[c])) > w * 0.5) return;
+            var dpdu = DpDu(arrays.Positions[a], arrays.Positions[b], arrays.Positions[c], us[a], us[b], us[c],
+                            AxisParam(side.PartLocal[a]), AxisParam(side.PartLocal[b]), AxisParam(side.PartLocal[c]));
+            if (dpdu is not { } du) return;
+            var nrm = (arrays.Normals[a] + arrays.Normals[b] + arrays.Normals[c]).Normalized();
+            var t = new Vector3(tangent[a * 4], tangent[a * 4 + 1], tangent[a * 4 + 2]);
+            var e1 = arrays.Positions[b] - arrays.Positions[a];
+            var e2 = arrays.Positions[c] - arrays.Positions[a];
+            var area = e1.Cross(e2).Length();
+            agree[part] = agree.GetValueOrDefault(part) + Math.Sign(nrm.Cross(t).Dot(du)) * (double)area;
+        }
+        for (var i = 0; i + 2 < arrays.IndicesCcw.Length; i += 3) Tri(arrays.IndicesCcw[i], arrays.IndicesCcw[i + 1], arrays.IndicesCcw[i + 2]);
+        for (var i = 0; i + 2 < arrays.FlameIndicesCcw.Length; i += 3) Tri(arrays.FlameIndicesCcw[i], arrays.FlameIndicesCcw[i + 1], arrays.FlameIndicesCcw[i + 2]);
+        for (var v = 0; v < n; v++)
+            tangent[v * 4 + 3] = agree.GetValueOrDefault(side.VertexPart[v]) < 0 ? -1f : 1f;
+    }
+
+    /// <summary>The chart's dP/du over one triangle (the standard tangent-space solve with v the axis parameter), or
+    /// null for a triangle degenerate in the chart.</summary>
+    private static Vector3? DpDu(Vector3 p0, Vector3 p1, Vector3 p2, double u0, double u1, double u2, double v0, double v1, double v2)
+    {
+        double du1 = u1 - u0, du2 = u2 - u0, dv1 = v1 - v0, dv2 = v2 - v0;
+        var det = du1 * dv2 - du2 * dv1;
+        if (Math.Abs(det) < 1e-12) return null;
+        var e1 = p1 - p0;
+        var e2 = p2 - p0;
+        return (e1 * (float)dv2 - e2 * (float)dv1) * (float)(1.0 / det);
+    }
+
+    /// <summary>One part's axis as the polyline of its bins' centroids, with each bin's mean radius about it and the
+    /// mean axis parameter of the vertices that fell in it.</summary>
+    public sealed class AxisTrace
+    {
+        internal AxisTrace(Vector3[] centroids, double[] radius, bool[] filled, double[] meanT)
+        {
+            Centroids = centroids;
+            Radius = radius;
+            Filled = filled;
+            MeanT = meanT;
+        }
+
+        /// <summary>The centroid of each of the <see cref="AxisBins"/> bins (meaningful where <see cref="Filled"/>).</summary>
+        public Vector3[] Centroids { get; }
+        /// <summary>The mean distance of each bin's vertices from its centroid.</summary>
+        public double[] Radius { get; }
+        public bool[] Filled { get; }
+        /// <summary>The mean axis parameter of each bin's vertices: where along [0, 1] its centroid really sits.</summary>
+        public double[] MeanT { get; }
+
+        /// <summary>The axis length: the centroid polyline's length over the span of axis parameter its first and last
+        /// filled bins' centroids actually sit at (their <see cref="MeanT"/>), so a dense Surface-Nets part (centroids
+        /// near the bin centres) and a sparse loft (a centroid exactly on each ring) both measure their true length; an
+        /// estimate from the bin count alone would read a 13-ring loft 7% long.</summary>
+        public double Length
+        {
+            get
+            {
+                var idx = Enumerable.Range(0, AxisBins).Where(b => Filled[b]).ToArray();
+                if (idx.Length < 2) return idx.Length == 1 ? 2 * Radius[idx[0]] : 0;
+                double len = 0;
+                for (var i = 1; i < idx.Length; i++) len += (Centroids[idx[i]] - Centroids[idx[i - 1]]).Length();
+                var span = MeanT[idx[^1]] - MeanT[idx[0]];
+                return span > 1e-9 ? len / span : len * AxisBins / (idx[^1] - idx[0]);
+            }
+        }
+
+        /// <summary>The mean circumference: 2 pi times the mean bin radius.</summary>
+        public double MeanCircumference
+        {
+            get
+            {
+                double sum = 0;
+                var count = 0;
+                for (var b = 0; b < AxisBins; b++)
+                    if (Filled[b]) { sum += Radius[b]; count++; }
+                return count == 0 ? 0 : 2 * Math.PI * sum / count;
+            }
+        }
+
+        /// <summary>The axis direction at axis parameter <paramref name="t"/> (central difference over the nearest
+        /// filled bins), or zero where the part has a single bin.</summary>
+        public Vector3 DirectionAt(double t)
+        {
+            var b = Math.Clamp((int)Math.Floor(t * AxisBins), 0, AxisBins - 1);
+            int lo = b, hi = b;
+            for (var k = b - 1; k >= 0; k--) if (Filled[k]) { lo = k; break; }
+            for (var k = b + 1; k < AxisBins; k++) if (Filled[k]) { hi = k; break; }
+            if (lo == hi) return Vector3.Zero;
+            var d = Centroids[hi] - Centroids[lo];
+            return d.LengthSquared() > 0 ? d.Normalized() : Vector3.Zero;
+        }
+    }
+
+    /// <summary>The axis trace of every listed part, from the vertices that belong to it (positions in the piece frame).
+    /// Sums run in vertex order, so the result is a pure function of the mesh.</summary>
+    public static Dictionary<int, AxisTrace> AxisTraces(BodyArrays arrays, MeshSide side, IEnumerable<int> partIndices)
+    {
+        ArgumentNullException.ThrowIfNull(arrays);
+        ArgumentNullException.ThrowIfNull(side);
+        var result = new Dictionary<int, AxisTrace>();
+        var want = partIndices.ToHashSet();
+        var sums = new Dictionary<int, (Vector3[] C, int[] N, double[] T)>();
+        foreach (var p in want) sums[p] = (new Vector3[AxisBins], new int[AxisBins], new double[AxisBins]);
+        var n = arrays.Positions.Length;
+        var bins = new int[n];
+        for (var v = 0; v < n; v++)
+        {
+            var p = side.VertexPart[v];
+            if (!sums.TryGetValue(p, out var s)) { bins[v] = -1; continue; }
+            var t = AxisParam(side.PartLocal[v]);
+            var b = Math.Clamp((int)Math.Floor(t * AxisBins), 0, AxisBins - 1);
+            bins[v] = b;
+            s.C[b] += arrays.Positions[v];
+            s.N[b]++;
+            s.T[b] += t;
+        }
+        var centroids = new Dictionary<int, Vector3[]>();
+        foreach (var (p, s) in sums)
+        {
+            var c = new Vector3[AxisBins];
+            for (var b = 0; b < AxisBins; b++) c[b] = s.N[b] > 0 ? s.C[b] / s.N[b] : Vector3.Zero;
+            centroids[p] = c;
+        }
+        var radius = new Dictionary<int, double[]>();
+        foreach (var p in want) radius[p] = new double[AxisBins];
+        for (var v = 0; v < n; v++)
+        {
+            if (bins[v] < 0) continue;
+            var p = side.VertexPart[v];
+            radius[p][bins[v]] += (arrays.Positions[v] - centroids[p][bins[v]]).Length();
+        }
+        foreach (var (p, s) in sums)
+        {
+            var filled = new bool[AxisBins];
+            var meanT = new double[AxisBins];
+            for (var b = 0; b < AxisBins; b++)
+            {
+                filled[b] = s.N[b] > 0;
+                if (!filled[b]) continue;
+                radius[p][b] /= s.N[b];
+                meanT[b] = s.T[b] / s.N[b];
+            }
+            result[p] = new AxisTrace(centroids[p], radius[p], filled, meanT);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// The signed distance (tiles) from a vertex to one published edge polyline: positive on the asset's face, negative
+    /// past the edge. THE ORIENTATION RULE (the publisher's half, F2b and the armor and held builders): an EDGE polyline
+    /// runs with the asset's face on its LEFT seen from outside, i.e. on the side of cross(N, T) for the surface normal
+    /// N and the edge direction T. A point beyond either end of an open polyline is measured to that end and keeps the
+    /// sign of the side it lies on, so the zero set continues straight past the end instead of folding.
+    /// </summary>
+    public static float SignedEdgeDistance(Vector3 p, Vector3 normal, IReadOnlyList<Vector3> points)
+    {
+        ArgumentNullException.ThrowIfNull(points);
+        if (points.Count == 0) return float.PositiveInfinity;
+        if (points.Count == 1) return (p - points[0]).Length();
+        var best = float.PositiveInfinity;
+        var sign = 1f;
+        for (var i = 0; i + 1 < points.Count; i++)
+        {
+            var a = points[i];
+            var b = points[i + 1];
+            var ab = b - a;
+            var len2 = ab.LengthSquared();
+            var t = len2 > 0 ? Math.Clamp((p - a).Dot(ab) / len2, 0f, 1f) : 0f;
+            var q = a + ab * t;
+            var d = (p - q).Length();
+            if (d >= best) continue;
+            best = d;
+            var dir = len2 > 0 ? ab / MathF.Sqrt(len2) : Vector3.Zero;
+            sign = normal.Cross(dir).Dot(p - q) >= 0 ? 1f : -1f;
+        }
+        return sign * best;
+    }
 
     /// <summary>
     /// CUSTOM2.z for one look (D177): per vertex, the signed distance to the nearest edge of <paramref name="chart"/>
@@ -205,18 +696,158 @@ public static class SurfaceChart
     /// their width along an armhole at LOD0 (T98). A new array: the cached chart is never written.
     /// </summary>
     public static float[] ExposedZ(PieceChart chart, IReadOnlySet<string> exposed, float cell)
-        => throw new NotImplementedException("SurfaceChart.ExposedZ is F2d's (people spec 14.1.3.1); F1c froze its signature");
+    {
+        ArgumentNullException.ThrowIfNull(chart);
+        ArgumentNullException.ThrowIfNull(exposed);
+        if (!(cell > 0f)) throw new ArgumentOutOfRangeException(nameof(cell), cell, "the level's cell is positive (tiles)");
+        var limit = EdgeClampCells * cell;
+        var e = chart.EdgeNames.Count;
+        var use = new List<int>();
+        for (var i = 0; i < e; i++)
+            if (exposed.Contains(chart.EdgeNames[i])) use.Add(i);
+        var z = new float[chart.VertexCount];
+        for (var v = 0; v < z.Length; v++)
+        {
+            var best = float.PositiveInfinity;
+            var signed = limit;
+            foreach (var i in use)
+            {
+                var d = chart.EdgeDistances[v * e + i];
+                if (Math.Abs(d) < best) { best = Math.Abs(d); signed = d; }
+            }
+            z[v] = Math.Clamp(signed, -limit, limit);
+        }
+        return z;
+    }
+
+    /// <summary>
+    /// The theta-seam split (spec 5.12.3), at assembly, engine-free and deterministic: every triangle whose u values span
+    /// more than half of their part's wrap (<see cref="PieceChart.WrapU"/>) crosses the seam where theta wraps from a
+    /// full turn back to 0, and would interpolate the whole chart backwards across one triangle; each such triangle's
+    /// vertices on the low side are replaced by copies whose u is one wrap higher (one copy per vertex, shared by every
+    /// triangle that needs it), so every triangle interpolates u inside one turn. Because the repeat count N is one
+    /// integer per (asset, part), u + wrap draws exactly the pattern u draws, and the seam is invisible.
+    /// The triangle count and order are kept (masks address triangles), only indices change; the copies are appended
+    /// after every original vertex, so the original vertices keep their indices. <paramref name="source"/>[o] is the
+    /// original vertex of output vertex o. Returns the inputs themselves when no triangle crosses.
+    /// </summary>
+    public static (BodyArrays Arrays, byte[] Custom2, byte[] Custom3, float[] Uv, float[] Uv2, float[] Tangent, float[] WrapU, int[] Source)
+        SplitSeam(BodyArrays arrays, ChannelPrecision precision, byte[] custom2, byte[] custom3, float[] uv, float[] uv2,
+                  float[] tangent, float[] wrapU)
+    {
+        ArgumentNullException.ThrowIfNull(arrays);
+        var n = arrays.Positions.Length;
+        var copies = new Dictionary<int, int>();
+        var extra = new List<int>();
+        int[] Fix(int[] idx)
+        {
+            var o = (int[])idx.Clone();
+            for (var t = 0; t + 2 < o.Length; t += 3)
+            {
+                var w = wrapU[o[t]];
+                if (!(w > 0) || wrapU[o[t + 1]] != w || wrapU[o[t + 2]] != w) continue;
+                float u0 = ReadC2(custom2, precision, o[t], 0), u1 = ReadC2(custom2, precision, o[t + 1], 0), u2 = ReadC2(custom2, precision, o[t + 2], 0);
+                if (Math.Max(u0, Math.Max(u1, u2)) - Math.Min(u0, Math.Min(u1, u2)) <= w * 0.5f) continue;
+                for (var k = 0; k < 3; k++)
+                {
+                    var v = o[t + k];
+                    if (ReadC2(custom2, precision, v, 0) >= w * 0.5f) continue;
+                    if (!copies.TryGetValue(v, out var c))
+                    {
+                        c = n + extra.Count;
+                        copies[v] = c;
+                        extra.Add(v);
+                    }
+                    o[t + k] = c;
+                }
+            }
+            return o;
+        }
+        var solid = Fix(arrays.IndicesCcw);
+        var flame = Fix(arrays.FlameIndicesCcw);
+        if (extra.Count == 0)
+            return (arrays, custom2, custom3, uv, uv2, tangent, wrapU, Enumerable.Range(0, n).ToArray());
+
+        var total = n + extra.Count;
+        var source = new int[total];
+        for (var v = 0; v < n; v++) source[v] = v;
+        for (var i = 0; i < extra.Count; i++) source[n + i] = extra[i];
+
+        T[] Grow<T>(T[] a, int per) where T : struct
+        {
+            if (a.Length == 0) return a;
+            var r = new T[total * per];
+            Array.Copy(a, r, n * per);
+            for (var i = 0; i < extra.Count; i++) Array.Copy(a, extra[i] * per, r, (n + i) * per, per);
+            return r;
+        }
+        var c2Per = precision == ChannelPrecision.Float ? 16 : 8;
+        var c2 = Grow(custom2, c2Per);
+        for (var i = 0; i < extra.Count; i++)
+            WriteC2(c2, precision, n + i, 0, ReadC2(custom2, precision, extra[i], 0) + wrapU[extra[i]]);
+        var split = new BodyArrays
+        {
+            Positions = Grow(arrays.Positions, 1),
+            Normals = Grow(arrays.Normals, 1),
+            Colors = Grow(arrays.Colors, 1),
+            Custom0 = Grow(arrays.Custom0, 4),
+            Custom1 = Grow(arrays.Custom1, 4),
+            Bones = Grow(arrays.Bones, 4),
+            Weights = Grow(arrays.Weights, 4),
+            IndicesCcw = solid,
+            FlameIndicesCcw = flame,
+            Version = arrays.Version,
+            Stats = arrays.Stats with { Verts = total },
+            Rest = arrays.Rest,
+        };
+        return (split, c2, Grow(custom3, 4), Grow(uv, 2), Grow(uv2, 2), Grow(tangent, 4), Grow(wrapU, 1), source);
+    }
 
     /// <summary>The octahedral bind normal as one float (D177): its two octahedral coordinates as unorm15 values a (x)
     /// and b (y), placed by <see cref="PackFinite30"/>. The shader unpacks it in vertex() with floatBitsToUint and the
     /// same three masks, never through an interpolated varying.</summary>
     public static float PackOctahedral(Vector3 unitNormal)
-        => throw new NotImplementedException("SurfaceChart.PackOctahedral is F2d's (people spec 14.1.3.1); F1c froze its signature");
+    {
+        // The octahedral map: project onto |x| + |y| + |z| = 1, fold the lower half over the diagonals, then quantise
+        // each coordinate from [-1, 1] to unorm15. A zero or non-finite normal is a mesher defect, and packs as +z rather
+        // than throwing inside an assembly; the round-trip test pins every finite unit normal.
+        var x = (double)unitNormal.X;
+        var y = (double)unitNormal.Y;
+        var z = (double)unitNormal.Z;
+        var s = Math.Abs(x) + Math.Abs(y) + Math.Abs(z);
+        if (!(s > 0) || !double.IsFinite(s)) { x = 0; y = 0; z = 1; s = 1; }
+        x /= s;
+        y /= s;
+        z /= s;
+        if (z < 0)
+        {
+            var fx = (1 - Math.Abs(y)) * (x >= 0 ? 1 : -1);
+            var fy = (1 - Math.Abs(x)) * (y >= 0 ? 1 : -1);
+            x = fx;
+            y = fy;
+        }
+        static int Q(double c) => Math.Clamp((int)Math.Floor((c * 0.5 + 0.5) * Unorm15Max + 0.5), 0, Unorm15Max);
+        return PackFinite30(Q(x), Q(y));
+    }
 
     /// <summary>The inverse of <see cref="PackOctahedral"/> (through <see cref="UnpackFinite30"/>), for F2d's round-trip
     /// tests and as the C# twin of F2e's GLSL unpack.</summary>
     public static Vector3 UnpackOctahedral(float packed)
-        => throw new NotImplementedException("SurfaceChart.UnpackOctahedral is F2d's (people spec 14.1.3.1); RF froze its signature");
+    {
+        var (a, b) = UnpackFinite30(packed);
+        var x = a / (double)Unorm15Max * 2 - 1;
+        var y = b / (double)Unorm15Max * 2 - 1;
+        var z = 1 - Math.Abs(x) - Math.Abs(y);
+        if (z < 0)
+        {
+            var fx = (1 - Math.Abs(y)) * (x >= 0 ? 1 : -1);
+            var fy = (1 - Math.Abs(x)) * (y >= 0 ? 1 : -1);
+            x = fx;
+            y = fy;
+        }
+        var len = Math.Sqrt(x * x + y * y + z * z);
+        return new Vector3((float)(x / len), (float)(y / len), (float)(z / len));
+    }
 
     /// <summary>The largest unorm15 value <see cref="PackFinite30"/> takes.</summary>
     public const int Unorm15Max = 0x7FFF;

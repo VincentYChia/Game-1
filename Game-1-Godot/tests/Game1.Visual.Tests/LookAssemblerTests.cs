@@ -674,4 +674,646 @@ public class LookAssemblerTests
         Assert.True(subArm > fullArm, "the arm subset must recompute its masks among the shown pieces only (D37)");
         Assert.DoesNotContain(subSrc.Mesh, m => m >= 0 && thick.Pieces[m].PieceId == "test.shell.040");
     }
+
+    // ==================================================================================================================
+    // Revision 4 (F2d; spec 5.12.1, 5.12.3-5.12.6; D168, D176, D177; review 2 RV4R2-14..16): the people assembly, its
+    // channels, the detail levels and the finish at assembly. The cases above are the legacy ones and stay unedited.
+    //
+    //   * a legacy look (every piece Tier 0) assembles byte-equal to today's arrays, through the plain Assemble, the
+    //     people assembly with the legacy-bytes switch, and the people assembly with its channels (LegacyLookIsByteEqual);
+    //     a tiered piece with no library is a notice and keeps its meshed bytes (ATieredPieceWithoutALibraryIsANotice);
+    //   * PeopleMesh holds the LOD-H and LOD-V slots, keyed by their own variant recipes (LevelsHAndVAreSlotsOfTheMesh);
+    //   * ComputePeopleHash is typed on a fixture look at LOD0 and LOD-H and equal across 1 and 8 threads
+    //     (PeopleHashIsTypedAndThreadFree);
+    //   * T101's assembled half: the look's INK table fits its cap, the steps print, and every vertex's index names the
+    //     record that draws what its piece asked for (EveryRegionIndexNamesItsRecord);
+    //   * D177: exposure is the look's - another exposure rewrites CUSTOM2.z and re-charts nothing
+    //     (ExposureRewritesZAndRechartsNothing);
+    //   * T98's assembled convexity: LOD-H and LOD0 agree within a byte at coincident points (ConvexityAgreesAcrossLevels);
+    //     its scale is plan-space curvature, one byte per plan-space sphere on every race's Unit, a 0.016 plan sphere a
+    //     full byte (ConvexitySaturatesInPlanSpaceOnEveryRace);
+    //   * the surface families: every base body of every race maps every vertex (BaseFamiliesAreTotal); with the library
+    //     (gated, F2a's loader) every worn piece and every assembled vertex (WornFamiliesAreTotal);
+    //   * the finish rewrite typed for every shading class x tier, and its LOD1 tail bake (gated: FinishRow is F2a's;
+    //     FinishIsTypedForEveryClassAndTier).
+    // Mutations (scratchpad/w13/appendixA/F2d.md): drop the Tier > 0 guard of the rewrite; ignore the legacy-bytes
+    // switch; leave the field index un-remapped into the look's table; drop a side array from ComputePeopleHash; scale
+    // the convexity step by the level's cell; divide the convexity's tiles^-1 measure by the Unit instead of multiplying.
+    // ==================================================================================================================
+
+    /// <summary>A detail library with every required member and nothing in it (the LookContextTests fixture): enough
+    /// for a legacy look, whose untiered pieces never read a row, and for the region cap (16).</summary>
+    private static GearDetailsConfig EmptyLibrary() => new()
+    {
+        DetailVersion = 1,
+        Depths = new DepthThresholds(2.0, 1.5, 3.0, 6.0, 0.032),
+        Tiers = new Dictionary<string, TierRow>(StringComparer.Ordinal),
+        Finish = new Dictionary<string, FinishClassRow>(StringComparer.Ordinal),
+        InkRoles = new InkRoleTable(new Dictionary<string, double>(StringComparer.Ordinal), "tiers.edgeHighlight", 0.45, []),
+        ByMaterial = new Dictionary<string, string>(StringComparer.Ordinal),
+        Surfaces = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal),
+        Patterns = new Dictionary<string, PatternRow>(StringComparer.Ordinal),
+        Motifs = GearGrammar.Motifs,
+        Modules = new Dictionary<string, ModuleRow>(StringComparer.Ordinal),
+        TrimKits = new Dictionary<string, TrimKit>(StringComparer.Ordinal),
+        KeepOuts = new KeepOutRows([], 0.010),
+        Levels = new DetailLevels(6, 2, 4, 8, 7, 0.5),
+        Budgets = new DetailBudgets(2, 16),
+        Idioms = new Dictionary<string, IdiomRow>(StringComparer.Ordinal),
+        TagDetails = [],
+        HeldBudgets = null,
+        Notices = [],
+    };
+
+    private static LookAssembler PeopleAssembler(GearDetailsConfig? details, ParallelOptions? par = null)
+        => new(Kit, Cfg, PeopleShipped.Palette.Value, PeopleShipped.Npc.Value.Muted, Ctx.Gear.SlotCodes, par ?? Par) { Details = details };
+
+    /// <summary>
+    /// The LOD-H variant of a piece-mode recipe as F2c's level overloads make it (spec 5.12.1): the same parts, bones and
+    /// lattice origins, the first cell halved, its own id segment <c>.h</c> and so its own hash. F2c's makers also set
+    /// <c>PieceLevels</c> 1 and the blob/slab caps; neither changes what LOD0 of this recipe meshes, which is all
+    /// <see cref="LookAssembler.MeshLevel"/> meshes, so this fixture stands for them without their code.
+    /// </summary>
+    private static BodyRecipe HVariant(BodyRecipe r)
+    {
+        Assert.NotNull(r.PieceCells);
+        r.EnemyId += ".h";
+        r.PieceCells = [r.PieceCells![0] / 2f, r.PieceCells[1], r.PieceCells[2]];
+        r.Hash = r.ComputeHash();
+        return r;
+    }
+
+    /// <summary>A fresh base and pieces (never the shared cache: the detail inputs and levels are set once per mesh),
+    /// on the standard build's long head (piece mode, so the base itself has a lattice cell to halve), LOD0 only, plus
+    /// LOD-H when asked.</summary>
+    private static (BaseMesh Base, PieceMesh[] Pieces) FreshMeshes(LookAssembler asm, LookRecipe look, bool levelH)
+    {
+        var bm = asm.MeshBase(PeopleShipped.Kit.Value, look.Build, look.Head, new[] { 0 });
+        var pieces = look.Pieces.Select(p => asm.MeshPiece(PeopleShipped.Builder.Value, look.Build, look.Head, p, look.Muted, new[] { 0 })).ToArray();
+        if (levelH)
+        {
+            asm.MeshLevel(bm, "h", HVariant(PeopleShipped.Kit.Value.BaseRecipe(look.Build, look.Head)));
+            foreach (var pm in pieces)
+                asm.MeshLevel(pm, "h", HVariant(PeopleShipped.Builder.Value.Build(KitCatalog.Planoman, look.Build, look.Head, pm.Piece, look.Muted).Recipe));
+        }
+        return (bm, pieces);
+    }
+
+    private static LookRecipe RobeLook() => PlayerLookOf(Dress(("chestplate", "robes", 1), ("gauntlets", "light", 1)), "standard", "long");
+
+    [Fact]
+    public void LegacyLookIsByteEqual()
+    {
+        // Review 2: a legacy look (every piece Tier 0) assembles byte-equal to today's arrays, so the [peoplehash] lines
+        // stay byte-equal through JF. Three looks over the shared meshes: the bare body, a robe with gloves, and a heavy
+        // outfit with a helm, mail and boots. The library is present (a legacy piece must not read it).
+        var bare = PlayerLookOf(Array.Empty<LookPiece>());
+        var robe = PlayerLookOf(Dress(("chestplate", "robes", 1), ("gauntlets", "light", 1)));
+        var heavy = PlayerLookOf(Dress(("chestplate", "heavy", 4), ("helmet", "heavy", 4), ("leggings", "heavy", 4), ("boots", "heavy", 4)));
+        var asm = PeopleAssembler(EmptyLibrary());
+        var bm = BaseOf("standard", "round");
+        foreach (var look in new[] { bare, robe, heavy })
+        {
+            Assert.All(look.Pieces, p => Assert.Equal(0, p.Tier));
+            var meshes = MeshesOf(look);
+            for (var lod = 0; lod <= 2; lod++)
+            {
+                var today = Shipped.Value.Assemble(look, bm, meshes, lod, out _, out var todaySrc);
+                var legacy = asm.AssemblePeople(look, bm, meshes, lod.ToString(System.Globalization.CultureInfo.InvariantCulture), out _,
+                                                new PeopleAssemblyOptions { LegacyBytes = true });
+                Assert.Equal(today.ComputeHash(), legacy.Core.ComputeHash());
+                Assert.Empty(legacy.Custom2);
+                Assert.Empty(legacy.Regions);
+
+                var people = asm.AssemblePeople(look, bm, meshes, lod.ToString(System.Globalization.CultureInfo.InvariantCulture), out _);
+                if (lod > 0)
+                {
+                    // LOD1 and LOD2 carry no channels, and no legacy piece takes a tail bake: today's bytes.
+                    Assert.Equal(today.ComputeHash(), people.Core.ComputeHash());
+                    Assert.Empty(people.Custom2);
+                    continue;
+                }
+                // LOD0 with its channels: every assembled vertex keeps today's bytes; the theta-seam split only APPENDS
+                // copies (and re-points the indices that cross the seam), so the first vertices are today's, in order.
+                var n = today.Positions.Length;
+                Assert.True(people.Core.Positions.Length >= n);
+                Assert.Equal(today.IndicesCcw.Length, people.Core.IndicesCcw.Length);
+                Assert.True(people.Core.Positions.AsSpan(0, n).SequenceEqual(today.Positions));
+                Assert.True(people.Core.Colors.AsSpan(0, n).SequenceEqual(today.Colors));
+                Assert.True(people.Core.Custom0.AsSpan(0, 4 * n).SequenceEqual(today.Custom0));
+                Assert.True(people.Core.Custom1.AsSpan(0, 4 * n).SequenceEqual(today.Custom1));
+                Assert.True(people.Core.Weights.AsSpan(0, 4 * n).SequenceEqual(today.Weights));
+                Assert.Equal(people.Core.Positions.Length * 8, people.Custom2.Length);     // RGBA_HALF on LOD0
+                Assert.Equal(people.Core.Positions.Length * 4, people.Custom3.Length);
+                Assert.Empty(people.Uv);                                                    // no bind channels on LOD0
+                Assert.Equal("0", people.Level);
+                // Every legacy vertex packs an untiered byte (bit 6 clear): no tier-driven polish the legacy path never had.
+                for (var o = 0; o < people.Core.Positions.Length; o++)
+                    Assert.Equal(0, SurfaceChart.UnpackSubClassTier(people.Custom3[o * 4 + 1]).Tier);
+                _out.WriteLine($"legacy {look.MeshKey:x16}: {n} vertices today, {people.Core.Positions.Length} with the seam copies");
+            }
+        }
+    }
+
+    [Fact]
+    public void ATieredPieceWithoutALibraryIsANotice()
+    {
+        // A tiered piece reads its finish from the library; an assembler with none writes nothing and says so, once,
+        // naming the piece: a finish is never guessed (D21). The piece's tier is in the look's canonical text, so the
+        // look keys apart from its untiered twin, while its bytes are the twin's.
+        var plain = Dress(("gauntlets", "light", 1));
+        var tiered = plain.Select(p => p with { Tier = 3, Stratum = "rigid" }).ToArray();
+        var asm = PeopleAssembler(null);
+        var bm = BaseOf("standard", "round");
+        var plainLook = PlayerLookOf(plain);
+        var tieredLook = PlayerLookOf(tiered);
+        Assert.NotEqual(plainLook.MeshKey, tieredLook.MeshKey);
+        Assert.Contains("#t3:rigid:0", tieredLook.MeshText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("#t", plainLook.MeshText().Split("|pieces=")[1], StringComparison.Ordinal);
+        var plainMeshes = MeshesOf(plainLook);
+        var tieredMeshes = tiered.Select(p => asm.MeshPiece(PeopleShipped.Builder.Value, "standard", "round", p, false, new[] { 0 })).ToArray();
+        var a = asm.Assemble(plainLook, bm, plainMeshes, 0, out _);
+        var b = asm.Assemble(tieredLook, bm, tieredMeshes, 0, out var notices);
+        Assert.Equal(a.ComputeHash(), b.ComputeHash());
+        Assert.Contains(notices, n => n.Contains("no gear-details library", StringComparison.Ordinal) && n.Contains(tiered[0].PieceId, StringComparison.Ordinal));
+        Assert.Null(asm.FinishBytesOf(plain[0]));
+        Assert.Null(asm.FinishBytesOf(tiered[0]));
+    }
+
+    [Fact]
+    public void LevelsHAndVAreSlotsOfTheMesh()
+    {
+        var asm = PeopleAssembler(EmptyLibrary());
+        var look = RobeLook();
+        var (bm, pieces) = FreshMeshes(asm, look, levelH: true);
+        // Review 2: PeopleMesh.Lod accepts h and v. "0" is LOD0 itself; "h" is the LOD-H slot, meshed from its own variant
+        // (another hash, so its masks never alias LOD0's) on the same lattice at half the cell: about 2.5-4x the vertices.
+        Assert.Same(bm.Lod(0), bm.Lod("0"));
+        var h = bm.Lod("h");
+        var ratio = h.Positions.Length / (double)bm.Lod(0).Positions.Length;
+        _out.WriteLine($"base LOD0 {bm.Lod(0).Positions.Length} verts, LOD-H {h.Positions.Length} ({ratio:0.00}x)");
+        Assert.InRange(ratio, 2.0, 5.0);
+        Assert.NotEqual(bm.Recipe.Hash, bm.LevelOf("h")!.Recipe.Hash);
+        Assert.EndsWith(".h", bm.LevelOf("h")!.Recipe.EnemyId, StringComparison.Ordinal);
+        Assert.Null(bm.LevelOf("v"));
+        var v = Assert.Throws<ArgumentException>(() => bm.Lod("v"));
+        Assert.Contains("level-v", v.Message, StringComparison.Ordinal);
+        Assert.Throws<ArgumentException>(() => bm.Lod("x"));
+        Assert.Throws<InvalidOperationException>(() => asm.MeshLevel(bm, "h", HVariant(PeopleShipped.Kit.Value.BaseRecipe("standard", "long"))));
+        Assert.Throws<ArgumentException>(() => asm.MeshLevel(bm, "0", bm.Recipe));
+
+        // The people assembly at LOD-H: RGBA_FLOAT CUSTOM2, the bind channels, more vertices than LOD0's.
+        var at0 = asm.AssemblePeople(look, bm, pieces, "0", out _);
+        var atH = asm.AssemblePeople(look, bm, pieces, "h", out _);
+        Assert.Equal("h", atH.Level);
+        Assert.Equal(atH.Core.Positions.Length * 16, atH.Custom2.Length);
+        Assert.Equal(atH.Core.Positions.Length * 2, atH.Uv.Length);
+        Assert.Equal(atH.Core.Positions.Length * 4, atH.Tangent.Length);
+        Assert.True(atH.Core.Positions.Length > 2 * at0.Core.Positions.Length);
+        // The head and hands are blobs: their vertices carry a bind normal, the loft vertices zero.
+        Assert.Contains(Enumerable.Range(0, atH.Core.Positions.Length), o => atH.Uv2[o * 2 + 1] != 0f);
+        Assert.Contains(Enumerable.Range(0, atH.Core.Positions.Length), o => atH.Uv2[o * 2 + 1] == 0f);
+        // Today's integer Assemble keeps its three LODs only.
+        Assert.Throws<ArgumentException>(() => asm.Assemble(look, bm, pieces, 3, out _));
+    }
+
+    /// <summary>The fixture look's ComputePeopleHash at LOD0 and LOD-H, typed from a separate process's run (F2d,
+    /// 2026-10-13; retyped by F2d's fix pass when the convexity byte moved to plan-space curvature, which changes
+    /// CUSTOM3.b and nothing else): equal there, here, and on 1 and 8 threads.</summary>
+    private const ulong PeopleHashLod0 = 0xA25151EBFA56692BUL;
+    private const ulong PeopleHashLodH = 0x50DFD6E9C3A9A164UL;
+
+    [Fact]
+    public void PeopleHashIsTypedAndThreadFree()
+    {
+        var look = RobeLook();
+        var hashes = new List<(ulong L0, ulong H)>();
+        foreach (var threads in new[] { 1, 8 })
+        {
+            var asm = PeopleAssembler(EmptyLibrary(), new ParallelOptions { MaxDegreeOfParallelism = threads });
+            var (bm, pieces) = FreshMeshes(asm, look, levelH: true);
+            var a0 = asm.AssemblePeople(look, bm, pieces, "0", out _);
+            var ah = asm.AssemblePeople(look, bm, pieces, "h", out _);
+            // A second assembly (the charts cached with the meshes) is the same carrier.
+            Assert.Equal(a0.ComputePeopleHash(), asm.AssemblePeople(look, bm, pieces, "0", out _).ComputePeopleHash());
+            hashes.Add((a0.ComputePeopleHash(), ah.ComputePeopleHash()));
+            _out.WriteLine($"threads {threads}: people hash LOD0 0x{a0.ComputePeopleHash():X16} LOD-H 0x{ah.ComputePeopleHash():X16}; core 0x{a0.Core.ComputeHash():X16}");
+
+            // The hash covers every side array: one byte of any of them moves it, and it is never the core's hash.
+            Assert.NotEqual(a0.Core.ComputeHash(), a0.ComputePeopleHash());
+            var c3 = (byte[])a0.Custom3.Clone();
+            c3[^1] ^= 1;
+            Assert.NotEqual(a0.ComputePeopleHash(), new PeopleArrays { Core = a0.Core, Custom2 = a0.Custom2, Custom3 = c3, Uv = a0.Uv, Uv2 = a0.Uv2, Tangent = a0.Tangent, Regions = a0.Regions, Level = a0.Level }.ComputePeopleHash());
+            var tan = (float[])ah.Tangent.Clone();
+            tan[0] = -tan[0];
+            Assert.NotEqual(ah.ComputePeopleHash(), new PeopleArrays { Core = ah.Core, Custom2 = ah.Custom2, Custom3 = ah.Custom3, Uv = ah.Uv, Uv2 = ah.Uv2, Tangent = tan, Regions = ah.Regions, Level = ah.Level }.ComputePeopleHash());
+            Assert.NotEqual(ah.ComputePeopleHash(), new PeopleArrays { Core = ah.Core, Custom2 = ah.Custom2, Custom3 = ah.Custom3, Uv = ah.Uv, Uv2 = ah.Uv2, Tangent = ah.Tangent, Regions = ah.Regions, Level = "v" }.ComputePeopleHash());
+        }
+        Assert.Equal(hashes[0], hashes[1]);
+        Assert.Equal(PeopleHashLod0, hashes[0].L0);
+        Assert.Equal(PeopleHashLodH, hashes[0].H);
+    }
+
+    [Fact]
+    public void EveryRegionIndexNamesItsRecord()
+    {
+        // T101's assembled half: the base and the robe's torso each want ten records (a mail field over everything, and
+        // ornament fields, bands and borders in several motifs), twenty in all: over the look's 16, so the ornament steps
+        // down field to band to border, each step printed, and every vertex's index is re-pointed into the look's table
+        // so it still names the record that draws what its own piece asked for.
+        var asm = PeopleAssembler(EmptyLibrary());
+        var look = PlayerLookOf(Dress(("chestplate", "robes", 1)), "standard", "long");
+        var (bm, pieces) = FreshMeshes(asm, look, levelH: false);
+        // Each mesh's ornament sits on its own v bounds (shift), so no record of one is an exact duplicate of the other's
+        // and the look really wants twenty records.
+        List<InkRegion> Wants(string surface, float shift)
+        {
+            var list = new List<InkRegion> { new(0f, 100f, 0f, 100f, "field", surface, "ink.dark", 0.02f, 0.45f, 0f) };
+            string[] motifs = ["diaper", "foliate", "damask", "rope", "pearl", "meander", "interlace", "runningScroll", "rope"];
+            for (var i = 0; i < motifs.Length; i++)
+            {
+                var kind = i < 3 ? "field" : i < 6 ? "band" : "border";
+                list.Add(new InkRegion(0f, 100f, 0.04f * i + shift, 0.04f * i + 0.12f + shift, kind, motifs[i], "ink.mid", 0.025f, 0.4f, kind == "border" ? 0.012f : 0f));
+            }
+            return list;
+        }
+        var baseWants = Wants("leather.grain", 0f);
+        var torso = pieces.First(p => p.Piece.PieceId == "robe.torso");
+        var torsoWants = Wants("cloth.plain", 0.01f);
+        bm.SetDetailInputs("0", [], baseWants);
+        torso.SetDetailInputs("0", [], torsoWants);
+        Assert.Equal(20, baseWants.Concat(torsoWants).Distinct().Count());
+        var arr = asm.AssemblePeople(look, bm, pieces, "0", out var notices);
+        Assert.InRange(arr.Regions.Count, 1, InkRegions.MaxRecords);
+        Assert.Contains(notices, n => n.StartsWith("[details] degraded ", StringComparison.Ordinal));
+        Assert.DoesNotContain(notices, n => n.Contains("(T52)", StringComparison.Ordinal));
+        // After the chart was built, the inputs are frozen: a late set is refused, never silently ignored.
+        Assert.Throws<InvalidOperationException>(() => bm.SetDetailInputs("0", [], baseWants));
+
+        var asmSources = asm.Assemble(look, bm, pieces, 0, out _, out var src);
+        var n0 = asmSources.Positions.Length;
+        int fieldHits = 0, borderHits = 0;
+        for (var o = 0; o < n0; o++)
+        {
+            var mesh = src.Mesh[o] < 0 ? (PeopleMesh)bm : pieces[src.Mesh[o]];
+            var wants = mesh == bm ? baseWants : mesh == torso ? torsoWants : null;
+            var chart = asm.ChartOf(mesh, "0");
+            var localField = chart.Custom3[src.Vertex[o] * 4];
+            var localBorder = SurfaceChart.ReadC2(chart.Custom2, chart.Precision, src.Vertex[o], 3);
+            var field = arr.Custom3[o * 4];
+            var border = SurfaceChart.ReadC2(arr.Custom2, SurfaceChart.ChannelPrecision.Half, o, 3);
+            Assert.True(field == InkRegions.NoRegionByte || field < arr.Regions.Count, $"vertex {o}: field index {field}");
+            Assert.True(border == InkRegions.NoRegionFloat || (border >= 0 && border < arr.Regions.Count && border == Math.Floor(border)), $"vertex {o}: border index {border}");
+            if (wants is null)
+            {
+                Assert.Equal(InkRegions.NoRegionByte, field);
+                Assert.Equal(InkRegions.NoRegionFloat, border);
+                continue;
+            }
+            if (localField != InkRegions.NoRegionByte)
+            {
+                Assert.NotEqual(InkRegions.NoRegionByte, field);
+                Assert.Equal(wants[localField].PatternOrMotif, arr.Regions[field].PatternOrMotif);
+                fieldHits++;
+            }
+            if (localBorder >= 0)
+            {
+                Assert.True(border >= 0);
+                Assert.Equal(wants[(int)localBorder].PatternOrMotif, arr.Regions[(int)border].PatternOrMotif);
+                borderHits++;
+            }
+        }
+        Assert.True(fieldHits > 0 && borderHits > 0, $"the fixture must reach both kinds ({fieldHits}/{borderHits})");
+        // The packed table is the shader's: 16 records, unused ones zero.
+        Assert.Equal(InkRegions.MaxRecords * InkRegions.FloatsPerRecord, InkRegions.Pack(arr.Regions).Length);
+    }
+
+    [Fact]
+    public void ExposureRewritesZAndRechartsNothing()
+    {
+        // D177: which edges are exposed depends on the other slots (a gauntlet's cuff covers a sleeve's hem), so it is the
+        // look's, resolved at assembly: another exposure rewrites CUSTOM2.z only - the chart cached with the piece is the
+        // same object, and the core bytes do not move (T99: a helmet swap builds no chest-shell piece).
+        var asm = PeopleAssembler(EmptyLibrary());
+        var look = PlayerLookOf(Dress(("chestplate", "robes", 1)), "standard", "long");
+        var (bm, pieces) = FreshMeshes(asm, look, levelH: false);
+        var torso = pieces.First(p => p.Piece.PieceId == "robe.torso");
+        var pos = torso.Lod(0).Positions;
+        var minY = pos.Min(p => p.Y);
+        var maxY = pos.Max(p => p.Y);
+        var hemY = minY + 0.25f * (maxY - minY);
+        // A hem line round the robe's skirt (front, side, back), as the publisher would hand it in the piece's frame.
+        var cx = pos.Average(p => p.X);
+        var cz = pos.Average(p => p.Z);
+        var ring = Enumerable.Range(0, 17).Select(i =>
+        {
+            var a = i * Math.PI / 8;
+            return new Vector3(cx + 0.4f * (float)Math.Cos(a), hemY, cz + 0.4f * (float)Math.Sin(a));
+        }).ToArray();
+        torso.SetDetailInputs("0", [new SurfaceChart.EdgeLine("edge.hem", "hem", ring)], []);
+        var all = asm.AssemblePeople(look, bm, pieces, "0", out _);
+        var chartBefore = asm.ChartOf(torso, "0");
+        var covered = asm.AssemblePeople(look, bm, pieces, "0", out _,
+                                         new PeopleAssemblyOptions { Exposure = m => new HashSet<string>(StringComparer.Ordinal) });
+        Assert.Same(chartBefore, asm.ChartOf(torso, "0"));
+        Assert.Equal(all.Core.ComputeHash(), covered.Core.ComputeHash());
+        var limit = SurfaceChart.EdgeClampCells * torso.TopologyOf("0")!.CellPlan * torso.Recipe.Unit;
+        var src = asm.Assemble(look, bm, pieces, 0, out _, out var sources);
+        int near = 0, torsoVerts = 0;
+        for (var o = 0; o < src.Positions.Length; o++)
+        {
+            var zAll = SurfaceChart.ReadC2(all.Custom2, SurfaceChart.ChannelPrecision.Half, o, 2);
+            var zCov = SurfaceChart.ReadC2(covered.Custom2, SurfaceChart.ChannelPrecision.Half, o, 2);
+            Assert.Equal((float)(Half)limit, zCov);                       // nothing exposed: +4 cells everywhere
+            var isTorso = sources.Mesh[o] >= 0 && pieces[sources.Mesh[o]] == torso;
+            if (!isTorso) { Assert.Equal(zCov, zAll); continue; }
+            torsoVerts++;
+            Assert.InRange(zAll, -limit - 1e-3f, limit + 1e-3f);
+            if (zAll < limit * 0.99f) near++;
+        }
+        _out.WriteLine($"robe torso: {near} of {torsoVerts} vertices within 4 cells of the exposed hem");
+        Assert.True(near > 0 && near < torsoVerts);
+    }
+
+    [Fact]
+    public void ConvexityAgreesAcrossLevels()
+    {
+        // T98: the convexity byte is the piece field's mean curvature at ONE fixed step of 0.008 plan at every level, so at
+        // coincident points LOD-H and LOD0 agree and the fake bevel does not pop at the 6-tile swap. Two halves on the
+        // body's own surface: (1) at EVERY MASS vertex of both levels the byte is the one function of the point,
+        // SurfaceChart.ConvexityByte with the fixed step - so a point shared by the two levels gets one byte whatever
+        // either level's cell; (2) as the picture sees it, each LOD0 MASS vertex against the LOD-H MASS vertex nearest
+        // to it within a twentieth of a LOD-H cell: the bytes of those near (not identical) points agree on average
+        // within one step. The reach is a twentieth because the byte is plan-space curvature (a 0.016 plan sphere is a
+        // full byte, one step about 0.93 plan^-1), fine enough that the body's own curvature changes by a step over a
+        // tenth of a cell: measured on this body, a tenth's pairs differ by 1.04 on average, a fifteenth's 0.58, a
+        // twentieth's 0.42, a thirtieth's 0.32 - the gap shrinks with the distance, so it is the points' distance, never
+        // the levels, that it measures; the exact coincident-point law is half (1).
+        var asm = PeopleAssembler(EmptyLibrary());
+        var look = PlayerLookOf(Array.Empty<LookPiece>(), "standard", "long");
+        var (bm, _) = FreshMeshes(asm, look, levelH: true);
+        var c0 = asm.ConvexityOf(bm, "0");
+        var cH = asm.ConvexityOf(bm, "h");
+        var p0 = bm.Lod(0).Positions;
+        var pH = bm.Lod("h").Positions;
+        var mass0 = bm.TopologyOf("0")!.MassVertexCount;
+        var massH = bm.TopologyOf("h")!.MassVertexCount;
+        var cellH = bm.TopologyOf("h")!.CellPlan * bm.Recipe.Unit;
+        var reach = cellH / 20f;
+        var unit = bm.Recipe.Unit;
+        for (var v = 0; v < mass0; v++) Assert.Equal(SurfaceChart.ConvexityByte(bm.Field, p0[v], unit), c0[v]);
+        for (var v = 0; v < massH; v++) Assert.Equal(SurfaceChart.ConvexityByte(bm.Field, pH[v], unit), cH[v]);
+        var grid = new Dictionary<(int, int, int), List<int>>();
+        (int, int, int) Key(Vector3 p) => ((int)MathF.Floor(p.X / cellH), (int)MathF.Floor(p.Y / cellH), (int)MathF.Floor(p.Z / cellH));
+        for (var v = 0; v < massH; v++)
+        {
+            var k = Key(pH[v]);
+            if (!grid.TryGetValue(k, out var l)) grid[k] = l = new List<int>();
+            l.Add(v);
+        }
+        int pairs = 0, within = 0, worst = 0, sum = 0;
+        for (var v = 0; v < mass0; v++)
+        {
+            var (kx, ky, kz) = Key(p0[v]);
+            var best = -1;
+            var bestD = reach;
+            for (var dx = -1; dx <= 1; dx++)
+                for (var dy = -1; dy <= 1; dy++)
+                    for (var dz = -1; dz <= 1; dz++)
+                        if (grid.TryGetValue((kx + dx, ky + dy, kz + dz), out var l))
+                            foreach (var u in l)
+                            {
+                                var d = (pH[u] - p0[v]).Length();
+                                if (d < bestD) { bestD = d; best = u; }
+                            }
+            if (best < 0) continue;
+            pairs++;
+            var diff = Math.Abs(c0[v] - cH[best]);
+            worst = Math.Max(worst, diff);
+            sum += diff;
+            if (diff <= 1) within++;
+        }
+        _out.WriteLine($"convexity: {pairs} near pairs, {within} within one byte, mean {sum / (double)Math.Max(1, pairs):0.00}, worst {worst}");
+        Assert.True(pairs >= 50, $"only {pairs} near pairs");
+        Assert.True(sum <= pairs, $"mean byte difference {sum / (double)pairs:0.00} over {pairs} near pairs (worst {worst})");
+        // Not a flat field: the body really is curved, so agreement is not two constants agreeing.
+        Assert.True(c0.Take(mass0).Distinct().Count() > 20);
+    }
+
+    [Fact]
+    public void ConvexitySaturatesInPlanSpaceOnEveryRace()
+    {
+        // The convexity byte's scale is PLAN-space curvature (SurfaceChart.ConvexitySaturationPerPlan): a sphere of radius
+        // 0.016 plan is a full fake bevel, a 0.03 dome a little over half of one, a 0.25 limb nearly flat - on every race,
+        // whose recipes carry different Units (tiles per plan unit). The field and the points are in TILES, as the
+        // post-pass hands them over (the people mesh's Field at the recipe's positions), so the byte must convert its
+        // tiles^-1 measure by x Unit; the pair ConvexityIsOneByteWhateverTheFieldScale and ConvexityAgreesAcrossLevels
+        // only pin self-consistency, so a wrong conversion passed them. Here the shipped Units of every race's base body
+        // (the smallest and the largest) and a synthetic far one (3.0) give one byte per plan-space sphere, and the
+        // 0.016 sphere saturates at every point of a 218-direction lattice (the cube's surface points at radius 3: on the
+        // stencil's axes, where it under-reads most, and between them).
+        var kit = PeopleShipped.Kit.Value;
+        var units = Kit.Races.Keys.OrderBy(r => r, StringComparer.Ordinal)
+                       .Select(r => (Race: r, Unit: kit.BaseRecipe(r, "standard", kit.HeadsOf(r).First()).Unit)).ToArray();
+        _out.WriteLine("units: " + string.Join(", ", units.Select(u => $"{u.Race} {u.Unit:0.0000}")));
+        var tested = new[] { units.MinBy(u => u.Unit).Unit, units.MaxBy(u => u.Unit).Unit, 3.0f }.Distinct().ToArray();
+        // A wrong conversion is visible only where the Unit is not 1: the shipped Units are well away from it.
+        Assert.All(units, u => Assert.True(MathF.Abs(u.Unit - 1f) > 0.2f, $"{u.Race}'s Unit {u.Unit} is too near 1 to pin the conversion"));
+        var dirs = new List<Vector3>();
+        for (var x = -3; x <= 3; x++)
+            for (var y = -3; y <= 3; y++)
+                for (var z = -3; z <= 3; z++)
+                    if (Math.Max(Math.Abs(x), Math.Max(Math.Abs(y), Math.Abs(z))) == 3)
+                        dirs.Add(new Vector3(x, y, z).Normalized());
+        Assert.Equal(218, dirs.Count);
+        byte At(float radiusPlan, float unit, Vector3 d, bool bowl)
+        {
+            var r = radiusPlan * unit;
+            return SurfaceChart.ConvexityByte(bowl ? p => r - p.Length() : p => p.Length() - r, d * r, unit);
+        }
+        foreach (var d in dirs)
+        {
+            foreach (var unit in tested)
+            {
+                Assert.Equal((byte)255, At(0.016f, unit, d, false));
+                Assert.Equal((byte)1, At(0.016f, unit, d, true));
+            }
+            // One plan-space sphere is one byte whatever the Unit (within one rounding step).
+            foreach (var radius in new[] { 0.03f, 0.06f, 0.25f })
+            {
+                var first = At(radius, tested[0], d, false);
+                foreach (var unit in tested) Assert.InRange(At(radius, unit, d, false) - first, -1, 1);
+            }
+            Assert.InRange((int)At(0.03f, tested[0], d, false), 128 + 64, 128 + 80);
+            Assert.InRange((int)At(0.25f, tested[0], d, false), 128 + 7, 128 + 10);
+        }
+    }
+
+    [Fact]
+    public void BaseFamiliesAreTotal()
+    {
+        // API.md section 9 item 10, "F2d's mapping is total": every vertex of every race's base body (each race's every
+        // head, the standard build) reads a surface family - skin, the painted underlayer (cloth) and shoe (leather), the
+        // eyes (skin) and every fixed anatomy colour (claws and nails horn, the Solteria armature and gilt metal, the veil
+        // cloth). A vertex left unmapped packs 15 and turns this red, naming the swatch.
+        var asm = PeopleAssembler(EmptyLibrary());
+        var kit = PeopleShipped.Kit.Value;
+        var races = new[] { KitCatalog.Planoman }.Concat(Kit.Races.Keys.Where(r => r != KitCatalog.Planoman).OrderBy(r => r, StringComparer.Ordinal)).ToArray();
+        Assert.True(races.Length >= 4);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var race in races)
+            foreach (var head in kit.HeadsOf(race))
+            {
+                var bm = asm.MeshBase(kit, race, "standard", head, new[] { 0 });
+                var chart = asm.ChartOf(bm, "0");
+                var kinds = bm.Kinds[0]!;
+                for (var v = 0; v < kinds.Length; v++)
+                {
+                    var (sub, tier) = SurfaceChart.UnpackSubClassTier(chart.Custom3[v * 4 + 1]);
+                    Assert.Equal(0, tier);
+                    var swatch = bm.Recipe.Parts[bm.TopologyOf("0")!.VertexPart[v]].Swatch;
+                    Assert.True(sub != SurfaceChart.MarkedSubClass, $"{race}.{head}: vertex {v} (kind {(PeopleVertexKind)kinds[v]}, swatch {swatch}) has no surface family");
+                    seen.Add(SurfaceChart.SubClasses[sub]);
+                }
+            }
+        _out.WriteLine("base families: " + string.Join(", ", seen.OrderBy(s => s, StringComparer.Ordinal)));
+        Assert.Contains("skin", seen);
+        Assert.Contains("horn", seen);
+        Assert.Contains("metal", seen);
+    }
+
+    /// <summary>The shipped library through F2a's loader (gated: Load is F2a's; the step close runs it).</summary>
+    private static GearDetailsConfig ShippedLibrary()
+    {
+        var (cfg, warning, _) = GearDetailsConfig.Load(Env.Root);
+        Assert.True(cfg is not null, $"gear-details.json did not load: {warning}");
+        return cfg!;
+    }
+
+    [Fact]
+    [Trait(PeopleTestGates.Trait, PeopleTestGates.Gate)]
+    public void WornFamiliesAreTotal()
+    {
+        // With the shipped library: every worn piece the kit can put on a Planoman reads a family (byMaterial of its
+        // material, cloth for the faction's tabard and emblem, fur for hair), and so does every material of the palette;
+        // and an assembled heavy look packs no marked family on any vertex but the miss.
+        var lib = ShippedLibrary();
+        var asm = PeopleAssembler(lib);
+        foreach (var p in PeopleShipped.EveryWornPiece.Value.Concat(PeopleShipped.Palette.Value.Materials.Keys.Select(m => new LookPiece("x", m, 1, "TORSO", "body", "chestplate", ""))))
+        {
+            var family = asm.PieceFamily(p);
+            Assert.True(family is not null && SurfaceChart.SubClassOf(family) != SurfaceChart.MarkedSubClass, $"{p.PieceId}@{p.Material}: family '{family}'");
+        }
+        Assert.Equal("mail", asm.PieceFamily(new LookPiece("x", "steel", 1, "TORSO", "body", "chestplate", "") { Tier = 2, Stratum = "mail" }));
+        var heavy = PlayerLookOf(Dress(("chestplate", "heavy", 4), ("helmet", "heavy", 4), ("leggings", "heavy", 4), ("boots", "heavy", 4), ("gauntlets", "heavy", 4)));
+        var meshes = MeshesOf(heavy);
+        var bm = BaseOf("standard", "round");
+        var arr = asm.AssemblePeople(heavy, bm, meshes, "0", out _);
+        var plain = asm.Assemble(heavy, bm, meshes, 0, out _, out var src);
+        for (var o = 0; o < plain.Positions.Length; o++)
+        {
+            var kind = src.Mesh[o] < 0 ? (PeopleVertexKind)bm.Kinds[0]![src.Vertex[o]] : (PeopleVertexKind)meshes[src.Mesh[o]].Kinds[0]![src.Vertex[o]];
+            if (kind == PeopleVertexKind.Miss) continue;
+            Assert.NotEqual(SurfaceChart.MarkedSubClass, SurfaceChart.UnpackSubClassTier(arr.Custom3[o * 4 + 1]).SubClass);
+        }
+    }
+
+    /// <summary>Spec 3.7.10's finish rows lerped by q = (t - 1) / 3 and written as unorm8 (CUSTOM0.g, CUSTOM0.b,
+    /// CUSTOM1.a), typed: rough falls and spec rises with the tier on every class, and only metal has metal.</summary>
+    private static readonly Dictionary<string, (string Material, (byte R, byte S, byte M)[] Tiers)> TypedFinish = new(StringComparer.Ordinal)
+    {
+        ["metal"] = ("iron", [(148, 102, 179), (119, 122, 196), (90, 143, 213), (61, 163, 230)]),
+        ["vinyl"] = ("leather", [(184, 71, 0), (163, 83, 0), (143, 95, 0), (122, 107, 0)]),
+        ["matte"] = ("cloth", [(235, 38, 0), (224, 48, 0), (214, 57, 0), (204, 66, 0)]),
+        ["gloss"] = ("chitin", [(102, 128, 0), (87, 138, 0), (71, 148, 0), (56, 158, 0)]),
+        ["crystal"] = ("crystal", [(51, 166, 0), (43, 174, 0), (34, 183, 0), (26, 191, 0)]),
+    };
+
+    [Fact]
+    [Trait(PeopleTestGates.Trait, PeopleTestGates.Gate)]
+    public void FinishIsTypedForEveryClassAndTier()
+    {
+        // Spec 5.12.6: finish is written, not meshed - per (shading class, tier), on the piece's body, trim and hum
+        // vertices only. Typed for every class x tier; then the bytes are seen landing in an assembly (T2 iron heavy
+        // gauntlets and the great helm, whose eye slit is a void surface that must keep its meshed bytes), every other
+        // vertex keeping its meshed bytes; and at LOD1 the field pattern's tail bake (API.md B4):
+        // roughness through the one Toksvig law, never smoother than LOD0's, and COLOR.a never lighter.
+        var lib = ShippedLibrary();
+        var asm = PeopleAssembler(lib);
+        foreach (var (cls, (material, tiers)) in TypedFinish)
+        {
+            Assert.Equal(cls, PeopleShipped.Palette.Value.Materials[material].Mat);
+            for (var t = 1; t <= 4; t++)
+            {
+                var piece = new LookPiece("x", material, 1, "TORSO", "body", "chestplate", "") { Tier = t, Stratum = "rigid" };
+                Assert.Equal(tiers[t - 1], asm.FinishBytesOf(piece)!.Value);
+            }
+        }
+
+        var plain = Dress(("gauntlets", "heavy", 2), ("helmet", "heavy", 1));
+        var tiered = plain.Select(p => p with { Tier = 2, Stratum = "rigid" }).ToArray();
+        var seenVoid = false;
+        var bm = BaseOf("standard", "round");
+        var plainLook = PlayerLookOf(plain);
+        var tieredLook = PlayerLookOf(tiered);
+        var plainMeshes = MeshesOf(plainLook);
+        var tieredMeshes = tiered.Select(p => asm.MeshPiece(PeopleShipped.Builder.Value, "standard", "round", p, false)).ToArray();
+        for (var lod = 0; lod <= 1; lod++)
+        {
+            var a = asm.Assemble(plainLook, bm, plainMeshes, lod, out _, out var srcA);
+            var b = asm.Assemble(tieredLook, bm, tieredMeshes, lod, out _, out var srcB);
+            Assert.Equal(a.Positions.Length, b.Positions.Length);
+            var rewritten = 0;
+            for (var o = 0; o < a.Positions.Length; o++)
+            {
+                Assert.Equal(a.Positions[o], b.Positions[o]);
+                var m = srcB.Mesh[o];
+                var kind = m < 0 ? PeopleVertexKind.Other : (PeopleVertexKind)tieredMeshes[m].Kinds[lod]![srcB.Vertex[o]];
+                if (m < 0 || kind is not (PeopleVertexKind.Body or PeopleVertexKind.Trim or PeopleVertexKind.Hum))
+                {
+                    seenVoid |= kind == PeopleVertexKind.Void;
+                    Assert.Equal(a.Custom0[o * 4 + 1], b.Custom0[o * 4 + 1]);
+                    Assert.Equal(a.Custom1[o * 4 + 3], b.Custom1[o * 4 + 3]);
+                    Assert.Equal(a.Colors[o], b.Colors[o]);
+                    continue;
+                }
+                rewritten++;
+                var want = asm.FinishBytesOf(tieredMeshes[m].Piece)!.Value;
+                Assert.Equal(want.Spec, b.Custom0[o * 4 + 2]);
+                Assert.Equal(want.Metal, b.Custom1[o * 4 + 3]);
+                if (lod == 0)
+                {
+                    Assert.Equal(want.Rough, b.Custom0[o * 4 + 1]);
+                    Assert.Equal(a.Colors[o], b.Colors[o]);
+                }
+                else
+                {
+                    Assert.True(b.Custom0[o * 4 + 1] >= want.Rough, "the LOD1 tail never polishes");
+                    Assert.True(b.Colors[o].A <= a.Colors[o].A + 1e-6f, "the LOD1 tail never lightens");
+                }
+            }
+            Assert.True(rewritten > 0);
+        }
+        Assert.True(seenVoid, "the great helm's slit must be in the fixture: a void vertex keeps its meshed finish");
+
+        // The channels of the tiered piece: its vertices pack the metal family with tier 2 and the tiered bit, its field
+        // pattern's period (metal.ground at T2, through the density law) sets one wrap per part, and the base stays
+        // untiered skin.
+        var people = asm.AssemblePeople(tieredLook, bm, tieredMeshes, "0", out _);
+        var core = asm.Assemble(tieredLook, bm, tieredMeshes, 0, out _, out var srcP);
+        int tieredVerts = 0;
+        for (var o = 0; o < core.Positions.Length; o++)
+        {
+            var (sub, tier) = SurfaceChart.UnpackSubClassTier(people.Custom3[o * 4 + 1]);
+            if (srcP.Mesh[o] < 0) { Assert.Equal(0, tier); continue; }
+            var kind = (PeopleVertexKind)tieredMeshes[srcP.Mesh[o]].Kinds[0]![srcP.Vertex[o]];
+            Assert.Equal(2, tier);
+            if (kind is PeopleVertexKind.Body or PeopleVertexKind.Trim or PeopleVertexKind.Hum)
+            {
+                Assert.Equal(SurfaceChart.SubClassOf("metal"), sub);
+                tieredVerts++;
+            }
+        }
+        Assert.True(tieredVerts > 0);
+    }
 }
