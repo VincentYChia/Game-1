@@ -1,4 +1,5 @@
 using System.Threading;
+using Game1.Core.Data;
 using Game1.Core.Looks;
 using Godot;
 using static Game1.Godot.BodyShaders;
@@ -178,6 +179,388 @@ void fragment() {
 }
 ";
 
+    // =================================================================================================================
+    // Revision 4: the DETAIL variants (people spec 5.12.4, 5.12.7; task F2e; API.md R1-R4 and B1-B10)
+    // =================================================================================================================
+    //
+    // WHY NEW VARIANTS AND NOT A CHANGED PeopleSolid. The detail levels (LOD-H, LOD-V, held V and LOD0) carry the people
+    // channels (CUSTOM2, CUSTOM3, TANGENT, UV/UV2; D168), and LOD1, LOD2 and every enemy do not. A shader that reads an
+    // attribute its mesh lacks reads zeros, and a lite mesh drawn by a detail material would show a "no region" chart as
+    // region 0 and a zero tangent as a broken grain; and the lite variants are held byte-identical (spec 5.12.7: "the lite
+    // people variants unchanged", PeopleShaderSourceTests pins their text). So the detail path is three NEW variants,
+    // composed exactly as the lite ones are (LitHeader + Common + PeopleUniforms + DetailUniforms + vertex + fragment), and
+    // PersonBody picks the material per LOD mesh (the mesh says whether it carries the channels: PeopleAssets).
+    //
+    // THE FRAGMENT ORDER. LitFragmentBody (the enemies' lit model, unchanged), then the people overrides (no back light,
+    // the people emission), then DetailFragment, which only MODULATES what they wrote: the albedo VALUE (never its hue:
+    // INK and the surface patterns are value factors, spec 3.7.4, C1), ROUGHNESS (Toksvig), NORMAL (the surface gradient),
+    // RIM (the family sheen), CLEARCOAT, ANISOTROPY, and AO. It never writes EMISSION: INK never emits (C1, T57), the
+    // people overrides own the light the body gives off.
+    //
+    // NO CLOCK. Nothing in the detail block reads TIME (D53: a body's clock is fx.y, from the CPU); per-piece phases would
+    // come from pieceHash (CUSTOM1.b). INK is static: no animated pattern, no shimmer by time (C5).
+
+    // The detail uniforms (spec 5.12.4, D176): every number the block reads, so nothing is a literal in GLSL that config owns.
+    //   people_detail     THE GLOBAL quality switch (5.12.7): scales every detail amplitude, 1 at full detail, 0 for an A/B
+    //                     capture or a graphics option. A global uniform must be REGISTERED before any shader that names it
+    //                     is built (RV4R-32); Configure's first statement does that (B8).
+    //   detail_atlas      the Texture2DArray of PeopleAtlas (Core's bytes and mips), anisotropic mipmapped and repeating (R4).
+    //   ink_regions       the look's (or item's) INK region table, InkRegions.Pack's 16 x 12 floats as 48 vec4: record r is
+    //                     vec4s 3r (u0, u1, v0, v1), 3r+1 (kind code, pattern code, role code, period) and 3r+2 (contrast,
+    //                     inset, reserved, reserved). A per-material-instance array: one instance per look (looks are few
+    //                     and cached, fact 172), because Godot has no instance-uniform arrays.
+    //   family_pbr        one vec4 per CUSTOM3.g sub-class (SurfaceChart.SubClasses order; 16 slots): sheen, clearcoat,
+    //                     anisotropy, and 1 where the family has a row (0: the marked family, drawn as the miss, D21).
+    //   pattern_rows      one vec4 per pattern code (InkRegions.PatternCode: the 17 field patterns, then the 12 motifs):
+    //                     x the atlas layer (-1 analytic), y the RMS slope of the unfiltered pattern (the Toksvig scale),
+    //                     z its grain anisotropy, w the analytic shape code (0 none; see pd_analytic).
+    //   pattern_scale     per pattern code, the texture tiles ONE period spans: a layer holds many cells of its pattern
+    //                     (F2d's DetailAtlas.PeriodTexels: a mail ring is 32 texels of 256), so the chart is sampled at
+    //                     u / period x U / Size (one period = U texels, the same along v: a cell is square in texels and a
+    //                     tall cell is several periods high); 1 for an analytic pattern, whose formula has one period per
+    //                     unit. Without it the sampler would squeeze a whole tile of cells into one period and the mips
+    //                     would wash the pattern to its mean at every distance (F2e's first sheet).
+    //   ink_roles         one vec4 per ink role code (GearGrammar.InkRoles order): x the value factor, y 1 on a player-only
+    //                     role (ink.bright), z 1 on a brightening role (capped at bright_luma_cap).
+    //   tier_edge         one vec4 per tier 1-4: the edge highlight (ink.edge, Q2): x its worn width (plan units),
+    //                     y its held width (tiles), z its value factor, w 1 where the gated row is on.
+    //   worn_unit_tiles   tiles per worn plan unit (the look's base Unit times its race's gearScale), so a worn width in
+    //                     plan units meets z, which is in tiles (5.12.4).
+    //   ink_bright_on     1 on a player's look (ink.bright is players only, C6), 0 on a villager's.
+    //   detail_miss       the marked colour (material-palette.json flair.miss), drawn on a vertex of an unknown family.
+    //   bevel_*           the convexity fake bevel (5.12.2): where the byte starts to count, where it saturates, the screen
+    //                     curvature's share, and the value lift on a convex edge.
+    //   detail_fade_on    1 in the game. The details sheet sets 0 to capture the UNFILTERED reference that B3's
+    //                     mean-preserving check compares against (the analytic terms unfaded, an atlas field read at
+    //                     mip 0 with no Toksvig term: what the pattern would alias to, averaged over jittered frames);
+    //                     no game path writes it.
+    internal const string DetailUniforms = @"
+global uniform float people_detail;
+uniform sampler2DArray detail_atlas : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform vec4 ink_regions[48];
+uniform vec4 family_pbr[16];
+uniform vec4 pattern_rows[29];
+uniform float pattern_scale[29];
+uniform vec4 ink_roles[7];
+uniform vec4 tier_edge[4];
+uniform float worn_unit_tiles = 1.0;
+uniform float ink_bright_on = 0.0;
+uniform vec3 detail_miss = vec3(1.0, 0.0, 1.0);
+uniform float bright_luma_cap = 0.45;
+uniform float clearcoat_roughness = 0.3;
+uniform float bevel_c0 = 0.52;
+uniform float bevel_c1 = 0.70;
+uniform float bevel_k = 0.02;
+uniform float bevel_value = 1.10;
+uniform float detail_fade_on = 1.0;
+uniform float edge_held = 0.0;
+varying vec4 v_c2;
+varying flat float v_border;
+varying flat float v_field;
+varying flat float v_family;
+varying vec2 v_c3ba;
+varying vec3 v_bindp;
+varying vec3 v_bindn;
+float pd_slope_variance(float averaged_length) {
+    float l = clamp(averaged_length, 0.0, 1.0);
+    return 1.0 - l * l;
+}
+float pd_toksvig_roughness(float roughness, float slope_variance) {
+    if (!(slope_variance > 0.0)) return roughness;
+    float a = roughness * roughness;
+    return min(1.0, max(roughness, sqrt(sqrt(a * a + slope_variance))));
+}
+vec3 pd_octa(vec2 e) {
+    vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+    return normalize(n);
+}
+vec3 pd_bind_normal(float packed) {
+    uint bits = floatBitsToUint(packed);
+    if ((bits & 8388608u) == 0u || (bits & 1073741824u) != 0u) return vec3(0.0);
+    uint d = (bits & 8388607u) | (((bits >> 24u) & 63u) << 23u) | ((bits >> 31u) << 29u);
+    return pd_octa(vec2(float(d >> 15u), float(d & 32767u)) / 32767.0 * 2.0 - 1.0);
+}
+vec3 pd_analytic(int shape, vec2 p) {
+    float t = 6.2831853;
+    if (shape == 1) return vec3(-t * sin(t * p.x), 0.0, cos(t * p.x));
+    if (shape == 2) {
+        float a = t * (p.x + p.y);
+        float b = t * (p.x - p.y);
+        return vec3(-0.5 * t * (sin(a) + sin(b)), -0.5 * t * (sin(a) - sin(b)), 0.5 * (cos(a) + cos(b)));
+    }
+    if (shape == 3) return vec3(0.0, -t * sin(t * p.y), cos(t * p.y));
+    if (shape == 4) return vec3(0.0, 0.0, 1.0);
+    if (shape == 5) return vec3(0.0, 0.0, step(abs(fract(p.y) - 0.5), 0.25) * 2.0 - 1.0);
+    if (shape == 6) return vec3(0.0, 0.0, cos(t * (p.x + p.y)));
+    if (shape == 7) return vec3(0.0, 0.0, cos(t * 8.0 * atan(p.y - 0.5, p.x - 0.5) / t));
+    return vec3(0.0);
+}
+float pd_inside(vec4 b, vec2 uv) {
+    vec2 fw = max(fwidth(uv), vec2(1e-6));
+    float inv = smoothstep(b.z - fw.y, b.z + fw.y, uv.y) - smoothstep(b.w - fw.y, b.w + fw.y, uv.y);
+    float inu = b.x < b.y ? smoothstep(b.x - fw.x, b.x + fw.x, uv.x) - smoothstep(b.y - fw.x, b.y + fw.x, uv.x) : 1.0;
+    return clamp(inv, 0.0, 1.0) * clamp(inu, 0.0, 1.0);
+}
+";
+
+    // The detail vertex lines, after VertexBody (5.12.7: "the vertex passes CUSTOM2 and CUSTOM3 into varyings after
+    // VertexBody"). The two region indices and the family byte go through FLAT varyings: an interpolated float would
+    // blend two record ids across a triangle and the provoking vertex would stair-step a region border (5.12.4); the
+    // borders themselves are drawn from the interpolated (u, v) and z, never from an index. The bind normal is unpacked
+    // HERE, from UV2.y's bits (SurfaceChart.PackFinite30's layout: bit 23 set, bit 30 clear; API.md R2), never passed
+    // through an interpolated varying as raw bits; a vertex with no bind normal (a loft, LOD0) unpacks to zero and the
+    // fragment samples its chart instead. UV, UV2.x are the bind-space position (blobs and slabs, D177).
+    internal const string DetailVertexLines = @"
+    v_c2 = CUSTOM2;
+    v_border = CUSTOM2.w;
+    v_field = CUSTOM3.r * 255.0;
+    v_family = CUSTOM3.g * 255.0;
+    v_c3ba = CUSTOM3.ba;
+    v_bindp = vec3(UV, UV2.x);
+    v_bindn = pd_bind_normal(UV2.y);
+";
+
+    internal const string PeopleDetailVertex = @"
+void vertex() {" + VertexBody + DetailVertexLines + @"}
+";
+
+    internal const string PeopleDetailDitherVertex = @"
+varying vec3 VERTEX_MODEL;
+void vertex() {
+    VERTEX_MODEL = VERTEX;" + VertexBody + DetailVertexLines + @"}
+";
+
+    // THE DETAIL BLOCK (5.12.7), in order:
+    // 1. AO THROUGH AO (FP's probe 3, API.md B5). LitFragmentBody multiplied the albedo by the baked AO (the enemies'
+    //    model, unchanged); the detail variants re-derive the same albedo WITHOUT that multiply (the desaturate and the
+    //    lean exactly as LitFragmentBody applies them) and hand the AO to Godot's AO with AO_LIGHT_AFFECT 0.3, so baked
+    //    contact darkens the ambient and only partly the sun; Godot 4.4.1 takes min(material AO, SSAO), so the two never
+    //    stack. BACKLIGHT stays the overrides' zero.
+    // 2. THE FAMILY. CUSTOM3.g (SurfaceChart.PackSubClassTier): bits 0-3 the surface family, bits 4-5 the tier - 1, bit 6
+    //    set on a tiered piece. An untiered (legacy, Tier 0) piece gets no tier-driven ink.edge and no clearcoat. A family
+    //    with no pbr row is drawn as the miss: loud, never a borrowed response.
+    // 3. THE FIELD REGION (CUSTOM3.r): a surface pattern (codes 0-16) is MEAN-PRESERVING (its value modulation is centred
+    //    on the layer's own 1x1 mip, R3, or on the analytic mean 0), so the LOD0 -> LOD1 swap changes nothing visible; an
+    //    ornament motif field (codes 17-28) is INK, a value factor of its ink role. An ATLAS sample is NEVER faded by
+    //    footprint (B1): the GPU's mips filter it, and the gradient its mip has lost returns as roughness through the one
+    //    Toksvig law (pd_slope_variance, pd_toksvig_roughness: the GLSL mirrors of DetailAtlas.SlopeVarianceOf and
+    //    ToksvigRoughness). An ANALYTIC term is faded by its footprint, amplitude x (1 - smoothstep(0.5, 1, fwidth(p))),
+    //    and the slope it removes returns through the same law, so the faded mail-or-quilt reads as the roughness of a
+    //    surface too fine to see, never as an ad-hoc brightening (probe 5's 10-20 luma error, B1-B3). Blob and slab
+    //    vertices sample biplanar in BIND space (D177): the pattern rides the skin and never swims at a joint. The
+    //    texel reading is F2d's: B the height (its value modulation centred on the 1x1 mip, and its cavity 1 - c(1 - B)
+    //    taken into AO by min, which filters to exactly the tail occlusion LOD1 bakes, DetailAtlas.TailOf); RG the tile
+    //    slope as 128 + 127 s, perturbing the normal by c s. An analytic profile's cavity is 1 - c/4 (1 - h), whose mean
+    //    is the analytic tail (DetailAtlas.AnalyticCavity). The Toksvig law is F2d's to the expression:
+    //    min(1, max(r, sqrt(sqrt(r^4 + variance)))).
+    // 4. THE BORDER REGION (CUSTOM2.w): a border is drawn round z = inset, a band between v0 and v1, both with fwidth
+    //    edges, so a trim line stays pixel-exact along a cut where no vertex lies on the edge (T98).
+    // 5. THE EDGE HIGHLIGHT (ink.edge, Q2) along the signed edge distance z, on tiered pieces from the gated tier, and the
+    //    convexity fake bevel (the byte plus the screen curvature: a Surface-Nets hem reads finished, 5.12.2).
+    // 6. THE WRITES: the value onto ALBEDO (bright roles capped at the luma cap, C3), the gradient onto NORMAL, the
+    //    Toksvig roughness, the family sheen as RIM (never below the body's own rim fx.w, which LOD1 and LOD2 draw, so the
+    //    swap does not pop), clearcoat ramped in over tiers 3-4 (a garnish, B6), anisotropy along the TANGENT (whose w is
+    //    constant per part, R1). Every amplitude is scaled by people_detail.
+    internal const string DetailFragment = @"
+    float pd_amp = clamp(people_detail, 0.0, 1.0);
+    float pd_l = dot(base, vec3(0.2126, 0.7152, 0.0722));
+    ALBEDO = mix(mix(base, vec3(pd_l), state.x), lean.rgb, lean.a);
+    AO = mix(1.0, COLOR.a, ao_strength);
+    AO_LIGHT_AFFECT = 0.3;
+    int pd_g = int(v_family + 0.5);
+    int pd_sub = pd_g & 15;
+    int pd_tier = (pd_g & 64) != 0 ? ((pd_g >> 4) & 3) + 1 : 0;
+    vec4 pd_fam = family_pbr[pd_sub];
+    float pd_seam = clamp(v_c3ba.y, 0.0, 1.0);
+    vec2 pd_uv = v_c2.xy;
+    float pd_z = v_c2.z;
+    float pd_value = 1.0;
+    float pd_bright = 1.0;
+    float pd_var = 0.0;
+    vec2 pd_grad = vec2(0.0);
+    float pd_aniso = pd_fam.z;
+    float pd_cav = 1.0;
+    int pd_fr = int(v_field + 0.5);
+    if (pd_fr >= 0 && pd_fr < 16) {
+        vec4 pd_r0 = ink_regions[pd_fr * 3];
+        vec4 pd_r1 = ink_regions[pd_fr * 3 + 1];
+        vec4 pd_r2 = ink_regions[pd_fr * 3 + 2];
+        int pd_pc = clamp(int(pd_r1.y + 0.5), 0, 28);
+        vec4 pd_pr = pattern_rows[pd_pc];
+        float pd_period = max(pd_r1.w, 1e-4) / max(pattern_scale[pd_pc], 1e-6);
+        float pd_in = pd_inside(pd_r0, pd_uv) * pd_seam;
+        float pd_c = pd_r2.x * pd_amp * pd_in;
+        float pd_h = 0.0;
+        float pd_mask = 0.0;
+        float pd_occ = 1.0;
+        if (pd_pr.x >= 0.0) {
+            vec4 pd_t;
+            if (dot(v_bindn, v_bindn) > 0.5) {
+                vec3 pd_w = v_bindn * v_bindn;
+                pd_w /= max(pd_w.x + pd_w.y + pd_w.z, 1e-4);
+                pd_t = texture(detail_atlas, vec3(v_bindp.zy / pd_period, pd_pr.x)) * pd_w.x
+                     + texture(detail_atlas, vec3(v_bindp.xz / pd_period, pd_pr.x)) * pd_w.y
+                     + texture(detail_atlas, vec3(v_bindp.xy / pd_period, pd_pr.x)) * pd_w.z;
+            } else if (detail_fade_on > 0.5) {
+                pd_t = texture(detail_atlas, vec3(pd_uv / pd_period, pd_pr.x));
+            } else {
+                pd_t = textureLod(detail_atlas, vec3(pd_uv / pd_period, pd_pr.x), 0.0);
+            }
+            vec4 pd_tail = textureLod(detail_atlas, vec3(0.5, 0.5, pd_pr.x), 8.0);
+            vec2 pd_tg = (pd_t.rg * 255.0 - 128.0) / 127.0;
+            pd_h = 2.0 * (pd_t.b - pd_tail.b);
+            pd_mask = pd_t.a;
+            pd_occ = 1.0 - pd_c * (1.0 - pd_t.b);
+            if (pd_pc < 17) {
+                pd_grad += pd_tg * pd_c;
+                float pd_al = clamp(length(pd_tg) / max(pd_pr.y, 1e-4), 0.0, 1.0);
+                pd_var += pd_c * pd_c * pd_pr.y * pd_pr.y * pd_slope_variance(pd_al) * detail_fade_on;
+            }
+        } else if (pd_pr.w > 0.5) {
+            vec2 pd_p = pd_uv / pd_period;
+            vec3 pd_a = pd_analytic(int(pd_pr.w + 0.5), pd_p);
+            float pd_fade = mix(1.0, 1.0 - smoothstep(0.5, 1.0, length(fwidth(pd_p))), detail_fade_on);
+            pd_h = pd_a.z * pd_fade;
+            pd_mask = 0.5 + 0.5 * pd_h;
+            pd_occ = 1.0 - pd_c * 0.25 * (1.0 - pd_h);
+            if (pd_pc < 17) {
+                pd_grad += pd_a.xy / 6.2831853 * pd_c * pd_fade;
+                pd_var += pd_c * pd_c * pd_pr.y * pd_pr.y * pd_slope_variance(pd_fade);
+            }
+        }
+        if (pd_pc < 17) {
+            pd_value *= 1.0 + pd_c * pd_h;
+            pd_cav = min(pd_cav, pd_occ);
+            pd_aniso = max(pd_aniso, pd_pr.z * pd_in);
+        } else {
+            vec4 pd_rr = ink_roles[clamp(int(pd_r1.z + 0.5), 0, 6)];
+            float pd_f = (pd_rr.y > 0.5 && ink_bright_on < 0.5) ? 1.0 : pd_rr.x;
+            float pd_m = clamp(pd_mask, 0.0, 1.0) * clamp(pd_r2.x, 0.0, 1.0) * pd_in * pd_amp;
+            if (pd_rr.z > 0.5) pd_bright *= mix(1.0, pd_f, pd_m); else pd_value *= mix(1.0, pd_f, pd_m);
+        }
+    }
+    int pd_br = int(v_border + 0.5);
+    if (v_border > -0.5 && pd_br < 16) {
+        vec4 pd_b0 = ink_regions[pd_br * 3];
+        vec4 pd_b1 = ink_regions[pd_br * 3 + 1];
+        vec4 pd_b2 = ink_regions[pd_br * 3 + 2];
+        int pd_kind = int(pd_b1.x + 0.5);
+        float pd_bm = 0.0;
+        if (pd_kind == 0) {
+            float pd_fz = max(fwidth(pd_z), 1e-6);
+            float pd_hw = 0.5 * max(pd_b1.w, 0.0);
+            pd_bm = 1.0 - smoothstep(pd_hw - pd_fz, pd_hw + pd_fz, abs(pd_z - pd_b2.y));
+        } else if (pd_kind == 1) {
+            pd_bm = pd_inside(pd_b0, pd_uv);
+        }
+        vec4 pd_bpr = pattern_rows[clamp(int(pd_b1.y + 0.5), 0, 28)];
+        float pd_motif = 1.0;
+        if (pd_bpr.x >= 0.0) {
+            int pd_bpc = clamp(int(pd_b1.y + 0.5), 0, 28);
+            pd_motif = texture(detail_atlas, vec3(pd_uv / max(pd_b1.w, 1e-4) * pattern_scale[pd_bpc], pd_bpr.x)).a;
+        } else if (pd_bpr.w > 0.5) {
+            vec2 pd_bp = pd_uv / max(pd_b1.w, 1e-4);
+            float pd_bfade = mix(1.0, 1.0 - smoothstep(0.5, 1.0, length(fwidth(pd_bp))), detail_fade_on);
+            pd_motif = mix(1.0, clamp(0.5 + 0.5 * pd_analytic(int(pd_bpr.w + 0.5), pd_bp).z, 0.0, 1.0), pd_bfade);
+        }
+        vec4 pd_brr = ink_roles[clamp(int(pd_b1.z + 0.5), 0, 6)];
+        float pd_bf = (pd_brr.y > 0.5 && ink_bright_on < 0.5) ? 1.0 : pd_brr.x;
+        float pd_bw = clamp(pd_bm * mix(1.0, pd_motif, clamp(pd_b2.x, 0.0, 1.0)), 0.0, 1.0) * pd_amp;
+        if (pd_brr.z > 0.5) pd_bright *= mix(1.0, pd_bf, pd_bw); else pd_value *= mix(1.0, pd_bf, pd_bw);
+    }
+    if (pd_tier >= 1) {
+        vec4 pd_te = tier_edge[pd_tier - 1];
+        if (pd_te.w > 0.5) {
+            float pd_ew = mix(pd_te.x * worn_unit_tiles, pd_te.y, edge_held);
+            float pd_efz = max(fwidth(pd_z), 1e-6);
+            float pd_e = (1.0 - smoothstep(pd_ew, pd_ew + pd_efz, abs(pd_z))) * step(-pd_efz, pd_z) * pd_amp;
+            pd_bright *= mix(1.0, pd_te.z, pd_e);
+        }
+    }
+    float pd_curv = length(fwidth(NORMAL)) / max(length(fwidth(VERTEX)), 1e-5);
+    float pd_bevel = clamp(smoothstep(bevel_c0, bevel_c1, v_c3ba.x) + bevel_k * pd_curv, 0.0, 1.0) * pd_amp;
+    float pd_cavity = smoothstep(bevel_c0, bevel_c1, 1.0 - v_c3ba.x) * pd_amp;
+    pd_bright *= mix(1.0, bevel_value, pd_bevel);
+    AO = min(AO, min(1.0 - 0.5 * pd_cavity, pd_cav));
+    ALBEDO *= clamp(pd_value, 0.0, 2.0);
+    float pd_lum = dot(ALBEDO, vec3(0.2126, 0.7152, 0.0722));
+    float pd_cap = pd_lum > 0.0 ? max(1.0, bright_luma_cap / pd_lum) : 1.0;
+    ALBEDO *= pd_bright > 1.0 ? min(pd_bright, pd_cap) : pd_bright;
+    NORMAL = normalize(NORMAL - (TANGENT * pd_grad.x + BINORMAL * pd_grad.y));
+    ROUGHNESS = pd_toksvig_roughness(mix(ROUGHNESS, ROUGHNESS * 0.7, pd_bevel * step(float(pd_sub), 1.5)), pd_var);
+    RIM = max(RIM, pd_fam.x);
+    CLEARCOAT = pd_fam.y * clamp(float(pd_tier) - 2.0, 0.0, 2.0) * 0.5 * pd_amp;
+    CLEARCOAT_ROUGHNESS = clearcoat_roughness;
+    ANISOTROPY = clamp(pd_aniso, 0.0, 1.0) * pd_amp;
+    ANISOTROPY_FLOW = vec2(1.0, 0.0);
+    if (pd_fam.w < 0.5) ALBEDO = detail_miss;
+";
+
+    // THE SIGN STAMP (spec 3.9.9.1, D136; held contract item 7): the item's element sign drawn at its cartouche as a closed
+    // 2D outline, r(theta) = R * polygon(facets, theta) * (1 + ripple * cos(rippleFreq * theta)) * serrate(theta), from the
+    // word's ShapeProfile. The 26 profiles reach the shader ONCE, as one uniform array of 26 x 8 floats in
+    // visual-rows.json's order (facets, ripple, rippleFreq, streaks, serration, edgeSerration, ribs, frontWidth), so the
+    // stamp, the staff's focus (D185) and the swing read one table and agree by construction: a word added to
+    // visual-rows.json has a stamp with no shader edit. sign_shape is the word's row (-1: no sign); sign_cartouche is
+    // (the field region index of the cartouche's part, s0, s1, R) in chart tiles: the stamp is centred at the middle of
+    // that region's u span and of [s0, s1] in v, and drawn only on fragments of that region, so it never spills onto a
+    // neighbouring part. By tier (the shared tiers.stamp rung): T1 a dark punched line, T2 a ring around it, T3 the relief
+    // frame (geometry, the roll module: not drawn here), T4 bright-cut inside the outline (ink.bright, players only).
+    // Every width is in units of R, from uniforms, so a held class's cartouche radius scales the whole stamp.
+    internal const string HeldSignUniforms = @"
+uniform float shape_profile[208];
+uniform int sign_shape = -1;
+uniform vec4 sign_cartouche = vec4(-1.0, 0.0, 0.0, 0.0);
+uniform float stamp_line = 0.06;
+uniform float stamp_ring = 1.35;
+uniform int stamp_line_role = 0;
+uniform int stamp_fill_role = 6;
+float pd_stamp_r(int s, float a) {
+    int o = clamp(s, 0, 25) * 8;
+    float facets = shape_profile[o];
+    float pd_poly = facets >= 3.0 ? cos(3.14159265 / facets) / cos(mod(a, 6.2831853 / facets) - 3.14159265 / facets) : 1.0;
+    float pd_rip = 1.0 + shape_profile[o + 1] * cos(shape_profile[o + 2] * a);
+    float pd_teeth = max(2.0 * shape_profile[o + 3], 8.0);
+    float pd_ser = 1.0 - max(shape_profile[o + 4], shape_profile[o + 5]) * abs(fract(a * pd_teeth / 6.2831853) * 2.0 - 1.0);
+    return pd_poly * pd_rip * pd_ser;
+}
+";
+
+    internal const string HeldSignFragment = @"
+    int pd_sr = int(sign_cartouche.x + 0.5);
+    if (sign_shape >= 0 && sign_cartouche.w > 0.0 && pd_sr >= 0 && pd_sr < 16 && int(v_field + 0.5) == pd_sr) {
+        vec4 pd_s0 = ink_regions[pd_sr * 3];
+        vec2 pd_sc = vec2(0.5 * (pd_s0.x + pd_s0.y), 0.5 * (sign_cartouche.y + sign_cartouche.z));
+        vec2 pd_sq = (v_c2.xy - pd_sc) / sign_cartouche.w;
+        float pd_srad = length(pd_sq);
+        float pd_sd = pd_srad - pd_stamp_r(sign_shape, atan(pd_sq.y, pd_sq.x));
+        float pd_sfw = max(fwidth(pd_srad), 1e-4);
+        float pd_line = 1.0 - smoothstep(stamp_line, stamp_line + pd_sfw, abs(pd_sd));
+        float pd_ring = pd_tier >= 2 ? 1.0 - smoothstep(stamp_line, stamp_line + pd_sfw, abs(pd_srad - stamp_ring)) : 0.0;
+        float pd_fill = pd_tier >= 4 && ink_bright_on > 0.5 ? 1.0 - smoothstep(-pd_sfw, pd_sfw, pd_sd) : 0.0;
+        ALBEDO *= mix(1.0, ink_roles[clamp(stamp_line_role, 0, 6)].x, max(pd_line, pd_ring) * pd_amp);
+        ALBEDO *= mix(1.0, min(ink_roles[clamp(stamp_fill_role, 0, 6)].x, max(1.0, bright_luma_cap / max(dot(ALBEDO, vec3(0.2126, 0.7152, 0.0722)), 1e-4))), pd_fill * pd_amp);
+    }
+";
+
+    // PeopleDetail (spec 5.12.7): PeopleSolid's lit model and overrides, then the detail block, on the detail levels of a
+    // look (LOD-H, LOD-V, LOD0). PeopleDetailDither: the same with the dither's discard prologue (BodyDitherCode's, the one
+    // deliberate copy, reused by name), swapped in by the dither override at whatever detail level is drawn.
+    // PeopleHeldDetail: PeopleHeld's lit model and overrides, the detail block and the sign stamp, on a held item's V and
+    // LOD0. edge_held selects the held width of the edge highlight (tiles) over the worn one (plan units).
+    internal const string PeopleDetailCode = LitHeader + Common + PeopleUniforms + DetailUniforms + PeopleDetailVertex + @"
+void fragment() {" + LitFragmentBody + PeopleBodyOverrides + DetailFragment + @"}
+";
+
+    internal const string PeopleDetailDitherCode = LitHeader + Common + PeopleUniforms + DetailUniforms + PeopleDetailDitherVertex + @"
+void fragment() {" + PeopleDitherDiscard + LitFragmentBody + PeopleBodyOverrides + DetailFragment + @"}
+";
+
+    internal const string PeopleHeldDetailCode = LitHeader + Common + PeopleUniforms + DetailUniforms + HeldSignUniforms + PeopleDetailVertex + @"
+void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + HeldSignFragment + @"}
+";
+
     private static readonly StringName PEmitMax = "emit_max";
     private static readonly StringName PAoStrength = "ao_strength";
     private static readonly StringName PThinPx = "thin_px";
@@ -227,6 +610,10 @@ void fragment() {
     /// </summary>
     public static void Configure(BodyConfig? cfg, MaterialPaletteConfig palette, GearLooksConfig gear, KitCatalog kit)
     {
+        // THE FIRST STATEMENT (spec 5.12.7, RV4R-32; API.md B8): the global people_detail is registered before ANY shader
+        // that names it is built. A detail variant built first compiles against a global the server does not know yet
+        // (FP's probe 6, order mode), so the order is the contract; PeopleShaderSourceTests checks it on this text.
+        RegisterPeopleDetail();
         ArgumentNullException.ThrowIfNull(palette);
         ArgumentNullException.ThrowIfNull(gear);
         ArgumentNullException.ThrowIfNull(kit);
@@ -269,6 +656,8 @@ void fragment() {
                 if (m is not null) Apply(m);
             _ = Solid; _ = Dither; _ = Held; _ = Glyph;
         }
+        // Only now, after the registration above, the detail variants (skipped together with it in headless and dummy runs).
+        BuildDetailShaders(palette);
     }
 
     /// <summary>
@@ -286,6 +675,11 @@ void fragment() {
             _markLight = v;
             foreach (var m in new[] { _solid, _dither, _held })
                 m?.SetShaderParameter(PMarkLight, v);
+            // The detail instances are one per look (their region tables differ), so each takes the light too; a look
+            // the library has released is dropped from the list here rather than kept alive by it.
+            _detailInstances.RemoveAll(w => !w.TryGetTarget(out var dm) || !GodotObject.IsInstanceValid(dm));
+            foreach (var w in _detailInstances)
+                if (w.TryGetTarget(out var dm)) dm.SetShaderParameter(PMarkLight, v);
         }
     }
 
@@ -306,6 +700,513 @@ void fragment() {
 
     /// <summary>A "#RRGGBB" palette or kit colour as the shader's linear colour (D17: authored sRGB, converted once).</summary>
     public static Color Linear(string hex) => Color.FromHtml(hex).SrgbToLinear();
+
+    // =================================================================================================================
+    // Revision 4: the detail path at run time (people spec 5.12.7; F2e; API.md B5-B10)
+    // =================================================================================================================
+
+    /// <summary>The global quality switch's name (spec 5.12.7): a GLOBAL shader uniform, so one write scales every detail
+    /// material at once (a graphics option, an A/B capture), registered at run time and never in project.godot.</summary>
+    public static readonly StringName PPeopleDetail = "people_detail";
+
+    private static readonly StringName PDetailAtlas = "detail_atlas";
+    private static readonly StringName PInkRegions = "ink_regions";
+    private static readonly StringName PFamilyPbr = "family_pbr";
+    private static readonly StringName PPatternRows = "pattern_rows";
+    private static readonly StringName PPatternScale = "pattern_scale";
+    private static readonly StringName PInkRoles = "ink_roles";
+    private static readonly StringName PTierEdge = "tier_edge";
+    private static readonly StringName PWornUnitTiles = "worn_unit_tiles";
+    private static readonly StringName PInkBrightOn = "ink_bright_on";
+    private static readonly StringName PDetailMiss = "detail_miss";
+    private static readonly StringName PBrightLumaCap = "bright_luma_cap";
+    private static readonly StringName PEdgeHeld = "edge_held";
+    private static readonly StringName PDetailFadeOn = "detail_fade_on";
+    private static readonly StringName PShapeProfile = "shape_profile";
+    private static readonly StringName PSignShape = "sign_shape";
+    private static readonly StringName PSignCartouche = "sign_cartouche";
+    private static readonly StringName PStampLineRole = "stamp_line_role";
+    private static readonly StringName PStampFillRole = "stamp_fill_role";
+
+    /// <summary>
+    /// The analytic shapes of the detail block's <c>pd_analytic</c>, by shape code (index; 0 is none): the patterns and
+    /// motifs that have NO atlas layer (DetailAtlas.LayerIds) and are drawn from a formula instead, band-limited and
+    /// faded by footprint (spec 5.12.5: "anything band-limited stays analytic"). Every word of GearGrammar.FieldPatterns
+    /// and GearGrammar.Motifs is an atlas layer, one of these, or <c>plain</c>; PeopleShaderSourceTests holds that, so a
+    /// new pattern word with neither a layer nor a formula is a red test, never a region that silently draws nothing.
+    /// </summary>
+    internal static readonly string[] AnalyticShapes = { "", "quilt.channel", "quilt.diamond", "stitch.row", "line", "doubleLine", "hatch", "fan" };
+
+    /// <summary>The RMS slope of each analytic shape's unfiltered pattern, in units of its contrast (what pd_analytic's
+    /// gradient over 2 pi has, averaged over a period): the Toksvig scale pattern_rows.y carries. The three cosine fields
+    /// are 1/sqrt(2); the line motifs are value only (no gradient), so 0.</summary>
+    private static readonly float[] AnalyticRmsSlope = { 0f, 0.70710678f, 0.70710678f, 0.70710678f, 0f, 0f, 0f, 0f };
+
+    /// <summary>
+    /// The numbers the detail block reads from the detail library (spec 3.7.4, 3.7.8, 3.7.6), resolved once into the
+    /// shader's tables: per ink role code (GearGrammar.InkRoles order) its value factor, whether it is players only and
+    /// whether it brightens (capped at <see cref="BrightLumaCap"/>); per tier 1-4 the edge highlight (worn width in plan
+    /// units, held width in tiles, value factor, on); per pattern code (InkRegions.PatternCode) its grain anisotropy.
+    /// <see cref="ConfigureDetails"/> builds it from the loaded library; the details sheet hands its own.
+    /// </summary>
+    public sealed record DetailTables(float[] RoleFactor, bool[] RolePlayerOnly, bool[] RoleBright, Vector4[] TierEdge,
+                                      float[] PatternAniso, float BrightLumaCap, string Source);
+
+    // B8: the managed guard. GlobalShaderParameterGetList, GetType and Get are editor-only on 4.4.1 at run time (each
+    // prints an ERROR and returns an empty list, Max or nil: FP's probe 6), so the only safe "already registered?" is
+    // this flag, read and written under Gate.
+    private static bool _detailRegistered;
+    private static Shader? _detailShader, _detailDitherShader, _heldDetailShader;
+    private static Action<ShaderMaterial>? _detailApply;
+    private static Texture2DArray? _atlas;
+    private static float[] _layerRmsSlope = [];
+    private static float[] _layerScale = [];
+    private static string? _atlasFailure;
+    private static DetailTables? _tables;
+    private static float[] _shapeProfile = [];
+    private static List<string> _shapeWords = new();
+    private static readonly List<WeakReference<ShaderMaterial>> _detailInstances = new();
+
+    /// <summary>
+    /// Whether this run may draw the detail path at all: a real rendering device, not the headless display or the dummy
+    /// renderer (spec 5.12.7: "in headless and dummy-renderer runs the registration and the detail variants are skipped
+    /// together and the lite variants are drawn, so no run shows an error material").
+    /// </summary>
+    public static bool DetailSupported
+        => DisplayServer.GetName() != "headless" && RenderingServer.GetRenderingDevice() is not null;
+
+    /// <summary>
+    /// The detail path is ready to draw: the global is registered, the three variants are built and the atlas is on the
+    /// GPU. False in headless and dummy runs, before Configure, and after an atlas failure (logged once, loudly): every
+    /// look then draws its lite material, which is the revision-3 look, never an error material.
+    /// </summary>
+    public static bool DetailAvailable
+    {
+        get
+        {
+            lock (Gate)
+                return _detailRegistered && _detailShader is not null && EnsureAtlasLocked();
+        }
+    }
+
+    /// <summary>Why the detail path is off, or null when it is on (or not asked for yet).</summary>
+    public static string? DetailFailure
+    {
+        get { lock (Gate) return _atlasFailure; }
+    }
+
+    /// <summary>
+    /// Registers the global <c>people_detail</c> at 1.0 (spec 5.12.7), once: a second call is a no-op by the managed flag
+    /// (B8), never by asking the server. Skipped where the detail path is not supported (headless, dummy), together with
+    /// the variants. Main thread. Configure's FIRST statement.
+    /// </summary>
+    private static void RegisterPeopleDetail()
+    {
+        lock (Gate)
+        {
+            if (_detailRegistered || !DetailSupported) return;
+            RenderingServer.GlobalShaderParameterAdd(PPeopleDetail, RenderingServer.GlobalShaderParameterType.Float, 1.0f);
+            _detailRegistered = true;
+        }
+    }
+
+    /// <summary>
+    /// Builds the three detail variants (their Shaders, shared by every look's material instance) and the per-config
+    /// half of their uniforms: the family response rows (material-palette.json <c>pbr</c>, by SurfaceChart.SubClasses
+    /// index; a family with no row is marked), the miss colour, and the sign profiles from visual-rows.json. Runs only
+    /// AFTER <see cref="RegisterPeopleDetail"/> has registered the global (the guard below), so no variant is ever compiled
+    /// against an unknown global. Main thread (Configure).
+    /// </summary>
+    private static void BuildDetailShaders(MaterialPaletteConfig palette)
+    {
+        lock (Gate)
+        {
+            if (!_detailRegistered) return;
+            _detailShader ??= new Shader { Code = PeopleDetailCode, ResourceName = "PeopleDetail" };
+            _detailDitherShader ??= new Shader { Code = PeopleDetailDitherCode, ResourceName = "PeopleDetailDither" };
+            _heldDetailShader ??= new Shader { Code = PeopleHeldDetailCode, ResourceName = "PeopleHeldDetail" };
+            var pbr = FamilyRows(palette);
+            var miss = Linear(palette.Flair.Miss);
+            (_shapeWords, _shapeProfile) = ShapeProfiles(VisualTheme.Rows);
+            _detailApply = m =>
+            {
+                m.SetShaderParameter(PFamilyPbr, pbr);
+                m.SetShaderParameter(PDetailMiss, new Vector3(miss.R, miss.G, miss.B));
+            };
+            foreach (var w in _detailInstances)
+                if (w.TryGetTarget(out var dm) && GodotObject.IsInstanceValid(dm)) ApplyDetail(dm);
+        }
+    }
+
+    /// <summary>
+    /// material-palette.json's <c>pbr</c> rows as the shader's 16 family slots, in SurfaceChart.SubClasses order: slot i
+    /// is (sheen, clearcoat, anisotropy, 1) for the i-th family that has a row; every other slot (a family the palette
+    /// misses, the spare codes 12-14 and the marked 15) is (0, 0, 0, 0), which the block draws as the miss. A family
+    /// missing its row is a warning here and a red test (PeopleShaderSourceTests), never a borrowed response.
+    /// </summary>
+    internal static Vector4[] FamilyRows(MaterialPaletteConfig palette)
+    {
+        var rows = new Vector4[16];
+        for (var i = 0; i < SurfaceChart.SubClasses.Count; i++)
+        {
+            var family = SurfaceChart.SubClasses[i];
+            if (palette.Pbr.TryGetValue(family, out var r))
+                rows[i] = new Vector4((float)r.Sheen, (float)r.Clearcoat, (float)r.Anisotropy, 1f);
+            else
+                GD.PushWarning($"[people] material-palette.json pbr has no row for surface family '{family}': its vertices draw the miss (D21)");
+        }
+        return rows;
+    }
+
+    /// <summary>The 26 x 8 ShapeProfile table (spec 3.9.9.1) in visual-rows.json's order, with the word list that indexes
+    /// it: facets, ripple, rippleFreq, streaks, serration, edgeSerration, ribs, frontWidth per word.</summary>
+    internal static (List<string> Words, float[] Profile) ShapeProfiles(VisualRows rows)
+    {
+        var words = rows.Shapes.Keys.ToList();
+        var p = new float[208];
+        for (var i = 0; i < Math.Min(words.Count, 26); i++)
+        {
+            var s = rows.Shapes[words[i]];
+            var o = i * 8;
+            p[o] = s.Facets; p[o + 1] = s.Ripple; p[o + 2] = s.RippleFreq; p[o + 3] = s.Streaks;
+            p[o + 4] = s.Serration; p[o + 5] = s.EdgeSerration; p[o + 6] = s.Ribs; p[o + 7] = s.FrontWidth;
+        }
+        if (words.Count > 26)
+            GD.PushError($"[people] visual-rows.json has {words.Count} shape words; the sign stamp's array holds 26, so words past it draw no sign");
+        return (words, p);
+    }
+
+    /// <summary>The row of a sign word in the ShapeProfile array (spec 3.9.9.1), or -1 for no sign ("") or an unknown word.
+    /// "miss" is the MISS row's word (D136): it has a row, so a miss draws its own deliberately wrong outline.</summary>
+    public static int ShapeIndex(string word)
+    {
+        lock (Gate) return string.IsNullOrEmpty(word) ? -1 : _shapeWords.FindIndex(w => string.Equals(w, word, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Resolves the detail library's numbers into the shader's tables (spec 3.7.4 inkRoles, 3.7.8 edgeHighlight, 3.7.6
+    /// patterns) and applies them to every detail material: the game passes the loaded <c>gear-details.json</c> library
+    /// once it has loaded (PeopleLibrary.Context.Details). Until it has, the ink factors are 1 and the edge highlight is
+    /// off: INK draws nothing, which a warning says once, rather than a guessed copy of the library's numbers.
+    /// </summary>
+    public static void ConfigureDetails(GearDetailsConfig details)
+    {
+        ArgumentNullException.ThrowIfNull(details);
+        var roles = GearGrammar.InkRoles;
+        var factor = new float[7];
+        var playerOnly = new bool[7];
+        var bright = new bool[7];
+        for (var i = 0; i < roles.Count && i < 7; i++)
+        {
+            var role = roles[i];
+            factor[i] = details.InkRoles.Factors.TryGetValue(role, out var f) ? (float)f : 1f;
+            playerOnly[i] = GearGrammar.PlayerOnlyInkRoles.Contains(role);
+            bright[i] = details.InkRoles.BrightRoles.Contains(role);
+        }
+        var edges = new Vector4[4];
+        var edgeRow = details.InkRoles.EdgeRow.StartsWith("tiers.", StringComparison.Ordinal)
+            ? details.InkRoles.EdgeRow["tiers.".Length..] : details.InkRoles.EdgeRow;
+        for (var t = GearGrammar.MinTier; t <= GearGrammar.MaxTier; t++)
+        {
+            var on = TierQuality.On(edgeRow, t, details);
+            edges[t - 1] = on
+                ? new Vector4((float)TierQuality.Number(edgeRow, "width", t, details), (float)TierQuality.Number(edgeRow, "widthHeld", t, details),
+                              (float)TierQuality.Number(edgeRow, "value", t, details), 1f)
+                : Vector4.Zero;
+        }
+        var aniso = new float[29];
+        for (var c = 0; c < 29; c++)
+        {
+            var word = c < GearGrammar.FieldPatterns.Count ? GearGrammar.FieldPatterns[c] : GearGrammar.Motifs[c - GearGrammar.FieldPatterns.Count];
+            if (details.Patterns.TryGetValue(word, out var row) && row.Aniso is { } a) aniso[c] = (float)a;
+        }
+        SetDetailTables(new DetailTables(factor, playerOnly, bright, edges, aniso, (float)details.InkRoles.BrightLumaCap, "gear-details.json"));
+    }
+
+    /// <summary>Installs resolved detail tables (from <see cref="ConfigureDetails"/>, or the details sheet's own) and
+    /// re-applies every live detail material.</summary>
+    public static void SetDetailTables(DetailTables tables)
+    {
+        ArgumentNullException.ThrowIfNull(tables);
+        lock (Gate)
+        {
+            _tables = tables;
+            foreach (var w in _detailInstances)
+                if (w.TryGetTarget(out var dm) && GodotObject.IsInstanceValid(dm)) ApplyDetail(dm);
+        }
+    }
+
+    /// <summary>
+    /// The atlas, made once on first need (spec 5.12.5): PeopleAtlas.Build of Core's bytes, and per layer the RMS slope of
+    /// its unfiltered (mip 0) gradient, the Toksvig scale pattern_rows.y carries. A failure turns the detail path off for
+    /// the session with ONE error naming the cause (loud, D21's posture), and every look keeps its lite material.
+    /// </summary>
+    private static bool EnsureAtlasLocked()
+    {
+        if (_atlas is not null) return true;
+        if (_atlasFailure is not null) return false;
+        try
+        {
+            var layers = DetailAtlas.Build(DetailAtlas.Version);
+            InstallAtlasLocked(PeopleAtlas.FromLayers(layers), layers, PeriodScales(AtlasPeriodTexels()));
+            return true;
+        }
+        catch (Exception e)
+        {
+            _atlasFailure = $"the detail atlas could not be built ({e.GetType().Name}: {e.Message})";
+            GD.PushError($"[people] {_atlasFailure}; the detail path is off and every look draws its lite material");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Installs an atlas made from <paramref name="layers"/> (Core's byte layout, DetailAtlas.BytesPerLayer each) in place
+    /// of the one <see cref="DetailAtlas.Build"/> makes. The details sheet's synthetic stage uses it when Core's generators
+    /// are not there yet (F2d builds them in parallel), and says so on the sheet; nothing in the game calls it.
+    /// </summary>
+    public static void UseAtlas(Texture2DArray atlas, byte[][] layers, float[] periodsPerTile)
+    {
+        ArgumentNullException.ThrowIfNull(atlas);
+        ArgumentNullException.ThrowIfNull(layers);
+        ArgumentNullException.ThrowIfNull(periodsPerTile);
+        if (periodsPerTile.Length != layers.Length || periodsPerTile.Any(x => !(x >= 1f)))
+            throw new ArgumentException("one periods-per-tile count (>= 1) per layer", nameof(periodsPerTile));
+        lock (Gate)
+        {
+            _atlasFailure = null;
+            InstallAtlasLocked(atlas, layers, periodsPerTile.Select(x => 1f / x).ToArray());
+        }
+    }
+
+    /// <summary>
+    /// DetailAtlas.PeriodTexels (F2d): the texels ONE period of each layer spans along u, in LayerIds order. WHY BY NAME:
+    /// F2d writes that member in the same parallel step as this file (spec 14.1.3.1), and this file is built against the
+    /// frozen F1 API, which does not carry it yet, so the shader's one dependency on it is resolved here at run time; a
+    /// missing or malformed member throws, so the detail path stays OFF with one error rather than sampling every
+    /// pattern at a guessed cell size. JF, where F2d's and F2e's work first meet, can bind it directly.
+    /// </summary>
+    private static IReadOnlyList<(int U, int V)> AtlasPeriodTexels()
+    {
+        var f = typeof(DetailAtlas).GetField("PeriodTexels", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+        if (f?.GetValue(null) is IReadOnlyList<(int U, int V)> cells && cells.Count == DetailAtlas.LayerIds.Count
+            && cells.All(c => c.U > 0 && DetailAtlas.Size % c.U == 0))
+            return cells;
+        throw new InvalidOperationException("DetailAtlas.PeriodTexels (F2d: one period's cell in texels per layer, each dividing the tile) is missing or malformed");
+    }
+
+    /// <summary>Per layer, the texture tiles one period spans (U / Size): pattern_scale's atlas entries.</summary>
+    private static float[] PeriodScales(IReadOnlyList<(int U, int V)> cells)
+        => cells.Select(c => (float)c.U / DetailAtlas.Size).ToArray();
+
+    private static void InstallAtlasLocked(Texture2DArray atlas, byte[][] layers, float[] scales)
+    {
+        _atlas = atlas;
+        _layerRmsSlope = layers.Select(RmsSlope).ToArray();
+        _layerScale = scales;
+        foreach (var w in _detailInstances)
+            if (w.TryGetTarget(out var dm) && GodotObject.IsInstanceValid(dm)) ApplyDetail(dm);
+    }
+
+    /// <summary>The RMS length of a layer's mip-0 surface gradient (RG, 128 flat, spec 5.12.5), in gradient units: what a
+    /// filtered sample's averaged length is compared with (API.md B1, the one Toksvig law's input).</summary>
+    private static float RmsSlope(byte[] layer)
+    {
+        var n = DetailAtlas.Size * DetailAtlas.Size;
+        if (layer.Length < 4 * n) return 0f;
+        double sum = 0;
+        for (var i = 0; i < n; i++)
+        {
+            // The tile slope in F2d's encoding (128 + 127 s), the same reading the shader's pd_tg makes.
+            var gx = (layer[4 * i] - 128) / 127.0;
+            var gy = (layer[4 * i + 1] - 128) / 127.0;
+            sum += gx * gx + gy * gy;
+        }
+        return (float)Math.Sqrt(sum / n);
+    }
+
+    /// <summary>pattern_rows: per pattern code (InkRegions.PatternCode), its atlas layer (or -1), its RMS slope, its grain
+    /// anisotropy and its analytic shape code. A word with neither a layer nor a shape (other than plain) is a loud error:
+    /// a region of it would draw nothing.</summary>
+    private static Vector4[] PatternRowsLocked()
+    {
+        var rows = new Vector4[29];
+        for (var c = 0; c < 29; c++)
+        {
+            var word = c < GearGrammar.FieldPatterns.Count ? GearGrammar.FieldPatterns[c] : GearGrammar.Motifs[c - GearGrammar.FieldPatterns.Count];
+            var layer = DetailAtlas.LayerIndex(word);
+            var shape = Array.IndexOf(AnalyticShapes, word);
+            if (layer < 0 && shape <= 0 && word != "plain")
+                GD.PushError($"[people] pattern '{word}' has no atlas layer and no analytic shape: a region of it draws nothing");
+            var rms = layer >= 0 ? (layer < _layerRmsSlope.Length ? _layerRmsSlope[layer] : 0f) : (shape > 0 ? AnalyticRmsSlope[shape] : 0f);
+            var aniso = _tables is { } t && c < t.PatternAniso.Length ? t.PatternAniso[c] : 0f;
+            rows[c] = new Vector4(layer, rms, aniso, Math.Max(shape, 0));
+        }
+        return rows;
+    }
+
+    /// <summary>pattern_scale: per pattern code, the texture tiles one period spans (an atlas layer's U / Size; 1 for an
+    /// analytic pattern or a layer whose cell is unknown).</summary>
+    private static float[] PatternScalesLocked()
+    {
+        var scales = new float[29];
+        for (var c = 0; c < 29; c++)
+        {
+            var word = c < GearGrammar.FieldPatterns.Count ? GearGrammar.FieldPatterns[c] : GearGrammar.Motifs[c - GearGrammar.FieldPatterns.Count];
+            var layer = DetailAtlas.LayerIndex(word);
+            scales[c] = layer >= 0 && layer < _layerScale.Length ? _layerScale[layer] : 1f;
+        }
+        return scales;
+    }
+
+    /// <summary>Every per-config uniform of a detail material: the shared body and people numbers (Configure's), the family
+    /// rows, the miss, the atlas, the pattern rows, the ink and edge tables, the sign profiles. Under Gate.</summary>
+    private static void ApplyDetail(ShaderMaterial m)
+    {
+        _configured?.Invoke(m);
+        _detailApply?.Invoke(m);
+        if (_atlas is not null) m.SetShaderParameter(PDetailAtlas, _atlas);
+        m.SetShaderParameter(PPatternRows, PatternRowsLocked());
+        m.SetShaderParameter(PPatternScale, PatternScalesLocked());
+        var t = _tables;
+        var roles = new Vector4[7];
+        for (var i = 0; i < 7; i++)
+            roles[i] = t is null ? new Vector4(1f, 0f, 0f, 0f)
+                : new Vector4(t.RoleFactor[i], t.RolePlayerOnly[i] ? 1f : 0f, t.RoleBright[i] ? 1f : 0f, 0f);
+        m.SetShaderParameter(PInkRoles, roles);
+        m.SetShaderParameter(PTierEdge, t?.TierEdge ?? new Vector4[4]);
+        if (t is not null) m.SetShaderParameter(PBrightLumaCap, t.BrightLumaCap);
+        if (_shapeProfile.Length == 208) m.SetShaderParameter(PShapeProfile, _shapeProfile);
+        m.SetShaderParameter(PStampLineRole, InkRegions.RoleCode("ink.dark"));
+        m.SetShaderParameter(PStampFillRole, InkRegions.RoleCode("ink.bright"));
+    }
+
+    /// <summary>The packed region table (InkRegions.Pack's 192 floats) as the shader's 48 vec4s; an empty table is all
+    /// zeros (no vertex points into it: a vertex with no region carries the sentinel, never index 0).</summary>
+    private static Vector4[] RegionUniform(float[] packed)
+    {
+        var expect = InkRegions.MaxRecords * InkRegions.FloatsPerRecord;
+        if (packed.Length != 0 && packed.Length != expect)
+            throw new ArgumentException($"an INK region table is {expect} floats (InkRegions.Pack), not {packed.Length}", nameof(packed));
+        var v = new Vector4[expect / 4];
+        for (var i = 0; i < packed.Length / 4; i++)
+            v[i] = new Vector4(packed[4 * i], packed[4 * i + 1], packed[4 * i + 2], packed[4 * i + 3]);
+        return v;
+    }
+
+    private static ShaderMaterial NewDetailLocked(Shader shader, string name, float[] inkTable, bool brightInk)
+    {
+        var m = new ShaderMaterial { Shader = shader, ResourceName = name };
+        ApplyDetail(m);
+        m.SetShaderParameter(PInkRegions, RegionUniform(inkTable));
+        m.SetShaderParameter(PInkBrightOn, brightInk ? 1f : 0f);
+        _detailInstances.RemoveAll(w => !w.TryGetTarget(out var dm) || !GodotObject.IsInstanceValid(dm));
+        _detailInstances.Add(new WeakReference<ShaderMaterial>(m));
+        return m;
+    }
+
+    /// <summary>
+    /// A look's own detail material (spec 5.12.4: the region table lives "on the look's own material instance"):
+    /// PeopleDetail, or PeopleDetailDither for the dither override, with the look's packed INK region table
+    /// (<paramref name="inkTable"/>, InkRegions.Pack, or empty), ink.bright on for a player's look
+    /// (<paramref name="brightInk"/>; villagers never draw it, C6) and the tiles per worn plan unit (the base recipe's Unit
+    /// times the race's gearScale), so the edge highlight's worn width meets z in tiles. Null while the detail path is off
+    /// (<see cref="DetailAvailable"/>): the caller keeps the mesh's lite material. Main thread.
+    /// </summary>
+    public static ShaderMaterial? DetailInstance(float[] inkTable, bool dither, bool brightInk, float wornUnitTiles)
+    {
+        ArgumentNullException.ThrowIfNull(inkTable);
+        lock (Gate)
+        {
+            if (!_detailRegistered || _detailShader is null || !EnsureAtlasLocked()) return null;
+            var m = NewDetailLocked(dither ? _detailDitherShader! : _detailShader, dither ? "PeopleDetailDither" : "PeopleDetail", inkTable, brightInk);
+            m.SetShaderParameter(PWornUnitTiles, wornUnitTiles);
+            m.SetShaderParameter(PEdgeHeld, 0f);
+            return m;
+        }
+    }
+
+    /// <summary>
+    /// A held item's detail material (spec 3.9.14 item 7): PeopleHeldDetail with the item's packed region table, its sign
+    /// (<paramref name="signShape"/> from <see cref="ShapeIndex"/>, -1 none) and its cartouche (the field region index of
+    /// the cartouche's part, s0, s1, R; chart tiles). Null while the detail path is off. Main thread.
+    /// </summary>
+    public static ShaderMaterial? HeldDetailInstance(float[] inkTable, int signShape, Vector4 cartouche, bool brightInk)
+    {
+        ArgumentNullException.ThrowIfNull(inkTable);
+        lock (Gate)
+        {
+            if (!_detailRegistered || _heldDetailShader is null || !EnsureAtlasLocked()) return null;
+            var m = NewDetailLocked(_heldDetailShader, "PeopleHeldDetail", inkTable, brightInk);
+            m.SetShaderParameter(PEdgeHeld, 1f);
+            m.SetShaderParameter(PSignShape, signShape);
+            m.SetShaderParameter(PSignCartouche, cartouche);
+            return m;
+        }
+    }
+
+    /// <summary>The detail sheet's switch for B3's reference capture: 0 draws the analytic terms unfaded (the aliasing
+    /// reference whose mean the faded image must keep), 1 is the game. Applied to the given material only.</summary>
+    internal static void SetFade(ShaderMaterial m, bool on) => m.SetShaderParameter(PDetailFadeOn, on ? 1f : 0f);
+
+    /// <summary>
+    /// THE PREWARM (API.md B9; spec 5.12.7): every (detail variant, vertex format) pair the game can draw is drawn ONCE in
+    /// a small off-screen SubViewport that shares <paramref name="host"/>'s world (the same environment, lights and
+    /// shadows: pipeline specialisation depends on them), during a loading phase, so the first gameplay frame compiles no
+    /// pipeline (FP measured an ~800 ms hitch without it and ~0.5 ms with it). The pairs are the three variants on the two
+    /// look formats (the detail levels: CUSTOM2 RGBA_FLOAT with the bind channels; LOD0: RGBA_HALF without) - six; I1 adds
+    /// its viewmodel variants. The viewport frees itself after three drawn frames. Returns the pairs scheduled (0 when
+    /// the detail path is off). Main thread.
+    /// </summary>
+    public static int PrewarmDetail(Node host)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        if (!DetailAvailable) return 0;
+        var hostVp = host.GetViewport();
+        var world = hostVp?.FindWorld3D();
+        if (hostVp is null || world is null) return 0;
+        // The pipeline a draw needs is keyed by the shader, the vertex format AND the render pass (the framebuffer's MSAA,
+        // HDR and AA modes) and the environment's features (SSAO, fog, glow): a prewarm drawn under different settings
+        // compiles pipelines the game never uses and leaves the real ones to hitch at the first frame. So the off-screen
+        // viewport copies the host viewport's 3D render settings and its camera's environment and attributes.
+        var vp = new SubViewport
+        {
+            Name = "PeopleDetailPrewarm", Size = new Vector2I(64, 64), Msaa3D = hostVp.Msaa3D,
+            ScreenSpaceAA = hostVp.ScreenSpaceAA, UseTaa = hostVp.UseTaa, UseDebanding = hostVp.UseDebanding,
+            UseHdr2D = hostVp.UseHdr2D, TransparentBg = hostVp.TransparentBg, Scaling3DMode = hostVp.Scaling3DMode,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always, World3D = world,
+        };
+        host.AddChild(vp);
+        // Far below the world, where nothing of the game stands, looking at its own six limbs.
+        var origin = new Vector3(0f, -4000f, 0f);
+        var hostCam = hostVp.GetCamera3D();
+        var cam = new Camera3D { Fov = 60f, Current = true, Environment = hostCam?.Environment, Attributes = hostCam?.Attributes };
+        vp.AddChild(cam);
+        cam.Position = origin + new Vector3(0f, 0f, 3f);
+        var pairs = 0;
+        var empty = Array.Empty<float>();
+        foreach (var (dither, held) in new[] { (false, false), (true, false), (false, true) })
+            foreach (var half in new[] { false, true })
+            {
+                var mat = held ? HeldDetailInstance(empty, -1, new Vector4(-1f, 0f, 0f, 0f), false) : DetailInstance(empty, dither, false, 1f);
+                if (mat is null) continue;
+                var at = origin + new Vector3(-1.5f + pairs * 0.6f, 0f, 0f);
+                var node = PeopleAssets.PrewarmLimb(vp, at, half, skinned: !held);
+                node.MaterialOverride = mat;
+                pairs++;
+            }
+        cam.LookAt(origin, Vector3.Up);
+        var frames = 0;
+        Callable? tick = null;
+        void Count()
+        {
+            if (++frames < 3) return;
+            RenderingServer.Singleton.Disconnect(RenderingServer.SignalName.FramePostDraw, tick!.Value);
+            if (GodotObject.IsInstanceValid(vp)) vp.QueueFree();
+        }
+        tick = Callable.From(Count);
+        RenderingServer.Singleton.Connect(RenderingServer.SignalName.FramePostDraw, tick.Value);
+        return pairs;
+    }
 
     private static ShaderMaterial Get(ref ShaderMaterial? slot, string code, string name)
     {

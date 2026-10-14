@@ -12,6 +12,17 @@ public sealed record FlairSwatches(string Glyph, double GlyphEmit, string Glint,
                                    string Miss);
 
 /// <summary>
+/// Revision 4 (people spec 5.12.7, RF's fix 1; F2e): the material RESPONSE of one surface family that the per-vertex
+/// finish bytes have no room for. The finish (roughness, specular, metal) is already per vertex (CUSTOM0.g/b, CUSTOM1.a,
+/// rewritten per shading class and tier at assembly, 5.12.6); what the detail shader cannot get any other way is this:
+/// <see cref="Sheen"/> the per-vertex cloth sheen (Godot's RIM: linen 0.25, wool 0.40, the gambeson 0.20, skin 0.10),
+/// <see cref="Clearcoat"/> the polish lobe a tier 3-4 piece gains (a garnish, API.md B6: the shader ramps it in over
+/// tiers 3-4, so a tier read never rests on it) and <see cref="Anisotropy"/> the stretch of the highlight along the
+/// part's grain (the TANGENT: quilting channels 0.15, fur strands 0.40). Each is a fraction in [0, 1].
+/// </summary>
+public sealed record PbrRow(double Sheen, double Clearcoat, double Anisotropy);
+
+/// <summary>
 /// material-palette.json: the ONE material table for people gear (people spec 3.4, D18), keyed by material and
 /// never by tier, plus the value bands (D19), the trim value step, the void, flair and tabard swatches and the
 /// emblem value.
@@ -47,6 +58,27 @@ public sealed class MaterialPaletteConfig
     /// <summary>An emblem bakes its tabard colour with the HSV value set to this (then muted, like every
     /// villager colour), so the emblem reads against its panel (D60).</summary>
     public required double EmblemValue { get; init; }
+
+    /// <summary>
+    /// Revision 4 (people spec 5.12.7; RF's fix 1, folded at SC-F1): the surface-family response rows, keyed by surface
+    /// FAMILY (the words of SurfaceChart.SubClasses: metal, mail, leather, cloth, quilted, wool, fur, wood, horn, crystal,
+    /// bare, skin), never by material. WHY BY FAMILY: the detail shader learns a vertex's family from CUSTOM3.g's four
+    /// sub-class bits, the only per-vertex carrier with room (a per-material index would need five bits for seventeen
+    /// materials), and the five shading classes merge exactly the surfaces this response separates (cloth, hide, wood and
+    /// bone are all <c>matte</c>). PeopleShaders writes one row per sub-class index into a uniform array; a family with no
+    /// row there draws the marked miss, never a borrowed response (the Visual suite holds the keys to SubClasses, because
+    /// that list lives beside the channel writer, outside Core).
+    /// </summary>
+    public required IReadOnlyDictionary<string, PbrRow> Pbr { get; init; }
+
+    /// <summary>
+    /// Revision 4 (people spec 3.8.19.4, 3.7.4; RV4-R25): the IDENTITY colours of the detail library's fixed surface roles,
+    /// <c>thread</c> (contrast stitching, the luma of cloth), <c>fur_dark</c> and <c>fur_light</c> (fur trims, feathers),
+    /// each with its shading class. Kept OUTSIDE <see cref="Materials"/> on purpose: they are role colours, not materials an
+    /// item is made of, so T33's read-apart rule (which every pair of materials must pass) does not apply to them, and no
+    /// material lookup can ever land on one.
+    /// </summary>
+    public required IReadOnlyDictionary<string, MaterialSwatch> Fixed { get; init; }
 
     /// <summary>Unknown keys, missing settings and broken rules, one line each, in file order. Empty for the
     /// shipped file.</summary>
@@ -92,7 +124,36 @@ public sealed class MaterialPaletteConfig
         Flair = new FlairSwatches("#FFE6B0", 1.2, "#FFFFFF", 1.6, 1.1, "#FF00FF"),
         Tabard = new[] { "#5A3A3A", "#3A4A5A", "#4A5A3A", "#5A5236", "#4A3A5A", "#3A5A56", "#5A4636", "#46464E" },
         EmblemValue = 0.72,
+        // Spec 5.12.7's starting values (study A5 section 7), to be calibrated against the details sheet and CP1 with T5 and
+        // T33 as the gates. Metal, mail, wood, horn, crystal and bare carry no sheen, coat or grain: their read is the
+        // finish row, the atlas tail and ink.edge (B2, B6). Leather's coat is its tier 4 value; the shader ramps it in
+        // from tier 3 (0.2 at T3, 0.4 at T4, spec 5.12.7) and an untiered piece never gets it.
+        Pbr = new Dictionary<string, PbrRow>(StringComparer.Ordinal)
+        {
+            ["metal"] = new(0.0, 0.0, 0.0),
+            ["mail"] = new(0.0, 0.0, 0.0),
+            ["leather"] = new(0.0, 0.4, 0.0),
+            ["cloth"] = new(0.25, 0.0, 0.0),
+            ["quilted"] = new(0.20, 0.0, 0.15),
+            ["wool"] = new(0.40, 0.0, 0.0),
+            ["fur"] = new(0.0, 0.0, 0.40),
+            ["wood"] = new(0.0, 0.0, 0.0),
+            ["horn"] = new(0.0, 0.0, 0.0),
+            ["crystal"] = new(0.0, 0.0, 0.0),
+            ["bare"] = new(0.0, 0.0, 0.0),
+            ["skin"] = new(0.10, 0.0, 0.0),
+        },
+        Fixed = new Dictionary<string, MaterialSwatch>(StringComparer.Ordinal)
+        {
+            ["thread"] = new("#5A5048", "matte"),
+            ["fur_dark"] = new("#3A2E26", "matte"),
+            ["fur_light"] = new("#6E6052", "matte"),
+        },
     };
+
+    /// <summary>The fixed roles the detail library draws (spec 3.7.4's surface-role table): a palette without one of them
+    /// leaves that role nothing to draw, so each missing word is a notice.</summary>
+    public static readonly IReadOnlyList<string> FixedRoles = new[] { "thread", "fur_dark", "fur_light" };
 
     // ---- loading -----------------------------------------------------------------------------------
 
@@ -108,7 +169,7 @@ public sealed class MaterialPaletteConfig
         var r = new LookConfigReader(FileName);
         var root = r.Root(json);
         var d = BuiltIn;
-        r.OnlyKnown(root, "", "materials", "trimValue", "valueBands", "void", "flair", "tabard", "emblemValue");
+        r.OnlyKnown(root, "", "materials", "trimValue", "valueBands", "void", "flair", "tabard", "emblemValue", "pbr", "fixed");
 
         var materials = r.Field(root, "materials", "", d.Materials, (n, p) => r.Map(n, p, (e, ep) =>
         {
@@ -131,6 +192,21 @@ public sealed class MaterialPaletteConfig
         });
         var tabard = r.Field(root, "tabard", "", d.Tabard, (n, p) => r.List(n, p, r.Hex));
         var emblemValue = r.Field(root, "emblemValue", "", d.EmblemValue, r.Num);
+        var pbr = r.Field(root, "pbr", "", d.Pbr, (n, p) => r.Map(n, p, (e, ep) =>
+        {
+            var o = r.Obj(e, ep);
+            r.OnlyKnown(o, ep, "sheen", "clearcoat", "anisotropy");
+            return new PbrRow(r.Num(r.Required(o, "sheen", ep), ep + ".sheen"),
+                              r.Num(r.Required(o, "clearcoat", ep), ep + ".clearcoat"),
+                              r.Num(r.Required(o, "anisotropy", ep), ep + ".anisotropy"));
+        }));
+        var fixedRoles = r.Field(root, "fixed", "", d.Fixed, (n, p) => r.Map(n, p, (e, ep) =>
+        {
+            var o = r.Obj(e, ep);
+            r.OnlyKnown(o, ep, "hex", "mat");
+            return new MaterialSwatch(r.Hex(r.Required(o, "hex", ep), ep + ".hex"),
+                                      r.Str(r.Required(o, "mat", ep), ep + ".mat"));
+        }));
 
         // ---- rules a value of the right type can still break (one notice each) ----
 
@@ -146,11 +222,20 @@ public sealed class MaterialPaletteConfig
         // D19 multiplies and never caps, so a band only has to be a positive scale.
         foreach (var (slot, k) in bands.Where(b => b.Value <= 0))
             r.Notice($"valueBands.{slot}: {LookConfigReader.F(k)} is not > 0, so that slot would bake black");
+        // The pbr numbers are fractions the shader writes straight into RIM, CLEARCOAT and ANISOTROPY: outside [0, 1] a
+        // sheen would out-shine its own albedo and an anisotropy would invert the grain, so each one is a notice.
+        foreach (var (family, row) in pbr)
+            foreach (var (name, v) in new[] { ("sheen", row.Sheen), ("clearcoat", row.Clearcoat), ("anisotropy", row.Anisotropy) })
+                if (v is < 0 or > 1 || double.IsNaN(v))
+                    r.Notice($"pbr.{family}.{name}: {LookConfigReader.F(v)} is outside [0, 1]");
+        // Spec 3.7.4: the detail library draws these three roles from this block; a missing one has nothing to draw.
+        foreach (var role in FixedRoles.Where(x => !fixedRoles.ContainsKey(x)))
+            r.Notice($"fixed.{role}: missing, so the detail library's '{role}' role has no colour to draw");
 
         return new MaterialPaletteConfig
         {
             Materials = materials, TrimValue = trim, ValueBands = bands, Void = voidHex, Flair = flair,
-            Tabard = tabard, EmblemValue = emblemValue, Notices = r.Notices.ToArray(),
+            Tabard = tabard, EmblemValue = emblemValue, Pbr = pbr, Fixed = fixedRoles, Notices = r.Notices.ToArray(),
         };
     }
 }

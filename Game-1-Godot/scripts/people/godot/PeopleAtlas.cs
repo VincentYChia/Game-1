@@ -22,10 +22,47 @@ namespace Game1.Godot;
 /// </summary>
 public static class PeopleAtlas
 {
+    private static readonly object Gate = new();
+    private static readonly Dictionary<int, Texture2DArray> Made = new();
+
     /// <summary>The atlas texture for generator <paramref name="version"/> (<see cref="DetailAtlas.Version"/>), made
     /// once and then reused for the session. Main thread only (it creates a rendering resource).</summary>
     public static Texture2DArray Build(int version)
-        => throw new NotImplementedException("PeopleAtlas.Build is F2e's (people spec 14.1.3.1); F1c froze its signature");
+    {
+        lock (Gate)
+        {
+            if (Made.TryGetValue(version, out var done)) return done;
+            var tex = FromLayers(DetailAtlas.Build(version));
+            Made[version] = tex;
+            return tex;
+        }
+    }
+
+    /// <summary>
+    /// A Texture2DArray from layers in Core's byte layout (spec 5.12.5): each layer <see cref="DetailAtlas.Size"/> square,
+    /// RGBA8, its full mip chain concatenated from mip 0 (<see cref="DetailAtlas.BytesPerLayer"/> bytes), handed to
+    /// <c>Image.CreateFromData(w, h, true, Rgba8, bytes)</c> so Godot keeps Core's mips (FP's probe 2: the whole chain read
+    /// back byte-equal; nothing regenerated) and uploaded UNCOMPRESSED (VRAM compression would put a platform encoder on
+    /// the byte path). A layer of the wrong length, or a failed upload, throws naming it: a short atlas would sample
+    /// garbage at some mip with no notice. Main thread.
+    /// </summary>
+    public static Texture2DArray FromLayers(byte[][] layers)
+    {
+        ArgumentNullException.ThrowIfNull(layers);
+        if (layers.Length == 0 || layers.Length > DetailAtlas.MaxLayers)
+            throw new ArgumentException($"an atlas has 1-{DetailAtlas.MaxLayers} layers, not {layers.Length}", nameof(layers));
+        var images = new global::Godot.Collections.Array<Image>();
+        for (var i = 0; i < layers.Length; i++)
+        {
+            if (layers[i] is null || layers[i].Length != DetailAtlas.BytesPerLayer)
+                throw new ArgumentException($"atlas layer {i} is {layers[i]?.Length ?? 0} bytes, not {DetailAtlas.BytesPerLayer} (256^2 RGBA8 with its full mip chain)", nameof(layers));
+            images.Add(Image.CreateFromData(DetailAtlas.Size, DetailAtlas.Size, true, Image.Format.Rgba8, layers[i]));
+        }
+        var tex = new Texture2DArray();
+        var err = tex.CreateFromImages(images);
+        if (err != Error.Ok) throw new InvalidOperationException($"Texture2DArray.CreateFromImages failed: {err}");
+        return tex;
+    }
 
     /// <summary>The atlas layer of a field pattern or motif id, or -1 for an analytic one: Core's table, re-exported so
     /// engine code never keeps a second copy.</summary>

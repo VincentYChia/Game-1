@@ -350,6 +350,10 @@ public partial class PeopleLab : Node3D
         public Func<List<RaceFig>>? Figures { get; init; }
         public Func<List<RaceFig>>? Viewer { get; init; }
         public Func<string?, string?>? Filter { get; init; }
+        /// <summary>A set's OWN stage builder (review 2, RV4R2-13; F2e): a capture that draws no figure (the details set's
+        /// synthetic channel mesh) runs here, on the capture viewport after the figures, writing under
+        /// <c>&lt;shot&gt;/&lt;set&gt;/</c> and returning its errors (empty: clean). Null for a set of figures.</summary>
+        public Func<Task<IReadOnlyList<string>>>? Stage { get; init; }
     }
 
     /// <summary>A set name spec 12 defines whose task (<see cref="Owner"/>) has not built it yet.</summary>
@@ -1095,6 +1099,17 @@ public partial class PeopleLab : Node3D
                 // The record is rewritten every 25 figures and at the end: a run cut off part way keeps what it drew.
                 if (i % 25 == 24 || i == races.Count - 1) WriteRaw();
             }
+            // A set's own stage (no figure to draw: the details set's synthetic mesh), after every figure, so the figure sets
+            // of the same run capture exactly as before. Its errors fail the run, as a figure's do.
+            foreach (var set in Drawn())
+            {
+                if (set.Stage is not { } stage) continue;
+                IReadOnlyList<string> errors;
+                try { errors = await stage(); }
+                catch (Exception ex) { errors = new[] { $"[peoplelab] {set.Name}: stage failed: {ex}" }; }
+                foreach (var e in errors) Warn(e);
+                if (errors.Count > 0) exit = 1;
+            }
             _raw["warnings"] = new JsonArray(_warnings.Select(w => (JsonNode?)w).ToArray());
             WriteRaw();
             GD.Print($"[peoplelab] wrote {figures.Count + races.Count} figures to {_shotDir}; next: python tools/people_sheet.py \"{_shotDir}\"");
@@ -1268,7 +1283,26 @@ public partial class PeopleLab : Node3D
                                   string Hair, IReadOnlyList<string> States, float Spread, int Lod, string ViewSet, bool Colour,
                                   IReadOnlyList<(RaceFig Member, Vector3 Offset)>? Members = null, string Set = "races",
                                   Func<LookContext, WornGear>? Worn = null, JsonObject? Record = null, RegionMask? Region = null,
-                                  Func<LookContext, LookRecipe>? Look = null, Func<Node3D>? Item = null);
+                                  Func<LookContext, LookRecipe>? Look = null, Func<Node3D>? Item = null,
+                                  string? GearSpec = null, string? HeldSpec = null,
+                                  GearPathMode GearPath = GearPathMode.Legacy, HeldPathMode HeldPath = HeldPathMode.Legacy);
+
+    // THE FIGURE HOOKS (review 2, RV4R2-13; task F2e). Before them every figure was composed in one private method with no
+    // gear path and no held slot (fact 179), so the armor track (layered outfits) and the weapons track (composed held
+    // items) would each have had to edit this frozen file to dress a figure. Now a figure says WHAT it wears as data
+    // (GearSpec, HeldSpec: strings the owning partial reads, e.g. an outfit or a held key) and WHICH path composes it
+    // (GearPath, HeldPath: the strangler switches, D157, both Legacy by default), and ComposeLook composes it on
+    // ctx.WithPaths(...) through two partial methods, each declared here, called once from ComposeLook, and implemented
+    // in its track's partial: ComposeWorn in PeopleLab.Armor.cs (today's worn-family loop, moved there unchanged by F2e),
+    // ComposeHeld in PeopleLab.Weapons.cs (empty until WE2h; C# then removes the call). PeopleHookSourceTests holds both.
+
+    /// <summary>Adds the figure's worn pieces to <paramref name="pieces"/> (after the race's own pieces and states) and may
+    /// set the chest's splay; implemented by the armor partial (PeopleLab.Armor.cs).</summary>
+    partial void ComposeWorn(RaceFig f, LookContext ctx, List<LookPiece> pieces, ref float? chestSplay);
+
+    /// <summary>Adds the figure's held items to <paramref name="held"/>; implemented by the weapons partial
+    /// (PeopleLab.Weapons.cs, WE2h).</summary>
+    partial void ComposeHeld(RaceFig f, LookContext ctx, List<HeldLook> held);
 
     /// <summary>What a set dresses a figure in: its pieces (each a look candidate, finished with the race's own) and the
     /// chest's splay, or null to keep the bare one.</summary>
@@ -1394,7 +1428,10 @@ public partial class PeopleLab : Node3D
     /// </summary>
     private LookRecipe ComposeLook(RaceFig f)
     {
-        var ctx = _ctx!;
+        // Every figure composes on its OWN paths (the strangler switches, D157; spec 14.1.2.7: "PeopleLab sets choose a
+        // path explicitly"), with the library's Details and Layers carried through, so a set that asks for the layered
+        // kit or the composed held items gets them and every other figure runs the legacy path it always ran.
+        var ctx = _ctx!.WithPaths(f.GearPath, f.HeldPath, _ctx.Details, _ctx.Layers);
         // An examination row (spec 12.1) composes its whole look itself, through the track's own look functions: the
         // lab draws exactly what the row's sentence describes.
         if (f.Look is { } compose) return compose(ctx);
@@ -1420,15 +1457,13 @@ public partial class PeopleLab : Node3D
             pieces.AddRange(block.Always.SelectMany(KitCatalog.Expand).Select(id => KitPieceOf(kit, id, null)));
         }
         pieces.AddRange(f.States.SelectMany(KitCatalog.Expand).Select(id => KitPieceOf(kit, id, null)));
-        // What the figure's set dresses it in (W2c's families and materials: PeopleLab.Armor.cs's LegacyWear), after the
-        // race's own pieces and states, and the chest's splay in place of the bare one.
+        // What the figure's set dresses it in, after the race's own pieces and states, and the chest's splay in place of the
+        // bare one: the armor partial's hook (W2c's families and materials since F2e moved the loop there), then the
+        // weapons partial's held items.
         float? chestSplay = null;
-        if (f.Worn is { } worn)
-        {
-            var gear = worn(ctx);
-            pieces.AddRange(gear.Pieces);
-            chestSplay = gear.ChestSplay;
-        }
+        ComposeWorn(f, ctx, pieces, ref chestSplay);
+        var held = new List<HeldLook>();
+        ComposeHeld(f, ctx, held);
         if (f.OmitGroups.Count > 0)
             pieces = pieces.Where(p => kit.Pieces[p.PieceId].Group is not { } g || !f.OmitGroups.Contains(g)).ToList();
         var finished = CoreLookSteps.Finish(pieces, f.Race, f.Build, f.Head, ctx);
@@ -1438,7 +1473,7 @@ public partial class PeopleLab : Node3D
             KitVersion = kit.KitVersion, Race = f.Race, Build = f.Build, Head = f.Head, SkinTone = f.Tone, AccentTone = f.Accent,
             HairTone = kit.Player.HairTone, UnderlayerTint = kit.Player.Underlayer, Muted = false,
             ArmSplayDeg = (chestSplay ?? PlayerLook.DefaultSplayDeg) + (float)(block?.RestSplayAddDeg ?? 0), WingOutDeg = wingOut, WingBackDeg = wingBack,
-            Pieces = finished, Held = Array.Empty<HeldLook>(), Flair = Array.Empty<FlairItem>(), Mark = false, DevMarker = false,
+            Pieces = finished, Held = held.Count == 0 ? Array.Empty<HeldLook>() : held.ToArray(), Flair = Array.Empty<FlairItem>(), Mark = false, DevMarker = false,
             Notices = Array.Empty<string>(),
         };
     }
@@ -1528,14 +1563,26 @@ public partial class PeopleLab : Node3D
         if (!ready && b.Body.Ready) b.Ticks = 1;
     }
 
-    /// <summary>Ticks every body once a frame until all are Ready (their looks built by the people pump and attached), at
-    /// most <paramref name="seconds"/> of frames. False on a timeout or a failed build (the library logs why).</summary>
+    /// <summary>
+    /// Ticks every body that is not yet Ready once a frame until all are (their looks built by the people pump and
+    /// attached), at most <paramref name="seconds"/> of frames. False on a timeout or a failed build (the library logs
+    /// why). A body that is already Ready is NOT ticked while it waits for the others: its tick count must not depend on
+    /// how long its neighbours' looks take to build. That build time is wall-clock work, and it also depends on whether
+    /// the shared people disk cache (user://people_cache, one directory for every sandbox and the real tree, with an
+    /// eviction cap) holds each look, so a group figure (the races lineup) whose members kept ticking through the wait
+    /// posed its first member at a different idle phase from run to run. F2e measured it: the same code posed F1b's
+    /// lineup Versyn 0.00044 tiles off its own single figure (tone.versyn.standard.blunt.t0) and F2e's on it, so the
+    /// lineup's 23 pictures differed while every single figure stayed byte-equal. Every body now enters the rest ticks
+    /// at tick 1, whatever the wait was, so a group member poses exactly as the same figure alone (a cache-off capture,
+    /// every look built cold, gives the same bytes as a warm one).
+    /// </summary>
     private async Task<bool> WaitReady(IReadOnlyList<RaceBody> bodies, double seconds = 180)
     {
         var start = Time.GetTicksMsec();
         while (bodies.Any(b => !b.Body.Ready))
         {
-            foreach (var b in bodies) TickRace(b, 0f);
+            foreach (var b in bodies)
+                if (!b.Body.Ready) TickRace(b, 0f);
             if (Time.GetTicksMsec() - start > seconds * 1000) return false;
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         }

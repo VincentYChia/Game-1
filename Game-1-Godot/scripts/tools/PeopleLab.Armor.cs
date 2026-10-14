@@ -127,6 +127,21 @@ public partial class PeopleLab
     }
 
     /// <summary>
+    /// The armor partial's figure hook (PeopleLab.cs declares it and calls it once from ComposeLook; review 2, RV4R2-13):
+    /// today's worn-family loop, moved here from ComposeLook by F2e, unchanged - the figure's <c>Worn</c> gear (W2c's
+    /// families and materials, through <see cref="LegacyWear"/>) after the race's own pieces and states, and its chest's
+    /// splay in place of the bare one. The armor track grows it (AR4h: a figure's <c>GearSpec</c> on the layered path)
+    /// without an edit to the frozen stage file. A figure with no worn gear keeps its pieces and the bare splay.
+    /// </summary>
+    partial void ComposeWorn(RaceFig f, LookContext ctx, List<LookPiece> pieces, ref float? chestSplay)
+    {
+        if (f.Worn is not { } worn) return;
+        var gear = worn(ctx);
+        pieces.AddRange(gear.Pieces);
+        chestSplay = gear.ChestSplay;
+    }
+
+    /// <summary>
     /// W2c's dressing of a figure (PeopleLab.ComposeLook's family step before F1b, unchanged): each family's pieces at its
     /// step and variant as GearLook lists them for a D66 preview item (spec 4.2, D66): the item's material is
     /// <paramref name="itemMaterial"/>, else the family's base material (the preview default where the family is the

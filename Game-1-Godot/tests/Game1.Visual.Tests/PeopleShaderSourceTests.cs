@@ -22,6 +22,25 @@ namespace Game1.Visual.Tests;
 /// <item>the five BodyShaders constants PeopleShaders reuses are declared internal (W2b's one edit there).</item>
 /// </list>
 ///
+/// REVISION 4 (spec 5.12.7, API.md B5-B10; task F2e): the three DETAIL variants (PeopleDetail, PeopleDetailDither,
+/// PeopleHeldDetail) are held the same way, plus what only they carry:
+/// <list type="bullet">
+/// <item>the lite variants' resolved text is pinned by its SHA-256 (they are held byte-identical: "the lite people variants
+///   unchanged"), so the detail work can never leak into the path every LOD1/LOD2 mesh and every headless run draws;</item>
+/// <item>each detail variant is composed (LitHeader, Common, PeopleUniforms, DetailUniforms, VertexBody once followed by the
+///   channel lines, LitFragmentBody, its overrides, then DetailFragment) and declares the lite variants' instance uniforms in
+///   the same order (PersonBody swaps a surface between them);</item>
+/// <item>no TIME anywhere in the detail block (D53), no EMISSION written by it (INK never emits, C1; T57's source half) and no
+///   SSS_STRENGTH (B6);</item>
+/// <item>every region index is read through a FLAT varying (an interpolated one blends two record ids across a triangle);</item>
+/// <item>each variant's own text reads people_detail (B10's source half);</item>
+/// <item>people_detail is registered by Configure's FIRST statement, guarded by a managed flag (B8), and no variant is built
+///   anywhere but BuildDetailShaders, which returns until the registration ran (RV4R-32);</item>
+/// <item>every surface family has a pbr row, and every pattern word has an atlas layer, an analytic shape or is plain.</item>
+/// </list>
+/// Their mutations (a TIME in the block, an EMISSION write from INK, a variant built before the registration, a region
+/// index through a non-flat varying) run in memory in TheDetailChecksSeeTheirMutations.
+///
 /// HOW IT FAILS (spec 5.11's two mutations): drop the <c>BACKLIGHT = vec3(0.0);</c> line from PeopleShaders'
 /// PeopleBodyOverrides and PeopleSolidDropsTheEnemyLight turns red; change one character of the copied discard line in
 /// PeopleDitherDiscard and DitherDiscardMatchesTheBody turns red. Both are also applied in memory below
@@ -33,6 +52,12 @@ public class PeopleShaderSourceTests
     private static string PeoplePath => Path.Combine(BodyTestGates.GodotRoot, "scripts", "people", "godot", "PeopleShaders.cs");
 
     private static readonly string[] LitPeopleCodes = { "PeopleSolidCode", "PeopleDitherCode", "PeopleHeldCode" };
+
+    /// <summary>Revision 4's detail variants (F2e): composed from the lit people codes' parts, so every check of the lit
+    /// variants holds for them too.</summary>
+    private static readonly string[] DetailCodes = { "PeopleDetailCode", "PeopleDetailDitherCode", "PeopleHeldDetailCode" };
+
+    private static readonly string[] AllLitCodes = LitPeopleCodes.Concat(DetailCodes).ToArray();
 
     private static (string Body, string People) Texts()
     {
@@ -61,7 +86,7 @@ public class PeopleShaderSourceTests
     private static List<string> BacklightProblems(IReadOnlyDictionary<string, string> all)
     {
         var problems = new List<string>();
-        foreach (var code in LitPeopleCodes)
+        foreach (var code in AllLitCodes)
             if (!AfterShared(all, code).Contains("BACKLIGHT = vec3(0.0);", StringComparison.Ordinal))
                 problems.Add($"{code}: no 'BACKLIGHT = vec3(0.0);' after LitFragmentBody, so CUSTOM0.a (the glint slot code) back-lights the body");
         return problems;
@@ -80,7 +105,7 @@ public class PeopleShaderSourceTests
     private static List<string> EmissionProblems(IReadOnlyDictionary<string, string> all)
     {
         var problems = new List<string>();
-        foreach (var code in LitPeopleCodes)
+        foreach (var code in AllLitCodes)
         {
             var e = Emission(all, code);
             if (e.Contains("v_m0.r * emit_max", StringComparison.Ordinal))
@@ -179,9 +204,11 @@ public class PeopleShaderSourceTests
         // Common's five, then the people's: nine of Godot's sixteen (spec 5.8 plus span, PeopleShaders' comment).
         Assert.Equal(new[] { "lean", "flash", "rim", "state", "fx", "mark", "hum", "glint", "span" },
                      solid.Select(l => l.Split(' ')[3]).ToArray());
-        foreach (var code in LitPeopleCodes) Assert.Equal(solid, Instances(all[code]));
+        // The detail variants too (F2e): PersonBody swaps a surface between a lite and a detail material at the LOD swap,
+        // and the instance values written once must land on the same names at the same indices.
+        foreach (var code in AllLitCodes) Assert.Equal(solid, Instances(all[code]));
         // Each lit people code is a whole shader whose shared parts are the enemies' own.
-        foreach (var code in LitPeopleCodes)
+        foreach (var code in AllLitCodes)
         {
             Assert.StartsWith(all["LitHeader"], all[code], StringComparison.Ordinal);
             Assert.Contains(all["Common"], all[code], StringComparison.Ordinal);
@@ -219,5 +246,245 @@ public class PeopleShaderSourceTests
         // And the emission check sees the enemy term put back.
         var enemyEmission = lf.Replace("EMISSION = flash.rgb", "EMISSION = base * v_m0.r * emit_max * fx.x + flash.rgb", StringComparison.Ordinal);
         Assert.NotEmpty(EmissionProblems(Resolve(body, enemyEmission)));
+    }
+
+    // =================================================================================================================
+    // Revision 4: the detail variants (spec 5.12.7; API.md B5-B10; task F2e)
+    // =================================================================================================================
+
+    /// <summary>The lite variants' resolved text at frozen F1 (W2b's, untouched since), by SHA-256: the detail work is three
+    /// NEW variants and must leave these byte-identical (spec 5.12.7, F2e's done-when).</summary>
+    private static readonly (string Code, string Sha)[] LiteShas =
+    {
+        ("PeopleSolidCode", "a7445996654f2fece8f5b76d61d8e499a1d1ef19df7c145f0e93bb0f01e64351"),
+        ("PeopleDitherCode", "8ed528d0abdecac90e59a5e4434b6d212991dc03c24be94ae9cb1754bbcc370c"),
+        ("PeopleHeldCode", "e092777b64586800670d901b9dfb3b76cea7f90b5b50af3c0da302e6ec10ae6c"),
+        ("GlyphCode", "54cc7078980b6154ce6ea110aa8cd54d4a81370626f2fba3e6d2b9d7a3c45573"),
+    };
+
+    private static string Sha(string text)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+
+    [Fact]
+    public void TheLiteVariantsAreUnchanged()
+    {
+        var (body, people) = Texts();
+        var all = Resolve(body, people);
+        var moved = LiteShas.Where(p => Sha(all[p.Code]) != p.Sha).Select(p => $"{p.Code}: sha {Sha(all[p.Code])}, frozen {p.Sha}").ToList();
+        Assert.True(moved.Count == 0, "a lite people variant changed (spec 5.12.7 holds them byte-identical):\n" + string.Join("\n", moved));
+    }
+
+    /// <summary>The parts of the detail block, which carry no shared text: what the clock and emission rules read.</summary>
+    private static readonly string[] DetailParts = { "DetailUniforms", "DetailVertexLines", "DetailFragment", "HeldSignUniforms", "HeldSignFragment" };
+
+    private static List<string> CompositionProblems(IReadOnlyDictionary<string, string> all)
+    {
+        var problems = new List<string>();
+        foreach (var code in DetailCodes)
+        {
+            var text = all[code];
+            if (!text.StartsWith(all["LitHeader"] + all["Common"] + all["PeopleUniforms"] + all["DetailUniforms"], StringComparison.Ordinal))
+                problems.Add($"{code}: does not open with LitHeader + Common + PeopleUniforms + DetailUniforms");
+            if (Count(text, all["VertexBody"] + all["DetailVertexLines"]) != 1)
+                problems.Add($"{code}: VertexBody followed by the channel lines does not appear exactly once");
+            var overrides = code == "PeopleHeldDetailCode" ? all["PeopleHeldOverrides"] : all["PeopleBodyOverrides"];
+            if (!text.Contains(all["LitFragmentBody"] + overrides + all["DetailFragment"], StringComparison.Ordinal))
+                problems.Add($"{code}: the fragment is not LitFragmentBody, its overrides, then DetailFragment");
+        }
+        if (!all["PeopleHeldDetailCode"].Contains(all["DetailFragment"] + all["HeldSignFragment"], StringComparison.Ordinal))
+            problems.Add("PeopleHeldDetailCode: the sign stamp does not follow the detail block");
+        if (!all["PeopleDetailDitherCode"].Contains("void fragment() {" + BodyDiscard(all), StringComparison.Ordinal))
+            problems.Add("PeopleDetailDitherCode: its discard prologue is not BodyDitherCode's at the top of its fragment()");
+        return problems;
+    }
+
+    /// <summary>D53 (no clock but fx.y) and C1 (INK never emits): no TIME and no EMISSION anywhere in the detail block's own
+    /// parts, and in each variant no EMISSION write after the detail block starts.</summary>
+    private static List<string> ClockAndEmissionProblems(IReadOnlyDictionary<string, string> all)
+    {
+        var problems = new List<string>();
+        var time = new System.Text.RegularExpressions.Regex(@"\bTIME\b");
+        foreach (var part in DetailParts)
+        {
+            if (time.IsMatch(all[part])) problems.Add($"{part}: reads TIME (D53: the body's clock is fx.y, from the CPU)");
+            if (all[part].Contains("EMISSION", StringComparison.Ordinal)) problems.Add($"{part}: writes EMISSION (INK never emits, C1; T57)");
+            // B6: no SSS on people in v1 (a screen-space pass, +2 ms for one figure: an owner question, never a default).
+            if (all[part].Contains("SSS_STRENGTH", StringComparison.Ordinal)) problems.Add($"{part}: writes SSS_STRENGTH (API.md B6: no SSS on people)");
+        }
+        foreach (var code in DetailCodes)
+        {
+            var text = all[code];
+            var block = text.IndexOf(all["DetailFragment"], StringComparison.Ordinal);
+            if (block >= 0 && text.IndexOf("EMISSION", block, StringComparison.Ordinal) >= 0)
+                problems.Add($"{code}: EMISSION is written after the detail block starts");
+        }
+        return problems;
+    }
+
+    /// <summary>5.12.4: every region index the block reads (an int(...) of a varying) comes through a FLAT varying.</summary>
+    private static List<string> FlatIndexProblems(IReadOnlyDictionary<string, string> all)
+    {
+        var problems = new List<string>();
+        var reads = new System.Text.RegularExpressions.Regex(@"int\((v_\w+)");
+        var names = DetailParts.SelectMany(p => reads.Matches(all[p]).Select(m => m.Groups[1].Value)).Distinct().ToList();
+        if (!names.Contains("v_field") || !names.Contains("v_border"))
+            problems.Add("the block no longer reads the field and border indices as int(v_field) and int(v_border)");
+        foreach (var n in names)
+            if (!all["DetailUniforms"].Contains($"varying flat float {n};", StringComparison.Ordinal))
+                problems.Add($"{n}: read as a region index but not declared 'varying flat float {n};' (an interpolated index blends two records)");
+        return problems;
+    }
+
+    /// <summary>B10's source half: each variant's OWN text declares the global and its detail block scales by it.</summary>
+    private static List<string> GlobalProblems(IReadOnlyDictionary<string, string> all)
+    {
+        var problems = new List<string>();
+        foreach (var code in DetailCodes)
+        {
+            var text = all[code];
+            if (Count(text, "global uniform float people_detail;") != 1) problems.Add($"{code}: does not declare 'global uniform float people_detail;' once");
+            var at = text.IndexOf(all["LitFragmentBody"], StringComparison.Ordinal);
+            if (at < 0 || !text[at..].Contains("clamp(people_detail, 0.0, 1.0)", StringComparison.Ordinal))
+                problems.Add($"{code}: its fragment does not scale the detail amplitude by people_detail");
+        }
+        return problems;
+    }
+
+    /// <summary>RV4R-32 and B8 on the C# text: Configure's first statement registers the global, the guard is the managed
+    /// flag under Gate (never the editor-only GetList/GetType/Get), BuildDetailShaders returns until the registration
+    /// ran, and no detail code is built anywhere else.</summary>
+    internal static List<string> RegistrationProblems(string peopleSource)
+    {
+        var problems = new List<string>();
+        var code = PeopleHookSourceTests.Code(peopleSource);
+        var configure = PeopleHookSourceTests.MethodBody(code, "public static void Configure(");
+        if (!configure.TrimStart().StartsWith("RegisterPeopleDetail();", StringComparison.Ordinal))
+            problems.Add("Configure's first statement is not RegisterPeopleDetail();");
+        var reg = configure.IndexOf("RegisterPeopleDetail();", StringComparison.Ordinal);
+        var build = configure.IndexOf("BuildDetailShaders(", StringComparison.Ordinal);
+        if (build < 0 || build < reg) problems.Add("Configure does not call BuildDetailShaders after RegisterPeopleDetail");
+        var register = PeopleHookSourceTests.MethodBody(code, "private static void RegisterPeopleDetail(");
+        if (!register.Contains("RenderingServer.GlobalShaderParameterAdd(PPeopleDetail", StringComparison.Ordinal)
+            || !register.Contains("if (_detailRegistered", StringComparison.Ordinal) || !register.Contains("_detailRegistered = true;", StringComparison.Ordinal)
+            || !register.Contains("lock (Gate)", StringComparison.Ordinal))
+            problems.Add("RegisterPeopleDetail is not the managed-flag guarded GlobalShaderParameterAdd under Gate (B8)");
+        foreach (var editorOnly in new[] { "GlobalShaderParameterGetList", "GlobalShaderParameterGetType", "GlobalShaderParameterGet(" })
+            if (code.Contains(editorOnly, StringComparison.Ordinal)) problems.Add($"{editorOnly} is editor-only on 4.4.1 at run time (B8)");
+        var builder = PeopleHookSourceTests.MethodBody(code, "private static void BuildDetailShaders(");
+        var guard = builder.IndexOf("if (!_detailRegistered) return;", StringComparison.Ordinal);
+        var first = builder.IndexOf("new Shader", StringComparison.Ordinal);
+        if (guard < 0 || first < 0 || first < guard) problems.Add("BuildDetailShaders builds a variant before checking the registration");
+        foreach (var name in DetailCodes)
+        {
+            var uses = new System.Text.RegularExpressions.Regex(@"(?<!const string )\b" + name + @"\b").Matches(code).Count;
+            var inBuilder = new System.Text.RegularExpressions.Regex(@"\b" + name + @"\b").Matches(builder).Count;
+            if (uses != inBuilder) problems.Add($"{name} is used outside BuildDetailShaders ({uses - inBuilder} times): a variant could be built before the registration");
+        }
+        return problems;
+    }
+
+    [Fact]
+    public void TheDetailVariantsAreComposed()
+    {
+        var (body, people) = Texts();
+        var problems = CompositionProblems(Resolve(body, people));
+        Assert.True(problems.Count == 0, string.Join("\n", problems));
+    }
+
+    [Fact]
+    public void TheDetailBlockHasNoClockAndNeverEmits()
+    {
+        var (body, people) = Texts();
+        var problems = ClockAndEmissionProblems(Resolve(body, people));
+        Assert.True(problems.Count == 0, string.Join("\n", problems));
+    }
+
+    [Fact]
+    public void RegionIndicesAreFlat()
+    {
+        var (body, people) = Texts();
+        var problems = FlatIndexProblems(Resolve(body, people));
+        Assert.True(problems.Count == 0, string.Join("\n", problems));
+    }
+
+    [Fact]
+    public void EveryDetailVariantReadsTheGlobal()
+    {
+        var (body, people) = Texts();
+        var problems = GlobalProblems(Resolve(body, people));
+        Assert.True(problems.Count == 0, string.Join("\n", problems));
+    }
+
+    [Fact]
+    public void TheGlobalIsRegisteredBeforeAnyVariant()
+    {
+        var (_, people) = Texts();
+        var problems = RegistrationProblems(people);
+        Assert.True(problems.Count == 0, string.Join("\n", problems));
+    }
+
+    /// <summary>Every surface family the channel writer packs (SurfaceChart.SubClasses) has a pbr row in the shipped
+    /// material-palette.json, and nothing else does (a row keyed by a material, not a family, would never be read): a
+    /// family with no row draws the miss in the game (RF's fix 1). Here, because SubClasses lives beside the channel
+    /// writer, outside Core.</summary>
+    [Fact]
+    public void EverySurfaceFamilyHasAPbrRow()
+    {
+        var root = Game1.Core.Content.ContentPaths.TryGetContentRoot();
+        Assert.False(string.IsNullOrEmpty(root), "no content root");
+        var (cfg, warning, notices) = Game1.Core.Looks.MaterialPaletteConfig.Load(root);
+        Assert.Null(warning);
+        Assert.Empty(notices);
+        Assert.Equal(Game1.Godot.SurfaceChart.SubClasses.OrderBy(x => x, StringComparer.Ordinal), cfg.Pbr.Keys.OrderBy(x => x, StringComparer.Ordinal));
+    }
+
+    /// <summary>Every field pattern and motif word draws something: an atlas layer (DetailAtlas.LayerIds), an analytic shape
+    /// of the block (PeopleShaders.AnalyticShapes, read from its text) or plain; and none is both. A word with neither
+    /// would be a region that silently draws nothing.</summary>
+    [Fact]
+    public void EveryPatternWordHasALayerOrAShape()
+    {
+        var (_, people) = Texts();
+        var m = System.Text.RegularExpressions.Regex.Match(people, @"AnalyticShapes = \{([^}]*)\}");
+        Assert.True(m.Success, "PeopleShaders.AnalyticShapes not found");
+        var shapes = System.Text.RegularExpressions.Regex.Matches(m.Groups[1].Value, "\"([^\"]*)\"").Select(x => x.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
+        var words = Game1.Core.Looks.GearGrammar.FieldPatterns.Concat(Game1.Core.Looks.GearGrammar.Motifs).ToList();
+        Assert.Equal(29, words.Count);
+        var none = words.Where(w => w != "plain" && Game1.Core.Looks.DetailAtlas.LayerIndex(w) < 0 && !shapes.Contains(w)).ToList();
+        Assert.True(none.Count == 0, "pattern words with no layer and no analytic shape: " + string.Join(", ", none));
+        var both = words.Where(w => Game1.Core.Looks.DetailAtlas.LayerIndex(w) >= 0 && shapes.Contains(w)).ToList();
+        Assert.True(both.Count == 0, "pattern words with a layer AND a shape (one table, never two): " + string.Join(", ", both));
+    }
+
+    /// <summary>F2e's four mutations of spec 14.1.3.1, applied to the texts in memory; each must turn its check red.</summary>
+    [Fact]
+    public void TheDetailChecksSeeTheirMutations()
+    {
+        var (body, people) = Texts();
+        var lf = people.Replace("\r\n", "\n", StringComparison.Ordinal);
+        Assert.Empty(ClockAndEmissionProblems(Resolve(body, lf)));
+        Assert.Empty(FlatIndexProblems(Resolve(body, lf)));
+        Assert.Empty(RegistrationProblems(lf));
+        Assert.Empty(CompositionProblems(Resolve(body, lf)));
+
+        // 1. A TIME in the detail block.
+        const string amp = "    float pd_amp = clamp(people_detail, 0.0, 1.0);\n";
+        Assert.Equal(1, Count(lf, amp));
+        Assert.NotEmpty(ClockAndEmissionProblems(Resolve(body, lf.Replace(amp, amp + "    float pd_t0 = TIME;\n", StringComparison.Ordinal))));
+
+        // 2. An emissive write from INK (T57's source half).
+        const string ink = "    ALBEDO *= clamp(pd_value, 0.0, 2.0);\n";
+        Assert.Equal(1, Count(lf, ink));
+        Assert.NotEmpty(ClockAndEmissionProblems(Resolve(body, lf.Replace(ink, ink + "    EMISSION += ALBEDO * (pd_bright - 1.0);\n", StringComparison.Ordinal))));
+
+        // 3. A variant built before GlobalShaderParameterAdd: Configure builds one ahead of the registration...
+        const string first = "        RegisterPeopleDetail();\n";
+        Assert.Equal(1, Count(lf, first));
+        Assert.NotEmpty(RegistrationProblems(lf.Replace(first, "        _detailShader ??= new Shader { Code = PeopleDetailCode };\n" + first, StringComparison.Ordinal)));
+        // ...or the builder loses its guard.
+        Assert.NotEmpty(RegistrationProblems(lf.Replace("            if (!_detailRegistered) return;\n", "", StringComparison.Ordinal)));
+
+        // 4. A region index read through a non-flat varying.
+        Assert.NotEmpty(FlatIndexProblems(Resolve(body, lf.Replace("varying flat float v_field;", "varying float v_field;", StringComparison.Ordinal))));
     }
 }

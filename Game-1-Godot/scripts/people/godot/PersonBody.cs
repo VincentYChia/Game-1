@@ -113,6 +113,43 @@ public partial class PersonBody : Node3D, IBodySocketSource
     private PeopleWings _raceWings = PeopleWings.None;
     private float _wingSpread01;
 
+    // Revision 4 (spec 5.12.1, 5.12.7, D178; task F2e): the LOD-H rung and the material per LOD mesh. _onH: LOD-H is the
+    // mesh drawn now (it replaces LOD0 at A0, within levels.hTiles, for a body that ranks). _lodNotified: the (LOD, rung)
+    // the held partial last heard about, so OnLodChanged fires once per change, the LOD-H rung included.
+    private bool _onH;
+    private bool _lodHRanked;
+    private (BodyLod Lod, bool H)? _lodNotified;
+
+    // =================================================================================================================
+    // The held partial's hooks (spec 5.8, review 2 RV4R2-18; task F2e)
+    // =================================================================================================================
+    //
+    // WHY HOOKS. This file is the Foundation's and is frozen for both tracks (spec 14.1.2.4), while the weapons track must
+    // attach the held items' nodes to the body, follow its LOD and first-person cell and pose them every tick (spec 5.14.2,
+    // WE5, in PersonBody.Held.cs). Five partial methods, each declared here and CALLED ONCE at its site, give that file an
+    // entry point at every moment it needs one without an edit here; until WE5 implements them, C# removes the calls, so the
+    // body behaves exactly as before. PeopleHookSourceTests holds each declaration and its one call site.
+
+    /// <summary>At the end of <see cref="Attach"/>: a look's skeleton and mesh exist and are parented (the first attach,
+    /// and a re-attach onto another base body). A look swapped onto the SAME base body (TrySwapPending's mesh swap) and a
+    /// look with the same MeshKey (SetLook) do not re-attach: the held partial sees those as a change of <see cref="Look"/>
+    /// in <see cref="OnPosed"/>.</summary>
+    partial void OnLookAttached(LookRecipe look, LookAsset asset);
+
+    /// <summary>After every LOD swap, the LOD-H rung in or out included (<see cref="OnLodH"/> says which), and whenever the
+    /// person's LOD changes (Hidden included), once per change.</summary>
+    partial void OnLodChanged(BodyLod lod);
+
+    /// <summary>In ApplyCell, when the first-person cell changes (D43: the held items take the body's shadow mode).</summary>
+    partial void OnCellChanged(FirstPersonCell cell);
+
+    /// <summary>After this tick's pose is written to the node and the bones (a tick that writes no pose, such as a villager
+    /// between its A2 writes, calls nothing); <paramref name="dt"/> is the tick's physics delta.</summary>
+    partial void OnPosed(double dt);
+
+    /// <summary>Before a drawn look's nodes (the skeleton and everything under it) are freed for a re-attach.</summary>
+    partial void OnDetached();
+
     /// <summary>Godot re-creates script instances through a parameterless constructor (on assembly reload), so one must
     /// exist. It builds an inert body that never becomes Ready.</summary>
     public PersonBody()
@@ -125,6 +162,8 @@ public partial class PersonBody : Node3D, IBodySocketSource
         _kind = kind;
         _phaseSeed = phaseSeed;
         _pending = look;
+        // D178: the local player always ranks for LOD-H; a villager or preview ranks only when the LOD-H residency says so.
+        _lodHRanked = kind == PersonKind.Player;
         Name = "PersonBody";
     }
 
@@ -206,6 +245,21 @@ public partial class PersonBody : Node3D, IBodySocketSource
 
     /// <summary>The person's LOD (spec 5.8): A0 before Ready.</summary>
     public BodyLod Lod => _lod;
+
+    /// <summary>
+    /// Revision 4 (spec 5.12.9, D178): this body may draw its look's LOD-H. True from the start for the local player (the
+    /// player always holds LOD-H); for anyone else it is set by the LOD-H residency (F2f's LodHRanking: the nearest
+    /// <c>hResident - 1</c> people within <c>hTiles</c>, with hysteresis), because the look's LOD-H mesh is shared by every
+    /// body wearing it, and a village of one outfit must not all draw it because one of them ranks.
+    /// </summary>
+    public bool LodHRanked
+    {
+        get => _lodHRanked;
+        set => _lodHRanked = value;
+    }
+
+    /// <summary>The LOD-H mesh is the one drawn now (spec 5.12.1).</summary>
+    public bool OnLodH => _onH;
 
     public LookAsset? Asset => _asset;
     public BodyPoseSolver? Solver => _solver;
@@ -292,13 +346,17 @@ public partial class PersonBody : Node3D, IBodySocketSource
         _pending = null;
         TakeRacePose(look);
         _meshLod = 0;
+        _onH = false;
+        _lodNotified = null;
         _ditherOn = false;
         _shadow = GeometryInstance3D.ShadowCastingSetting.On;
         _meshShown = true;
         _uniformsWritten = false;
         _span = -1f;
         _ready = true;
+        ApplySurfaceMaterial();
         Pin(asset.MeshKey);
+        OnLookAttached(look, asset);
     }
 
     /// <summary>
@@ -318,9 +376,11 @@ public partial class PersonBody : Node3D, IBodySocketSource
             _pending = null;
             TakeRacePose(want);
             _mesh!.Skin = asset.Skin;
+            // The new look's LOD-H is its own (resident or not); the rung is re-entered by the next tick's test.
+            _onH = false;
             _mesh.Mesh = asset.Lods[Math.Clamp(_meshLod, 0, 2)];
             _mesh.CustomAabb = CullBox(asset.Rest.Bounds);
-            if (_ditherOn) _mesh.SetSurfaceOverrideMaterial(0, PeopleShaders.Dither);
+            ApplySurfaceMaterial();
             _uniformsWritten = false;
             _span = -1f;
             BuildMarkers(want);
@@ -328,6 +388,7 @@ public partial class PersonBody : Node3D, IBodySocketSource
             return;
         }
         Unpin();
+        OnDetached();
         _skeleton?.QueueFree();
         _skeleton = null;
         _mesh = null;
@@ -405,6 +466,7 @@ public partial class PersonBody : Node3D, IBodySocketSource
         var distance = frame.CameraPos is { } cam ? cam.DistanceTo(input.RootWorld) : input.CameraDistance;
         _distance = distance;
         UpdateLod(distance, attacking);
+        UpdateLodH(distance, attacking);
 
         // The solver keeps its own ladder (creature-bodies.json animation.lod), which is the enemies'. A person's ladder is
         // humanoid-kit.json's (D64: villagers drop to A1 at 20 and to A2 at 40), so the solver is handed a distance that
@@ -464,6 +526,7 @@ public partial class PersonBody : Node3D, IBodySocketSource
             WriteNode(solver.BodyLocal);
             WriteBones(solver);
             _ticksSinceWrite = 0;
+            OnPosed(input.Dt);
         }
 
         var swapped = SwapLod();
@@ -487,8 +550,8 @@ public partial class PersonBody : Node3D, IBodySocketSource
         var useDither = solver.UseDither || dither > 0f;
         if (useDither != _ditherOn)
         {
-            _mesh!.SetSurfaceOverrideMaterial(0, useDither ? PeopleShaders.Dither : null);
             _ditherOn = useDither;
+            ApplySurfaceMaterial();
         }
         PlaceMarkers();
     }
@@ -542,21 +605,91 @@ public partial class PersonBody : Node3D, IBodySocketSource
         };
     }
 
+    /// <summary>
+    /// The LOD-H rung (spec 5.12.1, 5.12.9; D178): LOD-H replaces LOD0 for a body that ranks (<see cref="LodHRanked"/>),
+    /// whose look has a resident LOD-H mesh, at A0 and within <c>levels.hTiles</c> (6: where LOD0's cell reaches 4 px); it
+    /// leaves past <c>levels.hLeaveTiles</c> (7), the hysteresis that stops a person standing at 6 tiles from swapping every
+    /// tick. Like every LOD change it never happens inside an attack (CBS D28) - except that it leaves at once when the
+    /// residency itself goes (the body stops ranking, or the library drops the look's LOD-H), because then there is
+    /// nothing to keep drawing. Without the detail library (no <c>levels</c>) there is no LOD-H.
+    /// </summary>
+    private void UpdateLodH(float d, bool attacking)
+    {
+        var levels = PeopleLibrary.Context?.Details?.Levels;
+        var resident = _lodHRanked && levels is not null && _asset?.LodH is not null;
+        if (!resident) { _onH = false; return; }
+        if (attacking || float.IsNaN(d)) return;
+        if (_onH)
+            _onH = _lod == BodyLod.A0 && d <= levels!.HLeaveTiles;
+        else
+            _onH = _lod == BodyLod.A0 && d <= levels!.HTiles;
+    }
+
     private bool SwapLod()
     {
+        var swapped = false;
         // Hidden keeps the mesh it had: nothing is drawn, so no swap is spent on a mesh nobody sees.
-        if (_lod == BodyLod.Hidden) return false;
-        var index = (int)_lod;
-        if (index == _meshLod) return false;
-        _mesh!.Mesh = _asset!.Lods[index];
-        _meshLod = index;
-        if (_ditherOn) _mesh.SetSurfaceOverrideMaterial(0, PeopleShaders.Dither);
-        return true;
+        if (_lod != BodyLod.Hidden)
+        {
+            var index = (int)_lod;
+            var want = _onH && _asset!.LodH is { } h ? h : _asset!.Lods[index];
+            if (!ReferenceEquals(want, _mesh!.Mesh))
+            {
+                _mesh.Mesh = want;
+                _meshLod = index;
+                ApplySurfaceMaterial();
+                swapped = true;
+            }
+        }
+        var now = (_lod, _onH);
+        if (_lodNotified != now)
+        {
+            _lodNotified = now;
+            OnLodChanged(_lod);
+        }
+        return swapped;
+    }
+
+    /// <summary>
+    /// THE MATERIAL PER LOD MESH (spec 5.12.7): a mesh that carries the people channels (LOD-H, LOD-V, LOD0 of a look the
+    /// library uploaded with channels; PeopleAssets.HasDetailChannels) is drawn by the look's own detail material (its
+    /// region table on its instance), or by the matching detail dither variant while the body dithers; a lite mesh (LOD1,
+    /// LOD2, every look uploaded without channels) keeps its own PeopleSolid, or PeopleDither while dithering, exactly as
+    /// before revision 4. The detail path off (headless, the dummy renderer, an atlas failure) is the lite path. The swap
+    /// costs nothing at run time: the materials are made once per look and shared by every body wearing it.
+    /// </summary>
+    private void ApplySurfaceMaterial()
+    {
+        if (_mesh is null || _asset is null || _look is null) return;
+        Material? m = null;
+        if (PeopleAssets.HasDetailChannels(_mesh.Mesh) && PeopleShaders.DetailAvailable)
+            m = DetailMaterialFor(_asset, _look, _ditherOn);
+        _mesh.SetSurfaceOverrideMaterial(0, m ?? (_ditherOn ? PeopleShaders.Dither : null));
+    }
+
+    /// <summary>The look's own detail material (or its dither twin), made on first use and kept on the shared LookAsset:
+    /// its INK region table, ink.bright for an unmuted (player or preview) look only (C6: villagers never draw it), and the
+    /// tiles per worn plan unit (the base recipe's Unit times the race's gearScale).</summary>
+    private static ShaderMaterial? DetailMaterialFor(LookAsset asset, LookRecipe look, bool dither)
+    {
+        var existing = dither ? asset.DetailDitherMaterial : asset.DetailMaterial;
+        if (existing is not null) return existing;
+        var kit = PeopleLibrary.Context?.Kit;
+        var gearScale = kit is not null && kit.Races.TryGetValue(asset.Race, out var race) ? race.GearScale : 1.0;
+        var made = PeopleShaders.DetailInstance(asset.InkTable, dither, brightInk: !look.Muted,
+                                                wornUnitTiles: (float)(asset.BaseRecipe.Unit * gearScale));
+        if (dither) asset.DetailDitherMaterial = made;
+        else asset.DetailMaterial = made;
+        return made;
     }
 
     private void ApplyCell(in PersonFrame frame)
     {
-        _cell = frame.Cell;
+        if (frame.Cell != _cell)
+        {
+            _cell = frame.Cell;
+            OnCellChanged(_cell);
+        }
         // CBS 8: A0 and A1 cast shadows, A2 does not. D43/D76: the shadow-only body (the local player in first person)
         // casts the ground shadow and draws nothing.
         var shadow = frame.Cell == FirstPersonCell.ShadowOnly

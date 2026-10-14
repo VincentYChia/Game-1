@@ -19,6 +19,9 @@ namespace Game1.Core.Tests;
 ///   CAPPED value transform, which D19 forbids, must fail.
 /// - Every mat is a shading class the body system knows. Fixture: "plastic" must fail.
 /// - LookColor's HSV arithmetic round-trips every shipped swatch (change the hue sector table: red).
+/// - Revision 4 (F2e): the pbr rows are spec 5.12.7's starting values keyed by surface family, the fixed roles are the
+///   three identity colours outside the materials, and the loader's notices see a fraction out of [0, 1], an unknown
+///   key, a missing role (fixtures in ThePbrAndFixedRulesSeeTheirFixtures).
 /// </summary>
 public class MaterialPaletteTests
 {
@@ -199,5 +202,72 @@ public class MaterialPaletteTests
             Assert.True(Math.Abs(c.WithValue(cfg.EmblemValue).ToHsv().V - cfg.EmblemValue) < 1e-9, hex);
         }
         Assert.Throws<FormatException>(() => LookColor.FromHex("3F3E3E"));
+    }
+
+    // ---- revision 4: the pbr and fixed blocks (people spec 5.12.7, 3.7.4, 3.8.19.4; RF's fix 1, RV4-R25; F2e) ----------
+
+    /// <summary>Spec 5.12.7's starting values, keyed by SURFACE FAMILY (SurfaceChart.SubClasses' words; the Visual suite holds
+    /// the key set to that list): sheen, clearcoat, anisotropy. Everything not listed is (0, 0, 0): metal, mail, wood, horn,
+    /// crystal and bare read through their finish row, the atlas tail and ink.edge, never a sheen or a coat (B2, B6).</summary>
+    private static readonly Dictionary<string, PbrRow> SpecPbr = new(StringComparer.Ordinal)
+    {
+        ["metal"] = new(0, 0, 0), ["mail"] = new(0, 0, 0), ["leather"] = new(0, 0.4, 0), ["cloth"] = new(0.25, 0, 0),
+        ["quilted"] = new(0.20, 0, 0.15), ["wool"] = new(0.40, 0, 0), ["fur"] = new(0, 0, 0.40), ["wood"] = new(0, 0, 0),
+        ["horn"] = new(0, 0, 0), ["crystal"] = new(0, 0, 0), ["bare"] = new(0, 0, 0), ["skin"] = new(0.10, 0, 0),
+    };
+
+    [Fact]
+    public void ThePbrRowsAreTheSpecsStartingValues()
+    {
+        var cfg = Shipped;
+        Assert.Equal(SpecPbr.Keys.OrderBy(k => k, StringComparer.Ordinal), cfg.Pbr.Keys.OrderBy(k => k, StringComparer.Ordinal));
+        foreach (var (family, row) in SpecPbr) Assert.Equal(row, cfg.Pbr[family]);
+        // Defaults equal the file (T19's rule, LookConfigTests holds the whole config): the built-in carries the same rows.
+        foreach (var (family, row) in SpecPbr) Assert.Equal(row, MaterialPaletteConfig.BuiltIn.Pbr[family]);
+    }
+
+    [Fact]
+    public void TheFixedRolesAreIdentityColoursOutsideTheMaterials()
+    {
+        var cfg = Shipped;
+        Assert.Equal(new MaterialSwatch("#5A5048", "matte"), cfg.Fixed["thread"]);
+        Assert.Equal(new MaterialSwatch("#3A2E26", "matte"), cfg.Fixed["fur_dark"]);
+        Assert.Equal(new MaterialSwatch("#6E6052", "matte"), cfg.Fixed["fur_light"]);
+        Assert.Equal(MaterialPaletteConfig.FixedRoles.OrderBy(k => k, StringComparer.Ordinal), cfg.Fixed.Keys.OrderBy(k => k, StringComparer.Ordinal));
+        // Outside 'materials' on purpose (spec 3.8.19.4): T33's read-apart rule never sees them, and no material lookup can
+        // land on one. They still read as cloth-dark identity colours under the luma ceiling every albedo keeps.
+        foreach (var role in MaterialPaletteConfig.FixedRoles)
+        {
+            Assert.False(cfg.Materials.ContainsKey(role), role);
+            Assert.True(LookColor.FromHex(cfg.Fixed[role].Hex).Luma <= 0.40, role);
+        }
+    }
+
+    /// <summary>The loader's rules, each turned red by its fixture: a pbr fraction outside [0, 1], a pbr row with an unknown
+    /// key, a missing fixed role, and a pbr row missing a field (a type error: Parse throws naming the path).</summary>
+    [Fact]
+    public void ThePbrAndFixedRulesSeeTheirFixtures()
+    {
+        Assert.Empty(MaterialPaletteConfig.Parse(File.ReadAllText(LookConfigTests.ShippedPath(MaterialPaletteConfig.FileName))).Notices);
+
+        var high = LookConfigTests.ShippedJson(MaterialPaletteConfig.FileName);
+        high["pbr"]!["wool"]!["sheen"] = 1.4;
+        Assert.Contains(MaterialPaletteConfig.Parse(high.ToJsonString()).Notices, n => n.StartsWith("pbr.wool.sheen", StringComparison.Ordinal));
+
+        var negative = LookConfigTests.ShippedJson(MaterialPaletteConfig.FileName);
+        negative["pbr"]!["fur"]!["anisotropy"] = -0.2;
+        Assert.Contains(MaterialPaletteConfig.Parse(negative.ToJsonString()).Notices, n => n.StartsWith("pbr.fur.anisotropy", StringComparison.Ordinal));
+
+        var unknown = LookConfigTests.ShippedJson(MaterialPaletteConfig.FileName);
+        unknown["pbr"]!["cloth"]!["subsurface"] = 0.3;
+        Assert.Contains(MaterialPaletteConfig.Parse(unknown.ToJsonString()).Notices, n => n.Contains("subsurface", StringComparison.Ordinal));
+
+        var missing = LookConfigTests.ShippedJson(MaterialPaletteConfig.FileName);
+        missing["fixed"]!.AsObject().Remove("fur_light");
+        Assert.Contains(MaterialPaletteConfig.Parse(missing.ToJsonString()).Notices, n => n.StartsWith("fixed.fur_light", StringComparison.Ordinal));
+
+        var noField = LookConfigTests.ShippedJson(MaterialPaletteConfig.FileName);
+        noField["pbr"]!["leather"]!.AsObject().Remove("clearcoat");
+        Assert.ThrowsAny<Exception>(() => MaterialPaletteConfig.Parse(noField.ToJsonString()));
     }
 }
