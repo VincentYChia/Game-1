@@ -227,6 +227,23 @@ public sealed class PieceBuilder
     }
 
     /// <summary>
+    /// ADDED BY THE PEOPLE BUILD (PEOPLE_AND_GEAR_BUILD_SPEC 5.12.1, review 2 RV4R2-14; task F2c): one worn piece at a
+    /// finer level, the one-level variant <see cref="LevelVariant.Apply"/> makes from the piece as
+    /// <see cref="Build(string, string, string, LookPiece, bool)"/> builds it: the same parts, placed by the same rules on
+    /// the same base, so the variant can only differ from LOD0 in how finely it is meshed, never in where a form sits; its
+    /// id gains the level's segment, it meshes one level at the lattice's LOD0 cell over the divisor on the LOD0 origin,
+    /// and its caps are lifted. A placeholder is varied the same way (a miss stays visible at every level). A null level
+    /// is the piece as built. I1 adds the arm-only selection for LOD-V here.
+    /// </summary>
+    public PieceResult Build(string race, string build, string head, LookPiece piece, bool muted, LevelVariant? level)
+    {
+        var res = Build(race, build, head, piece, muted);
+        if (level is null) return res;
+        // Build returns a recipe made for this call (no recipe is cached here), so it is varied in place.
+        return res with { Recipe = level.Apply(res.Recipe, Kit.Lattice(race, build), Kit.Config) };
+    }
+
+    /// <summary>
     /// Revision 3 (spec 3.1.5 SH, D110): a shell or band on a base loft with its own ctrl that rides head.0 (the Arval
     /// cranium) copies a part the head shape moves, so it is "keyed like a head piece" - built per head, exactly as a
     /// shell of the head blob is. The static <see cref="IsHeadBuilt"/> cannot see it (it knows no body); this asks the

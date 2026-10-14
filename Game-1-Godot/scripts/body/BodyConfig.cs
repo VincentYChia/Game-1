@@ -483,6 +483,10 @@ public sealed class BodyConfig
         public bool Lod2;                          // C# KeepLod2 on the recipe record
         public bool Skirt;
         public string? Module;                     // provenance tag (spec 2.4, 2.10)
+        /// <summary>ADDED BY THE PEOPLE BUILD (D175; F2c): JSON <c>lods</c>, the levels the part is meshed at, already in
+        /// canonical form (<see cref="BodyRules.NormalizeLevels"/>); null when absent (every level). No shipped body file
+        /// writes it; the detail builder and the piece builder do.</summary>
+        public string? Lods;
     }
 
     /// <summary>A loft: <see cref="Bone"/> plus <see cref="Span"/>, or its own <see cref="Ctrl"/> plus Rides.
@@ -499,6 +503,9 @@ public sealed class BodyConfig
         public float Flare;
         public FrameMode? Frame;
         public Vector3? Ref;
+        /// <summary>ADDED BY THE PEOPLE BUILD (D174; F2c): JSON <c>thetaT</c>, <c>[[s, [[deg, dt], ...]], ...]</c>, the
+        /// theta-keyed thickness of the loft's sections (see <see cref="ThetaSection"/>); null when absent.</summary>
+        public ThetaSection[]? ThetaT;
     }
 
     /// <summary>A superellipsoid. <see cref="CenterOn"/>, when set, replaces <see cref="Center"/> (the
@@ -3231,10 +3238,13 @@ public sealed class BodyConfig
             if (B(o, "lod2") is { } l2) s.Lod2 = l2;
             if (B(o, "skirt") is { } sk) s.Skirt = sk;
             if (S(o, "module") is { } mod) s.Module = mod;
+            if (Get(o, "lods", Need.Opt) is { } lods && Levels(lods, o.At("lods"), o.E) is { } mask) s.Lods = mask;
 
             switch (s)
             {
                 case LoftSpec l:
+                    if (Get(o, "thetaT", Need.Opt) is { } tt && ThetaSections(tt, o.At("thetaT"), o.E) is { } sections)
+                        l.ThetaT = sections;
                     if (S(o, "bone") is { } bone) l.Bone = bone;
                     if (P2(o, "span") is { } span) l.Span = span;
                     if (V3Arr(o, "ctrl", Need.Opt, min: 2) is { } ctrl) l.Ctrl = ctrl;
@@ -3430,6 +3440,63 @@ public sealed class BodyConfig
             if (s is FacetSpec f && f.Sides < 3) e.Fail($"{path}.sides must be >= 3");
             if (s is TinesSpec t && t.Len.Length > t.At.Length)
                 e.Fail($"{path} has {t.Len.Length} lengths for {t.At.Length} tines (one per tine, or fewer as a ramp)");
+        }
+
+        /// <summary>
+        /// ADDED BY THE PEOPLE BUILD (D175; F2c): a part's <c>lods</c> level mask. Two spellings are read, because the
+        /// spec writes it both ways (T94's <c>lods: [h, 0]</c>, API.md's "a string of hv012 letters"): an array of
+        /// one-letter strings or one string of letters. Both normalise to one canonical string, so they hash alike; any
+        /// other letter, a repeat or an empty mask fails the part (a part meshed at no level is an authoring error).
+        /// </summary>
+        private static string? Levels(JsonNode n, string at, Entry e)
+        {
+            var letters = new List<char>();
+            if (IsKind(n, JsonValueKind.String)) letters.AddRange(n.GetValue<string>());
+            else if (n is JsonArray a)
+            {
+                for (var i = 0; i < a.Count; i++)
+                {
+                    if (a[i] is { } x && IsKind(x, JsonValueKind.String) && x.GetValue<string>() is { Length: 1 } one) letters.Add(one[0]);
+                    else { e.Fail($"{at}[{i}] must be one level letter ({BodyRules.LevelLetters})"); return null; }
+                }
+            }
+            else { e.Fail($"{at} must be a string of level letters or an array of them ({BodyRules.LevelLetters})"); return null; }
+            try { return BodyRules.NormalizeLevels(letters, at); }
+            catch (FormatException ex) { e.Fail(ex.Message); return null; }
+        }
+
+        /// <summary>
+        /// ADDED BY THE PEOPLE BUILD (D174; F2c): a loft's <c>thetaT</c>, <c>[[s, [[deg, dt], ...]], ...]</c>. Each
+        /// section's s is in [0, 1] and the sections strictly increase in s; each key's dt is finite and not negative (a
+        /// key only thickens, see <see cref="ThetaKey"/>); the angles may be written in any range and are folded into
+        /// [0, 360), then must be distinct per section, at least one key per section. Every failure fails the part.
+        /// </summary>
+        private static ThetaSection[]? ThetaSections(JsonNode n, string at, Entry e)
+        {
+            if (n is not JsonArray a || a.Count == 0) { e.Fail($"{at} must be a non-empty array of [s, [[deg, dt], ...]] sections"); return null; }
+            var list = new ThetaSection[a.Count];
+            var ok = true;
+            for (var i = 0; i < a.Count; i++)
+            {
+                var where = $"{at}[{i}]";
+                if (a[i] is not JsonArray { Count: 2 } sec || sec[0] is not { } s0 || sec[1] is not JsonArray keys || keys.Count == 0)
+                { ok = e.Fail($"{where} must be [s, [[deg, dt], ...]] with at least one key"); continue; }
+                if (!ToF(s0, where + "[0]", e, out var s)) { ok = false; continue; }
+                if (s < 0f || s > 1f) ok = e.Fail($"{where}[0] s {s} must be in [0, 1]");
+                if (i > 0 && list[i - 1] is { } prev && !(s > prev.S)) ok = e.Fail($"{where}[0] s {s} must be greater than the previous section's {prev.S}");
+                var ks = new List<ThetaKey>();
+                for (var j = 0; j < keys.Count; j++)
+                {
+                    if (keys[j] is not { } kn || !ToFArr(kn, $"{where}[1][{j}]", e, 2, 0, out var kv)) { ok = false; continue; }
+                    if (kv[1] < 0f) { ok = e.Fail($"{where}[1][{j}] dt {kv[1]} must not be negative (a theta key only thickens)"); continue; }
+                    ks.Add(new ThetaKey(BodyRules.WrapDeg(kv[0]), kv[1]));
+                }
+                var sorted = ks.OrderBy(k => k.Deg).ToArray();
+                for (var j = 1; j < sorted.Length; j++)
+                    if (sorted[j].Deg == sorted[j - 1].Deg) ok = e.Fail($"{where} names the angle {sorted[j].Deg} twice");
+                list[i] = new ThetaSection(s, sorted);
+            }
+            return ok ? list : null;
         }
 
         /// <summary>[[s, a, b], ...] or [[s, off], ...]: fixed-width rows, at least one.</summary>

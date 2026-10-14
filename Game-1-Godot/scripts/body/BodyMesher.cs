@@ -78,6 +78,10 @@ public static class BodyMesher
             throw new ArgumentException($"recipe '{r.EnemyId}' is the MISS body: it is BodyMissMesh.Build, never meshed from a field (spec 3.8)", nameof(r));
         if (lod is < 0 or > 2)
             throw new ArgumentOutOfRangeException(nameof(lod), lod, "a body has LOD0, LOD1 and LOD2 (spec 3.1)");
+        // A one-level variant (PEOPLE_AND_GEAR_BUILD_SPEC D175; F2c) has exactly one level, built as lod 0: asking it for
+        // LOD1 or LOD2 would mesh a level it does not have at a cell it does not carry, so it is refused, not guessed.
+        if (r.PieceLevels is not null && lod != 0)
+            throw new ArgumentOutOfRangeException(nameof(lod), lod, $"recipe '{r.EnemyId}' is a one-level variant (PieceLevels '{r.PieceLevels}'): build it as lod 0 (D175)");
         return new Job(r, cfg, baker, par ?? new ParallelOptions()).Run(lod, out report);
     }
 
@@ -102,7 +106,7 @@ public static class BodyMesher
         if (!(r.Unit > 0f))
             throw new ArgumentException($"recipe '{r.EnemyId}' has Unit {r.Unit}; the field is reported in tiles (spec 2.1)", nameof(r));
         var job = new Job(r, cfg, baker, new ParallelOptions());
-        var field = job.BuildField(job.KeptLod0Cell(), excludeTail);
+        var field = job.BuildField(job.KeptLod0Cell(), excludeTail, BodyRules.LevelLetter(r, 0));
         var unit = r.Unit;
         return pTiles =>
         {
@@ -176,6 +180,16 @@ public static class BodyMesher
         public string DominantSwatch = "";
         /// <summary>The declared MASS joins that entered the field (spec 3.3), as part-index pairs (low, high).</summary>
         public (int A, int B)[] Joins = [];
+        /// <summary>
+        /// ADDED BY THE PEOPLE BUILD (PEOPLE_AND_GEAR_BUILD_SPEC 5.12.3, fact 122; task F2c): every vertex's place on its
+        /// part, one per vertex in vertex order - MASS: its dominant part's <c>Local</c> at the vertex (the coordinates
+        /// its paint and skin were read at); DETAIL: the emitting part's own per-vertex local. The surface chart (F2d)
+        /// builds the pattern coordinates and the tangent from it (u = theta / 2pi x N x basePeriod, v = S x length), so
+        /// patterns run round a body and along a limb instead of sliding in model space. Reported, never hashed (the
+        /// <see cref="GridOrigin"/> precedent): it is the paint loop's own values, written to disjoint slots, so it is
+        /// equal at any thread count.
+        /// </summary>
+        public BodyGeometry.PartLocal[] PartLocal = [];
     }
 
     // ---- small maths -------------------------------------------------------------------------------------
@@ -502,9 +516,15 @@ public static class BodyMesher
             for (var i = 0; i < order.Count; i++) _joint[order[i]] = i;
             _jointCount = order.Count;
             CheckPieceMode(r);
+            CheckSwitches(r);
+            _sw = new BodyGeometry.EmitSwitches(r.BlobMax ?? BodyGeometry.BlobMaxDefault, r.SlabMax ?? BodyGeometry.SlabMaxDefault,
+                                                r.RingSnap, r.CreaseDeg);
 
             (_class, _flame, _probe, _extent) = Classify();
         }
+
+        /// <summary>The recipe's emitter switches (F2c), read once: every DETAIL emit of this build passes them.</summary>
+        private readonly BodyGeometry.EmitSwitches _sw;
 
         /// <summary>
         /// Piece mode's inputs (spec 5.2 items 1-2) are refused loudly when malformed rather than meshed at a
@@ -520,11 +540,61 @@ public static class BodyMesher
                     throw new InvalidOperationException($"recipe '{r.EnemyId}' sets PieceOrigins without PieceCells: a lattice origin needs its cell (spec 5.2)");
                 return;
             }
+            // A one-level variant (D175; F2c) carries one cell (and one origin): the level it meshes. Every other piece-mode
+            // recipe carries three, LOD0 to LOD2, exactly as before.
+            if (r.PieceLevels is not null)
+            {
+                if (r.PieceCells.Length != 1 || r.PieceCells.Any(c => !(c > 0f) || !float.IsFinite(c)))
+                    throw new InvalidOperationException($"recipe '{r.EnemyId}' is a one-level variant: PieceCells must be one positive finite cell (D175)");
+                if (r.PieceOrigins is { } o1 && (o1.Length != 1 || o1.Any(v => !float.IsFinite(v.X) || !float.IsFinite(v.Y) || !float.IsFinite(v.Z))))
+                    throw new InvalidOperationException($"recipe '{r.EnemyId}' is a one-level variant: PieceOrigins must be one finite lattice origin (D175)");
+                return;
+            }
             if (r.PieceCells.Length != 3 || r.PieceCells.Any(c => !(c > 0f) || !float.IsFinite(c)))
                 throw new InvalidOperationException($"recipe '{r.EnemyId}' PieceCells must be three positive finite cells, LOD0 to LOD2 (spec 5.2)");
             if (r.PieceOrigins is { } o && (o.Length != 3 || o.Any(v => !float.IsFinite(v.X) || !float.IsFinite(v.Y) || !float.IsFinite(v.Z))))
                 throw new InvalidOperationException($"recipe '{r.EnemyId}' PieceOrigins must be three finite lattice origins, LOD0 to LOD2 (spec 5.2)");
         }
+
+        /// <summary>
+        /// The fidelity switches (PEOPLE_AND_GEAR_BUILD_SPEC 5.12.1-5.12.2, D175; F2c) are refused loudly when malformed,
+        /// as piece mode is: a one-level variant must be in piece mode and name one existing level; a cap must leave its
+        /// emitter a valid range (the blob's floor is 8 longitudes, the slab's 3 subdivisions, a loft's the 5-vertex LOD
+        /// floor); a snap must be at least 1; a crease angle must lie strictly between 0 and 180 degrees; every part's
+        /// level mask must be in canonical form. None is set on any enemy, so this reads nothing for them.
+        /// </summary>
+        private static void CheckSwitches(BodyRecipe r)
+        {
+            if (r.PieceLevels is { } lv)
+            {
+                if (lv is not ("h" or "v"))
+                    throw new InvalidOperationException($"recipe '{r.EnemyId}' PieceLevels '{lv}' must be 'h' (LOD-H) or 'v' (LOD-V and held V): a one-level variant is one of the finer levels (D175)");
+                if (r.PieceCells is null)
+                    throw new InvalidOperationException($"recipe '{r.EnemyId}' sets PieceLevels without PieceCells: a one-level variant is meshed in piece mode at its own cell (D175)");
+            }
+            if (r.RingMax is { } rm && rm < BodyGeometry.LodRingFloor)
+                throw new InvalidOperationException($"recipe '{r.EnemyId}' RingMax {rm} is under the {BodyGeometry.LodRingFloor}-vertex ring floor (spec 3.1)");
+            if (r.BlobMax is { } bm && bm < 8)
+                throw new InvalidOperationException($"recipe '{r.EnemyId}' BlobMax {bm} is under the blob emitter's floor of 8 longitudes (spec 3.5)");
+            if (r.SlabMax is { } sm && sm < 3)
+                throw new InvalidOperationException($"recipe '{r.EnemyId}' SlabMax {sm} is under the slab emitter's floor of 3 subdivisions (spec 3.5)");
+            if (r.RingSnap is { } snap && snap < 1)
+                throw new InvalidOperationException($"recipe '{r.EnemyId}' RingSnap {snap} must be at least 1 (D144)");
+            if (r.CreaseDeg is { } cd && !(cd > 0f && cd < 180f))
+                throw new InvalidOperationException($"recipe '{r.EnemyId}' CreaseDeg {cd} must lie strictly between 0 and 180 degrees (spec 5.12.2)");
+            foreach (var p in r.Parts)
+                if (p.Lods is { } mask)
+                {
+                    string canon;
+                    try { canon = BodyRules.NormalizeLevels(mask, $"recipe '{r.EnemyId}' part '{p.Id}' lods"); }
+                    catch (FormatException e) { throw new InvalidOperationException(e.Message, e); }
+                    if (canon != mask)
+                        throw new InvalidOperationException($"recipe '{r.EnemyId}' part '{p.Id}' lods '{mask}' is not in canonical order ('{canon}'): one mask, one text, one hash (D175)");
+                }
+        }
+
+        /// <summary>The mask letter this build meshes (D175): the one-level variant's letter, else the lod's digit.</summary>
+        private char Letter(int lod) => BodyRules.LevelLetter(_r, lod);
 
         private string Tag => $"[body] {_r.EnemyId}";
 
@@ -641,6 +711,9 @@ public static class BodyMesher
             {
                 if (_class[i] != PartClass.Detail) continue;
                 var p = parts[i];
+                // D175 (F2c): a part masked out of this level is not drawn at it, before any thinning rule. With no mask
+                // (every enemy) this reads true and the rules below run exactly as before.
+                if (!BodyRules.MeshedAt(p, Letter(lod))) continue;
                 var keep = true;
                 if (lod >= 1 && p.Group.Length > 0 &&
                     _r.GeneratorKinds.TryGetValue(p.Group, out var gk) && gk == BodyGenKind.Clump)
@@ -673,10 +746,16 @@ public static class BodyMesher
         /// declaration wins, and a join naming a DETAIL part is not a field join (that part is not in F). A
         /// Subtract part's join names the part it carves and supplies k_s; it never enters the smin term.
         /// </summary>
-        public FusedField BuildField(float cell, bool excludeTail)
-            => BuildField(cell, excludeTail, out _, out _, out _, out _, out _);
+        public FusedField BuildField(float cell, bool excludeTail, char level)
+            => BuildField(cell, excludeTail, level, out _, out _, out _, out _, out _);
 
-        private FusedField BuildField(float cell, bool excludeTail, out BodyGeometry.Shape?[] shapes,
+        /// <summary>
+        /// As above. <paramref name="level"/> is the mask letter being meshed (D175; F2c): a MASS or subtract part whose
+        /// <c>lods</c> leaves it out never enters the field at that level, so a narrow cut is real where its level can
+        /// resolve it and absent, bit for bit, where it cannot (T94: a subtract masked out of LOD1 leaves LOD1 equal to
+        /// the uncut piece's). The classification above is per recipe and does not move (P4).
+        /// </summary>
+        private FusedField BuildField(float cell, bool excludeTail, char level, out BodyGeometry.Shape?[] shapes,
                                       out List<int> unionParts, out Dictionary<(int, int), float> joinK, out float kmaxOut,
                                       out FusedField aoField)
         {
@@ -687,6 +766,7 @@ public static class BodyMesher
             for (var i = 0; i < parts.Length; i++)
             {
                 if (_class[i] != PartClass.Mass) continue;
+                if (!BodyRules.MeshedAt(parts[i], level)) continue;
                 if (excludeTail && RidesOrFollowsTail(parts[i])) continue;
                 shapes[i] = _baker.Bake(parts[i], cell, false);
                 (parts[i].Op == PartOp.Subtract ? subParts : unionParts).Add(i);
@@ -788,7 +868,9 @@ public static class BodyMesher
                 geo = Geometry(grids[i], CellAt(lod, grids[i]), lod, detailOn, ringScale, budget, finish: i == grids.Length - 1);
                 if (!geo.Aborted) break;
             }
-            if (geo!.P.Count > budget)
+            // A one-level variant (F2c) has no row in mesher.vertBudget, whose three rows are a creature's LOD0-LOD2: its
+            // budget is the people gates' (spec 13.1, AR2b's LodHBudgetTests), so the mesher prints no budget notice for it.
+            if (geo!.P.Count > budget && _r.PieceLevels is null)
                 geo.Notices.Add(_r.PieceCells is not null
                     ? $"{Tag}: LOD{lod} has {geo.P.Count} vertices in piece mode at cell {F(geo.Cell)}, over its budget {budget} (no fallback in piece mode, spec 5.2)"
                     : lod == 0
@@ -825,13 +907,17 @@ public static class BodyMesher
         /// </summary>
         private Geo Geometry(int grid, float cell, int lod, bool[] detailOn, float ringScale, int budget, bool finish, bool countOnly = false)
         {
-            var field = BuildField(cell, false, out var shapes, out var unionParts, out var joinK, out var kmax, out var aoField);
+            var field = BuildField(cell, false, Letter(lod), out var shapes, out var unionParts, out var joinK, out var kmax, out var aoField);
             var geo = new Geo { Grid = grid, Cell = cell, Field = field, AoField = aoField, Shapes = shapes, JoinK = joinK, Kmax = kmax };
             // A lattice origin is reported even when no MASS part samples a grid: it is the lattice this recipe was
             // asked to sit on, which is what a caller comparing lattices (OneLatticePerBuild) asks about.
             Vector3? lattice = _r.PieceCells is not null && _r.PieceOrigins is { } origins ? origins[lod] : null;
             if (lattice is { } latticeOrigin) geo.GridOrigin = latticeOrigin;
-            geo.MassParts = Enumerable.Range(0, _r.Parts.Length).Where(i => _class[i] == PartClass.Mass).ToList();
+            // The MASS parts this level meshes: a part masked out of the level (D175) is not one of them, so the report and
+            // the stats name what the field actually held. With no mask this is every MASS part, as before.
+            var letter = Letter(lod);
+            geo.MassParts = Enumerable.Range(0, _r.Parts.Length)
+                .Where(i => _class[i] == PartClass.Mass && BodyRules.MeshedAt(_r.Parts[i], letter)).ToList();
             foreach (var i in geo.MassParts)
                 if (shapes[i] is { } s) geo.Notices.AddRange(s.Notices);
 
@@ -1199,7 +1285,9 @@ public static class BodyMesher
         {
             var m = _cfg.Mesher;
             var shape = geo.Shapes[pi]!;
-            var mesh = shape.Emit(cell, m.RingVerts.Min, m.RingVerts.Max, ringScale);
+            // The recipe's switches (F2c): RingMax lifts the loft cap on a finer level, and the rest ride _sw. A recipe that
+            // sets none passes today's ring cap and EmitSwitches.Default, which every emitter reads as today.
+            var mesh = shape.Emit(cell, m.RingVerts.Min, _r.RingMax ?? m.RingVerts.Max, ringScale, _sw);
             var field = geo.Field;
             var nv = mesh.Positions.Count;
             var f = new float[nv];
@@ -1674,6 +1762,7 @@ public static class BodyMesher
             var d1 = geo.D1.ToArray(); var d2 = geo.D2.ToArray();
             var locals = geo.DetailLocal.ToArray();
             var shapes = geo.Shapes;
+            var partLocal = new BodyGeometry.PartLocal[nv];   // MeshReport.PartLocal (F2c): filled below, slot per vertex
 
             var detailShapes = geo.DetailParts.Where(i => !_flame[i]).Select(i => shapes[i]!).ToArray();
             var detailBounds = detailShapes.Select(s => s.Bounds).ToArray();
@@ -1695,6 +1784,7 @@ public static class BodyMesher
                 {
                     var shape = shapes[pi]!;
                     var la = shape.Local(p);
+                    partLocal[v] = la;
                     paint = PaintPart(new PaintCtx(part, la, p, n, shape.Bounds), cell);
                     PartSkin(part, la, 1f, acc);
                     var sp = secondArr[v];
@@ -1719,6 +1809,7 @@ public static class BodyMesher
                 {
                     var shape = shapes[pi]!;
                     var loc = locals[v - massCount];
+                    partLocal[v] = loc;
                     paint = PaintPart(new PaintCtx(part, loc, p, n, shape.Bounds), cell);
                     PartSkin(part, loc, 1f, acc);
                     var rTiles = shape.MaxRadius * unit;
@@ -1815,6 +1906,7 @@ public static class BodyMesher
                 GridOrigin = geo.GridOrigin,
                 DominantSwatch = dominant,
                 Joins = geo.JoinK.Keys.OrderBy(k => k.Item1).ThenBy(k => k.Item2).ToArray(),
+                PartLocal = partLocal,
             };
 
             return new BodyArrays

@@ -30,6 +30,13 @@ namespace Game1.Visual.Tests;
 /// HalfACellShiftMovesTheMesh; report lo.Z instead of the centred z0 as GridOrigin - GridOriginIsTheGridsFirstPoint
 /// and PieceModeOnTheBodysOwnLatticeIsTheSameMesh; mesh piece mode at Cell(grid) instead of PieceCells[lod] -
 /// TheGivenCellIsMeshedExactly and PieceModeSkipsTheBudgetLoop.
+///
+/// REVISION 4 (task F2c; D174, T95's mesher half): a loft's theta keys. A shell over a stack whose outer surface varies
+/// round the body stands at the keyed height per angle, interpolated round each section and between sections in s, in
+/// the field the MASS surface is drawn from; the mirror negates the angle; the keys reach the canonical text only when
+/// set. Mutations: ThetaKeysStandAtTheKeyedThicknessPerAngle is red when the field ignores the keys (the front left at the
+/// bare section, the revision-4 sector-shell flaw's mirror image: one height all round); MirroredThetaKeysFollowTheMirror
+/// is red when Mirror leaves the angles alone.
 /// </summary>
 public class PieceModeTests
 {
@@ -281,6 +288,86 @@ public class PieceModeTests
         shortOrigins.PieceCells = cells;
         shortOrigins.PieceOrigins = new[] { origins[0] };
         Assert.Throws<InvalidOperationException>(() => BodyMesher.Build(shortOrigins, cfg, 0, Par));
+    }
+
+    // ---- T95's mesher half: theta-keyed thickness (D174; task F2c) ---------------------------------------------------
+
+    /// <summary>A tube along +X (radius 0.1, flat ends) whose RMF frame starts from ref +Y, so its section angle 0 is +Y
+    /// (N) and 90 is +Z (B = T x N), MASS, with the given theta sections (none when empty).</summary>
+    private static string Tube(string id, string thetaT)
+        => "{\"id\":\"" + id + "\",\"kind\":\"loft\",\"swatch\":\"body\",\"rides\":\"root\",\"fuse\":\"mass\","
+           + "\"ctrl\":[[-0.3,0,0],[0.3,0,0]],\"prof\":[[0,0.1,0.1],[1,0.1,0.1]],\"caps\":[\"flat\",\"flat\"],"
+           + "\"frame\":\"rmf\",\"ref\":[0,1,0]" + (thetaT.Length > 0 ? ",\"thetaT\":" + thetaT : "") + "}";
+
+    [Fact]
+    public void ThetaKeysStandAtTheKeyedThicknessPerAngle()
+    {
+        var (cfg, _) = Loaded.Value;
+        // Front (+Y, angle 0) keyed 0.06 at s 0 and 0.02 at s 1; nothing at 90, 180 and 270. At the middle (x = 0, s 0.5)
+        // the front stands at 0.1 + 0.04 = 0.14, the 45-degree line at 0.1 + 0.02, and the back and the sides at 0.1.
+        const string Keys = "[[0,[[0,0.06],[90,0],[180,0],[270,0]]],[1,[[0,0.02],[90,0],[180,0],[270,0]]]]";
+        var r = ToyBodies.InPieceMode(ToyBodies.Recipe("toy.robe", Tube("robe", Keys)), 0.01f, 0.03f, 0.06f);
+        var field = BodyMesher.MassField(r, cfg, false);
+        void Surface(Vector3 p, string what)
+        {
+            var f = field(p);
+            _out.WriteLine($"{what}: F{p} = {f:0.######}");
+            Assert.True(MathF.Abs(f) < 2e-4f, $"{what}: the keyed surface is not at {p} (F = {f})");
+        }
+        Surface(new Vector3(0f, 0.14f, 0f), "front, s 0.5");
+        Surface(new Vector3(0f, -0.10f, 0f), "back");
+        Surface(new Vector3(0f, 0f, 0.10f), "side +Z");
+        Surface(new Vector3(0f, 0f, -0.10f), "side -Z");
+        var d45 = 0.12f / MathF.Sqrt(2f);
+        Surface(new Vector3(0f, d45, d45), "45 degrees");
+        Surface(new Vector3(-0.15f, 0.15f, 0f), "front, s 0.25");   // s 0.25: 0.05 at the front
+
+        // The Surface Nets mesh drawn from that field stands there too, within one cell, at the middle station.
+        var a = BodyMesher.Build(r, cfg, 0, Par, out var rep);
+        var mid = Enumerable.Range(0, rep.MassVertexCount).Select(v => a.Positions[v]).Where(p => MathF.Abs(p.X) < 0.02f).ToArray();
+        Assert.True(mid.Length > 20, $"only {mid.Length} vertices at the middle station");
+        Assert.True(MathF.Abs(mid.Max(p => p.Y) - 0.14f) < rep.Cell, $"front stands at {mid.Max(p => p.Y)}, not 0.14");
+        Assert.True(MathF.Abs(-mid.Min(p => p.Y) - 0.10f) < rep.Cell, $"back stands at {-mid.Min(p => p.Y)}, not 0.10");
+        Assert.True(MathF.Abs(mid.Max(p => p.Z) - 0.10f) < rep.Cell, $"side stands at {mid.Max(p => p.Z)}, not 0.10");
+
+        // The keys reach the text only when set.
+        var bare = ToyBodies.Recipe("toy.robe", Tube("robe", ""));
+        Assert.DoesNotContain("ThetaT", bare.CanonicalText());
+        Assert.Contains("ThetaT:[{Keys:[[0,0.06],[90,0],[180,0],[270,0]],S:0},", r.CanonicalText());
+    }
+
+    [Fact]
+    public void MirroredThetaKeysFollowTheMirror()
+    {
+        var (cfg, _) = Loaded.Value;
+        // One section, keyed 0.06 at 90 degrees (+Z) only. The mirror maps z to -z; its B axis reverses (B = T x N), so
+        // the mirrored keys must sit at 270 for the bulge to land at -Z, where the mirror of +Z is.
+        const string Keys = "[[0,[[0,0],[90,0.06],[180,0],[270,0]]]]";
+        var mirrored = (LoftDef)BodyRules.Mirror(ToyBodies.Part(Tube("pad.R", Keys)));
+        Assert.Equal(new[] { 0f, 90f, 180f, 270f }, mirrored.ThetaT![0].Keys.Select(k => k.Deg).ToArray());
+        Assert.Equal(0.06f, mirrored.ThetaT[0].Keys.Single(k => k.Deg == 270f).Dt);
+        var r = ToyBodies.InPieceMode(ToyBodies.Recipe("toy.pad", Tube("pad.R", Keys)), 0.01f, 0.03f, 0.06f);
+        r.Parts = [mirrored];
+        r.Hash = r.ComputeHash();
+        var field = BodyMesher.MassField(r, cfg, false);
+        // The bulge stands at -Z, and +Z is the bare section's radius. (The field is a distance BOUND, not the exact
+        // distance, off the surface, so the checks read zero crossings, never a value at a distance.)
+        Assert.True(MathF.Abs(field(new Vector3(0f, 0f, -0.16f))) < 2e-4f, "the mirrored bulge is not at -Z");
+        Assert.True(MathF.Abs(field(new Vector3(0f, 0f, 0.10f))) < 2e-4f, "the mirrored part does not stand at its bare radius at +Z");
+        // And the whole field is the original's reflected: F'(x, y, z) = F(x, y, -z) round the section and along it.
+        var original = ToyBodies.InPieceMode(ToyBodies.Recipe("toy.pad", Tube("pad.R", Keys)), 0.01f, 0.03f, 0.06f);
+        var fo = BodyMesher.MassField(original, cfg, false);
+        var worst = 0f;
+        for (var deg = 0; deg < 360; deg += 15)
+            foreach (var x in new[] { -0.2f, 0f, 0.2f })
+                foreach (var rad in new[] { 0.08f, 0.12f, 0.2f })
+                {
+                    var a = deg * MathF.PI / 180f;
+                    var p = new Vector3(x, rad * MathF.Cos(a), rad * MathF.Sin(a));
+                    worst = MathF.Max(worst, MathF.Abs(field(p) - fo(new Vector3(p.X, p.Y, -p.Z))));
+                }
+        _out.WriteLine($"mirrored field against the original reflected: worst {worst:0.########}");
+        Assert.True(worst < 1e-5f, $"the mirrored field is not the original's reflection (worst {worst})");
     }
 
     /// <summary>The body's own lattice: its kept cell and grid origin at each LOD, from a normal build.</summary>

@@ -19,6 +19,81 @@ namespace Game1.Godot;
 public sealed record BuildLattice(float[] Cells, Vector3[] Origins);
 
 /// <summary>
+/// ADDED BY THE PEOPLE BUILD (PEOPLE_AND_GEAR_BUILD_SPEC 5.12.1, D175, D178, review 2 RV4R2-14; task F2c): a finer people
+/// level as a one-level recipe variant. <see cref="Letter"/> is its mask letter and recipe segment (h for LOD-H, v for
+/// LOD-V); <see cref="CellDiv"/> divides the build's LOD0 cell (gear-details.json <c>levels.hCellDiv</c> 2 and
+/// <c>levels.vArmCellDiv</c> 4, read through <see cref="For"/>, never typed here).
+///
+/// WHY dyadic, on the LOD0 origin: the variant keeps the build's LOD0 lattice origin and divides its cell by a power of
+/// two, so every LOD0 lattice point is a lattice point of the finer level (O + k c0 = O + (k d)(c0 / d), exact in floating
+/// point, because dividing by a power of two is exact), and masking, seating and placement keep their meaning at every
+/// level. WHY the caps scale by the same divisor: the emitters size a ring by the cell (edge = 1.6 cell), so at cell / d
+/// a part asks d times the rings, and caps left at their LOD0 literals would flatten exactly the parts the finer level
+/// exists to show. The lifted caps are the defaults (one home each: BodyGeometry's constants and mesher.ringVerts.max)
+/// times d, so no new number is introduced. Held V is not a people level: its cell is absolute (weapon-models.json
+/// <c>cellsV</c>, the weapons track's), so this type refuses it.
+/// </summary>
+public sealed record LevelVariant
+{
+    public char Letter { get; }
+    public int CellDiv { get; }
+
+    public LevelVariant(char letter, int cellDiv)
+    {
+        if (letter is not ('h' or 'v'))
+            throw new ArgumentException($"level '{letter}' is not a people level variant: h (LOD-H) or v (LOD-V) (D175)", nameof(letter));
+        if (cellDiv < 2 || (cellDiv & (cellDiv - 1)) != 0)
+            throw new ArgumentException($"cell divisor {cellDiv} must be a power of two of at least 2, so the LOD0 lattice nests in the finer one (spec 5.12.1)", nameof(cellDiv));
+        Letter = letter;
+        CellDiv = cellDiv;
+    }
+
+    /// <summary>The recipe id segment (D102's precedent): ".h" or ".v".</summary>
+    public string Segment => "." + Letter;
+
+    /// <summary>The variant of a detail level, its divisor read from the loaded <c>levels</c> block: LOD-H at
+    /// hCellDiv, LOD-V at vArmCellDiv. LOD0-LOD2 are today's recipes and held V is the weapons track's, so both are
+    /// refused rather than mapped to a guess.</summary>
+    public static LevelVariant For(GearGrammar.DetailLevel level, DetailLevels levels)
+    {
+        ArgumentNullException.ThrowIfNull(levels);
+        return level switch
+        {
+            GearGrammar.DetailLevel.LodH => new LevelVariant('h', levels.HCellDiv),
+            GearGrammar.DetailLevel.LodV => new LevelVariant('v', levels.VArmCellDiv),
+            _ => throw new ArgumentException($"{level} has no people level variant: LOD0-LOD2 are the recipes as built, and held V is a held item's (cellsV)", nameof(level)),
+        };
+    }
+
+    /// <summary>
+    /// Turns a freshly built LOD0-LOD2 people recipe into this level's variant, in place (the one implementation the
+    /// base maker and the piece maker share): the id gains <see cref="Segment"/>; <c>PieceLevels</c> names the letter;
+    /// <c>PieceCells</c> is the lattice's LOD0 cell over the divisor and <c>PieceOrigins</c> its LOD0 origin; the three
+    /// caps are lifted (<c>BlobMax</c>, <c>SlabMax</c>, <c>RingMax</c>); the hash is recomputed last. The parts, their
+    /// PieceHash (resolved under the LOD0 id, so the per-part shading byte is the same at every level and a level swap
+    /// never flickers a piece's tint), the bones and the palette are untouched. A MISS recipe is returned as it is.
+    /// </summary>
+    public BodyRecipe Apply(BodyRecipe r, BuildLattice lattice, BodyConfig cfg)
+    {
+        ArgumentNullException.ThrowIfNull(r);
+        ArgumentNullException.ThrowIfNull(lattice);
+        ArgumentNullException.ThrowIfNull(cfg);
+        if (r.IsMiss) return r;
+        if (r.PieceLevels is not null)
+            throw new InvalidOperationException($"recipe '{r.EnemyId}' is already the '{r.PieceLevels}' variant; a variant is made from a LOD0-LOD2 recipe");
+        r.EnemyId += Segment;
+        r.PieceLevels = Letter.ToString();
+        r.PieceCells = [lattice.Cells[0] / CellDiv];
+        r.PieceOrigins = [lattice.Origins[0]];
+        r.BlobMax = BodyGeometry.BlobMaxDefault * CellDiv;
+        r.SlabMax = BodyGeometry.SlabMaxDefault * CellDiv;
+        r.RingMax = cfg.Mesher.RingVerts.Max * CellDiv;
+        r.Hash = r.ComputeHash();
+        return r;
+    }
+}
+
+/// <summary>
 /// The people base bodies (spec 3.1.1, 3.1.2, 5.1, D25, D26): humanoid-kit.json's <c>base</c> species row with a build
 /// and a head shape applied, parsed against the loaded creature-body config and resolved through the species route with
 /// the row injected, never added to <c>cfg.Species</c>. Three builds x three heads = the 9 base recipes; the round-head
@@ -128,6 +203,23 @@ public sealed class PeopleKit
     /// other heads are meshed on it.</summary>
     public BodyRecipe BaseRecipe(string race, string build, string head)
         => BaseRecipe(race, build, head, out _);
+
+    /// <summary>
+    /// ADDED BY THE PEOPLE BUILD (spec 5.12.1, review 2 RV4R2-14; task F2c): a race's base body at a finer level, the
+    /// one-level variant <see cref="LevelVariant.Apply"/> makes from <see cref="BaseRecipe(string, string, string)"/>.
+    /// Every head, the lattice head included, is then in piece mode on the (race, build) lattice's LOD0 origin at the
+    /// level's cell: "the base body's LOD-H is the round-head base in piece mode at c0 / 2 on its own LOD0 origin". A
+    /// null level is today's recipe, unchanged. I1 adds the arm-only selection for LOD-V to this maker.
+    /// </summary>
+    public BodyRecipe BaseRecipe(string race, string build, string head, LevelVariant? level)
+        => BaseRecipe(race, build, head, level, out _);
+
+    /// <summary>As <see cref="BaseRecipe(string, string, string, LevelVariant?)"/>, with the one-row parse's notices.</summary>
+    public BodyRecipe BaseRecipe(string race, string build, string head, LevelVariant? level, out IReadOnlyList<string> notices)
+    {
+        var r = BaseRecipe(race, build, head, out notices);
+        return level is null ? r : level.Apply(r, Lattice(race, build), Config);
+    }
 
     /// <summary>As <see cref="BaseRecipe(string, string, string)"/>, with the one-row parse's notices.</summary>
     public BodyRecipe BaseRecipe(string race, string build, string head, out IReadOnlyList<string> notices)

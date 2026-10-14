@@ -75,6 +75,25 @@ public readonly record struct ProfileKey(float S, float A, float B);
 /// <summary>One sag key: at arc fraction S the centreline moves Off along N (spec 3.2).</summary>
 public readonly record struct SagKey(float S, float Off);
 
+/// <summary>
+/// ADDED BY THE PEOPLE BUILD (PEOPLE_AND_GEAR_BUILD_SPEC D174, revision 4; task F2c). One theta key of a loft section:
+/// at the section angle <paramref name="Deg"/> (degrees, measured from the section's N axis toward its B axis, the
+/// angle whose cosine the regions read as <c>cos</c>) the surface stands <paramref name="Dt"/> plan units further out
+/// than the section's own (a, b) ellipse. Dt is never negative: a key only thickens, so the section's own half-axes stay
+/// the part's minimum thickness and the classification (spec 3.1) cannot be undercut by a key.
+/// </summary>
+public readonly record struct ThetaKey(float Deg, float Dt);
+
+/// <summary>
+/// ADDED BY THE PEOPLE BUILD (D174; F2c). The theta keys of one loft section, at the loft's own arc fraction
+/// <paramref name="S"/>: a periodic list read by linear interpolation round the section (the last key wraps to the first
+/// through 360 degrees), and between two sections by linear interpolation in s (constant beyond the first and the last).
+/// WHY a section, not a whole-part offset: a shell over a front-only breastplate must stand at the plate's height in
+/// front and at its own small standoff behind, and that difference changes along the body (the plate ends at the
+/// waist), so the offset is keyed in both s and theta. The JSON form is <c>"thetaT": [[s, [[deg, dt], ...]], ...]</c>.
+/// </summary>
+public sealed record ThetaSection(float S, ThetaKey[] Keys);
+
 /// <summary>A colour rule (spec 3.7). Fields a kind does not use are 0 / null.</summary>
 public sealed record RegionRule(RegionKind Kind, string Swatch, RegionWhen When, float Soft,
                                 (float At, string Swatch)[]? Stops /*Gradient, ≥ 2*/, int Count /*Band*/, float Duty /*Band: painted fraction
@@ -103,7 +122,20 @@ public abstract record PartDef(string Id, PartKind Kind, Fuse Fuse, PartOp Op, s
                                string? Bone /*loft follows bone*/, float Sway, bool KeepLod2, bool Skirt,
                                string? Module /*provenance tag, §2.10*/,
                                float PieceHash /*StableSeed.Hash01($"{EnemyId}:{Id}"), final (post-mirror) id*/,
-                               string Group /*generator id or ""*/);
+                               string Group /*generator id or ""*/)
+{
+    /// <summary>
+    /// ADDED BY THE PEOPLE BUILD (PEOPLE_AND_GEAR_BUILD_SPEC D175, revision 4; task F2c): the levels this part is meshed
+    /// at, as mask letters in the canonical order of <see cref="BodyRules.LevelLetters"/> (h LOD-H, v LOD-V and held V,
+    /// 0, 1, 2), or null, the default, for "every level". The mesher honours it for DETAIL parts (DetailAt) and for MASS
+    /// and subtract parts (the fused field), so a module's depth ladder is real geometry per level and a cut narrower
+    /// than two cells of a level is a subtract masked out of that level (fact 168: before this a piece had one content
+    /// at every level). Init-only and outside the positional list, so every existing constructor call, every `with` and
+    /// BodyRecipeTests' positional census are untouched; it reaches the canonical text only when set, so no enemy text
+    /// or hash moves (T16). <see cref="BodyRules.NormalizeLevels"/> is the one place a mask is validated and ordered.
+    /// </summary>
+    public string? Lods { get; init; }
+}
 
 public sealed record LoftDef(string Id, PartKind Kind, Fuse Fuse, PartOp Op, string? JoinPart, float JoinK,
                              string Swatch, RegionRule[] Regions, string? Rides, string? Bone, float Sway,
@@ -111,7 +143,17 @@ public sealed record LoftDef(string Id, PartKind Kind, Fuse Fuse, PartOp Op, str
                              Vector3[] Ctrl, float T0, float T1, FrameMode Frame, Vector3 Ref,
                              ProfileKey[] Prof, SagKey[] Sag, float SuperN, CapKind CapStart, CapKind CapEnd,
                              float Flare)
-    : PartDef(Id, Kind, Fuse, Op, JoinPart, JoinK, Swatch, Regions, Rides, Bone, Sway, KeepLod2, Skirt, Module, PieceHash, Group);
+    : PartDef(Id, Kind, Fuse, Op, JoinPart, JoinK, Swatch, Regions, Rides, Bone, Sway, KeepLod2, Skirt, Module, PieceHash, Group)
+{
+    /// <summary>
+    /// ADDED BY THE PEOPLE BUILD (D174; F2c): the theta-keyed thickness of this loft's sections, null by default. A shell
+    /// over a stack whose outer surface varies round the body (a front-only breastplate under a robe) stands at the
+    /// keyed height per angle instead of the thickest height all round, which a union of full-round shells could only
+    /// give (fact 167). Read by the loft's distance (MASS) and its emitter (DETAIL) alike, so the field and the mesh
+    /// agree. Init-only for the reason <see cref="PartDef.Lods"/> gives; canonical only when set.
+    /// </summary>
+    public ThetaSection[]? ThetaT { get; init; }
+}
 
 public sealed record BlobDef(string Id, PartKind Kind, Fuse Fuse, PartOp Op, string? JoinPart, float JoinK,
                              string Swatch, RegionRule[] Regions, string? Rides, string? Bone, float Sway,
@@ -238,6 +280,47 @@ public sealed class BodyRecipe
     /// </summary>
     public Vector3[]? PieceOrigins { get; set; }
 
+    // ---- the fidelity switches (PEOPLE_AND_GEAR_BUILD_SPEC 5.12.1-5.12.2, D144, D175, revision 4; task F2c) ---------
+    //
+    // WHY recipe switches and not BodyConfig keys: the finer levels (LOD-H at cell / 2, LOD-V at cell / 4, held V at
+    // 0.004 tiles) are the SAME recipes on the same lattice, meshed finer, and the mesher's ring and lattice caps were
+    // literals tuned for LOD0 (fact 169). A config key would lift them for every body at once, so every enemy mesh,
+    // every LOD0 people mesh and every [peoplehash] line would move; a switch on the recipe lifts them for exactly the
+    // variant that sets it, and its token in the canonical text keeps that variant's cache entry apart. All are null on
+    // every enemy and every LOD0-LOD2 people recipe, and each is appended to the canonical text only when set (the
+    // PieceCells precedent), so T16 holds by construction. Properties for the reason PieceCells gives. The mesher
+    // validates them together (CheckSwitches) and refuses a malformed one loudly.
+
+    /// <summary>The DETAIL loft ring cap (vertices round a section); null reads <c>mesher.ringVerts.max</c> (22). Set on
+    /// the .h and .v variants (the cap times the level's cell divisor) and on held V (48, D144).</summary>
+    public int? RingMax { get; set; }
+
+    /// <summary>A DETAIL loft's ring count rounded to a multiple of this (held blank lofts: 4), so a vertex sits on every
+    /// corner of a diamond section and the crease can split there (D144). Null: no rounding.</summary>
+    public int? RingSnap { get; set; }
+
+    /// <summary>The crease-loop emitter (spec 5.12.2) on DETAIL slabs and lofts: two extra rows at every face edge and
+    /// normals split where a dihedral exceeds this many degrees (35). Null: today's smooth emitters.</summary>
+    public float? CreaseDeg { get; set; }
+
+    /// <summary>The DETAIL blob longitude cap; null reads today's literal <see cref="BodyGeometry.BlobMaxDefault"/>
+    /// (24, fact 169).</summary>
+    public int? BlobMax { get; set; }
+
+    /// <summary>The DETAIL slab subdivision cap per face edge; null reads today's literal
+    /// <see cref="BodyGeometry.SlabMaxDefault"/> (10, fact 169).</summary>
+    public int? SlabMax { get; set; }
+
+    /// <summary>
+    /// A one-level variant (D175): the ONE level this recipe meshes, as its mask letter, "h" (LOD-H) or "v" (LOD-V and
+    /// held V); null, the default, meshes LOD0, LOD1 and LOD2 as before. A one-level recipe has one PieceCells entry (and
+    /// one PieceOrigins entry, when it has a lattice), is built as lod 0 and nothing else, and its parts' <c>lods</c>
+    /// masks are read at this letter. WHY the letter and not a count of 1 (API.md listed <c>int?</c>; F2c owns the
+    /// type): the mask a part carries is in letters, so the mesher must know WHICH level it is meshing, and a count
+    /// would need a second field for the letter, a pairing that could be half set. One field, one meaning.
+    /// </summary>
+    public string? PieceLevels { get; set; }
+
     // Shared by every default GaitSpec, so it is a ReadOnlyDictionary: a caller that cast a plain Dictionary
     // back out and wrote to it would otherwise change the phases of every recipe at once.
     private static readonly IReadOnlyDictionary<string, float> EmptyPhases =
@@ -301,6 +384,15 @@ public sealed class BodyRecipe
         if (PieceOrigins is { } origins)
             sb.Append("|PieceOrigins=").Append(string.Join(";", origins.Select(o =>
                 Canon.Num(o.X) + "," + Canon.Num(o.Y) + "," + Canon.Num(o.Z))));
+        // The fidelity switches (F2c), by the same rule and after the piece-mode pair, in a fixed order: each changes
+        // the mesh only of the recipe that sets it, so each must reach that recipe's hash, and none may reach a recipe
+        // that leaves it null (every enemy; every LOD0-LOD2 people recipe).
+        if (RingMax is { } ringMax) sb.Append("|RingMax=").Append(ringMax.ToString(CultureInfo.InvariantCulture));
+        if (RingSnap is { } ringSnap) sb.Append("|RingSnap=").Append(ringSnap.ToString(CultureInfo.InvariantCulture));
+        if (CreaseDeg is { } crease) sb.Append("|CreaseDeg=").Append(Canon.Num(crease));
+        if (BlobMax is { } blobMax) sb.Append("|BlobMax=").Append(blobMax.ToString(CultureInfo.InvariantCulture));
+        if (SlabMax is { } slabMax) sb.Append("|SlabMax=").Append(slabMax.ToString(CultureInfo.InvariantCulture));
+        if (PieceLevels is { } levels) sb.Append("|PieceLevels=").Append(Canon.Str(levels));
         return sb.ToString();
     }
 
@@ -404,6 +496,52 @@ public static class BodyRules
         return ids;
     }
 
+    /// <summary>
+    /// ADDED BY THE PEOPLE BUILD (D175; F2c): the level mask letters in their canonical order - h (LOD-H), v (LOD-V and
+    /// held V), then LOD0, LOD1 and LOD2. The same string as Game1.Core's <c>GearGrammar.MaskLetters</c>, which this
+    /// engine-side file cannot reference (Game1.Core is the look layer's, and the body system predates it);
+    /// LevelMaskTests holds the two equal, so a sixth level added to one cannot silently miss the other.
+    /// </summary>
+    public const string LevelLetters = "hv012";
+
+    /// <summary>
+    /// A level mask in canonical form (D175): every letter one of <see cref="LevelLetters"/>, each at most once, at
+    /// least one, written in canonical order, so "0h" and "h0" are one mask with one hash. Throws
+    /// <see cref="FormatException"/> naming the problem otherwise: a mask that meshes a part at no level, or at a level
+    /// that does not exist, is an authoring error the loader and the mesher refuse rather than draw (D19).
+    /// </summary>
+    public static string NormalizeLevels(IEnumerable<char> letters, string where)
+    {
+        ArgumentNullException.ThrowIfNull(letters);
+        var seen = new bool[LevelLetters.Length];
+        foreach (var c in letters)
+        {
+            var i = LevelLetters.IndexOf(c);
+            if (i < 0) throw new FormatException($"{where}: level '{c}' is not one of {LevelLetters} (D175)");
+            if (seen[i]) throw new FormatException($"{where}: level '{c}' is named twice (D175)");
+            seen[i] = true;
+        }
+        var sb = new StringBuilder(LevelLetters.Length);
+        for (var i = 0; i < seen.Length; i++) if (seen[i]) sb.Append(LevelLetters[i]);
+        if (sb.Length == 0) throw new FormatException($"{where}: an empty level mask meshes the part at no level (D175)");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// The mask letter a build of <paramref name="r"/> at <paramref name="lod"/> meshes (D175): a one-level variant's own
+    /// letter (<see cref="BodyRecipe.PieceLevels"/>), else '0', '1' or '2'. The mesher and the tests read the level
+    /// through this one function, so "which level is this build" has one answer.
+    /// </summary>
+    public static char LevelLetter(BodyRecipe r, int lod)
+    {
+        ArgumentNullException.ThrowIfNull(r);
+        if (r.PieceLevels is { Length: 1 } one) return one[0];
+        return (char)('0' + lod);
+    }
+
+    /// <summary>True when a part's mask (null = every level) includes <paramref name="letter"/>.</summary>
+    public static bool MeshedAt(PartDef p, char letter) => p.Lods is not { } mask || mask.IndexOf(letter) >= 0;
+
     /// <summary>LegFore, LegMid, LegHind and Leg: the roles that need a foot and exactly 3 joints (spec 2.4).</summary>
     public static bool IsLegRole(BoneRole role)
         => role is BoneRole.LegFore or BoneRole.LegMid or BoneRole.LegHind or BoneRole.Leg;
@@ -488,13 +626,34 @@ public static class BodyRules
         };
         return named switch
         {
-            LoftDef l => l with { Ctrl = l.Ctrl.Select(MirrorPoint).ToArray(), Ref = MirrorPoint(l.Ref) },
+            // Theta keys (D174; F2c): the mirror maps N to M(N) and B to -M(B) (B = T x N, and a reflection reverses a
+            // cross product), so a mirrored point's section angle is -theta. Without negating the keys a robe over a
+            // breastplate keyed to the right side's front would stand out at the left side's back.
+            LoftDef l => l with
+            {
+                Ctrl = l.Ctrl.Select(MirrorPoint).ToArray(), Ref = MirrorPoint(l.Ref),
+                ThetaT = l.ThetaT?.Select(MirrorTheta).ToArray(),
+            },
             BlobDef o => o with { Center = MirrorPoint(o.Center), Rot = MirrorRotation(o.Rot) },
             SlabDef s => s with { Center = MirrorPoint(s.Center), Rot = MirrorRotation(s.Rot) },
             FacetDef f => f with { Center = MirrorPoint(f.Center), Rot = MirrorRotation(f.Rot) },
             MembraneDef m => m with { Spars = m.Spars.Select(sp => sp.Select(MirrorPoint).ToArray()).ToArray() },
             _ => throw new ArgumentException($"no mirror rule for part type {p.GetType().Name}; the five part kinds are closed (spec 2.2)", nameof(p)),
         };
+    }
+
+    /// <summary>A theta section mirrored: every key's angle negated and written back in [0, 360), the keys re-sorted by
+    /// angle so the periodic read walks them in order.</summary>
+    private static ThetaSection MirrorTheta(ThetaSection t)
+        => t with { Keys = t.Keys.Select(k => k with { Deg = WrapDeg(-k.Deg) }).OrderBy(k => k.Deg).ToArray() };
+
+    /// <summary>An angle in degrees folded into [0, 360). Negative zero folds to zero, as the canonical writer does.</summary>
+    internal static float WrapDeg(float deg)
+    {
+        var w = deg % 360f;
+        if (w < 0f) w += 360f;
+        if (w >= 360f || w == 0f) w = 0f;
+        return w;
     }
 
     private static bool IsLocalZ(string? axis) => axis is "lz" or "local.z";
@@ -542,6 +701,15 @@ public static class BodyRules
                                 Func<string, float, Vector3>? pointOnBone = null)
     {
         ArgumentNullException.ThrowIfNull(spec);
+        // The level mask (D175; F2c) rides every kind, so it is attached once here, after the kind's own conversion: a
+        // second copy per case would be five places to forget it.
+        var def = ToDefKind(spec, boneById, pointOnBone);
+        return spec.Lods is null ? def : def with { Lods = spec.Lods };
+    }
+
+    private static PartDef ToDefKind(BodyConfig.PartSpec spec, Func<string, BoneDef?> boneById,
+                                     Func<string, float, Vector3>? pointOnBone)
+    {
         ArgumentNullException.ThrowIfNull(boneById);
         var regions = spec.Regions.ToArray();
         switch (spec)
@@ -567,7 +735,11 @@ public static class BodyRules
                                    bone is null ? l.Ctrl!.ToArray() : Array.Empty<Vector3>(), l.Span.T0, l.Span.T1,
                                    l.Frame ?? bone?.Frame ?? FrameMode.Rmf,
                                    l.Ref ?? bone?.RmfRef ?? new Vector3(1f, 0f, 0f),
-                                   l.Prof.ToArray(), l.Sag.ToArray(), l.SuperN, l.CapStart, l.CapEnd, l.Flare);
+                                   l.Prof.ToArray(), l.Sag.ToArray(), l.SuperN, l.CapStart, l.CapEnd, l.Flare)
+                {
+                    // D174 (F2c): copied, never shared, so a caller's later edit of the spec cannot reach a built part.
+                    ThetaT = l.ThetaT?.Select(t => t with { Keys = t.Keys.ToArray() }).ToArray(),
+                };
             }
 
             case BodyConfig.BlobSpec o:
@@ -836,6 +1008,9 @@ file static class Canon
             ("PieceHash", Num(p.PieceHash)), ("Regions", Arr(p.Regions, Region)), ("Rides", Str(p.Rides)),
             ("Skirt", Bool(p.Skirt)), ("Sway", Num(p.Sway)), ("Swatch", Str(p.Swatch)),
         };
+        // D175 (F2c): the level mask, a key of the part's object ONLY when set, so every enemy part's object, and so
+        // every enemy recipe's text and hash, is byte-identical (T16). Obj sorts the keys, so its place is fixed.
+        if (p.Lods is { } lods) f.Add(("Lods", Str(lods)));
         switch (p)
         {
             case LoftDef l:
@@ -844,6 +1019,11 @@ file static class Canon
                 f.Add(("Prof", Arr(l.Prof, k => Obj(("A", Num(k.A)), ("B", Num(k.B)), ("S", Num(k.S))))));
                 f.Add(("Ref", V3(l.Ref))); f.Add(("Sag", Arr(l.Sag, k => Obj(("Off", Num(k.Off)), ("S", Num(k.S))))));
                 f.Add(("SuperN", Num(l.SuperN))); f.Add(("T0", Num(l.T0))); f.Add(("T1", Num(l.T1)));
+                // D174 (F2c): the theta keys, by the same only-when-set rule, in authored order (the loft reads them
+                // sorted, and a reordering that reads the same is still a different text: the PieceCells precedent).
+                if (l.ThetaT is { } tt)
+                    f.Add(("ThetaT", Arr(tt, t => Obj(("Keys", Arr(t.Keys, k => "[" + Num(k.Deg) + "," + Num(k.Dt) + "]")),
+                                                      ("S", Num(t.S))))));
                 break;
             case BlobDef o:
                 f.Add(("Center", V3(o.Center))); f.Add(("E", Num(o.E))); f.Add(("Radii", V3(o.Radii))); f.Add(("Rot", Q(o.Rot)));

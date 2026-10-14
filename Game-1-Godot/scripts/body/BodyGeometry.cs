@@ -35,6 +35,31 @@ public static class BodyGeometry
     internal const int SlabLodFloor = 2;
 
     /// <summary>
+    /// The blob emitter's longitude cap (spec 3.5, fact 169): today's literal, now the default of the recipe switch
+    /// <c>BlobMax</c> (PEOPLE_AND_GEAR_BUILD_SPEC 5.12.1, task F2c). It is a constant, not config, because it is the
+    /// tessellation every shipped body was tuned and hashed at; the finer people levels lift it per recipe, and their
+    /// makers derive the lifted value from THIS number times the level's cell divisor, so the cap has one home.
+    /// </summary>
+    public const int BlobMaxDefault = 24;
+
+    /// <summary>The slab emitter's per-face-edge subdivision cap (spec 3.5, fact 169): the default of the recipe switch
+    /// <c>SlabMax</c>, by the same rule as <see cref="BlobMaxDefault"/>.</summary>
+    public const int SlabMaxDefault = 10;
+
+    /// <summary>
+    /// ADDED BY THE PEOPLE BUILD (spec 5.12.1-5.12.2, D144, D175; task F2c): the emitter switches a recipe may set, read
+    /// by the DETAIL emitters through <see cref="Shape.Emit(float, int, int, float, EmitSwitches)"/>. <see cref="Default"/>
+    /// is exactly today's emitters (the literal caps, no ring snap, no crease), which is what every enemy and every
+    /// LOD0-LOD2 people recipe gets, so the old four-argument Emit and the new one draw the same mesh for them.
+    /// <paramref name="RingSnap"/> rounds a loft's ring count to a multiple of it; <paramref name="CreaseDeg"/> turns on
+    /// the crease-loop emitter for lofts and slabs (null: off).
+    /// </summary>
+    public sealed record EmitSwitches(int BlobMax, int SlabMax, int? RingSnap, float? CreaseDeg)
+    {
+        public static readonly EmitSwitches Default = new(BlobMaxDefault, SlabMaxDefault, null, null);
+    }
+
+    /// <summary>
     /// Spec 3.1: a DETAIL emitter's ring count at a LOD, <paramref name="lod0Count"/> (the emitter's own spec 3.5
     /// count at this LOD's cell) times <paramref name="ringScale"/> (1 at LOD0, mesher.lod1RingScale at LOD1 and
     /// LOD2), rounded, never below <paramref name="floor"/>. Every emitter that has a ring count reads it here, so
@@ -383,6 +408,15 @@ public static class BodyGeometry
         /// <paramref name="ringScale"/> (1 at LOD0, mesher.lod1RingScale at LOD1, never below 5).
         /// </summary>
         public abstract PartMesh Emit(float cell, int ringMin, int ringMax, float ringScale);
+
+        /// <summary>
+        /// ADDED BY THE PEOPLE BUILD (task F2c): <see cref="Emit(float, int, int, float)"/> with a recipe's emitter
+        /// switches. Virtual, defaulting to the four-argument form, so a kind with no switch (facet, membrane) and every
+        /// test stand-in that implements only the frozen signature keep working unchanged; loft, blob and slab override it,
+        /// and their four-argument forms call it with <see cref="EmitSwitches.Default"/>, so there is one emitter per kind.
+        /// </summary>
+        public virtual PartMesh Emit(float cell, int ringMin, int ringMax, float ringScale, EmitSwitches sw)
+            => Emit(cell, ringMin, ringMax, ringScale);
     }
 
     /// <summary>A baked loft: the host a tines generator walks and the spine the root-placement rule checks (spec 3.5, 3.6).</summary>
@@ -658,6 +692,126 @@ public static class BodyGeometry
             m.Normals[i] = Unit(acc[i], Unit(Gradient(s, m.Positions[i], h), new Vector3(0f, 1f, 0f)));
     }
 
+    /// <summary>
+    /// The crease normals of the crease-loop emitter (PEOPLE_AND_GEAR_BUILD_SPEC 5.12.2, D144; task F2c), over the
+    /// already oriented triangles. Each triangle corner takes the area-weighted sum of the triangles round its vertex
+    /// whose face normal lies within <paramref name="creaseDeg"/> of the corner's own triangle; corners of one vertex that
+    /// gather different triangle sets get their own copy of the vertex (position and part-local copied), so a dihedral
+    /// above the threshold is a hard normal break (a blade's edge, a sharp plate corner) and a rolled bevel below it stays
+    /// one smooth highlight. WHY per corner and by triangle set: the set is exact (no tolerance decides which corners
+    /// share a vertex), and the sums run in incident order, so equal sets give bit-equal normals and the output is a
+    /// pure function of the mesh. A degenerate triangle (no normal) joins every non-degenerate one round its vertex, so
+    /// a sliver can never isolate a corner. Copies are appended after the original vertices, in vertex then corner order.
+    /// A vertex whose corners all agree is not a crease, and keeps the normal the kind's smooth emitter gives it: the
+    /// part's exact gradient when <paramref name="gradientWhenSmooth"/> (the slab, whose smooth emitter reads it, so a
+    /// rolled bevel shades by its true curvature row by row), else the same area-weighted sum (the loft's).
+    /// </summary>
+    private static void CreaseNormals(Shape s, PartMesh m, float creaseDeg, bool gradientWhenSmooth)
+    {
+        var ix = m.Indices;
+        var nt = ix.Count / 3;
+        var nv = m.Positions.Count;
+        var area = new Vector3[nt];
+        var unit = new Vector3[nt];
+        for (var t = 0; t < nt; t++)
+        {
+            var a = m.Positions[ix[3 * t]];
+            area[t] = (m.Positions[ix[3 * t + 1]] - a).Cross(m.Positions[ix[3 * t + 2]] - a);
+            unit[t] = Unit(area[t], Vector3.Zero);
+        }
+        var incident = new List<(int Tri, int Slot)>[nv];
+        for (var v = 0; v < nv; v++) incident[v] = new List<(int, int)>();
+        for (var t = 0; t < nt; t++)
+            for (var e = 0; e < 3; e++) incident[ix[3 * t + e]].Add((t, e));
+        var cosLimit = MathF.Cos(creaseDeg * MathF.PI / 180f);
+        var h = GradStep(s);
+        var normals = new Vector3[nv];
+        var split = new bool[nv];
+        var extraPos = new List<Vector3>();
+        var extraLocal = new List<PartLocal>();
+        var extraNormal = new List<Vector3>();
+        for (var v = 0; v < nv; v++)
+        {
+            var corners = incident[v];
+            if (corners.Count == 0)
+            {
+                normals[v] = Unit(Gradient(s, m.Positions[v], h), new Vector3(0f, 1f, 0f));
+                continue;
+            }
+            var groups = new List<List<int>>();
+            var groupVertex = new List<int>();
+            foreach (var (t, slot) in corners)
+            {
+                var own = unit[t];
+                var set = new List<int>();
+                foreach (var (u, _) in corners)
+                {
+                    var other = unit[u];
+                    var join = own == Vector3.Zero ? other != Vector3.Zero || u == t
+                             : u == t || (other != Vector3.Zero && own.Dot(other) >= cosLimit);
+                    if (join) set.Add(u);
+                }
+                var g = groups.FindIndex(x => x.SequenceEqual(set));
+                if (g < 0)
+                {
+                    groups.Add(set);
+                    var sum = Vector3.Zero;
+                    foreach (var u in set) sum += area[u];
+                    var n = Unit(sum, Unit(Gradient(s, m.Positions[v], h), new Vector3(0f, 1f, 0f)));
+                    if (groups.Count == 1)
+                    {
+                        normals[v] = n;
+                        groupVertex.Add(v);
+                    }
+                    else
+                    {
+                        groupVertex.Add(nv + extraPos.Count);
+                        extraPos.Add(m.Positions[v]);
+                        extraLocal.Add(m.Locals[v]);
+                        extraNormal.Add(n);
+                    }
+                    g = groups.Count - 1;
+                }
+                ix[3 * t + slot] = groupVertex[g];
+            }
+            split[v] = groups.Count > 1;
+        }
+        for (var v = 0; v < nv; v++)
+        {
+            // One group (every corner agreed): not a crease, so the smooth emitter's normal (see above).
+            var smooth = gradientWhenSmooth && v < split.Length && !split[v];
+            m.Normals[v] = smooth ? Unit(Gradient(s, m.Positions[v], h), new Vector3(0f, 1f, 0f)) : normals[v];
+        }
+        m.Positions.AddRange(extraPos);
+        m.Locals.AddRange(extraLocal);
+        m.Normals.AddRange(extraNormal);
+    }
+
+    /// <summary>
+    /// The crease rows of the crease-loop emitter on one axis of a lattice in [-1, 1] (spec 5.12.2; F2c): the uniform
+    /// coordinates plus two rows inside each end, at <paramref name="bevel"/> and at 0.3 x bevel from it in units of
+    /// <paramref name="half"/>, sorted, rows closer than 1e-6 merged. A bevel of 0 adds nothing (the rows would sit on
+    /// the ends), which leaves a hard-cornered lattice whose 90-degree edges the crease normals then split. The number of
+    /// added rows does not depend on the uniform count, so a crease survives a LOD's ring scale.
+    /// </summary>
+    private static float[] CreaseAxis(int n, float bevel, float half)
+    {
+        var list = new List<float>(n + 5);
+        for (var i = 0; i <= n; i++) list.Add(-1f + 2f * i / n);
+        if (bevel > 0f && half > 0f)
+            foreach (var d in new[] { bevel, 0.3f * bevel })
+            {
+                var c = 1f - d / half;
+                if (c > -1f && c < 1f) { list.Add(c); list.Add(-c); }
+            }
+        list.Sort();
+        var merged = new List<float>(list.Count);
+        foreach (var c in list)
+            if (merged.Count == 0 || c - merged[^1] > 1e-6f) merged.Add(c);
+            else if (MathF.Abs(c) == 1f) merged[^1] = c;   // an end row keeps its exact +-1
+        return merged.ToArray();
+    }
+
     // =====================================================================================================
     // Loft (spec 3.2, 3.3, 3.5)
     // =====================================================================================================
@@ -678,10 +832,32 @@ public static class BodyGeometry
         private readonly bool[] _mustEval;
         private readonly Aabb _bounds;
         private readonly float _minT, _maxR;
+        // D174 (F2c): the theta keys, sections sorted by s and keys by angle, and the largest dt. Null on every enemy, and
+        // every expression below that reads them is guarded by that null, so an enemy loft runs today's arithmetic.
+        private readonly ThetaSection[]? _tt;
+        private readonly float _ttMax;
 
         public LoftPart(LoftDef d, IReadOnlyDictionary<string, BoneSpline> bones, float cell, bool detail) : base(d)
         {
             _d = d;
+            if (d.ThetaT is { } tt)
+            {
+                // A recipe built in code (the piece builder, a test) never passed the loader, so the loader's rules are
+                // checked again here, loudly: a NaN or negative dt would bend the field the wrong way silently.
+                if (tt.Length == 0) throw new ArgumentException($"loft '{d.Id}' has an empty thetaT (D174)", nameof(d));
+                foreach (var sec in tt)
+                {
+                    if (!float.IsFinite(sec.S) || sec.S < 0f || sec.S > 1f || sec.Keys.Length == 0)
+                        throw new ArgumentException($"loft '{d.Id}' thetaT section at s {sec.S} needs s in [0, 1] and at least one key (D174)", nameof(d));
+                    foreach (var k in sec.Keys)
+                        if (!float.IsFinite(k.Deg) || !float.IsFinite(k.Dt) || k.Dt < 0f)
+                            throw new ArgumentException($"loft '{d.Id}' thetaT key ({k.Deg}, {k.Dt}) needs a finite angle and a finite dt >= 0 (D174)", nameof(d));
+                }
+                _tt = tt.OrderBy(x => x.S)
+                        .Select(x => x with { Keys = x.Keys.Select(k => k with { Deg = BodyRules.WrapDeg(k.Deg) }).OrderBy(k => k.Deg).ToArray() })
+                        .ToArray();
+                _ttMax = _tt.Max(x => x.Keys.Max(k => k.Dt));
+            }
             if (d.Bone is not null)
             {
                 if (!bones.TryGetValue(d.Bone, out var bs))
@@ -724,6 +900,9 @@ public static class BodyGeometry
 
             _minT = keys.Min(k => MathF.Min(k.A, k.B));
             _maxR = MathF.Max(0.002f, keys.Max(k => MathF.Max(k.A, k.B))) * (1f + MathF.Max(0f, d.Flare));
+            // A theta key stands the surface further out, so the largest radius (the LOD2 drop, the thin flag) grows by
+            // the largest key; the minimum thickness does not move (a key only thickens, ThetaKey).
+            if (_tt is not null) _maxR += _ttMax;
 
             // Spec 3.2 arc-length resample. Spacing depends on the cell and the MASS/DETAIL fate.
             var spacing = detail
@@ -844,6 +1023,7 @@ public static class BodyGeometry
             {
                 var (c, _, a, b) = Section(k / (float)n, ks, ka, kb, ss, so);
                 var r = MathF.Max(a, b) + 0.002f + 0.01f * _maxR;
+                if (_tt is not null) r += _ttMax;   // D174: the keyed surface stands up to _ttMax beyond the section
                 var rv = new Vector3(r, r, r);
                 min = min.Min(c - rv);
                 max = max.Max(c + rv);
@@ -861,6 +1041,42 @@ public static class BodyGeometry
             var fr = _spine.FrameAt(_t0 + (_t1 - _t0) * s);
             return new LoftSection(_c[k].Lerp(_c[k + 1], f), fr, _a[k] + (_a[k + 1] - _a[k]) * f, _b[k] + (_b[k + 1] - _b[k]) * f);
         }
+
+        /// <summary>
+        /// D174 (F2c): the theta key value at the loft's own s and section angle atan2(v, u) (degrees from N toward B):
+        /// periodic linear interpolation round each section's keys, then linear between the two sections that bracket s
+        /// (constant beyond the ends). Deterministic float arithmetic only; at the spine (u = v = 0) the angle reads 0.
+        /// </summary>
+        private float ThetaDt(float s, double u, double v)
+        {
+            var tt = _tt!;
+            var deg = BodyRules.WrapDeg((float)(Math.Atan2(v, u) * (180.0 / Math.PI)));
+            if (tt.Length == 1 || s <= tt[0].S) return KeyAt(tt[0].Keys, deg);
+            if (s >= tt[^1].S) return KeyAt(tt[^1].Keys, deg);
+            var i = 0;
+            while (i + 2 < tt.Length && s >= tt[i + 1].S) i++;
+            var f = (s - tt[i].S) / (tt[i + 1].S - tt[i].S);
+            var lo = KeyAt(tt[i].Keys, deg);
+            return lo + (KeyAt(tt[i + 1].Keys, deg) - lo) * f;
+        }
+
+        /// <summary>One section's periodic linear read at <paramref name="deg"/> in [0, 360): keys sorted by angle, the
+        /// span from the last key to the first wrapping through 360.</summary>
+        private static float KeyAt(ThetaKey[] k, float deg)
+        {
+            if (k.Length == 1) return k[0].Dt;
+            var j = -1;
+            for (var x = 0; x < k.Length; x++) if (k[x].Deg <= deg) j = x;
+            ThetaKey lo, hi;
+            float span, at;
+            if (j < 0) { lo = k[^1]; hi = k[0]; span = hi.Deg + 360f - lo.Deg; at = deg + 360f - lo.Deg; }
+            else if (j == k.Length - 1) { lo = k[j]; hi = k[0]; span = hi.Deg + 360f - lo.Deg; at = deg - lo.Deg; }
+            else { lo = k[j]; hi = k[j + 1]; span = hi.Deg - lo.Deg; at = deg - lo.Deg; }
+            return span > 0f ? lo.Dt + (hi.Dt - lo.Dt) * (at / span) : lo.Dt;
+        }
+
+        /// <summary>The emitter's read of the keys at a section point (x along N, y along B) of the ring at loft s.</summary>
+        private float ThetaDtAt(float s, float x, float y) => _tt is null ? 0f : ThetaDt(s, x, y);
 
         /// <summary>
         /// The prototype's SegDist (spec 3.3): the IQ ellipsoid bound on the elliptical section interpolated
@@ -896,6 +1112,20 @@ public static class BodyGeometry
             var w = qx * tx + qy * ty + qz * tz;
             u = qx * nn.X + qy * nn.Y + qz * nn.Z;
             v = qx * bb.X + qy * bb.Y + qz * bb.Z;
+            // D174 (F2c): a keyed loft's section at this point's angle theta has its half-axes grown by dt(s, theta), so
+            // every SECTION term below (the 2D ellipse bound, a round cap's or a ball joint's ellipsoid) reads the grown
+            // axes, and a flat end's PLANE term does not: a keyed sleeve still ends at its hem plane. WHY grown axes and
+            // not "distance less dt": the ellipsoid terms are lower bounds, loose off their axes, and a loose bound less
+            // dt moves the zero set (a neighbouring ring's ball joint read 0.017 where the side read 0.04, so the surface
+            // stood 0.026 too far out); a bound on grown axes still has its zero set exactly on the grown section. theta is
+            // the angle of this point's (u, v), s the loft's own parameter here, the same function the emitter reads.
+            // Every expression is untouched on an unkeyed loft (every enemy).
+            if (_tt is not null)
+            {
+                var dt = ThetaDt(_s[i] + (_s[i + 1] - _s[i]) * t, u, v);
+                a += dt;
+                b += dt;
+            }
             // Between the rings the point lies in the section plane (w is zero by construction, up to rounding),
             // so the section's own 2D bound applies. The ellipsoid form with w ~ 1e-9 would read a point on the
             // spine as the centre of a ball of length cc and return -cc instead of -min(a, b).
@@ -950,7 +1180,19 @@ public static class BodyGeometry
             for (var i = 0; i < segs; i++)
             {
                 if (i == first) continue;
-                if (!_mustEval[i] && dm[i] > 0 && 0.5 * _rho[i] * dm[i] > best) continue;
+                // A theta key lowers a segment's value by at most _ttMax (D174), so its lower bound drops by as much; the
+                // subtraction runs only for a keyed loft, so an enemy's comparison is today's expression exactly.
+                if (_tt is null)
+                {
+                    if (!_mustEval[i] && dm[i] > 0 && 0.5 * _rho[i] * dm[i] > best) continue;
+                }
+                else
+                {
+                    // Grown axes (up to _ttMax) widen the bounding sphere and can lower rMin / rMax, so a keyed loft's
+                    // bound is the same proof on the grown sphere: rho' = rMin / (rMax + ttMax), dm' = dm - ttMax.
+                    var dmT = dm[i] - _ttMax;
+                    if (!_mustEval[i] && dmT > 0 && 0.5 * (_rho[i] * _rMax[i] / (_rMax[i] + _ttMax)) * dmT > best) continue;
+                }
                 var d = SegDist(i, p, out var t, out var u, out var v, out var a, out var b);
                 if (d < best)
                 {
@@ -999,7 +1241,30 @@ public static class BodyGeometry
         /// linearly over 2, Flat caps have none; a pole closes each end.
         /// </summary>
         public override PartMesh Emit(float cell, int ringMin, int ringMax, float ringScale)
+            => Emit(cell, ringMin, ringMax, ringScale, EmitSwitches.Default);
+
+        /// <summary>
+        /// The loft emitter with a recipe's switches (task F2c; spec 5.12.1-5.12.2, D144, D174). With
+        /// <see cref="EmitSwitches.Default"/> and no theta keys every number below is today's, in today's order, so an
+        /// enemy loft is byte-identical. The switches:
+        /// <list type="bullet">
+        /// <item><c>ringMax</c> arrives lifted on a finer level (the mesher passes the recipe's RingMax);</item>
+        /// <item><c>RingSnap</c> rounds the ring count to a multiple (held blanks: 4), so a vertex sits on every corner
+        ///   of a diamond section, at theta 0, 90, 180 and 270;</item>
+        /// <item><c>CreaseDeg</c>, the crease-loop mode: at every face edge of the section (its four axis corners when
+        ///   superN &lt; 2, its four diagonal corners when superN &gt; 2, none on an ellipse) the corner itself and two
+        ///   rows each side at the crease band and 0.3 of it, by arc length; and two rings inside every flat end at the
+        ///   same distances. The band is one cell of the level being meshed (a loft carries no bevel field), held under a
+        ///   quarter of the section's smaller half-axis so the rows never cross a face. The added rows do not depend on
+        ///   the ring count, so a crease survives LOD1's ring scale; normals are <see cref="CreaseNormals"/>;</item>
+        /// <item>theta keys (D174): each ring vertex sits on its section with the half-axes grown by dt(s, theta) (a cap
+        ///   ring by dt times its shrink), and a round or point cap is lengthened by the end's mean dt, which is what the
+        ///   keyed field draws.</item>
+        /// </list>
+        /// </summary>
+        public override PartMesh Emit(float cell, int ringMin, int ringMax, float ringScale, EmitSwitches sw)
         {
+            ArgumentNullException.ThrowIfNull(sw);
             var edge = 1.6f * cell;
             var maxR = 0f;
             for (var i = 0; i < _a.Length; i++) maxR = MathF.Max(maxR, MathF.Max(_a[i], _b[i]));
@@ -1007,9 +1272,34 @@ public static class BodyGeometry
             var hi = Math.Max(ringMin, ringMax);
             var k0 = edge > 0f ? Math.Clamp((int)MathF.Round(MathF.Tau * maxR / edge), lo, hi) : hi;
             var k = LodRingCount(k0, ringScale, LodRingFloor);
+            if (sw.RingSnap is { } snap && snap > 1) k = Math.Max(snap, (int)MathF.Round(k / (float)snap) * snap);
+            var crease = sw.CreaseDeg is { } creaseDeg && creaseDeg > 0f;
 
+            var e = 2f / (_d.SuperN > 0f && float.IsFinite(_d.SuperN) ? _d.SuperN : 2f);
             var n = _c.Length;
-            var rings = new List<(Vector3 C, Vector3 N, Vector3 B, float A, float Bb, float S, float Ra, float Rb)>();
+            // The crease band (see above), from the mean section, so the rows sit at one parameter on every ring and the
+            // ring grid stays a grid.
+            var aRep = 0f; var bRep = 0f;
+            for (var i = 0; i < n; i++) { aRep += _a[i]; bRep += _b[i]; }
+            aRep /= n; bRep /= n;
+            var band = MathF.Min(cell, 0.25f * MathF.Min(aRep, bRep));
+
+            float[] ths;
+            if (!crease)
+            {
+                ths = new float[k];
+                for (var j = 0; j < k; j++) ths[j] = MathF.Tau * j / k;
+            }
+            else ths = CreaseThetas(k, aRep, bRep, e, band);
+            var kk = ths.Length;
+
+            var rings = new List<(Vector3 C, Vector3 N, Vector3 B, float A, float Bb, float S, float Ra, float Rb, float Sc)>();
+            float EndMeanDt(float s)
+            {
+                var sum = 0f;
+                foreach (var th in ths) sum += ThetaDtAt(s, MathF.Cos(th), MathF.Sin(th));
+                return sum / ths.Length;
+            }
             void Cap(bool start)
             {
                 var kind = start ? _d.CapStart : _d.CapEnd;
@@ -1017,53 +1307,157 @@ public static class BodyGeometry
                 var i = start ? 0 : n - 1;
                 var dir = start ? -_fr[0].T : _fr[n - 1].T;
                 var capLen = start ? _capS : _capE;
+                if (_tt is not null) capLen += EndMeanDt(start ? 0f : 1f);
                 var steps = kind == CapKind.Point ? 2 : 4;
-                var list = new List<(Vector3, Vector3, Vector3, float, float, float, float, float)>();
+                var list = new List<(Vector3, Vector3, Vector3, float, float, float, float, float, float)>();
                 for (var st = 1; st <= steps; st++)
                 {
                     var u = st / (float)steps * 0.96f;
                     var sc = kind == CapKind.Point ? 1f - u : MathF.Sqrt(MathF.Max(0f, 1f - u * u));
-                    list.Add((_c[i] + dir * capLen * u, _fr[i].N, _fr[i].B, _a[i] * sc, _b[i] * sc, start ? 0f : 1f, _a[i], _b[i]));
+                    list.Add((_c[i] + dir * capLen * u, _fr[i].N, _fr[i].B, _a[i] * sc, _b[i] * sc, start ? 0f : 1f, _a[i], _b[i], sc));
                 }
                 if (start) { list.Reverse(); rings.InsertRange(0, list); }
                 else rings.AddRange(list);
             }
-            for (var i = 0; i < n; i++) rings.Add((_c[i], _fr[i].N, _fr[i].B, _a[i], _b[i], _s[i], _a[i], _b[i]));
+            for (var i = 0; i < n; i++) rings.Add((_c[i], _fr[i].N, _fr[i].B, _a[i], _b[i], _s[i], _a[i], _b[i], 1f));
+            if (crease) CreaseEndRings(rings, band);
             Cap(true);
             Cap(false);
 
-            var e = 2f / (_d.SuperN > 0f && float.IsFinite(_d.SuperN) ? _d.SuperN : 2f);
             var mb = new MeshBuild();
             foreach (var r in rings)
-                for (var j = 0; j < k; j++)
+                for (var j = 0; j < kk; j++)
                 {
-                    var th = MathF.Tau * j / k;
+                    var th = ths[j];
                     var x = r.A * SPow(MathF.Cos(th), e);
                     var y = r.Bb * SPow(MathF.Sin(th), e);
+                    if (_tt is not null) (x, y) = Grown(x, y, r.A, r.Bb, ThetaDtAt(r.S, x, y) * r.Sc);
                     mb.Add(r.C + r.N * x + r.B * y, LoftLocal(r.S, x, y, r.Ra, r.Rb));
                 }
             var rc = rings.Count;
             for (var i = 0; i < rc - 1; i++)
-                for (var j = 0; j < k; j++)
+                for (var j = 0; j < kk; j++)
                 {
-                    var j1 = (j + 1) % k;
-                    mb.Tri(i * k + j, (i + 1) * k + j, (i + 1) * k + j1);
-                    mb.Tri(i * k + j, (i + 1) * k + j1, i * k + j1);
+                    var j1 = (j + 1) % kk;
+                    mb.Tri(i * kk + j, (i + 1) * kk + j, (i + 1) * kk + j1);
+                    mb.Tri(i * kk + j, (i + 1) * kk + j1, i * kk + j1);
                 }
             var first = rings[0];
             var lastR = rings[^1];
-            var p0 = mb.Add(_d.CapStart == CapKind.Flat ? first.C : _c[0] - _fr[0].T * _capS, LoftLocal(0f, 0, 0, 1, 1) with { L = new Vector3(-1f, 0f, 0f) });
-            var p1 = mb.Add(_d.CapEnd == CapKind.Flat ? lastR.C : _c[n - 1] + _fr[n - 1].T * _capE, LoftLocal(1f, 0, 0, 1, 1) with { L = new Vector3(1f, 0f, 0f) });
-            for (var j = 0; j < k; j++)
+            var capS = _capS; var capE = _capE;
+            if (_tt is not null)
             {
-                var j1 = (j + 1) % k;
+                if (_d.CapStart != CapKind.Flat) capS += EndMeanDt(0f);
+                if (_d.CapEnd != CapKind.Flat) capE += EndMeanDt(1f);
+            }
+            var p0 = mb.Add(_d.CapStart == CapKind.Flat ? first.C : _c[0] - _fr[0].T * capS, LoftLocal(0f, 0, 0, 1, 1) with { L = new Vector3(-1f, 0f, 0f) });
+            var p1 = mb.Add(_d.CapEnd == CapKind.Flat ? lastR.C : _c[n - 1] + _fr[n - 1].T * capE, LoftLocal(1f, 0, 0, 1, 1) with { L = new Vector3(1f, 0f, 0f) });
+            for (var j = 0; j < kk; j++)
+            {
+                var j1 = (j + 1) % kk;
                 // The ring grid walks ring 0 as j1 -> j and the last ring as j -> j1; each pole runs the other way.
                 mb.Tri(p0, j, j1);
-                mb.Tri(p1, (rc - 1) * k + j1, (rc - 1) * k + j);
+                mb.Tri(p1, (rc - 1) * kk + j1, (rc - 1) * kk + j);
             }
             Orient(this, mb.Mesh);
-            SmoothNormals(this, mb.Mesh);
+            if (crease) CreaseNormals(this, mb.Mesh, sw.CreaseDeg!.Value, gradientWhenSmooth: false);
+            else SmoothNormals(this, mb.Mesh);
             return mb.Mesh;
+        }
+
+        /// <summary>A section point (x, y) of half-axes (a, b) moved onto the section whose half-axes are grown by
+        /// <paramref name="dt"/>, the section the keyed field reads at that angle (D174).</summary>
+        private static (float, float) Grown(float x, float y, float a, float b, float dt)
+            => dt > 0f && a > 0f && b > 0f ? (x * (a + dt) / a, y * (b + dt) / b) : (x, y);
+
+        /// <summary>
+        /// The crease-loop section angles (spec 5.12.2; F2c): the k uniform parameters plus, at every face edge of the
+        /// section, the corner and two parameters each side whose arc length from it is the band and 0.3 of the band,
+        /// measured on the mean section by a fixed 4096-step march (deterministic), merged where closer than 1e-5 rad.
+        /// </summary>
+        private float[] CreaseThetas(int k, float a, float b, float e, float band)
+        {
+            var list = new List<float>(k + 20);
+            for (var j = 0; j < k; j++) list.Add(MathF.Tau * j / k);
+            var n = _d.SuperN > 0f && float.IsFinite(_d.SuperN) ? _d.SuperN : 2f;
+            float[] corners = n < 2f - 1e-3f ? [0f, 0.5f * MathF.PI, MathF.PI, 1.5f * MathF.PI]
+                            : n > 2f + 1e-3f ? [0.25f * MathF.PI, 0.75f * MathF.PI, 1.25f * MathF.PI, 1.75f * MathF.PI]
+                            : [];
+            Vector2 P(float th) => new(a * SPow(MathF.Cos(th), e), b * SPow(MathF.Sin(th), e));
+            const int Steps = 4096;
+            var step = MathF.Tau / Steps;
+            float Along(float from, float dir, float target)
+            {
+                // Arc length from the corner, marched at most an eighth of a turn (half the way to the next corner).
+                var acc = 0f;
+                var prev = P(from);
+                for (var i = 1; i <= Steps / 8; i++)
+                {
+                    var th = from + dir * step * i;
+                    var cur = P(th);
+                    var d = (cur - prev).Length();
+                    if (acc + d >= target)
+                        return th - dir * step * (1f - (d > 0f ? (target - acc) / d : 0f));
+                    acc += d;
+                    prev = cur;
+                }
+                return from + dir * step * (Steps / 8);
+            }
+            foreach (var c in corners)
+            {
+                list.Add(c);
+                if (!(band > 0f)) continue;
+                foreach (var dist in new[] { band, 0.3f * band })
+                    foreach (var dir in new[] { 1f, -1f })
+                    {
+                        var th = Along(c, dir, dist) % MathF.Tau;
+                        if (th < 0f) th += MathF.Tau;
+                        list.Add(th);
+                    }
+            }
+            list.Sort();
+            var merged = new List<float>(list.Count);
+            foreach (var th in list)
+                if (merged.Count == 0 || th - merged[^1] > 1e-5f) merged.Add(th);
+            if (merged.Count > 1 && merged[0] + MathF.Tau - merged[^1] <= 1e-5f) merged.RemoveAt(merged.Count - 1);
+            return merged.ToArray();
+        }
+
+        /// <summary>
+        /// The crease-loop rings inside each flat end (spec 5.12.2; F2c): two rings at the band and 0.3 of it from the end
+        /// plane, read off the resampled rings by linear interpolation in s (the frame from the spine, as every ring's
+        /// is), and only where they fall strictly between the end ring and its neighbour, so the ring order holds.
+        /// </summary>
+        private void CreaseEndRings(List<(Vector3 C, Vector3 N, Vector3 B, float A, float Bb, float S, float Ra, float Rb, float Sc)> rings, float band)
+        {
+            var len = _spine.Length * (_t1 - _t0);
+            if (!(band > 0f) || !(len > 0f)) return;
+            var n = _c.Length;
+            (Vector3, Vector3, Vector3, float, float, float, float, float, float) At(float s)
+            {
+                var segs = n - 1;
+                var x = s * segs;
+                var kx = Math.Min((int)MathF.Floor(x), segs - 1);
+                var f = x - kx;
+                var fr = _spine.FrameAt(_t0 + (_t1 - _t0) * s);
+                var a = _a[kx] + (_a[kx + 1] - _a[kx]) * f;
+                var b = _b[kx] + (_b[kx + 1] - _b[kx]) * f;
+                return (_c[kx].Lerp(_c[kx + 1], f), fr.N, fr.B, a, b, s, a, b, 1f);
+            }
+            // The end rings sit at the ring list's ends (the caps are added after this), so the start's are inserted at
+            // index 1 (nearest the end first, then the farther one before it) and the end's before the last ring.
+            if (_d.CapEnd == CapKind.Flat)
+                foreach (var d in new[] { band, 0.3f * band })
+                {
+                    var s = 1f - d / len;
+                    if (s > _s[n - 2] && s < 1f) rings.Insert(rings.Count - 1, At(s));
+                }
+            if (_d.CapStart == CapKind.Flat)
+                foreach (var d in new[] { band, 0.3f * band })
+                {
+                    var s = d / len;
+                    if (s > 0f && s < _s[1]) rings.Insert(1, At(s));
+                }
         }
     }
 
@@ -1127,10 +1521,16 @@ public static class BodyGeometry
         /// <summary>Spec 3.5 blob emitter: latitude/longitude, lon = clamp(round(2 pi R / edge), 8, 24) (the
         /// ring count ringScale acts on, never below 5), lat = max(4, lon/2), superellipsoid mapping.</summary>
         public override PartMesh Emit(float cell, int ringMin, int ringMax, float ringScale)
+            => Emit(cell, ringMin, ringMax, ringScale, EmitSwitches.Default);
+
+        /// <summary>The blob emitter with a recipe's switches (F2c): the longitude cap is <c>sw.BlobMax</c>, today's 24
+        /// unless a finer level lifted it (fact 169). Nothing else changes.</summary>
+        public override PartMesh Emit(float cell, int ringMin, int ringMax, float ringScale, EmitSwitches sw)
         {
+            ArgumentNullException.ThrowIfNull(sw);
             var edge = 1.6f * cell;
             var r = MaxRadius;
-            var lon0 = edge > 0f ? Math.Clamp((int)MathF.Round(MathF.Tau * r / edge), 8, 24) : 24;
+            var lon0 = edge > 0f ? Math.Clamp((int)MathF.Round(MathF.Tau * r / edge), 8, sw.BlobMax) : sw.BlobMax;
             var lon = LodRingCount(lon0, ringScale, LodRingFloor);
             var lat = Math.Max(4, lon / 2);
             var e = 2f / (_d.E > 0f ? _d.E : 2f);
@@ -1245,10 +1645,26 @@ public static class BodyGeometry
         /// value (>= 3 > the floor), so LOD0 is untouched; the clause removes only LOD1/LOD2 lattice points.
         /// </summary>
         public override PartMesh Emit(float cell, int ringMin, int ringMax, float ringScale)
+            => Emit(cell, ringMin, ringMax, ringScale, EmitSwitches.Default);
+
+        /// <summary>
+        /// The slab emitter with a recipe's switches (task F2c; spec 5.12.2, fact 169). The subdivision cap is
+        /// <c>sw.SlabMax</c> (today's 10 unless a finer level lifted it). With <c>CreaseDeg</c> set it is the crease-loop
+        /// emitter: on every axis the lattice gains two rows inside each end, at <c>bevel</c> and at 0.3 x bevel from the
+        /// face (<see cref="CreaseAxis"/>), so a rolled edge's curvature lives in a strip one bevel wide instead of one
+        /// face quad wide; on the rounded box a row at bevel is the line where the flat face meets the roll, so the face
+        /// stays flat to its edge. Normals are then the crease normals (<see cref="CreaseNormals"/>): a roll whose rows
+        /// turn less than the threshold stays one smooth highlight, and a hard corner (bevel 0) splits. The added rows do
+        /// not depend on n, so the crease survives LOD1's ring scale. Without the switch this is today's emitter, every
+        /// statement as it was, so an enemy slab is byte-identical.
+        /// </summary>
+        public override PartMesh Emit(float cell, int ringMin, int ringMax, float ringScale, EmitSwitches sw)
         {
+            ArgumentNullException.ThrowIfNull(sw);
             var edge = 1.6f * cell;
-            var n0 = edge > 0f ? Math.Clamp((int)MathF.Round(_half.Length() * 2f / edge), 3, 10) : 10;
+            var n0 = edge > 0f ? Math.Clamp((int)MathF.Round(_half.Length() * 2f / edge), 3, sw.SlabMax) : sw.SlabMax;
             var n = LodRingCount(n0, ringScale, SlabLodFloor);
+            if (sw.CreaseDeg is { } creaseDeg && creaseDeg > 0f) return EmitCrease(n, creaseDeg);
             var mb = new MeshBuild();
             var index = new Dictionary<(int, int, int), int>();
             int V(int ix, int iy, int iz)
@@ -1288,6 +1704,57 @@ public static class BodyGeometry
             var hg = GradStep(this);
             for (var i = 0; i < mb.Mesh.Positions.Count; i++)
                 mb.Mesh.Normals[i] = Unit(Gradient(this, mb.Mesh.Positions[i], hg), new Vector3(0f, 1f, 0f));
+            return mb.Mesh;
+        }
+
+        /// <summary>
+        /// The crease-loop slab (spec 5.12.2; F2c): today's subdivided cube on per-axis row lists (the n uniform steps
+        /// plus <see cref="CreaseAxis"/>'s rows), the same projection onto the rounded tapered box, the same face
+        /// winding, then the crease normals. Under a taper the rows sit at the untapered half's fraction (the taper
+        /// scales x and z by height, and a row is a lattice line, so it scales with them).
+        /// </summary>
+        private PartMesh EmitCrease(int n, float creaseDeg)
+        {
+            var rows = new[] { CreaseAxis(n, _bevel, _half.X), CreaseAxis(n, _bevel, _half.Y), CreaseAxis(n, _bevel, _half.Z) };
+            var mb = new MeshBuild();
+            var index = new Dictionary<(int, int, int), int>();
+            int V(int ix, int iy, int iz)
+            {
+                if (index.TryGetValue((ix, iy, iz), out var at)) return at;
+                var cube = new Vector3(rows[0][ix], rows[1][iy], rows[2][iz]);
+                var h = HalfAt(cube.Y * _half.Y);
+                var inner = new Vector3(MathF.Max(0f, h.X - _bevel), MathF.Max(0f, h.Y - _bevel), MathF.Max(0f, h.Z - _bevel));
+                var pt = cube * h;
+                var cl = pt.Clamp(-inner, inner);
+                var dir = pt - cl;
+                var q = cl + (dir.LengthSquared() > 1e-12f ? dir.Normalized() * _bevel : Vector3.Zero);
+                at = mb.Add(_d.Center + _r * q, PointLocal(q / _half));
+                index[(ix, iy, iz)] = at;
+                return at;
+            }
+            for (var axis = 0; axis < 3; axis++)
+            {
+                var a1 = (axis + 1) % 3; var a2 = (axis + 2) % 3;
+                var last = rows[axis].Length - 1;
+                for (var side = 0; side <= last; side += last)
+                    for (var i = 0; i < rows[a1].Length - 1; i++)
+                        for (var j = 0; j < rows[a2].Length - 1; j++)
+                        {
+                            int Key(int di, int dj)
+                            {
+                                var c = new int[3];
+                                c[axis] = side;
+                                c[a1] = i + di;
+                                c[a2] = j + dj;
+                                return V(c[0], c[1], c[2]);
+                            }
+                            var a = Key(0, 0); var b = Key(0, 1); var c2 = Key(1, 0); var d = Key(1, 1);
+                            if (side == last) { mb.Tri(a, c2, d); mb.Tri(a, d, b); }
+                            else { mb.Tri(a, d, c2); mb.Tri(a, b, d); }
+                        }
+            }
+            Orient(this, mb.Mesh);
+            CreaseNormals(this, mb.Mesh, creaseDeg, gradientWhenSmooth: true);
             return mb.Mesh;
         }
     }
@@ -1966,6 +2433,8 @@ public static class BodyGeometry
                 Ref = D(l.Ref),
                 Prof = l.Prof.Select(k => new ProfileKey(k.S, k.A * scale, k.B * scale)).ToArray(),
                 Sag = l.Sag.Select(k => new SagKey(k.S, k.Off * scale)).ToArray(),
+                // D174 (F2c): a theta key's dt is a length, so it scales with the copy; its angle and s do not.
+                ThetaT = l.ThetaT?.Select(t => t with { Keys = t.Keys.Select(k => k with { Dt = k.Dt * scale }).ToArray() }).ToArray(),
             },
             BlobDef b => b with { Center = P(b.Center), Radii = b.Radii * scale, Rot = (q * b.Rot).Normalized() },
             SlabDef s => s with { Center = P(s.Center), Half = s.Half * scale, Rot = (q * s.Rot).Normalized(), Bevel = s.Bevel * scale },
@@ -2003,6 +2472,9 @@ public static class BodyGeometry
             Module = g.Module ?? t.Module,
             PieceHash = 0f,
             Group = g.Id,
+            // D175 (F2c): the level mask by the same rule as the flags above - the template's own when it says one, else
+            // the generator's (a generator's fields describe every piece it emits).
+            Lods = t.Lods ?? g.Lods,
         };
 
     /// <summary>The copy id of template item <paramref name="k"/> in copy <paramref name="i"/>: "&lt;gen&gt;.&lt;i&gt;"
