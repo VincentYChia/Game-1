@@ -407,8 +407,11 @@ public sealed class PeopleDiskCache
         }
         catch (Exception e)
         {
+            // An index temp file whose delete fails here is abandoned for good: Prune sweeps only <recipeHash>_* names and
+            // the listing reads only .bin files (the review of F2f found the old comment's "pruned by a later write" untrue).
+            // It is a few kilobytes, written only on this failure path, and never read.
             if (tmp is not null)
-                try { File.Delete(tmp); } catch (Exception) { /* an abandoned temp file is pruned by a later write */ }
+                try { File.Delete(tmp); } catch (Exception) { /* left behind; see above */ }
             lock (_useGate) _usesDirty = true;
             return $"[people] cache index unwritten ({e.GetType().Name}: {e.Message}); the use counts stay in memory";
         }

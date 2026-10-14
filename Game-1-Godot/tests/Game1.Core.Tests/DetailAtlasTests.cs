@@ -72,6 +72,17 @@ public class DetailAtlasTests
         for (var i = 0; i < one.Length; i++) Assert.True(one[i].AsSpan().SequenceEqual(eight[i]), DetailAtlas.LayerIds[i]);
     }
 
+    /// <summary>JF (reviews of F2e and F2f: three builds per process): DetailAtlas.Current is ONE copy, made once and
+    /// handed to every reader (the cache key's hash, the GPU texture, the tail bake), byte-equal to a fresh build. Mutation
+    /// (records): Current building on every read turns this red.</summary>
+    [Fact]
+    public void TheCurrentAtlasIsOneSharedBuild()
+    {
+        var a = DetailAtlas.Current;
+        Assert.Same(a, DetailAtlas.Current);
+        Assert.Equal(DetailAtlas.Hash(DetailAtlas.Build(DetailAtlas.Version)), DetailAtlas.Hash(a));
+    }
+
     [Fact]
     public void BuildRefusesAnUnknownVersion()
     {

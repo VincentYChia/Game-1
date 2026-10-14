@@ -119,6 +119,18 @@ public static class DetailAtlas
         return layers;
     }
 
+    /// <summary>
+    /// The current generators' atlas (<see cref="Version"/>), built ONCE per process on first use and shared (JF; the
+    /// reviews of F2e and F2f found three separate builds per process): the people cache key's hash (PeopleLibrary), the
+    /// GPU texture (PeopleAtlas, PeopleShaders) and the LOD1/LOD2 tail bake (LookAssembler) all read this one array, so
+    /// spec 13.1's "the detail atlas, once" holds and a session pays one build (65-150 ms, F2d's timing) and holds one
+    /// copy. The arrays are shared: no reader writes into them. Thread-safe; a failed build is re-thrown to every reader
+    /// (each then turns its own path off, loudly, as before).
+    /// </summary>
+    public static byte[][] Current => CurrentLayers.Value;
+
+    private static readonly Lazy<byte[][]> CurrentLayers = new(() => Build(Version), LazyThreadSafetyMode.ExecutionAndPublication);
+
     /// <summary>The atlas hash the people cache key folds in (spec 5.12.9; F2f): FNV-1a 64 over the layers in order,
     /// each preceded by its length, the PeopleCacheKey convention.</summary>
     public static ulong Hash(byte[][] layers)

@@ -1924,8 +1924,17 @@ public static partial class DetailBuilder
         else (u0, u1) = (th0 / 360.0 * chart.TurnTiles - pad, th1 / 360.0 * chart.TurnTiles + pad);
         var (v0, v1) = (s0 * chart.LengthTiles - pad, s1 * chart.LengthTiles + pad);
         return new InkRegion((float)u0, (float)u1, (float)v0, (float)v1, kind, patternOrMotif, role,
-                             (float)(period * chart.UnitTiles), (float)contrast, (float)(inset * chart.UnitTiles));
+                             (float)(period * chart.UnitTiles), (float)contrast, (float)(inset * chart.UnitTiles))
+        {
+            Wrap = WrapOf(chart),
+        };
     }
+
+    /// <summary>A record's wrap (InkRegion.Wrap; JF): the chart's one turn in tiles, so a record written in this unwrapped
+    /// frame (u0 below 0, or u1 past one turn: a seam band across theta 0) is drawn on both sides of the chart's seam.
+    /// The publisher's TurnTiles must be the chart's own wrap (SurfaceChart.WrapOf of the meshed part) for the INK to land
+    /// where the builder placed it; 0 (an open chart) draws without wrapping.</summary>
+    private static float WrapOf(PartChart chart) => chart.TurnTiles > 0 ? (float)chart.TurnTiles : 0f;
 
     /// <summary>An INK record round a point (a radial field: a rosette of engraving, an inlaid pommel face), radius in
     /// host units.</summary>
@@ -1938,7 +1947,10 @@ public static partial class DetailBuilder
         var u = Wrap360(at.Theta) / 360.0 * chart.TurnTiles;
         var v = at.S * chart.LengthTiles;
         return new InkRegion((float)(u - r), (float)(u + r), (float)(v - r), (float)(v + r), kind, patternOrMotif, role,
-                             (float)(period * chart.UnitTiles), (float)contrast, 0f);
+                             (float)(period * chart.UnitTiles), (float)contrast, 0f)
+        {
+            Wrap = WrapOf(chart),
+        };
     }
 
     /// <summary>The theta range of a run, unwrapped from its first sample (degrees; u0 in [0, 360), u1 may pass 360).</summary>

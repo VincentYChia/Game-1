@@ -390,7 +390,17 @@ public static class PeopleLibrary
         var st = Ensure();
         if (st.Unavailable is not null || st.Ranking is null) return;
         Tick(st);
-        lock (st) st.Submitted.Add((new LodHRanking.Candidate(personId, distanceTiles, isPlayer), look));
+        var candidate = new LodHRanking.Candidate(personId, distanceTiles, isPlayer);
+        lock (st)
+        {
+            // One body, one candidate per frame (review of F2f): a body that submits from _PhysicsProcess runs several
+            // physics ticks in one process frame (and Tick keys frames by Engine.GetProcessFrames), so its id can arrive
+            // twice; the nearest submission stands. Without this the engine-free ranking - which refuses a duplicate id, as
+            // T100 types it - would refuse the whole frame, and one caller's double call would freeze every body's rung.
+            var at = st.Submitted.FindIndex(s => s.Candidate.Id == personId);
+            if (at < 0) st.Submitted.Add((candidate, look));
+            else if (distanceTiles < st.Submitted[at].Candidate.DistanceTiles) st.Submitted[at] = (candidate, look);
+        }
     }
 
     /// <summary>Whether <paramref name="personId"/> holds a LOD-H slot in the current ranking (the last completed frame's).
@@ -546,7 +556,8 @@ public static class PeopleLibrary
             if (v.IsMiss) throw new InvalidOperationException($"{v.EnemyId} resolved to MISS ({v.MissReason}) at level {letter}");
             if (st.Disk is { } disk)
             {
-                if (disk.TryLoad(v.Hash, out var warning) is { } hit && hit.Lods.Length == 1)
+                var hit = disk.TryLoad(v.Hash, out var warning);
+                if (hit is not null && hit.Lods.Length == 1)
                 {
                     mesh.SetLevel(letter, new PeopleMesh.LevelSlot(v, hit.Lods[0], hit.Kinds[0], hit.Bands[0], hit.Epsilon[0]));
                     RestoreTopology(st, mesh, letter, v, hit, 0);
@@ -555,8 +566,12 @@ public static class PeopleLibrary
                     return true;
                 }
                 // A three-LOD file under a variant's hash cannot happen (the .h id differs from every LOD0 id); it is a
-                // foreign file, said and rebuilt over, never read as a level.
+                // foreign file, said and rebuilt over, never read as a level. (The review of F2f found the "said" half
+                // missing for a file that decoded cleanly but held the wrong number of levels.)
                 if (warning is not null) Notice(st, warning);
+                else if (hit is not null)
+                    Notice(st, string.Create(CultureInfo.InvariantCulture,
+                        $"[people] {v.EnemyId}: the cache file under its level-{letter} hash holds {hit.Lods.Length} levels, not one; it is rebuilt over"));
             }
             st.Assembler.MeshLevel(mesh, letter, v);
             StoreLevel(st, mesh, letter);
@@ -1079,17 +1094,20 @@ public static class PeopleLibrary
         // config, as PeopleLab's figures and the headless modes do, through WithPaths, with BOTH strangler paths left
         // Legacy (D157): the game draws today's looks until a cut-over (AR8, WE9) makes the new path the default. Details
         // is null exactly when gear-details.json did not load (PeopleConfigs printed why, once).
-        // LAYERS IS PASSED AS null, BY NAME, ON PURPOSE: the layered files' holder (PeopleConfigSet.Layers) is AR1a's to add
-        // with their load (review 2), and it does not exist at F2, so naming it here would not compile. The seam is in
-        // place (LookContext.Layers, IGearLayers); when AR1a adds the member, this one argument becomes configs.Layers
-        // (F2f's record and API note request it, because this file is frozen in the tracks).
-        var ctx = created.WithPaths(GearPathMode.Legacy, HeldPathMode.Legacy, configs.Details, layers: null);
+        // Layers is the holder's own member (PeopleConfigSet.Layers, declared null by JF so that this frozen file never
+        // needs an edit): null until AR1a fills it with the layered files' load, which then reaches every game look here.
+        var ctx = created.WithPaths(GearPathMode.Legacy, HeldPathMode.Legacy, configs.Details, configs.Layers);
         var peopleKit = new PeopleKit(kit, cfg, VisualTheme.Rows, Par);
         var builder = new PieceBuilder(peopleKit, configs.Palette, configs.Npc.Muted);
         // The assembler reads the detail library for a tiered piece's finish, its field pattern and the look's INK region
         // cap (F2d); a legacy look assembles exactly as before whether or not it is set.
         var assembler = new LookAssembler(kit, cfg, configs.Palette, configs.Npc.Muted, configs.Gear.SlotCodes, Par) { Details = configs.Details };
         PeopleShaders.Configure(cfg, configs.Palette, configs.Gear, kit);
+        // The detail library's numbers into the detail variants' tables (the ink role factors, the tier edge highlight,
+        // the grain anisotropy; spec 3.7.4, 3.7.8, 3.7.6). Without this call every game look's INK and edge highlight draw
+        // nothing - the details sheet was the only caller (review of F2e, major 3; wired by JF). A library that did not
+        // load leaves the tables unset, and PeopleShaders says so once when the first detail material is made.
+        if (configs.Details is { } details) PeopleShaders.ConfigureDetails(details);
         var (configHash, keyWarning) = ComposeKey(cfg, kit, root);
         var ranking = RankingOf(configs.Details, out var rankWarning);
         var disk = keyWarning is null ? OpenDisk(configHash, kit.KitVersion) : null;
@@ -1100,11 +1118,11 @@ public static class PeopleLibrary
         return st;
     }
 
-    // The detail atlas's hash, computed once per process (the atlas is a pure function of its version and Core's code, so
-    // one process never needs it twice), or the reason it could not be.
+    // The detail atlas's hash, computed once per process over the process's one atlas (DetailAtlas.Current, which the GPU
+    // texture and the assembler's tail bake read too: one build per session, JF), or the reason it could not be.
     private static readonly Lazy<(ulong Hash, string? Why)> AtlasHash = new(() =>
     {
-        try { return (DetailAtlas.Hash(DetailAtlas.Build(DetailAtlas.Version)), null); }
+        try { return (DetailAtlas.Hash(DetailAtlas.Current), null); }
         catch (Exception e) { return (0UL, $"{e.GetType().Name}: {e.Message}"); }
     }, LazyThreadSafetyMode.ExecutionAndPublication);
 

@@ -145,6 +145,10 @@ public class InkRegionsTests
         Assert.Equal(new[] { 0.1f, 0.9f, 0.2f, 0.3f, 1f, 17f + 3f, 6f, 0.025f, 0.45f, 0.012f, 0f, 0f }, f[..12]);
         Assert.Equal(new[] { 0f, 1f, 0f, 1f, 2f, 1f, 0f, 0.02f, 0.45f, 0f, 0f, 0f }, f[12..24]);
         Assert.All(f[24..], x => Assert.Equal(0f, x));
+        // JF: the wrap rides the first of the two floats F1c reserved (InkRegion.Wrap; 0 on an open chart, as above).
+        Assert.Equal(10, InkRegions.OffWrap);
+        Assert.Equal(0.37f, InkRegions.Pack([a with { Wrap = 0.37f }])[InkRegions.OffWrap]);
+        Assert.Throws<ArgumentException>(() => InkRegions.Pack([a with { Wrap = -1f }]));
         Assert.Throws<ArgumentException>(() => InkRegions.Pack(Enumerable.Repeat(a, InkRegions.MaxRecords + 1).ToList()));
     }
 }

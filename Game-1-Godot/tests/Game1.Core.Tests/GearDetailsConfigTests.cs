@@ -213,23 +213,23 @@ public class GearDetailsConfigTests
         var modules = new (string Id, string Bind, string Ladder, string Axes, string Variants, string Worn, string Held, int[] Budget, string Role)[]
         {
             ("rivet", "edge seam point path face", "relief relief byDepth ink none", "density precision sharpness",
-             "dome flat pyramid point rosette eyelet breath stud boss", "pitch1 rOverPitch inset reliefMin", "R reliefMin", [16, 0, 0, 96], "trim"),
+             "dome flat pyramid point rosette eyelet breath stud boss", "pitch1 rOverPitch inset reliefMin", "R reliefMin pitch1", [65, 0, 0, 96], "trim"),
             ("roll", "edge ring", "relief relief relief ink none", "sharpness", "round flat roped double",
-             "d proudMin stationPlan stationTurnDeg", "d proudMin", [8, 4, 0, 10], "trim"),
+             "d proudMin stationPlan stationTurnDeg", "d proudMin", [11, 0, 0, 10], "trim"),
             ("ridge", "face point seam path", "relief relief relief ink none", "density sharpness", "medial flute comb meridian",
-             "fluteHeight combHeight pitch1", "proud", [50, 25, 0, 24], "body"),
+             "fluteHeight combHeight pitch1", "proud", [160, 0, 0, 24], "body"),
             ("edgeProfile", "edge", "byDepth byDepth byDepth byDepth byDepth", "sharpness",
-             "scallop cusp dag vandyke crenel undulate pinked", "shellPitchMin panelPitch taper silDepthMin", "silDepthMin", [6, 6, 6, 4], "body"),
+             "scallop cusp dag vandyke crenel undulate pinked", "shellPitchMin panelPitch taper silDepthMin", "silDepthMin", [252, 132, 132, 4], "body"),
             ("engrave", "edge ring seam face point path", "ink ink ink none none", "ornament density", "border band field radial",
              "borderPeriod fieldPeriod line inset roughAdd", "line period inset roughAdd", [0, 0, 0, 0], "ink.dark"),
             ("inlay", "face point", "relief ink ink none none", "ornament", "niello bright", "", "wire", [0, 0, 0, 0], "ink.dark"),
             ("strap", "seam ring point path", "relief relief relief ink none", "elaboration",
-             "strap buckle.square buckle.D buckle.double buckle.oval chape keeper", "width thick holePitch", "width thick", [100, 40, 0, 8], "leather"),
+             "strap buckle.square buckle.D buckle.double buckle.oval chape keeper", "width thick holePitch", "width thick", [51, 0, 0, 8], "leather"),
             ("stitch", "edge seam path", "ink ink ink none none", "sharpness precision", "row quilt", "dash inset", "dash inset", [0, 0, 0, 0], "ink.dark"),
             ("crest", "point edge path", "sil sil sil sil sil", "sharpness",
              "comb point finial.bead finial.scroll finial.acorn haute plume horn gadling spur cheekplate nasal liripipe wing",
-             "rootIn", "rootIn beadR silLod1Min", [24, 12, 6, 12], "body"),
-            ("setting", "point", "relief relief relief none none", "elaboration", "bezel cabochon", "", "rMin", [40, 0, 0, 4], "trim"),
+             "rootIn", "rootIn beadR silLod1Min", [101, 47, 47, 12], "body"),
+            ("setting", "point", "relief relief relief none none", "elaboration", "bezel cabochon", "", "rMin", [52, 0, 0, 4], "trim"),
         };
         Assert.Equal(modules.Select(m => m.Id).OrderBy(x => x, StringComparer.Ordinal), c.Modules.Keys.OrderBy(x => x, StringComparer.Ordinal));
         foreach (var m in modules)
@@ -251,6 +251,9 @@ public class GearDetailsConfigTests
         // the assertion pins the row as the spec prints it, not a normalized copy.
         Assert.Equal("[[0,1.0],[0.5,0.86],[0.8,0.55],[1,0]]", c.Modules["rivet"].Variants["dome"]["revolve"]!.ToJsonString());
         Assert.Equal(0.060, c.Modules["rivet"].Worn!["pitch1"]!.GetValue<double>());
+        // JF (request F2b-1): the held block's own pitch law, in tiles, read through the one density law as the worn
+        // pitch1 is - without it a held rim's kit rivets collapse to one instance and T93 is red.
+        Assert.Equal(0.20, c.Modules["rivet"].Held!["pitch1"]!.GetValue<double>());
         Assert.Equal("[[0,1],[0.5,0],[1,1]]", c.Modules["edgeProfile"].Variants["vandyke"]["profile"]!.ToJsonString());
         Assert.Equal("tipRatio.crest", c.Modules["crest"].Variants["point"]["lengthBy"]!.GetValue<string>());
 
@@ -861,9 +864,9 @@ public class GearDetailsConfigTests
         var (cfg, w1, n1) = With(armorText: armorDup);
         Assert.NotNull(cfg);
         Assert.Contains("gear-details.armor.json was refused whole", w1, StringComparison.Ordinal);
-        Assert.Equal(1, n1.Count);
-        Assert.StartsWith("error: gear-details.armor.json (root): not valid JSON", n1[0], StringComparison.Ordinal);
-        Assert.Contains("material", n1[0], StringComparison.Ordinal);
+        var only = Assert.Single(n1);
+        Assert.StartsWith("error: gear-details.armor.json (root): not valid JSON", only, StringComparison.Ordinal);
+        Assert.Contains("material", only, StringComparison.Ordinal);
 
         var dir = ShippedCopy();
         try

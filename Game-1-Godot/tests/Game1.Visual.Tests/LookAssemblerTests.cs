@@ -759,6 +759,40 @@ public class LookAssemblerTests
         return (bm, pieces);
     }
 
+    /// <summary>
+    /// JF (spec 5.12.3's "one repeat count per (asset, part)"): every part of a look is charted at ONE scale at every
+    /// channel level - LOD-H's wrap (the u of one turn) equals LOD0's for every part both levels mesh - so a field pattern
+    /// does not jump at the 6-tile swap and an INK record lands at the same place at both. Measured per level from each
+    /// level's own mesh they differed (8% on a capped tube, JF's details sheet). Mutation (records): LOD-H charted from
+    /// its own trace turns this red.
+    /// </summary>
+    [Fact]
+    public void OneChartScalePerPartAtEveryLevel()
+    {
+        var look = RobeLook();
+        var asm = PeopleAssembler(EmptyLibrary());
+        var (bm, pieces) = FreshMeshes(asm, look, levelH: true);
+        var compared = 0;
+        foreach (var mesh in pieces.Cast<PeopleMesh>().Prepend(bm))
+        {
+            var c0 = asm.ChartOf(mesh, "0");
+            var ch = asm.ChartOf(mesh, "h");
+            var t0 = mesh.TopologyOf("0")!;
+            var th = mesh.TopologyOf("h")!;
+            var wrap0 = new Dictionary<int, float>();
+            for (var v = 0; v < t0.VertexPart.Length; v++) wrap0.TryAdd(t0.VertexPart[v], c0.WrapU[v]);
+            var seen = new HashSet<int>();
+            for (var v = 0; v < th.VertexPart.Length; v++)
+            {
+                var p = th.VertexPart[v];
+                if (!wrap0.TryGetValue(p, out var w0) || !seen.Add(p)) continue;
+                Assert.True(w0 == ch.WrapU[v], $"{mesh.Recipe.EnemyId} part {mesh.Recipe.Parts[p].Id}: LOD0 wraps u at {w0}, LOD-H at {ch.WrapU[v]}");
+                compared++;
+            }
+        }
+        Assert.True(compared > 10, $"only {compared} parts compared");
+    }
+
     private static LookRecipe RobeLook() => PlayerLookOf(Dress(("chestplate", "robes", 1), ("gauntlets", "light", 1)), "standard", "long");
 
     [Fact]
@@ -879,9 +913,13 @@ public class LookAssemblerTests
 
     /// <summary>The fixture look's ComputePeopleHash at LOD0 and LOD-H, typed from a separate process's run (F2d,
     /// 2026-10-13; retyped by F2d's fix pass when the convexity byte moved to plan-space curvature, which changes
-    /// CUSTOM3.b and nothing else): equal there, here, and on 1 and 8 threads.</summary>
-    private const ulong PeopleHashLod0 = 0xA25151EBFA56692BUL;
-    private const ulong PeopleHashLodH = 0x50DFD6E9C3A9A164UL;
+    /// CUSTOM3.b and nothing else; retyped again by JF, 2026-10-14, when the axis trace measured from whole-section bins
+    /// and every channel level took LOD0's scale per part: u and v move with the part's corrected length and
+    /// circumference, and the seam split's copied vertices with them, since the LOD0 split reads u back at half
+    /// precision against half the wrap; the legacy Assemble core, and so every [peoplehash] line, does not move):
+    /// equal there, here, and on 1 and 8 threads.</summary>
+    private const ulong PeopleHashLod0 = 0x014E530560400B80UL;
+    private const ulong PeopleHashLodH = 0xA4F4A0F2ECA680E5UL;
 
     [Fact]
     public void PeopleHashIsTypedAndThreadFree()

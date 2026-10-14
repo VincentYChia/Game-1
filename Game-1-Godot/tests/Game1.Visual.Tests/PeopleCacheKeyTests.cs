@@ -85,6 +85,24 @@ public class PeopleCacheKeyTests
         File.WriteAllBytes(path, b);
     }
 
+    /// <summary>
+    /// JF (the review of F2a, minor 2, carried to F2f's file): the holder the game's context is made from carries the
+    /// shared detail library on the shipped tree - PeopleConfigs.Load(root).Details is the loaded library and its gear
+    /// warnings are empty (spec 3.8.19.1; review 2, RV4R2-10). Layers is deliberately not asserted: AR1a fills it, and
+    /// this file is frozen in the tracks, so a null check here would be a red AR1a could not fix. Before this only a
+    /// deleted scratch probe (F2a) and the engine self-test's "details=loaded" showed it, so a refactor that dropped the
+    /// load left every game look without INK, finish rows or LOD-H levels and no unit test red.
+    /// </summary>
+    [Fact]
+    public void TheShippedHolderCarriesTheLibrary()
+    {
+        var set = PeopleConfigs.Load(Env.Root);
+        Assert.True(set.Available, string.Join("; ", set.Warnings));
+        Assert.NotNull(set.Details);
+        Assert.Empty(set.GearWarnings);
+        Assert.Equal(2, set.Details!.Levels.HCellDiv);
+    }
+
     [Fact]
     public void GatherGivesTheRegistryOrder()
     {

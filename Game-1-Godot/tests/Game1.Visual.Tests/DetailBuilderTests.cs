@@ -844,7 +844,12 @@ public class DetailBuilderTests
                     var first = o.Instances.FirstOrDefault(i => i.Parts.Count > 0);
                     if (first is null) { lines.Add($"{id} {module}/{variant}: no geometry"); continue; }
                     var counts = MeshCounts(first.Parts, held);
-                    lines.Add($"{(held ? "held" : "worn")} {module}/{variant}: measured {counts[0]} / {counts[1]} / {counts[2]} (at {(held ? "V" : "LOD-H")} {counts[3]}), row says {row.Budget.Lod0} / {row.Budget.Lod1} / {row.Budget.Lod2} (lods {first.Lods})");
+                    // JF (request F2b-2): the row's budget is PER UNIT (a rivet head, a roll station, a flute, an edge
+                    // profile's tab: ModuleInstance.Units), so the per-unit figure is printed beside the instance's, and
+                    // the re-typed perInstance rows of gear-details.json trace to this line.
+                    var u = Math.Max(1, first.Units);
+                    string PerUnit(int c) => (c / (double)u).ToString("0.#", CultureInfo.InvariantCulture);
+                    lines.Add($"{(held ? "held" : "worn")} {module}/{variant}: measured {counts[0]} / {counts[1]} / {counts[2]} (at {(held ? "V" : "LOD-H")} {counts[3]}); units {u}, per unit {PerUnit(counts[0])} / {PerUnit(counts[1])} / {PerUnit(counts[2])}; row says {row.Budget.Lod0} / {row.Budget.Lod1} / {row.Budget.Lod2} (lods {first.Lods})");
                     Assert.True(counts[0] > 0 || !first.Lods.Contains('0'), $"{id} {module}/{variant}: masked at LOD0 and meshed nothing");
                 }
             }
@@ -1393,15 +1398,36 @@ public class DetailBuilderTests
     }
 
     /// <summary>
+    /// JF: every INK record the builder writes carries its chart's turn (InkRegion.Wrap = the host chart's TurnTiles), a
+    /// band along a line and a field round a point alike, so a record the unwrapped frame puts across theta 0 is drawn on
+    /// both sides of the chart's seam (SurfaceChartTests.ARecordAcrossTheThetaSeamReachesBothSides). Mutation (records):
+    /// InkAlong and InkAround writing no wrap.
+    /// </summary>
+    [Fact]
+    public void InkRecordsCarryTheirChartsTurn()
+    {
+        var band = DetailFixture.Host("fix.band.R", 4);
+        var plate = DetailFixture.Host("fix.plate.slab", 4);
+        var a = DetailBuilder.Build(band, [DetailFixture.Call(band.Id, "engrave", "band", "seam.back")], Lib, null);
+        var b = DetailBuilder.Build(plate, [DetailFixture.Call(plate.Id, "inlay", "niello", "point.apex", new JsonObject { ["R"] = 0.012 })], Lib, null);
+        Assert.NotEmpty(a.Ink);
+        Assert.NotEmpty(b.Ink);
+        Assert.All(a.Ink, r => Assert.Equal((float)band.Charts[0].TurnTiles, r.Wrap));
+        Assert.All(b.Ink, r => Assert.Equal((float)plate.Charts[0].TurnTiles, r.Wrap));
+    }
+
+    /// <summary>
     /// Degrade, never delete (spec 3.7.7, D119, D129; T82's rule): over a budget share the modules step down their own
     /// ladders in the spec's order, each step printed as <c>[details] degraded &lt;module&gt;@&lt;anchor&gt; &lt;from&gt;-&gt;&lt;to&gt;</c>,
     /// and every module kind and variant that was placed is still placed after (only its depth or density moved). On the
     /// plate slab at T4 with edge.metal on the lower edge and both leads and a stud grid over its face (by hand, at the
-    /// rows' LOD0 numbers: the rolls 8 per station, 11 + 9 + 9 stations at 0.02 plan along 0.20, 0.16 and 0.16 = 232;
-    /// edge rivets 9 + 7 + 7 at 16 = 368; studs 4 x 9 + 3 x 8 = 60 at 16 = 960; 1,560), a share of 1,000 LOD0 vertices
-    /// takes step 1 (the back-facing lead.1's roll and rivets become INK: 1,560 - 72 - 112 = 1,376) and step 3 (every
-    /// pitched rivet row takes T3's pitch: 7 + 6 edge rivets and 3 x 7 + 3 x 6 = 39 studs, the lead.1 row coarsening too,
-    /// as INK: 160 + 208 + 624 = 992) and stops there, fitting; step 5 is never reached. A share nothing can meet runs the
+    /// rows' LOD0 numbers as JF re-typed them from F2b's measurement, request F2b-2: the rolls 11 per station, 11 + 9 + 9
+    /// stations at 0.02 plan along 0.20, 0.16 and 0.16 = 319; edge rivets 9 + 7 + 7 at 65 = 1,495; studs 4 x 9 + 3 x 8 =
+    /// 60 at 65 = 3,900; 5,714), a share of 3,700 LOD0 vertices takes step 1 (the back-facing lead.1's roll and rivets
+    /// become INK: 5,714 - 99 - 455 = 5,160) and step 3 (every pitched rivet row takes T3's pitch: 7 + 6 edge rivets and
+    /// 3 x 7 + 3 x 6 = 39 studs, the lead.1 row coarsening too, as INK: 220 + 845 + 2,535 = 3,600) and stops there,
+    /// fitting; step 5 is never reached. (The rows' first numbers, 8 and 16, gave 1,560 and 992 at a share of 1,000: the
+    /// same two steps, the arithmetic scaled.) A share nothing can meet runs the
     /// whole ladder and says so (T52), with nothing dropped. A held host halves an even echo to its divisors
     /// (8 -> 4 -> 2) before any relief steps down.
     /// </summary>
@@ -1420,8 +1446,8 @@ public class DetailBuilderTests
         Assert.Empty(free.Degraded);
         _out.WriteLine($"free: LOD0 {free.Vertices.Lod0}, LOD1 {free.Vertices.Lod1}, LOD-H {free.Vertices.LodH}");
 
-        Assert.Equal(1560, free.Vertices.Lod0);
-        var tight = DetailBuilder.Build(host, calls, Lib, new DetailBuilder.BudgetShare(1000, free.Vertices.Lod1, free.Vertices.Lod2));
+        Assert.Equal(5714, free.Vertices.Lod0);
+        var tight = DetailBuilder.Build(host, calls, Lib, new DetailBuilder.BudgetShare(3700, free.Vertices.Lod1, free.Vertices.Lod2));
         foreach (var line in tight.Degraded) _out.WriteLine(line);
         Assert.Equal(
         [
@@ -1432,7 +1458,7 @@ public class DetailBuilderTests
             "[details] degraded rivet@edge.lead.1 pitch T4->T3",
             "[details] degraded rivet@face.outer pitch T4->T3",
         ], tight.Degraded);
-        Assert.Equal(992, tight.Vertices.Lod0);
+        Assert.Equal(3600, tight.Vertices.Lod0);
         Assert.Empty(tight.Notices);
         // Never delete: every (module, variant, anchor) run is still there, with instances.
         var before = free.Runs.Select(r => $"{r.Module}/{r.Variant}@{r.Anchor}").Distinct().OrderBy(s => s, StringComparer.Ordinal).ToList();

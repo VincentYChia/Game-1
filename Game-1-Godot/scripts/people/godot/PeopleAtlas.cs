@@ -32,7 +32,10 @@ public static class PeopleAtlas
         lock (Gate)
         {
             if (Made.TryGetValue(version, out var done)) return done;
-            var tex = FromLayers(DetailAtlas.Build(version));
+            // The current version's bytes are the process's one copy (DetailAtlas.Current; JF), so the texture, the cache
+            // key and the tail bake never build the atlas twice; any other version is built here (and throws: the
+            // generators are one version).
+            var tex = FromLayers(version == DetailAtlas.Version ? DetailAtlas.Current : DetailAtlas.Build(version));
             Made[version] = tex;
             return tex;
         }

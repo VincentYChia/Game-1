@@ -456,6 +456,28 @@ public class PeopleShaderSourceTests
         Assert.True(both.Count == 0, "pattern words with a layer AND a shape (one table, never two): " + string.Join(", ", both));
     }
 
+    /// <summary>JF: the region bounds wrap with their chart. pd_inside tests u, u + wrap and u - wrap for a record with a
+    /// wrap (InkRegion.Wrap, the packed record's third vec4's z), and both the field and the border read it, so a record
+    /// across the chart's theta seam draws on both sides of it (SurfaceChartTests' vertex half).</summary>
+    private static List<string> WrapProblems(IReadOnlyDictionary<string, string> all)
+    {
+        var problems = new List<string>();
+        var text = string.Concat(DetailParts.Select(p => all[p]));
+        foreach (var call in new[] { "pd_inside(pd_r0, pd_r2.z, pd_uv)", "pd_inside(pd_b0, pd_b2.z, pd_uv)" })
+            if (!text.Contains(call, StringComparison.Ordinal)) problems.Add($"the detail block does not call {call}: a region would ignore its chart's wrap");
+        foreach (var shift in new[] { "uv.x + wrap", "uv.x - wrap" })
+            if (!text.Contains(shift, StringComparison.Ordinal)) problems.Add($"pd_inside never tests {shift}: a record across the theta seam draws one side only");
+        return problems;
+    }
+
+    [Fact]
+    public void RegionBoundsWrapWithTheirChart()
+    {
+        var (body, people) = Texts();
+        var problems = WrapProblems(Resolve(body, people));
+        Assert.True(problems.Count == 0, string.Join("\n", problems));
+    }
+
     /// <summary>F2e's four mutations of spec 14.1.3.1, applied to the texts in memory; each must turn its check red.</summary>
     [Fact]
     public void TheDetailChecksSeeTheirMutations()
@@ -486,5 +508,11 @@ public class PeopleShaderSourceTests
 
         // 4. A region index read through a non-flat varying.
         Assert.NotEmpty(FlatIndexProblems(Resolve(body, lf.Replace("varying flat float v_field;", "varying float v_field;", StringComparison.Ordinal))));
+
+        // 5 (JF). The bounds test losing its wrap.
+        Assert.Empty(WrapProblems(Resolve(body, lf)));
+        const string wrapLine = "        if (wrap > 0.0) inu = max(inu, max(pd_inu(b, uv.x + wrap, fw.x), pd_inu(b, uv.x - wrap, fw.x)));\n";
+        Assert.Equal(1, Count(lf, wrapLine));
+        Assert.NotEmpty(WrapProblems(Resolve(body, lf.Replace(wrapLine, "", StringComparison.Ordinal))));
     }
 }

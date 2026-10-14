@@ -349,14 +349,26 @@ public static class SurfaceChart
             vs[v] = t * Math.Max(part.Length, 0);
             wrap[v] = (float)w;
 
+            // The region indices (D176; JF). A vertex names the first record that COVERS it, and failing that the first
+            // whose bounds grown by RegionReachCells cells reach it: the index is read through a flat varying, so it must
+            // be on every triangle a record's drawing touches, while the drawing itself is cut from the interpolated
+            // (u, v) and z (spec 5.12.4). With only covered vertices indexed, a band narrower than a triangle (a seam
+            // band, a stitch row, an inset border line) drew only where a provoking vertex happened to fall inside it -
+            // a broken strip - and an exact index always wins over a reached one, so two neighbouring regions keep their
+            // own vertices. u is tested modulo the record's wrap (InkRegion.Wrap): a record across theta 0 reaches the
+            // vertices on both sides of the chart's seam.
             var field = (byte)InkRegions.NoRegionByte;
             var border = InkRegions.NoRegionFloat;
-            for (var r = 0; r < table.Count; r++)
+            for (var pass = 0; pass < 2 && (field == InkRegions.NoRegionByte || border < 0); pass++)
             {
-                var rec = table[r];
-                if (us[v] < rec.U0 || us[v] > rec.U1 || vs[v] < rec.V0 || vs[v] > rec.V1) continue;
-                if (rec.Kind == "field") { if (field == InkRegions.NoRegionByte) field = (byte)r; }
-                else if (border < 0) border = r;
+                var grow = pass == 0 ? 0.0 : RegionReachCells * cell;
+                for (var r = 0; r < table.Count; r++)
+                {
+                    var rec = table[r];
+                    if (!Reaches(rec, us[v], vs[v], grow)) continue;
+                    if (rec.Kind == "field") { if (field == InkRegions.NoRegionByte) field = (byte)r; }
+                    else if (border < 0) border = r;
+                }
             }
 
             var seam = SeamWeight(side, v);
@@ -389,6 +401,21 @@ public static class SurfaceChart
                 dist[v * edges.Count + e] = SignedEdgeDistance(arrays.Positions[v], arrays.Normals[v], edges[e].Points);
 
         return new PieceChart(n, precision, c2, c3, uv, uv2, tangent, names, dist) { WrapU = wrap };
+    }
+
+    /// <summary>How far, in cells of the level, a record's bounds reach for its index (JF): a triangle of the level has
+    /// sides of at most about the cell and a diagonal of about 1.4 cells, so every vertex of a triangle that a record's
+    /// drawing touches lies within 1.5 cells of its bounds and carries the index.</summary>
+    public const double RegionReachCells = 1.5;
+
+    /// <summary>Whether (u, v) lies within <paramref name="grow"/> tiles of <paramref name="rec"/>'s bounds, u tested at
+    /// u, u + wrap and u - wrap when the record has a wrap (JF): the vertex test the shader's pd_inside mirrors.</summary>
+    public static bool Reaches(InkRegion rec, double u, double v, double grow)
+    {
+        ArgumentNullException.ThrowIfNull(rec);
+        if (v < rec.V0 - grow || v > rec.V1 + grow) return false;
+        bool In(double x) => x >= rec.U0 - grow && x <= rec.U1 + grow;
+        return In(u) || (rec.Wrap > 0 && (In(u + rec.Wrap) || In(u - rec.Wrap)));
     }
 
     /// <summary>The part's own axis parameter in [0, 1]: (local x + 1) / 2. A loft's local x is 2s - 1, so this is its
@@ -543,12 +570,38 @@ public static class SurfaceChart
     /// mean axis parameter of the vertices that fell in it.</summary>
     public sealed class AxisTrace
     {
-        internal AxisTrace(Vector3[] centroids, double[] radius, bool[] filled, double[] meanT)
+        internal AxisTrace(Vector3[] centroids, double[] radius, bool[] filled, double[] meanT, int[] count)
         {
             Centroids = centroids;
             Radius = radius;
             Filled = filled;
             MeanT = meanT;
+            Count = count;
+        }
+
+        /// <summary>The vertices in each bin.</summary>
+        public int[] Count { get; }
+
+        /// <summary>
+        /// The bins that hold a WHOLE section (JF), in order: every filled bin but the first and the last (they hold the
+        /// part's caps, or the half-ring where a Surface-Nets lattice plane grazes an end), and none with fewer than half
+        /// the median filled bin's vertices or a radius under three quarters of the median (a ring the lattice cut one
+        /// sided, whose centroid sits off the axis). JF's probe of a flat-capped tube at LOD0 found such a bin 0.06
+        /// tiles off the axis: the centroid polyline zigzagged and read the tube 45% long, and the cap bins pulled the
+        /// circumference 10% short, so LOD0 and LOD-H charted one part at different scales. Fewer than two whole bins
+        /// (a small blob, a DETAIL part) keep every filled bin, as before.
+        /// </summary>
+        public int[] WholeBins()
+        {
+            var idx = Enumerable.Range(0, AxisBins).Where(b => Filled[b]).ToArray();
+            if (idx.Length < 4) return idx;
+            var inner = idx[1..^1];
+            var counts = inner.Select(b => Count[b]).OrderBy(x => x).ToArray();
+            var radii = inner.Select(b => Radius[b]).OrderBy(x => x).ToArray();
+            var medN = counts[counts.Length / 2];
+            var medR = radii[radii.Length / 2];
+            var whole = inner.Where(b => 2 * Count[b] >= medN && 4 * Radius[b] >= 3 * medR).ToArray();
+            return whole.Length >= 2 ? whole : idx;
         }
 
         /// <summary>The centroid of each of the <see cref="AxisBins"/> bins (meaningful where <see cref="Filled"/>).</summary>
@@ -567,7 +620,7 @@ public static class SurfaceChart
         {
             get
             {
-                var idx = Enumerable.Range(0, AxisBins).Where(b => Filled[b]).ToArray();
+                var idx = WholeBins();
                 if (idx.Length < 2) return idx.Length == 1 ? 2 * Radius[idx[0]] : 0;
                 double len = 0;
                 for (var i = 1; i < idx.Length; i++) len += (Centroids[idx[i]] - Centroids[idx[i - 1]]).Length();
@@ -576,15 +629,14 @@ public static class SurfaceChart
             }
         }
 
-        /// <summary>The mean circumference: 2 pi times the mean bin radius.</summary>
+        /// <summary>The mean circumference: 2 pi times the mean radius of the whole-section bins (<see cref="WholeBins"/>).</summary>
         public double MeanCircumference
         {
             get
             {
                 double sum = 0;
                 var count = 0;
-                for (var b = 0; b < AxisBins; b++)
-                    if (Filled[b]) { sum += Radius[b]; count++; }
+                foreach (var b in WholeBins()) { sum += Radius[b]; count++; }
                 return count == 0 ? 0 : 2 * Math.PI * sum / count;
             }
         }
@@ -652,7 +704,7 @@ public static class SurfaceChart
                 radius[p][b] /= s.N[b];
                 meanT[b] = s.T[b] / s.N[b];
             }
-            result[p] = new AxisTrace(centroids[p], radius[p], filled, meanT);
+            result[p] = new AxisTrace(centroids[p], radius[p], filled, meanT, (int[])s.N.Clone());
         }
         return result;
     }

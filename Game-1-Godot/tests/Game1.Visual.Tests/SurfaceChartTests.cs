@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Game1.Core.Looks;
 using Game1.Godot;
 using Godot;
@@ -373,8 +374,8 @@ public class SurfaceChartTests
         var loft = Cone(9, 24, 0.06f, 0.06f, 0.4f, Vector3.Zero);
         var part = new SurfaceChart.ChartPart(0, "arm.R", "fixture.sleeve", 0.4, 2 * Math.PI * 0.06, 0.02, false);
         var wrap = SurfaceChart.WrapOf(part);
-        // Every bound lies between vertices (the rings sit at v = 0.05 k, the columns at u = wrap k / 24), so the
-        // expectation never hangs on which way a rounding at a bound fell.
+        // Every bound lies between vertices (the rings sit at v = 0.05 k, the columns at u = wrap k / 24), and so does every
+        // bound grown by the reach (1.5 x 0.0326), so the expectation never hangs on which way a rounding at a bound fell.
         InkRegion[] table =
         [
             new(0f, (float)wrap, 0f, 0.4f, "field", "mail.riveted", "ink.dark", 0.02f, 0.45f, 0f),
@@ -393,16 +394,124 @@ public class SurfaceChartTests
                 Assert.Equal(Math.Floor(w), w);                              // a whole number: an index, never a blend
                 Assert.True(r == InkRegions.NoRegionByte || r < table.Length);
                 Assert.True(w == InkRegions.NoRegionFloat || (w >= 0 && w < table.Length));
-                bool In(InkRegion rec) => u >= rec.U0 && u <= rec.U1 && vv >= rec.V0 && vv <= rec.V1;
-                // The field index is the covering field record; the border index the first covering band or border.
-                Assert.Equal(In(table[0]) ? 0 : InkRegions.NoRegionByte, r);
-                var expectW = In(table[1]) ? 1 : In(table[2]) ? 2 : -1;
+                // JF: a record names the vertices it covers and, failing an exact cover, those within its bounds grown by
+                // RegionReachCells cells (a band narrower than a triangle must reach every triangle it touches; the flat
+                // index decides whether a triangle draws it at all). Written out here, not through SurfaceChart.Reaches.
+                var reach = SurfaceChart.RegionReachCells * CellLod0;
+                bool In(InkRegion rec, double g) => u >= rec.U0 - g && u <= rec.U1 + g && vv >= rec.V0 - g && vv <= rec.V1 + g;
+                // The field index is the covering (else the reaching) field record; the border index the first covering
+                // band or border, else the first reaching one.
+                Assert.Equal(In(table[0], 0) || In(table[0], reach) ? 0 : InkRegions.NoRegionByte, r);
+                var expectW = In(table[1], 0) ? 1 : In(table[2], 0) ? 2 : In(table[1], reach) ? 1 : In(table[2], reach) ? 2 : -1;
                 Assert.Equal(expectW, (int)w);
                 if (r == 0) field++;
                 if (expectW == 1) banded++;
                 if (expectW == 2) bordered++;
             }
             Assert.True(field > 0 && banded > 0 && bordered > 0, $"{level}: the fixture must exercise every kind ({field}/{banded}/{bordered})");
+        }
+    }
+
+    /// <summary>
+    /// JF: a band narrower than a triangle (a seam band, a stitch row, an inset border line) reaches every triangle it
+    /// touches: the region index is read through a flat varying, so a triangle whose provoking vertex lacks it draws no
+    /// band at all, and the band is then cut from the interpolated v (spec 5.12.4). Here no vertex lies inside the band
+    /// (it sits between two rings), so an index given to covered vertices only would draw it nowhere - what JF's details
+    /// sheet showed before the fix. Mutation (records): the reach set to 0 cells turns this red.
+    /// </summary>
+    [Fact]
+    public void ANarrowBandReachesEveryTriangleItTouches()
+    {
+        var loft = Cone(9, 24, 0.06f, 0.06f, 0.4f, Vector3.Zero);   // rings every 0.05 tiles
+        var part = new SurfaceChart.ChartPart(0, "arm.R", "fixture.sleeve", 0.4, 2 * Math.PI * 0.06, 0, false);
+        var wrap = (float)SurfaceChart.WrapOf(part);
+        InkRegion[] table = [new(0f, wrap, 0.12f, 0.125f, "band", "line", "ink.dark", 0.02f, 1f, 0f)];
+        var chart = SurfaceChart.Build(loft.Arrays, SideOf(loft.Locals), [part], [], table, GearGrammar.DetailLevel.Lod0, CellLod0, "metal", 2);
+        Assert.DoesNotContain(Enumerable.Range(0, loft.Arrays.Positions.Length), v => V(chart, v) >= 0.12f && V(chart, v) <= 0.125f);
+        var idx = loft.Arrays.IndicesCcw;
+        var touched = 0;
+        for (var t = 0; t + 2 < idx.Length; t += 3)
+        {
+            var vs = new[] { V(chart, idx[t]), V(chart, idx[t + 1]), V(chart, idx[t + 2]) };
+            if (vs.Max() < 0.12f || vs.Min() > 0.125f) continue;
+            touched++;
+            for (var k = 0; k < 3; k++)
+                Assert.True(W(chart, idx[t + k]) == 0f, $"triangle {t / 3} touches the band but its vertex {idx[t + k]} (v {V(chart, idx[t + k]):0.###}) carries index {W(chart, idx[t + k])}");
+        }
+        Assert.True(touched >= 24, $"only {touched} triangles touch the band");
+    }
+
+    /// <summary>
+    /// JF: a record across the chart's theta seam (u wraps at the part's wrap: the back centre of a Planoman torso) reaches
+    /// the vertices on BOTH sides of it when it carries its chart's wrap (InkRegion.Wrap), and only one side without - a
+    /// back seam's band or a lacing row drawn by half. The shader's pd_inside tests u modulo the same wrap
+    /// (PeopleShaderSourceTests.RegionBoundsWrapWithTheirChart). Mutation (records): the vertex test ignoring the wrap.
+    /// </summary>
+    [Fact]
+    public void ARecordAcrossTheThetaSeamReachesBothSides()
+    {
+        var loft = Cone(9, 24, 0.06f, 0.06f, 0.4f, Vector3.Zero);
+        var part = new SurfaceChart.ChartPart(0, "arm.R", "fixture.sleeve", 0.4, 2 * Math.PI * 0.06, 0, false);
+        var wrap = (float)SurfaceChart.WrapOf(part);
+        var step = wrap / 24;
+        var band = new InkRegion(-0.4f * step, 0.4f * step, 0f, 0.4f, "band", "line", "ink.dark", 0.02f, 1f, 0f);
+        foreach (var (rec, wraps) in new[] { (band with { Wrap = wrap }, true), (band, false) })
+        {
+            var chart = SurfaceChart.Build(loft.Arrays, SideOf(loft.Locals), [part], [], [rec], GearGrammar.DetailLevel.Lod0, CellLod0, "metal", 2);
+            var n = loft.Arrays.Positions.Length;
+            var first = Enumerable.Range(0, n).Where(v => U(chart, v) < 0.5f * step).ToList();
+            var last = Enumerable.Range(0, n).Where(v => U(chart, v) > wrap - 1.5f * step).ToList();
+            Assert.NotEmpty(first);
+            Assert.NotEmpty(last);
+            Assert.All(first, v => Assert.Equal(0f, W(chart, v)));
+            if (wraps) Assert.All(last, v => Assert.Equal(0f, W(chart, v)));
+            else Assert.All(last, v => Assert.Equal(InkRegions.NoRegionFloat, W(chart, v)));
+        }
+    }
+
+    /// <summary>
+    /// JF: a flat-capped tube's axis trace measures its true length and section at LOD0 and at LOD-H alike (within 2%):
+    /// its cap bins and a ring the lattice cut one-sided are left out (AxisTrace.WholeBins). Before, the LOD0 trace read
+    /// the tube 45% long (a one-sided bin's centroid 0.06 tiles off the axis zigzagged the polyline) and its section 10%
+    /// short, so the chart's v and u scales were wrong at LOD0 and differed from LOD-H's (JF's details sheet). Mutation
+    /// (records): WholeBins returning every filled bin turns this red.
+    /// </summary>
+    [Fact]
+    public void ACappedTubeMeasuresItsTrueScaleAtEveryLevel()
+    {
+        var cfg = PeopleShipped.Config.Value;
+        var lattice = PeopleShipped.Kit.Value.Lattice("standard");
+        const float unit = 1.475f, length = 0.16f, radius = 0.055f;
+        var tube = new JsonObject
+        {
+            ["id"] = "host", ["kind"] = "loft", ["swatch"] = "body", ["rides"] = "root",
+            ["ctrl"] = new JsonArray(new JsonArray(0.0, 0.0, 0.0), new JsonArray(0.0, (double)length, 0.0)),
+            ["prof"] = new JsonArray(new JsonArray(0.0, (double)radius, (double)radius), new JsonArray(1.0, (double)radius, (double)radius)),
+            ["caps"] = new JsonArray("flat", "flat"),
+        };
+        var def = BodyRules.ToDef(cfg.ParsePart(tube, "tube", new List<string>()), _ => null);
+        foreach (var (letter, cell) in new[] { ("0", lattice.Cells[0]), ("h", lattice.Cells[0] / 2) })
+        {
+            var r = new BodyRecipe
+            {
+                EnemyId = "tube." + letter, Plan = "biped", Units = "H", Unit = unit, VisualSize = 1f, HurtboxRadius = 0.4f, Tier = 1,
+                Category = "humanoid", Rim = 0f, Parts = [def],
+                Palette = new Dictionary<string, SwatchDef>(StringComparer.Ordinal) { ["body"] = new SwatchDef("body", new Color(0.5f, 0.5f, 0.5f, 1f), MatClass.Metal, 0.5f, 0.4f, 0.7f, 0f, 0f) },
+                // LOD0 on the build's three cells (meshed at the first); LOD-H a one-level variant at half that cell.
+                PieceCells = letter == "h" ? [cell] : lattice.Cells.ToArray(),
+                PieceOrigins = letter == "h" ? [lattice.Origins[0]] : lattice.Origins.ToArray(),
+                PieceLevels = letter == "h" ? "h" : null,
+            };
+            r.Hash = r.ComputeHash();
+            var a = BodyMesher.Build(r, cfg, 0, null, out var rep);
+            var shape = BodyGeometry.Bake(def, new Dictionary<string, BodyGeometry.BoneSpline>(), rep.Cell, false);
+            var locals = a.Positions.Select(p => shape.Local(p / unit)).ToArray();
+            var side = new SurfaceChart.MeshSide(locals, rep.VertexPart, rep.VertexSecond, rep.VertexD1, rep.VertexD2, rep.MassVertexCount);
+            var trace = SurfaceChart.AxisTraces(a, side, [0])[0];
+            var wantL = length * unit;
+            var wantC = 2 * Math.PI * radius * unit;
+            Assert.True(Math.Abs(trace.Length - wantL) <= 0.02 * wantL, $"level {letter}: the trace reads the tube {trace.Length:0.####} tiles long, the tube is {wantL:0.####}");
+            Assert.True(Math.Abs(trace.MeanCircumference - wantC) <= 0.02 * wantC, $"level {letter}: the trace reads a section of {trace.MeanCircumference:0.####} tiles round, the tube's is {wantC:0.####}");
         }
     }
 

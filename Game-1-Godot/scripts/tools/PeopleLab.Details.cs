@@ -12,8 +12,9 @@ namespace Game1.Godot;
 // finish bytes) is written here, uploaded through the people-only upload (PeopleAssets.ToDetailLookMesh, the game's own)
 // and drawn by the game's own detail variants. So what it shows is the shader and the upload alone, before F2b's modules
 // and F2d's channels exist: every atlas layer on a cylinder at 4, 8, 14 and 20 tiles, and the finish rows per shading
-// class x tier at noon, plus the checks of API.md B2, B3, B9 and B10. The REAL details sheet (F2b's modules on their
-// hosts through F2d's channels in these shaders, at LOD-H, LOD0, LOD1 and LOD2) is JF's (spec 14.1.3.1).
+// class x tier at noon, plus the checks of API.md B2, B3, B9 and B10. JF added THE REAL DETAILS SHEET (spec 14.1.3.1):
+// F2b's shared modules and trim kits on hosts, meshed at LOD-H, LOD0, LOD1 and LOD2, charted and assembled by F2d's
+// code and drawn by these shaders, with the seam-straddle check (see ModulesOnHosts).
 //
 // STAND-INS, SAID ON THE SHEET. F2d (the atlas generators) and F2a (the library's loader, the finish and tier rows) run
 // in parallel with F2e. Where their code is not there yet, this set draws with labelled stand-ins: a stand-in atlas made
@@ -111,6 +112,10 @@ public partial class PeopleLab
         await FinishGrid(r, dir, details);
         await MailAgainstPlate(r, dir, swatches);
         await FadeIsMeanPreserving(r, swatches);
+        // JF (spec 14.1.3.1): the REAL details sheet, F2b's modules on hosts through F2d's channels in these variants. It
+        // needs the loaded library (the rows, the kits, the levels); a run without it says so, never a stand-in sheet.
+        if (details is not null) await ModulesOnHosts(r, dir, details);
+        else r.Errors.Add("[details] the real details sheet needs the loaded gear-details library");
 
         r.Json["lines"] = new JsonArray(r.Lines.Select(x => (JsonNode?)x).ToArray());
         r.Json["errors"] = new JsonArray(r.Errors.Select(x => (JsonNode?)x).ToArray());
@@ -554,6 +559,26 @@ public partial class PeopleLab
             r.Line($"B2 mail vs brushed plate at {d:0} tiles (fade on, limiter as the game has it): mean abs luma {diff:F2} (RF's provisional bar 10)");
             if (diff < 10) r.Errors.Add($"[details] B2: mail and brushed plate read alike at {d:0} tiles ({diff:F2} < 10 luma)");
         }
+        // JF: the same pair with the mail on the response spec 5.12.7 gives it ("mail 0.45 plus mip variance, metal 0.85"),
+        // which no data row carries today (the finish is one row per shading class, and mail is metal; F2a's erratum 1).
+        // Whether a mail response would close B2 is CP1's question, so it is measured BESIDE the as-built pair, never in
+        // its place, and it adds no error: B2's verdict is the as-built pair's.
+        var finT2 = FinishFor("metal", 2, _ctx?.Details);
+        var mailSpec = SynthCylinder("0", SurfaceChart.SubClassOf("mail"), 2, steel, (0.45f, finT2.S, 0.85f), true, mail.Period, false, 0.0326f);
+        foreach (var d in new[] { 8f, 14f })
+        {
+            var a = SpawnSynth(PeopleAssets.ToDetailLookMesh(mailSpec), Detail(FieldTable(mail, "ink.mid")), Vector3.Zero);
+            AimAt(new Vector3(0f, CylMidY, 0f), d);
+            var ia = await Shot(null);
+            var box = InnerBox(a);
+            Despawn(a);
+            var b = SpawnSynth(PeopleAssets.ToDetailLookMesh(plateArr), Detail(FieldTable(plate, "ink.mid")), Vector3.Zero);
+            var ib = await Shot(null);
+            Despawn(b);
+            var diff = MeanAbsLuma(ia, ib, box);
+            b2[$"specMailResponse{d:0}"] = Math.Round(diff, 2);
+            r.Line($"B2 with the spec's mail response (roughness 0.45, metal 0.85: spec 5.12.7, no data row carries it) vs brushed plate at {d:0} tiles: mean abs luma {diff:F2} (information for CP1)");
+        }
         r.Json["b2"] = b2;
         pair.SavePng(Path.Combine(dir, "b2_mail_vs_plate.png"));
         await Frames(2);
@@ -582,7 +607,10 @@ public partial class PeopleLab
                 var arr = SynthCylinder("0", SurfaceChart.SubClassOf(family), 3, Albedo(mat), FinishFor(cls, 3, _ctx?.Details), true, s.Period, false, 0.0326f);
                 var m = Detail(FieldTable(s, "ink.mid"));
                 var mi = SpawnSynth(PeopleAssets.ToDetailLookMesh(arr), m, Vector3.Zero);
-                foreach (var d in new[] { 8f, 14f, 20f })
+                // JF (review of F2e): the analytic quilting's period is so long that its footprint fade never engages at 8-20
+                // tiles, so B3 measured nothing of the fade there; at 30 and 40 tiles a 0.06-tile period spans under two
+                // pixels and the fade (with its variance returned through ToksvigRoughness) is what B3 then measures.
+                foreach (var d in pattern == "quilt.diamond" ? new[] { 8f, 14f, 20f, 30f, 40f } : new[] { 8f, 14f, 20f })
                 {
                     AimAt(new Vector3(0f, CylMidY, 0f), d);
                     var box = InnerBox(mi);
@@ -593,7 +621,9 @@ public partial class PeopleLab
                     PeopleShaders.SetFade(m, true);
                     var delta = faded - raw;
                     b3.Add(new JsonObject { ["pattern"] = pattern, ["tiles"] = d, ["fadedMean"] = Math.Round(faded, 2), ["unfilteredMean"] = Math.Round(raw, 2), ["delta"] = Math.Round(delta, 2) });
-                    r.Line($"B3 {pattern} at {d:0} tiles: filtered mean luma {faded:F2}, unfiltered reference {raw:F2} (8 jittered frames, limiter off): delta {delta:+0.00;-0.00;0.00} (bar 4)");
+                    var pxPerTile = Px / (2f * d * MathF.Tan(Mathf.DegToRad(_cam.Fov) * 0.5f));
+                    var engaged = 1f / Math.Max(s.Period * pxPerTile, 1e-4f) > 0.5f;
+                    r.Line($"B3 {pattern} at {d:0} tiles: filtered mean luma {faded:F2}, unfiltered reference {raw:F2} (8 jittered frames, limiter off): delta {delta:+0.00;-0.00;0.00} (bar 4){(GearGrammar.FieldPatterns.Contains(pattern) && DetailAtlas.LayerIndex(pattern) < 0 ? (engaged ? "; the analytic fade engaged" : "; the analytic fade not engaged") : "")}");
                     if (Math.Abs(delta) > 4) r.Errors.Add($"[details] B3: {pattern} at {d:0} tiles moves the mean by {delta:F2} luma (> 4)");
                 }
                 Despawn(mi);
@@ -863,10 +893,411 @@ public partial class PeopleLab
         return bytes;
     }
 
+    // =================================================================================================================
+    // JF: THE REAL DETAILS SHEET - F2b's shared modules and trim kits on hosts, meshed by the people mesher at LOD-H,
+    // LOD0, LOD1 and LOD2, charted and assembled by F2d's code (LookAssembler.AssembleLoose: the chart, the exposed
+    // edges, the INK region table, convexity, the seam split, the finish of the tier) and drawn by F2e's variants (spec
+    // 14.1.3.1 JF; 12.1; 3.7; 5.12)
+    // =================================================================================================================
+    //
+    // WHY THESE HOSTS AND NOT F2b'S FIXTURES. The fixture hosts (tests/.../detail-hosts.json) are analytic surfaces whose
+    // (s, theta) and chart numbers are hand arithmetic for the builder's tests: a plane charted as a patch of an arm, a
+    // cylinder span charted as a whole torso. Meshed, their charts would not be the mesher's, so every INK record would
+    // land where the chart says and the geometry is not. The sheet's hosts are LOFTS whose (s, theta) ARE the mesher's own
+    // part-local coordinates (read back through BodyGeometry's Local on the baked part, so even the frame's start and
+    // sense are the engine's), and whose chart (length and wrap) is read back from F2d's own chart of the meshed host:
+    // every anchor F2b places and every INK record F2d charts then agree by construction, as AR2a's AssetField will make
+    // them agree on real gear. What the sheet shows is therefore the Foundation's modules as the game will draw them.
+
+    /// <summary>A sheet host: a capped tube (a bracer, a cuff), its material and stratum, and the anchors it publishes
+    /// besides its two rims and its face (seams and points by theta measured from the side the camera sees, rings at s).</summary>
+    private sealed record SheetHost(string Id, string Kind, string Stratum, string Material, float Radius, float Length,
+                                    (string Name, float ThetaFromFront)[] Seams, (string Name, float S)[] Rings,
+                                    (string Name, float S, float ThetaFromFront)[] Points);
+
+    // A steel bracer (arm-sized: radius 0.055 plan, 0.16 long) and a leather cuff. Theta is given from the FRONT and
+    // turned into the engine's theta once the frame is read back.
+    private static readonly SheetHost[] SheetHosts =
+    {
+        new("jf.bracer", "shell", "rigid", "steel", 0.055f, 0.16f,
+            [("closure", 0f), ("back", 180f)], [("mid", 0.5f)],
+            [("boss", 0.5f, 0f), ("end.0.L", 0.08f, -35f), ("end.0.R", 0.08f, 35f)]),
+        new("jf.cuff", "band", "trim", "leather", 0.058f, 0.07f, [("back", 180f)], [("mid", 0.5f)], [("buckle", 0.5f, 0f)]),
+    };
+
+    private const int SheetCellPx = 360;
+    private const float SheetCloseTiles = 0.30f;
+    private const int SheetRows = 9;       // s rows of the host grid (0..1)
+    private const int SheetCols = 36;      // theta columns (10 degrees), closed
+
+    /// <summary>One host at one tier with its calls, built and meshed: the placed form, the builder's output, the loose
+    /// piece (LOD0-LOD2 and LOD-H), the assembler that charts it, and the engine theta of the chart's own seam (theta 0)
+    /// measured from the front.</summary>
+    private sealed record SheetBuild(SheetHost Host, int Tier, DetailBuilder.PlacedForm Form, DetailBuilder.DetailOut Out,
+                                     PieceMesh Mesh, LookAssembler Assembler, float Unit, float SeamFromFront, Func<float, float> PhiOf);
+
+    private async Task ModulesOnHosts(DetailRecord r, string dir, GearDetailsConfig details)
+    {
+        var configs = PeopleConfigs.Current;
+        var assembler = new LookAssembler(_kitCatalog, _cfg, _palette, configs.Npc.Muted, configs.Gear.SlotCodes, _par) { Details = details };
+        var builder = new PieceBuilder(_kit, _palette, configs.Npc.Muted);
+        var lattice = _kit.Lattice("standard");
+        var unit = _kit.BaseRecipe(KitCatalog.Planoman, "standard", PeopleKit.Heads[0]).Unit;
+        var sheet = new JsonObject { ["unitTilesPerPlan"] = unit, ["latticeCells"] = string.Join(",", lattice.Cells) };
+        var cells = new JsonArray();
+        r.Line($"real sheet: hosts are capped lofts meshed on the standard build's lattice (cells {string.Join(", ", lattice.Cells.Select(c => c.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture)))} plan; LOD-H at cell / {details.Levels.HCellDiv}), {unit:0.###} tiles per plan unit");
+        PeopleShaders.SetMarkLight(1f);
+
+        // ---- the trim kits by tier (rows: the four levels close, then each level at its own read distance) --------
+        foreach (var (host, kit) in new[] { (SheetHosts[0], "edge.metal"), (SheetHosts[0], "edge.metal.lower"), (SheetHosts[1], "edge.leather") })
+        {
+            var img = Image.CreateEmpty(SheetCellPx * 4, SheetCellPx * 8, false, Image.Format.Rgba8);
+            img.Fill(new Color(0.08f, 0.08f, 0.08f));
+            for (var tier = 1; tier <= 4; tier++)
+            {
+                var t = tier;
+                var b = BuildSheetHost(host, tier, details, assembler, builder, lattice, unit, form =>
+                    form.Anchors.Anchors.Where(a => a.Kind == GearGrammar.AnchorKind.Edge && GearGrammar.EdgeTakesModules(DetailBuilder.EdgeClassOf(a)))
+                        .SelectMany(a => KitCalls(details, kit, t, host.Id, DetailBuilder.FullName(a))).ToList(), r);
+                // Framed on the host's middle ring, front: both kitted rims are in the picture.
+                var focus = FrontSample(b.Form.Anchors.Anchors.First(a => a.Kind == GearGrammar.AnchorKind.Ring));
+                var rows = new (string Level, float D)[]
+                {
+                    ("h", SheetCloseTiles), ("0", SheetCloseTiles), ("1", SheetCloseTiles), ("2", SheetCloseTiles),
+                    ("h", 4f), ("0", 8f), ("1", 20f), ("2", 40f),
+                };
+                for (var ri = 0; ri < rows.Length; ri++)
+                {
+                    var (level, d) = rows[ri];
+                    var cell = await SheetCell(b, level, focus, d, 20f, cells, $"kit {kit} on {host.Id} T{tier} level {level} at {d:0.##} tiles");
+                    img.BlitRect(cell, new Rect2I(0, 0, SheetCellPx, SheetCellPx), new Vector2I((tier - 1) * SheetCellPx, ri * SheetCellPx));
+                }
+                if (tier == 4)
+                    r.Line($"real sheet: {host.Id} anchors: {string.Join(", ", b.Form.Anchors.Anchors.Select(a => DetailBuilder.FullName(a) + (a.Kind == GearGrammar.AnchorKind.Edge ? $" ({DetailBuilder.EdgeClassOf(a)})" : "")))}; the chart's theta seam is {b.SeamFromFront:0} degrees from the front");
+            }
+            var name = $"real_kit_{kit}_{host.Id}.png";
+            img.SavePng(Path.Combine(dir, name));
+            r.Line($"real sheet: {name}: columns T1-T4; rows LOD-H, LOD0, LOD1, LOD2 at {SheetCloseTiles} tiles, then LOD-H at 4, LOD0 at 8, LOD1 at 20 and LOD2 at 40 tiles (each a centre crop enlarged nearest-neighbour)");
+        }
+
+        // ---- every shared module and variant at T4 (rows: variants; columns: the four levels, close) ---------------
+        foreach (var module in GearGrammar.ModuleKinds.Where(m => details.Modules.TryGetValue(m, out var mr) && mr.Owner == GearGrammar.ModuleOwner.Shared))
+        {
+            var row = details.Modules[module];
+            var host = module is "stitch" or "strap" ? SheetHosts[1] : SheetHosts[0];
+            var variants = row.VariantWords.Where(w => !w.StartsWith('_')).ToList();
+            var img = Image.CreateEmpty(SheetCellPx * 4, SheetCellPx * variants.Count, false, Image.Format.Rgba8);
+            img.Fill(new Color(0.08f, 0.08f, 0.08f));
+            for (var vi = 0; vi < variants.Count; vi++)
+            {
+                var variant = variants[vi];
+                DetailBuilder.FieldAnchor? at = null;
+                var b = BuildSheetHost(host, 4, details, assembler, builder, lattice, unit, form =>
+                {
+                    at = form.Anchors.Anchors.FirstOrDefault(a => row.Bind.Contains(a.Kind)
+                        && (a.Kind != GearGrammar.AnchorKind.Edge || GearGrammar.EdgeTakesModules(DetailBuilder.EdgeClassOf(a))));
+                    return at is null ? [] : [new DetailCall(module, variant, host.Id, DetailBuilder.FullName(at), 1, SheetCallParams(module))];
+                }, r);
+                if (at is null) { r.Errors.Add($"[details] real sheet: {module} binds no anchor of {host.Id}"); continue; }
+                // Aim at the module itself when it places one or two instances (a crest, a setting, a strap's buckle sit at
+                // one point of their anchor, which need not face the front), else at the anchor's front.
+                var drawn = b.Out.Instances.Where(i => i.Lods.Length > 0 || i.Ink.Count > 0).ToList();
+                var focus = drawn.Count is > 0 and <= 2
+                    ? new DetailBuilder.AnchorSample(drawn[0].P, drawn[0].N, drawn[0].T, "host", 0f, 0f, 0f)
+                    : at.Kind is GearGrammar.AnchorKind.Edge or GearGrammar.AnchorKind.Ring or GearGrammar.AnchorKind.Face
+                        ? FrontSample(at) : at.Samples[at.Samples.Count / 2];
+                for (var li = 0; li < 4; li++)
+                {
+                    var level = new[] { "h", "0", "1", "2" }[li];
+                    var cell = await SheetCell(b, level, focus, SheetCloseTiles * 0.7f, 15f, cells, $"{module}/{variant}@{DetailBuilder.FullName(at)} on {host.Id} T4 level {level}");
+                    img.BlitRect(cell, new Rect2I(0, 0, SheetCellPx, SheetCellPx), new Vector2I(li * SheetCellPx, vi * SheetCellPx));
+                }
+            }
+            var name = $"real_module_{module}.png";
+            img.SavePng(Path.Combine(dir, name));
+            r.Line($"real sheet: {name}: rows {string.Join(", ", variants)}; columns LOD-H, LOD0, LOD1, LOD2 at {SheetCloseTiles * 0.7f:0.##} tiles, T4, on {host.Id}, turned to the call's anchor");
+        }
+        await SeamStraddle(r, dir, details, assembler, builder, lattice, unit, cells);
+        sheet["cells"] = cells;
+        r.Json["realSheet"] = sheet;
+        _cam.Fov = VerticalFov(EyeFovH);
+        await Frames(2);
+    }
+
+    /// <summary>
+    /// The seam-straddle check (JF): an engrave band (a T4 seam band) on the bracer's front closure, and the same band on
+    /// a seam laid on the chart's own theta 0, where u wraps (the back centre of a Planoman torso, JF's probe). A band is
+    /// symmetric about its seam, so the assembled vertices that carry its border index split evenly between the two sides
+    /// of the seam line, at LOD-H and LOD0; a band whose one half is lost where u wraps is a loud error, never a quiet
+    /// half-drawn ornament. Pictures: real_seam_band.png (rows: the closure, then theta 0; columns LOD-H, LOD0).
+    /// </summary>
+    private async Task SeamStraddle(DetailRecord r, string dir, GearDetailsConfig details, LookAssembler assembler, PieceBuilder builder,
+                                    BuildLattice lattice, float unit, JsonArray cells)
+    {
+        var host = SheetHosts[0];
+        var img = Image.CreateEmpty(SheetCellPx * 2, SheetCellPx * 2, false, Image.Format.Rgba8);
+        var check = new JsonArray();
+        var rowIx = 0;
+        foreach (var seam in new[] { "seam.closure", "seam.chart0" })
+        {
+            var b = BuildSheetHost(host, 4, details, assembler, builder, lattice, unit,
+                                   _ => [new DetailCall("engrave", "band", host.Id, seam, 1, new JsonObject())], r);
+            var line = b.Form.Anchors.Anchors.First(a => DetailBuilder.FullName(a) == seam);
+            var seamPhi = b.PhiOf(line.Samples[0].Theta);
+            for (var li = 0; li < 2; li++)
+            {
+                var level = li == 0 ? "h" : "0";
+                var a = b.Assembler.AssembleLoose(b.Mesh, level, out _);
+                var precision = level == "h" ? SurfaceChart.ChannelPrecision.Float : SurfaceChart.ChannelPrecision.Half;
+                int left = 0, right = 0;
+                for (var v = 0; v < a.Core.Positions.Length; v++)
+                {
+                    if (SurfaceChart.ReadC2(a.Custom2, precision, v, 3) < 0) continue;
+                    var p = a.Core.Positions[v];
+                    var d = Mathf.RadToDeg(MathF.Atan2(p.Z, p.X)) - seamPhi;
+                    d = (d % 360f + 540f) % 360f - 180f;
+                    if (MathF.Abs(d) < 0.5f) continue;   // on the line itself
+                    if (d < 0) left++; else right++;
+                }
+                var even = left + right > 0 && Math.Min(left, right) >= 0.5 * Math.Max(left, right);
+                check.Add(new JsonObject { ["seam"] = seam, ["level"] = level, ["left"] = left, ["right"] = right, ["even"] = even });
+                var levelChart = b.Assembler.ChartOf(b.Mesh, level);
+                var levelWrap = levelChart.WrapU.Length > 0 ? levelChart.WrapU.Max() : 0f;
+                var levelLength = Enumerable.Range(0, levelChart.VertexCount).Select(x => SurfaceChart.ReadC2(levelChart.Custom2, levelChart.Precision, x, 1)).DefaultIfEmpty(0f).Max();
+                r.Line($"seam band: engrave/band on {seam} (theta {line.Samples[0].Theta:0}) level {level}: {left} vertices carry the band left of the line, {right} right ({(even ? "even" : "UNEVEN")}); the level's chart wrap {levelWrap:0.#####} and length {levelLength:0.#####} tiles, the record's {b.Form.Charts[0].TurnTiles:0.#####} and {b.Form.Charts[0].LengthTiles:0.#####}");
+                if (!even) r.Errors.Add($"[details] seam band: the band on {seam} draws {left} vertices left of its line and {right} right at level {level}: half of it is lost where the chart's u wraps");
+                var cell = await SheetCell(b, level, line.Samples[line.Samples.Count / 2], SheetCloseTiles * 0.7f, 10f, cells,
+                                           $"engrave/band@{seam} T4 level {level}");
+                img.BlitRect(cell, new Rect2I(0, 0, SheetCellPx, SheetCellPx), new Vector2I(li * SheetCellPx, rowIx * SheetCellPx));
+            }
+            rowIx++;
+        }
+        img.SavePng(Path.Combine(dir, "real_seam_band.png"));
+        r.Json["seamBand"] = check;
+    }
+
+    /// <summary>The shared trim kit's calls at one tier, placed on one anchor (a call that names its own anchor keeps it),
+    /// resolved as the composers resolve them: absent below its first tier, its variant read from its rung, its params
+    /// kept as written (the builder reads a param's tier rung itself), children recursively.</summary>
+    private static IEnumerable<DetailCall> KitCalls(GearDetailsConfig details, string kit, int tier, string hostId, string at)
+        => details.TrimKits[kit].Calls.Select(c => ResolveSheetCall(c, tier, hostId, at)).OfType<DetailCall>();
+
+    private static DetailCall? ResolveSheetCall(ModuleCall c, int tier, string hostId, string placedAt)
+    {
+        if (c.FromTier > tier) return null;
+        var variant = c.Variant;
+        if (variant is null && c.VariantByTier is { } rung)
+            for (var t = GearGrammar.MinTier; t <= tier; t++)
+                if (rung.TryGetValue(t, out var w)) variant = w;
+        if (variant is null) return null;
+        var children = c.Children.Select(ch => ResolveSheetCall(ch, tier, hostId, ch.At)).OfType<DetailCall>().ToList();
+        return new DetailCall(c.Module, variant, hostId, c.At.Length > 0 ? c.At : placedAt, c.FromTier, (JsonObject)c.Params.DeepClone()) { Children = children };
+    }
+
+    /// <summary>What a caller writes for a module the row's own size block cannot give (spec 3.7.5's key parameters):
+    /// a crest's height, a setting's or an inlaid point's R; F2b's tests write the same numbers.</summary>
+    private static JsonObject SheetCallParams(string module) => module switch
+    {
+        "crest" => new JsonObject { ["height"] = 0.05 },
+        "setting" => new JsonObject { ["R"] = 0.010 },
+        "inlay" => new JsonObject { ["R"] = 0.012 },
+        _ => new JsonObject(),
+    };
+
+    /// <summary>The sample of an anchor whose normal faces the camera's side of the host most (+z, the front).</summary>
+    private static DetailBuilder.AnchorSample FrontSample(DetailBuilder.FieldAnchor a)
+        => a.Samples.OrderBy(s => (s.N - new Vector3(0f, 0f, 1f)).LengthSquared()).First();
+
+    /// <summary>
+    /// One host at one tier with its calls: the engine frame read back from the baked tube (where theta 0 is and which way
+    /// theta runs), the placed form on the engine's (s, theta), the chart read back from F2d's chart of the bare meshed
+    /// host (its length and its wrap: the u at which the chart's theta seam closes), the builder's output on that chart,
+    /// then the host with its DETAIL parts as a loose piece at LOD0-LOD2 and LOD-H, its published edges and INK records
+    /// handed to the two channel levels. Every notice goes onto the sheet.
+    /// </summary>
+    private SheetBuild BuildSheetHost(SheetHost h, int tier, GearDetailsConfig details, LookAssembler assembler, PieceBuilder builder,
+                                      BuildLattice lattice, float unit, Func<DetailBuilder.PlacedForm, List<DetailCall>> calls, DetailRecord r)
+    {
+        var notes = new List<string>();
+        var palette = SheetPalette(h, builder, notes);
+        var piece = new LookPiece(h.Id, h.Material, 2, "FOREARMS", "plate", "", "") { Tier = tier, Stratum = h.Stratum, Ply = 0 };
+        var tube = TubePart(h);
+
+        // The engine's frame: theta 0 and the sense of theta, read from the baked part itself.
+        var def = BodyRules.ToDef(_cfg.ParsePart(tube, h.Id, notes), _ => null);
+        var shape = BodyGeometry.Bake(def, new Dictionary<string, BodyGeometry.BoneSpline>(), lattice.Cells[0], false);
+        double ThetaAt(float phiDeg)
+        {
+            var phi = Mathf.DegToRad(phiDeg);
+            var p = new Vector3(MathF.Cos(phi), 0f, MathF.Sin(phi)) * h.Radius + new Vector3(0f, h.Length * 0.5f, 0f);
+            return SurfaceChart.Theta01(shape.Local(p)) * 360.0;
+        }
+        var t0 = ThetaAt(0f);
+        var sense = ((ThetaAt(90f) - t0) % 360 + 360) % 360 < 180 ? 1f : -1f;
+        // phi (geometric, from +X toward +Z; +Z faces the camera) of an engine theta, and the engine theta of the front.
+        float Phi(float theta) => sense * (theta - (float)t0);
+        var front = (float)(((t0 + sense * 90.0) % 360 + 360) % 360);
+        float Engine(float fromFront) => ((front + sense * fromFront) % 360f + 360f) % 360f;
+
+        // The bare host meshed once: its chart's length and wrap at LOD0, in tiles (F2d's numbers, not a guess).
+        var bare = assembler.MeshLoose(piece, SheetRecipe(h.Id + ".bare", [tube], palette, lattice, unit, notes));
+        var bareChart = assembler.ChartOf(bare, "0");
+        var length = 0f;
+        var wrap = 0f;
+        for (var v = 0; v < bareChart.VertexCount; v++)
+        {
+            length = Math.Max(length, SurfaceChart.ReadC2(bareChart.Custom2, bareChart.Precision, v, 1));
+            wrap = Math.Max(wrap, bareChart.WrapU[v]);
+        }
+
+        // The grid on the engine's (s, theta): rows s 0..1, columns theta from 0, closed.
+        var S = Enumerable.Range(0, SheetRows).Select(i => (float)i / (SheetRows - 1)).ToList();
+        var Th = Enumerable.Range(0, SheetCols).Select(j => 360f * j / SheetCols).ToList();
+        var P = new List<Vector3>();
+        var N = new List<Vector3>();
+        foreach (var s in S)
+            foreach (var th in Th)
+            {
+                var phi = Mathf.DegToRad(Phi(th));
+                var radial = new Vector3(MathF.Cos(phi), 0f, MathF.Sin(phi));
+                P.Add(new Vector3(0f, s * h.Length, 0f) + radial * h.Radius);
+                N.Add(radial);
+            }
+        var grid = new DetailBuilder.SurfaceGrid("host", S, Th, P, N, true);
+        var spec = new DetailBuilder.FieldSpec(
+            [(DetailBuilder.GridSide.S0, new DetailBuilder.EdgeFlags()), (DetailBuilder.GridSide.S1, new DetailBuilder.EdgeFlags())],
+            // Every host also publishes a seam ON the chart's own theta 0 (seam.chart0, last, so "the first anchor a module
+            // binds" never picks it): the line the seam-straddle check (SeamStraddle) puts a band on.
+            h.Seams.Select(x => new DetailBuilder.GridLine(GearGrammar.AnchorKind.Seam, x.Name, Engine(x.ThetaFromFront)))
+                .Append(new DetailBuilder.GridLine(GearGrammar.AnchorKind.Seam, "chart0", 0f)).ToList(),
+            h.Rings.Select(x => new DetailBuilder.GridLoop(GearGrammar.AnchorKind.Ring, x.Name, x.S)).ToList(),
+            h.Points.Select(x => new DetailBuilder.GridPoint(x.Name, x.S, Engine(x.ThetaFromFront))).ToList(), "outer");
+        var field = DetailBuilder.FieldOf(h.Id, grid, spec);
+        var family = details.ByMaterial.TryGetValue(h.Material, out var f) ? f : h.Material;
+        var cls = _palette.Materials.TryGetValue(h.Material, out var sw) ? sw.Mat.ToString().ToLowerInvariant() : "metal";
+        var form = new DetailBuilder.PlacedForm(h.Id, h.Kind, h.Stratum, 0, family, cls, GearGrammar.SizeBlock.Worn, tier, true, 1f,
+                                                field, new TubeSeat(h.Radius), [])
+        {
+            Rides = [new DetailBuilder.RideSpan("host", 1f, "root")],
+            Charts = [new DetailBuilder.PartChart("host", length, wrap, unit)],
+        };
+        var o = DetailBuilder.Build(form, calls(form), details, null);
+        notes.AddRange(o.Notices);
+
+        // The recipe id names the build (FNV-1a 64 of the builder's canonical text, Core's hash): deterministic across
+        // processes, unlike string.GetHashCode, so the per-part PieceHash bytes and every picture are reproducible.
+        var id = $"{h.Id}.t{tier}.{DetailAtlas.LayerHash(System.Text.Encoding.UTF8.GetBytes(DetailBuilder.CanonicalText(o))):x16}";
+        List<JsonObject> parts = [tube, .. o.Parts];
+        var mesh = assembler.MeshLoose(piece, SheetRecipe(id, parts, palette, lattice, unit, notes));
+        var variant = LevelVariant.For(GearGrammar.DetailLevel.LodH, details.Levels)
+            .Apply(SheetRecipe(id, parts, palette, lattice, unit, notes), lattice, _cfg);
+        assembler.MeshLevel(mesh, "h", variant);
+        var edges = field.Anchors.Where(a => a.Kind == GearGrammar.AnchorKind.Edge)
+            .Select(a => new SurfaceChart.EdgeLine(DetailBuilder.FullName(a), DetailBuilder.EdgeClassOf(a), a.Samples.Select(s => s.P * unit).ToList()))
+            .ToList();
+        mesh.SetDetailInputs("0", edges, o.Ink);
+        mesh.SetDetailInputs("h", edges, o.Ink);
+        foreach (var n in notes.Distinct()) r.Line($"real sheet: {h.Id} T{tier}: notice {n}");
+        var seamFromFront = ((sense * (0f - front)) % 360f + 360f) % 360f;
+        return new SheetBuild(h, tier, form, o, mesh, assembler, unit, seamFromFront, Phi);
+    }
+
+    /// <summary>The host tube (a MASS loft along +y with flat caps, so each rim is a crisp edge): rides the toy's root.</summary>
+    private static JsonObject TubePart(SheetHost h) => new()
+    {
+        ["id"] = "host", ["kind"] = "loft", ["swatch"] = "body", ["rides"] = "root",
+        ["ctrl"] = new JsonArray(new JsonArray(0.0, 0.0, 0.0), new JsonArray(0.0, (double)h.Length, 0.0)),
+        ["prof"] = new JsonArray(new JsonArray(0.0, (double)h.Radius, (double)h.Radius), new JsonArray(1.0, (double)h.Radius, (double)h.Radius)),
+        ["caps"] = new JsonArray("flat", "flat"),
+    };
+
+    /// <summary>A bone-less piece recipe of <paramref name="parts"/> (every part rides the root), on the build's lattice,
+    /// as PieceBuilder finishes a kit piece (biped, units H, the build's Unit, PieceHash per part, the hash last).</summary>
+    private BodyRecipe SheetRecipe(string id, IReadOnlyList<JsonObject> parts, IReadOnlyDictionary<string, SwatchDef> palette,
+                                   BuildLattice lattice, float unit, List<string> notes)
+    {
+        var defs = parts.Select(p =>
+        {
+            var q = (JsonObject)p.DeepClone();
+            q["rides"] = "root";
+            return BodyRules.ToDef(_cfg.ParsePart(q, id, notes), _ => null);
+        }).Select(d => d with { PieceHash = StableSeed.Hash01($"{id}:{d.Id}") }).ToArray();
+        var r = new BodyRecipe
+        {
+            EnemyId = id, Plan = "biped", Units = "H", Unit = unit, VisualSize = 1f, HurtboxRadius = 0.4f, Tier = 1,
+            Category = "humanoid", Rim = 0f, Parts = defs, Palette = palette,
+            PieceCells = lattice.Cells.ToArray(), PieceOrigins = lattice.Origins.ToArray(),
+        };
+        r.Hash = r.ComputeHash();
+        return r;
+    }
+
+    /// <summary>The sheet piece's swatches as PieceBuilder bakes a worn piece's: body and trim in the host's material,
+    /// the leather role in leather, the void of an opening, and the miss swatch.</summary>
+    private Dictionary<string, SwatchDef> SheetPalette(SheetHost h, PieceBuilder builder, List<string> notes) => new(StringComparer.Ordinal)
+    {
+        ["body"] = builder.SurfaceSwatch("body", h.Material, "FOREARMS", false, notes),
+        ["trim"] = builder.SurfaceSwatch("trim", h.Material, "FOREARMS", false, notes),
+        ["leather"] = builder.SurfaceSwatch("body", "leather", "FOREARMS", false, notes) with { Key = "leather" },
+        // An eyelet's or breath hole's core is the void swatch (gear-details.json rivet variants' "core"), the fixed
+        // opening colour a worn piece bakes too.
+        ["void"] = builder.SurfaceSwatch("void", h.Material, "FOREARMS", false, notes),
+        // The builder marks a miss in the MISS swatch only (DetailBuilder.Marked), so the dark half of a piece's miss pair
+        // is not needed here.
+        [PieceBuilder.MissSwatch] = builder.Swatch(PieceBuilder.MissSwatch, _palette.Flair.Miss, MatClass.Matte, 0f),
+    };
+
+    /// <summary>The tube's seat (spec 3.7.3 item 5): the signed distance to its infinite cylinder, exact on its side.</summary>
+    private sealed class TubeSeat(float radius) : DetailBuilder.ISeatSurface
+    {
+        public float Distance(Vector3 p) => new Vector2(p.X, p.Z).Length() - radius;
+        public Vector3 Normal(Vector3 p) => new Vector3(p.X, 0f, p.Z) is { } q && q.LengthSquared() > 1e-12f ? q.Normalized() : new Vector3(1f, 0f, 0f);
+    }
+
+    /// <summary>
+    /// One cell: the host at <paramref name="level"/> assembled through F2d's code (AssembleLoose), drawn on the people
+    /// path of that level (LOD-H and LOD0 the detail variant with the host's own INK region table; LOD1 and LOD2 the lite
+    /// material, their finish and tail baked), turned so <paramref name="focus"/> faces the camera, seen from
+    /// <paramref name="elevationDeg"/> above at <paramref name="d"/> tiles; a far cell is the centre crop enlarged
+    /// nearest-neighbour, as the atlas grid shows its far columns.
+    /// </summary>
+    private async Task<Image> SheetCell(SheetBuild b, string level, DetailBuilder.AnchorSample focus, float d, float elevationDeg,
+                                        JsonArray cells, string label)
+    {
+        var assembled = b.Assembler.AssembleLoose(b.Mesh, level, out var notes);
+        var detailLevel = level is "h" or "0";
+        var mesh = detailLevel ? PeopleAssets.ToDetailLookMesh(assembled) : PeopleAssets.ToLookMesh(assembled.Core);
+        var mat = detailLevel ? PeopleShaders.DetailInstance(InkRegions.Pack(assembled.Regions), false, true, b.Unit) : null;
+        var mi = SpawnSynth(mesh, mat, Vector3.Zero);
+        var root = _synthRoots[mi];
+        var yaw = MathF.Atan2(focus.N.X, focus.N.Z);
+        root.Rotation = new Vector3(0f, -yaw, 0f);
+        var target = new Vector3(0f, CylMidY, 0f);
+        root.Position = target - root.Basis * (focus.P * b.Unit);
+        var el = Mathf.DegToRad(elevationDeg);
+        _cam.Position = target + new Vector3(0f, MathF.Sin(el), MathF.Cos(el)) * d;
+        _cam.LookAt(target, Vector3.Up);
+        await Frames(2);
+        var img = await Shot(null);
+        img.Convert(Image.Format.Rgba8);
+        var crop = Math.Clamp((int)MathF.Round(Px * SheetCloseTiles / d), 8, Px);
+        var c = _cam.UnprojectPosition(target);
+        var rect = new Rect2I(Math.Clamp((int)c.X - crop / 2, 0, Px - crop), Math.Clamp((int)c.Y - crop / 2, 0, Px - crop), crop, crop);
+        var cell = img.GetRegion(rect);
+        cell.Resize(SheetCellPx, SheetCellPx, crop >= SheetCellPx ? Image.Interpolation.Lanczos : Image.Interpolation.Nearest);
+        cells.Add(new JsonObject
+        {
+            ["cell"] = label, ["vertices"] = assembled.Core.Positions.Length, ["inkRegions"] = assembled.Regions.Count,
+            ["detailMaterial"] = mat is not null, ["notices"] = new JsonArray(notes.Select(n => (JsonNode?)n).ToArray()),
+        });
+        Despawn(mi);
+        return cell;
+    }
+
     private static string SheetMarkdown(DetailRecord r)
     {
         var sb = new System.Text.StringBuilder();
-        sb.AppendLine("# details (F2e's synthetic sheet; people spec 5.12, 14.1.3.1)");
+        sb.AppendLine("# details (F2e's synthetic sheet and JF's real sheet; people spec 5.12, 14.1.3.1)");
         sb.AppendLine();
         sb.AppendLine("A synthetic channel mesh (a 0.08-tile cylinder, 0.5 tiles tall, at chest height) drawn by the game's detail");
         sb.AppendLine("variants through the game's people-only upload. The real details sheet (F2b's modules through F2d's channels)");
@@ -885,6 +1316,13 @@ public partial class PeopleLab
         sb.AppendLine("  to right; the top rim is each cylinder's exposed edge (the edge highlight from T2).");
         sb.AppendLine("- `lineup_detail1.png` / `lineup_detail0.png`: the six (variant, format) limbs and the plain-material control");
         sb.AppendLine("  (rightmost) with people_detail 1 and 0.");
+        sb.AppendLine("- THE REAL SHEET (JF): F2b's modules on capped-tube hosts (a steel bracer, a leather cuff) whose (s, theta) are the");
+        sb.AppendLine("  mesher's own, meshed on the standard build's lattice, charted and assembled by LookAssembler.AssembleLoose:");
+        sb.AppendLine("  - `real_kit_<kit>_<host>.png`: columns T1-T4; rows LOD-H, LOD0, LOD1, LOD2 at 0.3 tiles, then LOD-H at 4,");
+        sb.AppendLine("    LOD0 at 8, LOD1 at 20 and LOD2 at 40 tiles (centre crops enlarged nearest-neighbour).");
+        sb.AppendLine("  - `real_module_<module>.png`: one row per variant at T4; columns LOD-H, LOD0, LOD1, LOD2, turned to the anchor.");
+        sb.AppendLine("  - `real_seam_band.png`: a T4 engrave band on the front closure (top) and on the chart's own theta 0 (bottom),");
+        sb.AppendLine("    LOD-H left, LOD0 right; the seam band lines measure its vertices on each side of the seam.");
         sb.AppendLine();
         sb.AppendLine("## Measurements");
         foreach (var l in r.Lines) sb.AppendLine("- " + l);

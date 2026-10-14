@@ -36,9 +36,20 @@ public sealed class PeopleConfigSet
     /// 2, RV4R2-10; F2a), or null when gear-details.json is missing or refused. It never decides
     /// <see cref="Available"/>: until AR8 and WE9 the legacy kit draws every person and reads no detail row, and after
     /// them a missing library means layered and held gear build without details, never capsule mode (spec 3.8.19.1's
-    /// row). The game's context carries it through LookContext.WithPaths (F2f); AR1a adds <c>Layers</c> beside it.
+    /// row). The game's context carries it through LookContext.WithPaths (F2f), beside <see cref="Layers"/>.
     /// </summary>
     public required GearDetailsConfig? Details { get; init; }
+
+    /// <summary>
+    /// The layered armor's config (gear-layers.json, the four outfit files and the fit files; spec 3.8.19) through the
+    /// Foundation seam <see cref="IGearLayers"/>, or null. Declared here by JF (the step that closes F2; review of F2f,
+    /// major 1), null until AR1a fills it with the layered files' load: the game's context (PeopleLibrary) and the
+    /// headless probe already pass it through LookContext.WithPaths, and both call sites are Foundation files frozen in
+    /// the tracks (spec 14.1.2.4), so a member AR1a added could never reach them without a joint window. Not required:
+    /// every set built before AR1a carries null, which reads as "no layered files", exactly as a fixture root without
+    /// them does. It never decides <see cref="Available"/> (spec 3.8.19.1: no gear file does until AR8).
+    /// </summary>
+    public IGearLayers? Layers { get; init; }
 
     /// <summary>Both strict files loaded (D54): the people can be built. False forces capsule mode (D61).</summary>
     public bool Available => Kit is not null && Weapons is not null;

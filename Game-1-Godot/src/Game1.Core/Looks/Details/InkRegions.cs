@@ -19,7 +19,18 @@ namespace Game1.Core.Looks;
 /// <param name="Contrast">The pattern's amplitude (mean-preserving: it averages to the base value).</param>
 /// <param name="Inset">A border's distance from its edge along the surface (the z it is drawn round).</param>
 public sealed record InkRegion(float U0, float U1, float V0, float V1, string Kind, string PatternOrMotif,
-                               string Role, float Period, float Contrast, float Inset);
+                               string Role, float Period, float Contrast, float Inset)
+{
+    /// <summary>
+    /// The u of one full turn of the record's chart (tiles; the chart's wrap, SurfaceChart.WrapOf), or 0 on an open
+    /// chart. JF: the chart's u runs 0 to the wrap and starts again at theta 0 (the back centre of a Planoman torso), and
+    /// a record whose span crosses that seam is written in the builder's unwrapped frame (u0 below 0, or u1 past one
+    /// turn); with its wrap the vertex test and the shader test u, u + wrap and u - wrap, so a seam band, a lacing row or
+    /// a back strap's stitching is drawn on both sides of the seam instead of losing one half. An init member, not a
+    /// positional one, so every existing record (and every record on an open chart) reads 0 and draws as before.
+    /// </summary>
+    public float Wrap { get; init; }
+}
 
 /// <summary>
 /// The INK region table and its packed layout (D176; people spec 5.12.4 "The INK region table"). Foundation-owned:
@@ -29,8 +40,9 @@ public sealed record InkRegion(float U0, float U1, float V0, float V1, string Ki
 /// separate uniforms.
 ///
 /// THE LAYOUT (frozen): <see cref="MaxRecords"/> records of <see cref="FloatsPerRecord"/> floats (48 bytes), record i
-/// at floats [12 i, 12 i + 12): u0, u1, v0, v1, kind code, pattern code, role code, period, contrast, inset, then two
-/// zeros reserved for a later field (so adding one never moves a record). Codes are indices into closed vocabularies
+/// at floats [12 i, 12 i + 12): u0, u1, v0, v1, kind code, pattern code, role code, period, contrast, inset, the wrap
+/// (JF: the first of the two floats reserved "for a later field", so no record moved), then one zero reserved. Codes
+/// are indices into closed vocabularies
 /// (<see cref="KindCode"/>, <see cref="PatternCode"/>, <see cref="RoleCode"/>), so the shader switches on small integers
 /// and a word never crosses into GPU memory. A vertex with no region carries <see cref="NoRegionByte"/> in CUSTOM3.r and
 /// <see cref="NoRegionFloat"/> in CUSTOM2.w: values outside 0-15, so "no region" never aliases record 0.
@@ -39,7 +51,7 @@ public static class InkRegions
 {
     /// <summary>Records per look (D176's 4-bit index; <c>budgets.inkRegionsPerLook</c> is 16 and may not exceed this).</summary>
     public const int MaxRecords = 16;
-    /// <summary>Floats per packed record: ten used, two reserved.</summary>
+    /// <summary>Floats per packed record: eleven used (the wrap since JF), one reserved.</summary>
     public const int FloatsPerRecord = 12;
     /// <summary>Bytes per packed record (spec 5.12.4: 16 x 48 B per look).</summary>
     public const int BytesPerRecord = FloatsPerRecord * sizeof(float);
@@ -51,7 +63,7 @@ public static class InkRegions
 
     /// <summary>Offsets of a packed record's floats.</summary>
     public const int OffU0 = 0, OffU1 = 1, OffV0 = 2, OffV1 = 3, OffKind = 4, OffPattern = 5, OffRole = 6,
-                     OffPeriod = 7, OffContrast = 8, OffInset = 9;
+                     OffPeriod = 7, OffContrast = 8, OffInset = 9, OffWrap = 10;
 
     /// <summary>The kind code: the index in <see cref="GearGrammar.InkRegionKinds"/> (border 0, band 1, field 2), or -1.</summary>
     public static int KindCode(string kind) => GearGrammar.IndexOf(GearGrammar.InkRegionKinds, kind);
@@ -177,6 +189,7 @@ public static class InkRegions
         if (KindCode(r.Kind) < 0) throw new ArgumentException($"INK region kind '{r.Kind}' is not one of {string.Join(", ", GearGrammar.InkRegionKinds)} (D176)");
         if (PatternCode(r.PatternOrMotif) < 0) throw new ArgumentException($"INK region pattern '{r.PatternOrMotif}' is neither a field pattern nor a motif (spec 3.7.6)");
         if (RoleCode(r.Role) < 0) throw new ArgumentException($"INK region role '{r.Role}' is not an ink role (spec 3.7.4)");
+        if (!(r.Wrap >= 0f) || float.IsInfinity(r.Wrap)) throw new ArgumentException($"INK region wrap {r.Wrap} is not a chart's turn (0 on an open chart, else positive tiles)");
     }
 
     /// <summary>Step 3: the last ornament border that draws like an earlier one merges into it. False when none does.</summary>
@@ -211,9 +224,11 @@ public static class InkRegions
         return -1;
     }
 
+    // Two records on charts of different wraps never merge (JF): their u frames differ, so a union of their bounds would
+    // be drawn modulo only one of them.
     private static bool SameDrawing(InkRegion a, InkRegion b)
         => a.Kind == b.Kind && a.PatternOrMotif == b.PatternOrMotif && a.Role == b.Role && a.Period == b.Period
-           && a.Contrast == b.Contrast && a.Inset == b.Inset;
+           && a.Contrast == b.Contrast && a.Inset == b.Inset && a.Wrap == b.Wrap;
 
     private static InkRegion Union(InkRegion a, InkRegion b)
         => a with { U0 = Math.Min(a.U0, b.U0), U1 = Math.Max(a.U1, b.U1), V0 = Math.Min(a.V0, b.V0), V1 = Math.Max(a.V1, b.V1) };
@@ -241,6 +256,7 @@ public static class InkRegions
             f[o + OffPeriod] = r.Period;
             f[o + OffContrast] = r.Contrast;
             f[o + OffInset] = r.Inset;
+            f[o + OffWrap] = r.Wrap;
         }
         return f;
     }

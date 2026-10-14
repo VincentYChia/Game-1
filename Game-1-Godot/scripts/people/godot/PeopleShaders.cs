@@ -207,7 +207,9 @@ void fragment() {
     //   detail_atlas      the Texture2DArray of PeopleAtlas (Core's bytes and mips), anisotropic mipmapped and repeating (R4).
     //   ink_regions       the look's (or item's) INK region table, InkRegions.Pack's 16 x 12 floats as 48 vec4: record r is
     //                     vec4s 3r (u0, u1, v0, v1), 3r+1 (kind code, pattern code, role code, period) and 3r+2 (contrast,
-    //                     inset, reserved, reserved). A per-material-instance array: one instance per look (looks are few
+    //                     inset, wrap, reserved): the wrap (JF) is the u of one turn of the record's chart, 0 on an open
+    //                     chart, so pd_inside tests u, u + wrap and u - wrap and a record across the chart's theta seam is
+    //                     drawn on both sides of it. A per-material-instance array: one instance per look (looks are few
     //                     and cached, fact 172), because Godot has no instance-uniform arrays.
     //   family_pbr        one vec4 per CUSTOM3.g sub-class (SurfaceChart.SubClasses order; 16 slots): sheen, clearcoat,
     //                     anisotropy, and 1 where the family has a row (0: the marked family, drawn as the miss, D21).
@@ -296,11 +298,18 @@ vec3 pd_analytic(int shape, vec2 p) {
     if (shape == 7) return vec3(0.0, 0.0, cos(t * 8.0 * atan(p.y - 0.5, p.x - 0.5) / t));
     return vec3(0.0);
 }
-float pd_inside(vec4 b, vec2 uv) {
+float pd_inu(vec4 b, float u, float fw) {
+    return clamp(smoothstep(b.x - fw, b.x + fw, u) - smoothstep(b.y - fw, b.y + fw, u), 0.0, 1.0);
+}
+float pd_inside(vec4 b, float wrap, vec2 uv) {
     vec2 fw = max(fwidth(uv), vec2(1e-6));
     float inv = smoothstep(b.z - fw.y, b.z + fw.y, uv.y) - smoothstep(b.w - fw.y, b.w + fw.y, uv.y);
-    float inu = b.x < b.y ? smoothstep(b.x - fw.x, b.x + fw.x, uv.x) - smoothstep(b.y - fw.x, b.y + fw.x, uv.x) : 1.0;
-    return clamp(inv, 0.0, 1.0) * clamp(inu, 0.0, 1.0);
+    float inu = 1.0;
+    if (b.x < b.y) {
+        inu = pd_inu(b, uv.x, fw.x);
+        if (wrap > 0.0) inu = max(inu, max(pd_inu(b, uv.x + wrap, fw.x), pd_inu(b, uv.x - wrap, fw.x)));
+    }
+    return clamp(inv, 0.0, 1.0) * inu;
 }
 ";
 
@@ -389,7 +398,7 @@ void vertex() {
         int pd_pc = clamp(int(pd_r1.y + 0.5), 0, 28);
         vec4 pd_pr = pattern_rows[pd_pc];
         float pd_period = max(pd_r1.w, 1e-4) / max(pattern_scale[pd_pc], 1e-6);
-        float pd_in = pd_inside(pd_r0, pd_uv) * pd_seam;
+        float pd_in = pd_inside(pd_r0, pd_r2.z, pd_uv) * pd_seam;
         float pd_c = pd_r2.x * pd_amp * pd_in;
         float pd_h = 0.0;
         float pd_mask = 0.0;
@@ -452,7 +461,7 @@ void vertex() {
             float pd_hw = 0.5 * max(pd_b1.w, 0.0);
             pd_bm = 1.0 - smoothstep(pd_hw - pd_fz, pd_hw + pd_fz, abs(pd_z - pd_b2.y));
         } else if (pd_kind == 1) {
-            pd_bm = pd_inside(pd_b0, pd_uv);
+            pd_bm = pd_inside(pd_b0, pd_b2.z, pd_uv);
         }
         vec4 pd_bpr = pattern_rows[clamp(int(pd_b1.y + 0.5), 0, 28)];
         float pd_motif = 1.0;
@@ -887,7 +896,8 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
     /// Resolves the detail library's numbers into the shader's tables (spec 3.7.4 inkRoles, 3.7.8 edgeHighlight, 3.7.6
     /// patterns) and applies them to every detail material: the game passes the loaded <c>gear-details.json</c> library
     /// once it has loaded (PeopleLibrary.Context.Details). Until it has, the ink factors are 1 and the edge highlight is
-    /// off: INK draws nothing, which a warning says once, rather than a guessed copy of the library's numbers.
+    /// off: INK draws nothing, which <see cref="NewDetailLocked"/>'s warning says once, rather than a guessed copy of the
+    /// library's numbers. PeopleLibrary's open calls it with the game's library (JF).
     /// </summary>
     public static void ConfigureDetails(GearDetailsConfig details)
     {
@@ -947,8 +957,10 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
         if (_atlasFailure is not null) return false;
         try
         {
-            var layers = DetailAtlas.Build(DetailAtlas.Version);
-            InstallAtlasLocked(PeopleAtlas.FromLayers(layers), layers, PeriodScales(AtlasPeriodTexels()));
+            // The session's one texture (PeopleAtlas.Build caches it) over the process's one byte copy
+            // (DetailAtlas.Current): the review of F2e found a second, private texture made here (JF).
+            var layers = DetailAtlas.Current;
+            InstallAtlasLocked(PeopleAtlas.Build(DetailAtlas.Version), layers, PeriodScales(AtlasPeriodTexels()));
             return true;
         }
         catch (Exception e)
@@ -979,19 +991,16 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
     }
 
     /// <summary>
-    /// DetailAtlas.PeriodTexels (F2d): the texels ONE period of each layer spans along u, in LayerIds order. WHY BY NAME:
-    /// F2d writes that member in the same parallel step as this file (spec 14.1.3.1), and this file is built against the
-    /// frozen F1 API, which does not carry it yet, so the shader's one dependency on it is resolved here at run time; a
-    /// missing or malformed member throws, so the detail path stays OFF with one error rather than sampling every
-    /// pattern at a guessed cell size. JF, where F2d's and F2e's work first meet, can bind it directly.
+    /// DetailAtlas.PeriodTexels (F2d): the texels ONE period of each layer spans along u, in LayerIds order. F2e read it
+    /// by name while F2d wrote it in parallel; JF, where the two first meet, binds it directly. A malformed table still
+    /// throws, so the detail path stays OFF with one error rather than sampling every pattern at a guessed cell size.
     /// </summary>
     private static IReadOnlyList<(int U, int V)> AtlasPeriodTexels()
     {
-        var f = typeof(DetailAtlas).GetField("PeriodTexels", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
-        if (f?.GetValue(null) is IReadOnlyList<(int U, int V)> cells && cells.Count == DetailAtlas.LayerIds.Count
-            && cells.All(c => c.U > 0 && DetailAtlas.Size % c.U == 0))
+        var cells = DetailAtlas.PeriodTexels;
+        if (cells.Count == DetailAtlas.LayerIds.Count && cells.All(c => c.U > 0 && DetailAtlas.Size % c.U == 0))
             return cells;
-        throw new InvalidOperationException("DetailAtlas.PeriodTexels (F2d: one period's cell in texels per layer, each dividing the tile) is missing or malformed");
+        throw new InvalidOperationException("DetailAtlas.PeriodTexels (F2d: one period's cell in texels per layer, each dividing the tile) is malformed");
     }
 
     /// <summary>Per layer, the texture tiles one period spans (U / Size): pattern_scale's atlas entries.</summary>
@@ -1093,8 +1102,23 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
         return v;
     }
 
+    // Whether the "no detail tables" warning has been said this session (it is said once, at the first detail material
+    // made without them, never per material).
+    private static bool _tablesWarned;
+
     private static ShaderMaterial NewDetailLocked(Shader shader, string name, float[] inkTable, bool brightInk)
     {
+        // Misses loud (D21; the tenet's item 8): a detail material made before ConfigureDetails (or with no library at all)
+        // draws every INK region at factor 1 and no tier edge highlight - a look that silently lost its engraving and its
+        // polish line. The caller still gets the material (the atlas field and the finish draw), and the session is told
+        // once which call is missing.
+        if (_tables is null && !_tablesWarned)
+        {
+            _tablesWarned = true;
+            GD.PushWarning("[people] a detail material was made before PeopleShaders.ConfigureDetails (no detail library "
+                           + "loaded, or the caller never configured it): INK draws nothing and the tier edge highlight is off "
+                           + "on every detail material until the library's tables are set (spec 3.7.4, 3.7.8)");
+        }
         var m = new ShaderMaterial { Shader = shader, ResourceName = name };
         ApplyDetail(m);
         m.SetShaderParameter(PInkRegions, RegionUniform(inkTable));

@@ -68,8 +68,8 @@ public static partial class Program
                 Details = set.Details,
                 Probe = new PeopleProbe
                 {
-                    // Layers null by name, as PeopleLibrary passes it until AR1a adds PeopleConfigSet.Layers (see there).
-                    Ctx = probe.Ctx.WithPaths(GearPathMode.Legacy, HeldPathMode.Legacy, set.Details, layers: null),
+                    // The set's Layers (null until AR1a fills PeopleConfigSet.Layers), as PeopleLibrary passes it.
+                    Ctx = probe.Ctx.WithPaths(GearPathMode.Legacy, HeldPathMode.Legacy, set.Details, set.Layers),
                     Kit = probe.Kit, Builder = probe.Builder, Cfg = probe.Cfg, Par = probe.Par,
                     Assembler = new LookAssembler(catalog, cfg, set.Palette, set.Npc.Muted, set.Gear.SlotCodes, par) { Details = set.Details },
                 },

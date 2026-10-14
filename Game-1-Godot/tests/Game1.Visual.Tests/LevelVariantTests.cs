@@ -41,6 +41,25 @@ public class LevelVariantTests
     private static LevelVariant H => LevelVariant.For(GearGrammar.DetailLevel.LodH, Levels);
     private static LevelVariant V => LevelVariant.For(GearGrammar.DetailLevel.LodV, Levels);
 
+    /// <summary>
+    /// JF (the review of F2c, minor 3): every case here reads the hand-written <see cref="Levels"/> block; this one ties
+    /// it to the SHIPPED gear-details.json (F2a's levels row, read through F2a's own loader), so the variants the game's
+    /// makers build (PeopleLibrary reads the loaded library's levels through <see cref="LevelVariant.For"/>) are exactly
+    /// the ones these cases pin. A shipped hCellDiv or vArmCellDiv that moves turns it red - the shipped LOD-H and LOD-V
+    /// would then have left what the cases above proved, silently.
+    /// </summary>
+    [Fact]
+    public void TheShippedLevelsBlockIsTheOneTheseCasesPin()
+    {
+        var (cfg, warning, notices) = GearDetailsConfig.Load(Env.Root);
+        Assert.True(cfg is not null, $"gear-details*.json did not load: {warning}; {string.Join("; ", notices)}");
+        var shipped = cfg!.Levels;
+        _out.WriteLine($"shipped levels: {shipped}");
+        Assert.Equal(Levels, shipped);
+        Assert.Equal(H, LevelVariant.For(GearGrammar.DetailLevel.LodH, shipped));
+        Assert.Equal(V, LevelVariant.For(GearGrammar.DetailLevel.LodV, shipped));
+    }
+
     [Fact]
     public void EveryPlanomanBaseBuildsAtHAndV()
     {
