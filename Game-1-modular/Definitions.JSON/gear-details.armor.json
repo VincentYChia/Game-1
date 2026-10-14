@@ -1,0 +1,10 @@
+{
+  "metadata": { "version": "1.0", "created": "2026-10-13",
+                "purpose": "SYSTEM CONFIGURATION. Armor's modules (a.-prefixed), trim kits (a.-prefixed), variants added to shared modules (a.-prefixed words), tier rows (a.-prefixed), idioms and tag details, loaded by GearDetailsConfig.Load into the ONE shared detail library beside gear-details.json (people spec 3.7.10, 3.8.19.3; D118, D172, D173, D182). Armor-owned: the Foundation (F2a) ships it valid and empty; AR1a writes its rows from spec 3.8.19.3. A shared row is never redefined here, and a row both tracks need is promoted to gear-details.json at I0, never copied." },
+  "modules": {},
+  "moduleVariants": {},
+  "tiers": {},
+  "trimKits": {},
+  "idioms": {},
+  "tagDetails": []
+}

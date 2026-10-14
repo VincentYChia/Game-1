@@ -32,7 +32,12 @@ public static class IdiomResolver
     /// stratum's map by material family or kind (<see cref="IGearLayers.StratumIdiom"/>). Null when neither names one:
     /// an undressed asset is the loader's error, reported where the archetype is read.</summary>
     public static string? IdiomOf(string stratum, string materialFamily, string kind, string? own, IGearLayers layers)
-        => throw new NotImplementedException("IdiomResolver.IdiomOf is F2a's (people spec 14.1.3.1); F1c froze its signature");
+    {
+        ArgumentNullException.ThrowIfNull(layers);
+        // D123: an archetype that names its own idiom keeps it (a mail asset is mail on any outfit); everything else
+        // is dressed by its stratum's map, so the same arming coat is quilted under plate and under mail alike.
+        return !string.IsNullOrEmpty(own) ? own : layers.StratumIdiom(stratum, materialFamily, kind);
+    }
 
     /// <summary>
     /// The calls an idiom's trim kit puts on an edge of class <paramref name="edgeClass"/> at <paramref name="tier"/>
@@ -44,5 +49,23 @@ public static class IdiomResolver
     /// <see cref="GearGrammar.EdgeTakesModules"/>).
     /// </summary>
     public static IReadOnlyList<DetailCall> For(string idiom, string edgeClass, int tier, GearDetailsConfig cfg)
-        => throw new NotImplementedException("IdiomResolver.For is F2a's (people spec 14.1.3.1); F1c froze its signature");
+    {
+        ArgumentNullException.ThrowIfNull(cfg);
+        TierQuality.Q(tier);
+        // The idiom id comes from a loaded outfit or archetype, which the loaders bind at load (T91): an unknown one
+        // here is a caller's bug, so it throws instead of dressing the edge with nothing and calling that an absence.
+        if (!cfg.Idioms.TryGetValue(idiom, out var row))
+            throw new KeyNotFoundException($"no idiom '{idiom}' in the detail library (gear-details.armor.json idioms)");
+        // The exposure rule (spec 3.8.4): an inner or covered edge takes nothing, whatever the idiom says.
+        if (!GearGrammar.EdgeTakesModules(edgeClass)) return [];
+        // An edge class the idiom does not dress is an ABSENCE (D21): the mail idiom has no lead-edge kit, and a mail
+        // asset's front edge is simply plain.
+        if (!row.Edges.TryGetValue(edgeClass, out var kitId)) return [];
+        var kit = cfg.TrimKits[kitId];
+        var placedAt = "edge." + edgeClass;
+        var calls = new List<DetailCall>();
+        foreach (var call in kit.Calls)
+            if (call.ResolveAt(tier, "", placedAt) is { } resolved) calls.Add(resolved);
+        return calls;
+    }
 }

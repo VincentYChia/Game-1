@@ -248,6 +248,17 @@ public sealed class GearLooksConfig
                 Row("nameplate", "text", new[] { "who" }, null, "name"),
                 Row("geometry", "shape", new[] { "weight", "class", "tier", "coverage", "role", "build", "identity", "race" },
                     null, "kit"),
+                // Revision 4 (section 2.5.1, D121, D142, C1; F2a): the four rows the shared detail library brings. The
+                // finish is ONE row on the pseudo-surface "gear" (body, trim, grip and haft, worn and held: the hum is a
+                // region of these), because one law writes every one of them - gear-details.json finish x the surface's
+                // shading class, lerped by tier - and four rows claiming one law would be four places to disagree. INK
+                // is a VALUE channel ("albedoValue", never hue: it is not in ChannelLint.HueChannels, so the material's
+                // albedo row stays the only hue a gear surface has) and a normal; the held sign is shape. ChannelLint
+                // holds the new laws: ink never emits, flair never darkens, the finish is tier and the glint is grade.
+                Row("gear", "finish", new[] { "tier" }, "geometry.shape", "gearDetails.finish"),
+                Row("ink", "albedoValue", new[] { "tier" }, "geometry.shape", "gearDetails.inkRoles"),
+                Row("ink", "normal", Array.Empty<string>(), null, "gearDetails.patterns"),
+                Row("sign", "shape", new[] { "element" }, null, "visualRows.shape"),
             },
         };
     }

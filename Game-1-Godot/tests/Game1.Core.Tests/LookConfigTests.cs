@@ -88,6 +88,7 @@ public class LookConfigTests
     [Theory]
     [InlineData("gear", "flairTiming.humHz", "FlairTiming.HumHz")]
     [InlineData("gear", "channels[10].partner", "Channels[10].Partner")]
+    [InlineData("gear", "channels[24].source", "Channels[24].Source")]
     [InlineData("npc", "race.default", "Race.Default")]
     [InlineData("npc", "presets.guard.slots.chestplate.step", "Presets[guard].Slots[chestplate].Step")]
     [InlineData("npc", "tint.value", "Tint.Value")]

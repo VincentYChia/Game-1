@@ -79,6 +79,14 @@
     { "surface": "mark", "channel": "rimPresence", "facts": ["player"], "partner": null, "source": "player" },
     { "surface": "mark", "channel": "rimHue", "facts": ["team"], "partner": null, "source": "team", "reserved": true },
     { "surface": "nameplate", "channel": "text", "facts": ["who"], "partner": null, "source": "name" },
-    { "surface": "geometry", "channel": "shape", "facts": ["weight", "class", "tier", "coverage", "role", "build", "identity", "race"], "partner": null, "source": "kit" }
+    { "surface": "geometry", "channel": "shape", "facts": ["weight", "class", "tier", "coverage", "role", "build", "identity", "race"], "partner": null, "source": "kit" },
+    { "surface": "gear", "channel": "finish", "facts": ["tier"], "partner": "geometry.shape", "source": "gearDetails.finish",
+      "_": "Revision 4 (section 2.5.1, D121, D142): roughness + specular + metal on every gear surface that takes a finish (body, trim, grip, haft, worn and held; the hum is a region of these, not a surface), one row because one law writes them all: gear-details.json finish x the surface's shading class, lerped by tier. The class endpoints are structural shading and carry no fact; grade never reads this row (C4)." },
+    { "surface": "ink", "channel": "albedoValue", "facts": ["tier"], "partner": "geometry.shape", "source": "gearDetails.inkRoles",
+      "_": "Revision 4 (section 2.5.1, C1): INK's value modulation, the closed ink roles x0.55 to x1.25 and ink.edge from tiers.edgeHighlight, every bright role capped at luma 0.45. A VALUE channel, never hue, so it is not albedo: the idiom (worn) and the chassis ladder (held) that choose the trim kit are structure the geometry row carries, not a second fact here." },
+    { "surface": "ink", "channel": "normal", "facts": [], "partner": null, "source": "gearDetails.patterns",
+      "_": "Revision 4 (section 2.5.1): INK's normal perturbation (rings, quilting, flutes, planish) is detail only and carries no fact." },
+    { "surface": "sign", "channel": "shape", "facts": ["element"], "partner": null, "source": "visualRows.shape",
+      "_": "Revision 4 (section 2.5.1, D136): the held sign, the winning visual row's shape word stamped at every weapon's cartouche and built as the staff's focus. It is shape, so it needs no partner: it IS the hum's non-hue partner." }
   ]
 }

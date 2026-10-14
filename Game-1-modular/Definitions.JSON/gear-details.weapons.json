@@ -1,0 +1,8 @@
+{
+  "metadata": { "version": "1.0", "created": "2026-10-13",
+                "purpose": "SYSTEM CONFIGURATION. The held-only modules (w.-prefixed), trim kits (w.-prefixed), variants added to shared modules (w.-prefixed words) and the held rows of the shared tier axes (w.-prefixed: the point law, the section, the cheek), plus the per-item held budgets, loaded by GearDetailsConfig.Load into the ONE shared detail library beside gear-details.json (people spec 3.7.10, 3.9.12.4; D172, D173, D182). Weapons-owned: the Foundation (F2a) ships it valid and empty; WE1 writes its rows from spec 3.9.12.4. A shared row is never redefined here, and a row both tracks need is promoted to gear-details.json at I0, never copied." },
+  "modules": {},
+  "moduleVariants": {},
+  "tiers": {},
+  "trimKits": {}
+}

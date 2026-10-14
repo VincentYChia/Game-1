@@ -8,7 +8,7 @@ namespace Game1.Godot;
 // through exactly the code the game runs.
 
 /// <summary>
-/// The six people configs loaded from one content root, once (spec 3.0 "One holder, loaded once"): the four small
+/// The six people configs (and, from revision 4, the shared detail library) loaded from one content root, once (spec 3.0 "One holder, loaded once"): the four small
 /// files with built-in defaults (gear-looks, npc-looks, material-palette, viewmodel; WIS D26) and the two strict
 /// geometry files with none (humanoid-kit, weapon-models; CBS D20). <see cref="Available"/> is false exactly when a
 /// strict file failed: then <see cref="Kit"/> or <see cref="Weapons"/> is null, the people cannot be built, and
@@ -31,6 +31,15 @@ public sealed class PeopleConfigSet
     /// <summary>Null when weapon-models.json failed to load (then <see cref="Available"/> is false).</summary>
     public required WeaponModelsCatalog? Weapons { get; init; }
 
+    /// <summary>
+    /// The shared detail library (gear-details.json with its two namespaced extensions; spec 3.7.10, 3.8.19.1; review
+    /// 2, RV4R2-10; F2a), or null when gear-details.json is missing or refused. It never decides
+    /// <see cref="Available"/>: until AR8 and WE9 the legacy kit draws every person and reads no detail row, and after
+    /// them a missing library means layered and held gear build without details, never capsule mode (spec 3.8.19.1's
+    /// row). The game's context carries it through LookContext.WithPaths (F2f); AR1a adds <c>Layers</c> beside it.
+    /// </summary>
+    public required GearDetailsConfig? Details { get; init; }
+
     /// <summary>Both strict files loaded (D54): the people can be built. False forces capsule mode (D61).</summary>
     public bool Available => Kit is not null && Weapons is not null;
 
@@ -41,6 +50,15 @@ public sealed class PeopleConfigSet
     /// <summary>Every loader's notices (unknown keys, invalid entries), each prefixed with its file name, in the same
     /// order. Zero on the shipped files (W0c, W0d).</summary>
     public required IReadOnlyList<string> Notices { get; init; }
+
+    /// <summary>
+    /// The revision-4 gear files' warnings (the detail library's now; AR1a's layered files join them), one line each:
+    /// a missing or refused gear-details.json, a missing or refused extension. Kept apart from <see cref="Warnings"/>,
+    /// which is the six files' availability story (D54, D61): no gear file decides whether people can be built until
+    /// AR8 (spec 3.8.19.1), so a fixture root holding only the six files stays a six-file story. Printed once with the
+    /// others; empty on the shipped tree. Their error lines are in <see cref="Notices"/> like every loader's.
+    /// </summary>
+    public required IReadOnlyList<string> GearWarnings { get; init; }
 
     /// <summary>The canonical bytes of humanoid-kit.json, weapon-models.json and material-palette.json (empty for a file
     /// that could not be read): the last three inputs of PeopleCacheKey.Compose.</summary>
@@ -107,9 +125,19 @@ public static class PeopleConfigs
         var (weapons, ww, wn) = WeaponModelsCatalog.Load(root);
         Take(WeaponModelsCatalog.FileName, ww, wn);
 
+        // The detail library last (RV4R2-10): its own warnings list (see PeopleConfigSet.GearWarnings), its notices in
+        // the one list. The surface families are the engine's own (SurfaceChart.SubClasses, RF's fix 1): this holder is
+        // the one place that sees both Core's loader and the channel layout, so the library is linted against exactly
+        // the families the shader packs, with no second copy of the list anywhere.
+        var gearWarnings = new List<string>();
+        var (details, dw, dn) = GearDetailsConfig.Load(root, SurfaceChart.SubClasses);
+        if (dw is not null) gearWarnings.AddRange(dw.Split('\n'));
+        foreach (var n in dn) notices.Add($"[looks] gear-details: {n}");
+
         return new PeopleConfigSet
         {
             Root = root, Gear = gear, Npc = npc, Palette = palette, Viewmodel = viewmodel, Kit = kit, Weapons = weapons,
+            Details = details, GearWarnings = gearWarnings,
             Warnings = warnings, Notices = notices,
             KitBytes = CanonicalBytes(root, KitCatalog.FileName),
             WeaponBytes = CanonicalBytes(root, WeaponModelsCatalog.FileName),
@@ -149,7 +177,7 @@ public static class PeopleConfigs
         var set = Load(ContentPaths.TryGetContentRoot());
         // Once per process (D54): every warning, then every distinct notice. A strict file's warning already says the
         // consequence ("people are drawn as capsules"), so no second line repeats it.
-        foreach (var w in set.Warnings) Console.Error.WriteLine(w);
+        foreach (var w in set.Warnings.Concat(set.GearWarnings)) Console.Error.WriteLine(w);
         foreach (var n in set.Notices.Distinct(StringComparer.Ordinal)) Console.Error.WriteLine(n);
         return set;
     }

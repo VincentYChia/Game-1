@@ -1,4 +1,6 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using Game1.Core.Data;
 
 namespace Game1.Core.Looks;
 
@@ -235,5 +237,1631 @@ public sealed class GearDetailsConfig
     /// names it; notices are listed. Pure: the same bytes give the same library.
     /// </summary>
     public static (GearDetailsConfig? Config, string? Warning, IReadOnlyList<string> Notices) Load(string? contentRoot)
-        => throw new NotImplementedException("GearDetailsConfig.Load is F2a's (people spec 14.1.3.1); F1c froze its signature");
+        => Load(contentRoot, null);
+
+    /// <summary>
+    /// <see cref="Load(string?)"/>, with the surface families the engine's channel layout can draw
+    /// (<c>SurfaceChart.SubClasses</c>, RF's fix 1): every <c>surfaces</c> key and every <c>byMaterial</c> value must be
+    /// one of them, or the family would pack as the marked sub-class and draw as a miss on every piece of it.
+    ///
+    /// WHY A PARAMETER AND NOT A COPY. The family list lives once, in <c>scripts/people/SurfaceChart.cs</c>, which
+    /// Game1.Core cannot see (Core never references the engine side). A second list here would be the drifted copy the
+    /// tenet forbids; so the engine-side holder, PeopleConfigs, passes the one list in, and the game's library is
+    /// linted against exactly the words the shader packs. Core callers with no engine (the Core tests) pass null and
+    /// get every other lint; the families half is then held by the game's load (PeopleConfigsTests on the shipped tree).
+    /// </summary>
+    public static (GearDetailsConfig? Config, string? Warning, IReadOnlyList<string> Notices) Load(
+        string? contentRoot, IReadOnlyList<string>? surfaceFamilies)
+    {
+        if (contentRoot is null)
+            return (null, $"[details] no content root: {FileName} could not be located, so layered armor and held items " +
+                          "build without details (no modules; finish at the class baseline). The legacy kit is unaffected. " +
+                          "Check GAME1_CONTENT_ROOT.", []);
+        var defs = Path.Combine(contentRoot, "Definitions.JSON");
+        var shared = ReadText(Path.Combine(defs, FileName));
+        if (shared is null)
+            return (null, $"[details] {Path.Combine(defs, FileName)} is missing or unreadable, so layered armor and held items " +
+                          "build without details (no modules; finish at the class baseline). The legacy kit is unaffected.", []);
+        var lint = DetailLintContext.FromRoot(contentRoot, surfaceFamilies);
+        var (cfg, warning, notices) = Parse(shared, ReadText(Path.Combine(defs, ArmorFileName)),
+                                            ReadText(Path.Combine(defs, WeaponsFileName)), lint);
+        // The one-law and one-key lints read the OTHER gear files too (T54's shared half): their lines are notices of
+        // the library, so a track file that grows a second tier constant is loud on every load, in the game's log and in
+        // every test that holds the shipped tree to zero notices.
+        var cross = LintGearFiles(contentRoot);
+        return (cfg, warning, cross.Count == 0 ? notices : notices.Concat(cross).ToArray());
+    }
+
+    /// <summary>
+    /// The library from file TEXTS (the loader's whole posture, with no file system): <paramref name="armorJson"/> or
+    /// <paramref name="weaponsJson"/> null means that extension is missing. The posture, by file:
+    /// <list type="bullet">
+    /// <item><c>gear-details.json</c> is strict (spec 3.8.19.1): unparseable, or carrying any error, and there is NO
+    ///   library (null) and one warning; layered armor and held items then build without details.</item>
+    /// <item>an extension missing is one warning and its rows absent; unparseable, or carrying any error (a missing or
+    ///   wrong prefix, a redefinition, a variant word with no row, a call that binds nothing ...), and it is REFUSED
+    ///   WHOLE: one warning, every error listed, none of its rows merged. Half an extension could leave an idiom naming a
+    ///   kit that was dropped, a plausible partial dress; refused whole, every layered asset draws its idiom's miss, which
+    ///   is loud (spec 3.8.19.1's row).</item>
+    /// <item>an unknown key is one notice and is ignored; prose keys (<c>metadata</c>, <c>why</c>, <c>_...</c>) are silent.</item>
+    /// </list>
+    /// An error line starts with <c>error: </c> and names its file and key path; the lines come out in file order
+    /// (shared, armor, weapons), so two processes print the same lines.
+    /// </summary>
+    public static (GearDetailsConfig? Config, string? Warning, IReadOnlyList<string> Notices) Parse(
+        string sharedJson, string? armorJson, string? weaponsJson, DetailLintContext lint)
+    {
+        ArgumentNullException.ThrowIfNull(sharedJson);
+        ArgumentNullException.ThrowIfNull(lint);
+        var notices = new List<string>();
+        var warnings = new List<string>();
+
+        var shared = new DetailFile(FileName, GearGrammar.ModuleOwner.Shared, lint);
+        shared.ReadShared(sharedJson);
+        shared.ValidateShared();
+        notices.AddRange(shared.Lines);
+        if (shared.ErrorCount > 0 || shared.Shared is null)
+        {
+            warnings.Add($"[details] {FileName} would not load ({shared.ErrorCount} error(s); the first: {shared.FirstError}), " +
+                         "so layered armor and held items build without details (no modules; finish at the class baseline). " +
+                         "The legacy kit is unaffected.");
+            return (null, string.Join("\n", warnings), notices);
+        }
+
+        var accepted = new List<DetailFile>();
+        foreach (var (name, owner, text) in new[]
+                 {
+                     (ArmorFileName, GearGrammar.ModuleOwner.Armor, armorJson),
+                     (WeaponsFileName, GearGrammar.ModuleOwner.Held, weaponsJson),
+                 })
+        {
+            if (text is null)
+            {
+                warnings.Add($"[details] {name} is missing, so its rows are absent: " +
+                             (owner == GearGrammar.ModuleOwner.Armor
+                                 ? "every layered asset draws its idiom's miss (a magenta-banded edge) and one notice per idiom."
+                                 : "held items build with the shared rows only, and every held-only module is a miss."));
+                continue;
+            }
+            var ext = new DetailFile(name, owner, lint);
+            ext.ReadExtension(text);
+            ext.ValidateExtension(shared, accepted);
+            notices.AddRange(ext.Lines);
+            if (ext.ErrorCount > 0)
+            {
+                warnings.Add($"[details] {name} was refused whole ({ext.ErrorCount} error(s); the first: {ext.FirstError}), " +
+                             "so none of its rows are in the library and everything that names one draws its miss.");
+                continue;
+            }
+            accepted.Add(ext);
+        }
+
+        var cfg = DetailFile.Assemble(shared, accepted, notices);
+        return (cfg, warnings.Count == 0 ? null : string.Join("\n", warnings), notices);
+    }
+
+    /// <summary>
+    /// T54's one-law and one-key half over the OTHER gear files of a content root (spec 3.7.8, 3.7.10; review RV4R-50):
+    /// <c>weapon-models.json</c>, <c>gear-layers.json</c>, every <c>gear-outfits-*.json</c>, <c>gear-fit-*.json</c> and
+    /// <c>weapon-parts-*.json</c> (each glob sorted by name), and the two extensions outside their own <c>tiers</c> blocks.
+    /// Three rules, one error line each, in file order:
+    /// <list type="number">
+    /// <item><b>a tier row outside the one table:</b> an object carrying an <c>axis</c> that is a tier axis and a
+    ///   <c>type</c> that is a row type ("a second constant on the same axis is a BUG", VTL:230);</item>
+    /// <item><b>a second tier constant:</b> a key named like a shared tier row (<c>length</c>, <c>density</c>,
+    ///   <c>ornament</c> ...) holding a tier law's shape, a 2- or 4-entry list of numbers or words (a weapon-models.json
+    ///   that grew its own <c>length</c> ladder), anywhere but in the module schema's own sizes (below);</item>
+    /// <item><b>one key per fact:</b> a number under one of the library's own fact keys (<see cref="OneKeyFacts"/>: the
+    ///   levels, the depth thresholds, the budgets, the keep-out pad, the bright cap and <c>proudMin</c>, layered gear's
+    ///   one <c>bandMin</c>) in any other gear file: a fact two files carry is a fact two files will disagree on.</item>
+    /// </list>
+    /// WHERE RULE 2 DOES NOT LOOK (review of F2a). A module row's size blocks and a call's <c>params</c> hold the module's
+    /// own SIZES, in plan units or tiles, and their names may be a tier row's: the armor block's <c>a.fringe</c> carries
+    /// <c>params.worn.length</c> [0.040, 0.070], a strand-length RANGE (spec 3.7.5: "T1 long, T4 shorter"; read as a [t1,
+    /// t4] ladder it would say the opposite). "One law" forbids two rows of one name AND meaning; a size and a tier
+    /// multiplier share only the name. So rule 2's shape test skips an extension's <c>modules</c> and <c>moduleVariants</c>
+    /// blocks (the same module schema gear-details.json's own modules use, which this scan never reads, and which
+    /// <see cref="DetailFile"/> lints row by row: every axis a module names is a typed row of the one table) and every
+    /// <c>params</c> object in any gear file (a call's sizes, the same schema). Rules 1 and 3 still read them: a typed
+    /// tier row or a library fact is unambiguous wherever it is written.
+    ///
+    /// humanoid-kit.json is not scanned: it is lane C's until JC1, and its <c>layering</c> numbers bind only the legacy
+    /// kit's remaining pieces (spec 3.7.10). Zero lines on the shipped tree. An unreadable or unparseable file (a
+    /// duplicate key included, <see cref="ParseWhole"/>) is skipped here: its own loader reports it.
+    /// </summary>
+    public static IReadOnlyList<string> LintGearFiles(string contentRoot)
+    {
+        var defs = Path.Combine(contentRoot, "Definitions.JSON");
+        var files = new List<string> { "weapon-models.json", "gear-layers.json" };
+        foreach (var pattern in new[] { "gear-outfits-*.json", "gear-fit-*.json", "weapon-parts-*.json" })
+        {
+            string[] found;
+            try { found = Directory.Exists(defs) ? Directory.GetFiles(defs, pattern) : []; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { found = []; }
+            files.AddRange(found.Select(Path.GetFileName).OfType<string>().OrderBy(n => n, StringComparer.Ordinal));
+        }
+        files.Add(ArmorFileName);
+        files.Add(WeaponsFileName);
+        var errors = new List<string>();
+        foreach (var name in files)
+        {
+            if (ReadText(Path.Combine(defs, name)) is not { } text) continue;
+            JsonNode? root;
+            try { root = ParseWhole(text); }
+            catch (JsonException) { continue; }
+            var isExtension = name is ArmorFileName or WeaponsFileName;
+            ScanForSecondLaws(name, root, "", isExtension, sizes: false, errors);
+        }
+        return errors;
+    }
+
+    /// <summary>
+    /// Parses a gear file WHOLE: the text, then every object and array under it, so a key written twice in one object, at
+    /// any depth, is a <see cref="JsonException"/> here and never later. WHY: on .NET 8 a parsed JsonObject fills its
+    /// dictionary lazily, so <c>JsonNode.Parse</c> accepts a duplicate key and the FIRST READ of that object throws
+    /// ArgumentException, past every <c>catch (JsonException)</c>, out of the loader and out of the game's boot (review of
+    /// F2a). A duplicate key is an unparseable file (spec 3.8.19.1's strict posture), reported as such, never thrown
+    /// (spec 4.6). The message keeps .NET's, which names the key.
+    /// </summary>
+    internal static JsonNode? ParseWhole(string json)
+    {
+        var root = JsonNode.Parse(json);
+        try { Walk(root); }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException)
+        {
+            throw new JsonException($"a key appears twice in one object ({e.Message})", e);
+        }
+        return root;
+
+        static void Walk(JsonNode? node)
+        {
+            switch (node)
+            {
+                case JsonObject o:
+                    foreach (var (_, v) in o) Walk(v);
+                    break;
+                case JsonArray a:
+                    foreach (var v in a) Walk(v);
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The library's own facts (spec 3.7.10): each of these numbers lives ONCE, in gear-details.json, and is read by
+    /// reference everywhere else ("one key per fact", review RV4R-50). <c>proudMin</c> is the roll's, which spec 3.7.10
+    /// makes the one <c>bandMin</c> of layered gear (gear-layers.json's <c>strata.trim.delta</c> names it by reference).
+    /// </summary>
+    public static readonly IReadOnlyList<string> OneKeyFacts =
+    [
+        "hTiles", "hCellDiv", "vArmCellDiv", "hResident", "hLeaveTiles", "hStealTiles",
+        "reliefMinPx", "inkLineMinPx", "inkMinPeriodPx", "inkFullPeriodPx", "silMinPlan",
+        "patternsPerFragment", "inkRegionsPerLook", "featurePad", "brightLumaCap", "proudMin",
+    ];
+
+    /// <summary>The shared tier rows' ids as the spec prints them (spec 3.7.10): a key named like one of these, holding a
+    /// tier law's shape in another gear file, is a second constant on its axis.</summary>
+    private static readonly IReadOnlyList<string> SharedTierIds =
+    [
+        "bevel", "cornerE", "tipRatio.crest", "edgeHighlight", "jitter", "density", "length", "ornament", "inkBright",
+        "thread", "rowEdge", "eyelets", "buckle", "stamp",
+    ];
+
+    /// <summary>One node of the scan. <paramref name="sizes"/> is true inside the module schema's own sizes (an
+    /// extension's module rows, any <c>params</c>), where rule 2's shape test is not applied (see
+    /// <see cref="LintGearFiles"/>); rules 1 and 3 apply everywhere.</summary>
+    private static void ScanForSecondLaws(string file, JsonNode? node, string path, bool isExtension, bool sizes, List<string> errors)
+    {
+        switch (node)
+        {
+            case JsonObject o:
+                if (o.TryGetPropertyValue("axis", out var axis) && axis is JsonValue av && av.GetValueKind() == JsonValueKind.String
+                    && GearGrammar.QNumber(av.GetValue<string>()) > 0
+                    && o.TryGetPropertyValue("type", out var type) && type is JsonValue tv && tv.GetValueKind() == JsonValueKind.String
+                    && GearGrammar.IndexOf(GearGrammar.TierRowTypes, tv.GetValue<string>()) >= 0)
+                    errors.Add($"error: {file} {path}: a tier row outside gear-details.json tiers; every tier number lives " +
+                               "in the one table (spec 3.7.8, VTL:230)");
+                foreach (var (key, value) in o)
+                {
+                    if (SelectorParser.IsProse(key)) continue;
+                    // An extension's own tiers block IS part of the one table (prefixed rows): not scanned here.
+                    if (isExtension && path.Length == 0 && key == "tiers") continue;
+                    var p = path.Length == 0 ? key : path + "." + key;
+                    if (!sizes && GearGrammar.IndexOf(SharedTierIds, key) >= 0 && IsTierLawShape(value))
+                        errors.Add($"error: {file} {p}: a second tier constant for the shared row '{key}'; read " +
+                                   "gear-details.json tiers through TierQuality instead (spec 3.7.8)");
+                    if (GearGrammar.IndexOf(OneKeyFacts, key) >= 0 && IsNumeric(value))
+                        errors.Add($"error: {file} {p}: '{key}' is the detail library's fact (gear-details.json); one key per " +
+                                   "fact, read it by reference (spec 3.7.10, RV4R-50)");
+                    // Into the module schema's sizes: an extension's module rows (top-level modules and moduleVariants),
+                    // or any params object (a call's sizes, or a module row's size blocks).
+                    var intoSizes = sizes || key == "params"
+                                    || isExtension && path.Length == 0 && key is "modules" or "moduleVariants";
+                    ScanForSecondLaws(file, value, p, isExtension, intoSizes, errors);
+                }
+                break;
+            case JsonArray a:
+                for (var i = 0; i < a.Count; i++) ScanForSecondLaws(file, a[i], $"{path}[{i}]", isExtension, sizes, errors);
+                break;
+        }
+    }
+
+    /// <summary>A tier law's shape: [t1, t4] or [t1, t2, t3, t4], numbers or words, or a typed row object.</summary>
+    private static bool IsTierLawShape(JsonNode? value)
+    {
+        if (value is JsonObject o) return o.ContainsKey("axis") || o.ContainsKey("type");
+        if (value is not JsonArray a || (a.Count != 2 && a.Count != 4)) return false;
+        return a.All(e => e is JsonValue v && v.GetValueKind() == JsonValueKind.Number)
+               || a.Count == 4 && a.All(e => e is JsonValue v && v.GetValueKind() == JsonValueKind.String);
+    }
+
+    private static bool IsNumeric(JsonNode? value)
+        => value is JsonValue v && v.GetValueKind() == JsonValueKind.Number
+           || value is JsonArray a && a.Count > 0 && a.All(e => e is JsonValue ev && ev.GetValueKind() == JsonValueKind.Number);
+
+    /// <summary>A file's text, or null when it cannot be read (missing, locked, a directory): the caller turns null into
+    /// its posture's one warning, never an exception at boot.</summary>
+    internal static string? ReadText(string path)
+    {
+        try { return File.ReadAllText(path); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return null; }
+    }
+}
+
+/// <summary>
+/// What the detail library's load lints against that lives in OTHER files (T54): the palette's material keys and
+/// shading classes (byMaterial is keyed by every palette key and only those, RV4R2-8; every class a palette material
+/// uses has a finish row), the surface families the engine can pack (null in Core: see
+/// <see cref="GearDetailsConfig.Load(string?, IReadOnlyList{string}?)"/>) and the words gear must never wear
+/// (<see cref="DetailReservedWords"/>). Built from a content root by <see cref="FromRoot"/>, or by a test from fixtures.
+/// </summary>
+public sealed record DetailLintContext(IReadOnlyList<string> PaletteKeys, IReadOnlyList<string> ShadingClasses,
+                                       IReadOnlyList<string>? SurfaceFamilies, DetailReservedWords Reserved)
+{
+    /// <summary>The context of a content root: material-palette.json, gear-looks.json, npc-looks.json and
+    /// visual-rows.json through their own loaders (each falls back to its built-in on its own posture, never throwing).</summary>
+    public static DetailLintContext FromRoot(string contentRoot, IReadOnlyList<string>? surfaceFamilies)
+    {
+        var palette = MaterialPaletteConfig.Load(contentRoot).Config;
+        var gear = GearLooksConfig.Load(contentRoot).Config;
+        var npc = NpcLooksConfig.Load(contentRoot).Config;
+        var rows = new VisualRows();
+        rows.Load(contentRoot);
+        var keys = palette.Materials.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
+        var classes = palette.Materials.Values.Select(m => m.Mat).Distinct(StringComparer.Ordinal)
+                             .OrderBy(k => k, StringComparer.Ordinal).ToArray();
+        return new DetailLintContext(keys, classes, surfaceFamilies, DetailReservedWords.Of(gear, npc, rows));
+    }
+}
+
+/// <summary>
+/// T-D7, C2 (spec 3.7.6; RV4-R35, review RV4R-43): the words gear must never wear, because each already MEANS
+/// something on screen: the 18 glyph silhouettes (the 17 enchantment glyphs and the miss glyph: a carved Chevron would
+/// read as a damage enchantment), the 17 glyph-table families, the 8 faction emblem shapes, the element shape words and
+/// the sibling words (a <c>wave</c> field would read as water). A motif, and every module kind and variant that reaches
+/// SIL or RELIEF, is disjoint from all of them, case-insensitively.
+///
+/// WHY READ FROM THE FILES. Every list here is the shipped table itself (gear-looks.json's glyphs, npc-looks.json's
+/// emblem shapes, visual-rows.json's shapes and siblings), never a typed copy: a glyph or a shape word added tomorrow is
+/// reserved the same day. The 18 glyph names are the gear-looks glyph table's 17 values plus its miss glyph, which are
+/// today exactly the engine's DecorGlyphs.Glyph names (Core cannot see that enum; GearDetailsConfigTests types the 18
+/// and holds the table to them, so a glyph added to one side only goes red).
+/// </summary>
+public sealed record DetailReservedWords(IReadOnlyList<string> Glyphs, IReadOnlyList<string> GlyphFamilies,
+                                         IReadOnlyList<string> EmblemShapes, IReadOnlyList<string> ShapeWords,
+                                         IReadOnlyList<string> SiblingWords)
+{
+    /// <summary>The reserved words of the loaded tables, each list sorted (ordinal) so a notice reads the same everywhere.</summary>
+    public static DetailReservedWords Of(GearLooksConfig gear, NpcLooksConfig npc, VisualRows rows)
+    {
+        static string[] Sorted(IEnumerable<string> words)
+            => words.Where(w => !string.IsNullOrEmpty(w)).Distinct(StringComparer.Ordinal).OrderBy(w => w, StringComparer.Ordinal).ToArray();
+        var siblings = new List<string> { rows.Miss.Sibling };
+        foreach (var key in rows.Keys)
+            if (rows.TryGet(key, out var row)) siblings.Add(row.Sibling);
+        return new DetailReservedWords(Sorted(gear.Glyphs.Values.Append(gear.GlyphMiss)), Sorted(gear.Glyphs.Keys),
+                                       Sorted(npc.Emblems.Shapes), Sorted(rows.Shapes.Keys), Sorted(siblings));
+    }
+
+    /// <summary>What a word collides with (<c>the emblem shape 'diamond'</c>), compared case-insensitively, the word
+    /// itself and, for a prefixed word (<c>w.crescent</c>), the word without its prefix; null when it is free.</summary>
+    public string? Collision(string word)
+    {
+        foreach (var w in new[] { word, Unprefixed(word) }.Distinct(StringComparer.Ordinal))
+        {
+            foreach (var (list, what) in new[]
+                     {
+                         (Glyphs, "the glyph"), (GlyphFamilies, "the glyph family"), (EmblemShapes, "the emblem shape"),
+                         (ShapeWords, "the element shape word"), (SiblingWords, "the sibling word"),
+                     })
+                foreach (var reserved in list)
+                    if (string.Equals(reserved, w, StringComparison.OrdinalIgnoreCase)) return $"{what} '{reserved}'";
+        }
+        return null;
+    }
+
+    private static string Unprefixed(string word)
+        => word.StartsWith(GearGrammar.ArmorPrefix, StringComparison.Ordinal) || word.StartsWith(GearGrammar.HeldPrefix, StringComparison.Ordinal)
+            ? word[2..]
+            : word;
+}
+
+/// <summary>
+/// One gear-details file read and linted (spec 3.7.10; T54's shared half): the loader behind
+/// <see cref="GearDetailsConfig.Parse"/>. It reads a file into rows, then checks every row against the rows it may see
+/// (the shared file sees itself; an extension sees the shared file and itself, never the other extension, because the
+/// two namespaces never reference each other), writing one line per problem: <c>error: &lt;file&gt; &lt;path&gt;: ...</c>
+/// for a broken law, <c>&lt;file&gt; &lt;path&gt;: unknown key, ignored</c> for a word nobody reads.
+///
+/// WHY EVERY CHECK IS HERE AND NOT IN THE BUILDERS. "Everything binds at load, or the load fails" (spec 3.7.3 item 9):
+/// the effect maker's weaker posture, a runtime Unbound counter, is how 8 of 26 shape words fell through three tables
+/// unseen. So a variant word with no row, a call in another shape, a selector no anchor kind can bind, a held call
+/// reading the worn block, a tier number outside the one table, a namespace in the wrong file and a word that already
+/// means an element or a faction are all refused HERE, at load, by name, before any builder runs.
+/// </summary>
+internal sealed class DetailFile
+{
+    public readonly string File;
+    public readonly GearGrammar.ModuleOwner Owner;
+    private readonly DetailLintContext _lint;
+
+    /// <summary>Every error and notice line, in file order.</summary>
+    public readonly List<string> Lines = new();
+    public int ErrorCount { get; private set; }
+    public string? FirstError { get; private set; }
+
+    // Rows in file order (T62: no dictionary order reaches a result).
+    public readonly List<(string Id, ModuleRow Row)> Modules = new();
+    public readonly List<TierRow> Tiers = new();
+    public readonly List<(TrimKit Kit, string Path)> Kits = new();
+    public readonly List<(string Module, string Word, JsonObject Row, string Path)> ModuleVariants = new();
+    public readonly List<(IdiomRow Row, string Path)> Idioms = new();
+    public readonly List<(TagDetailRow Row, string Path)> TagDetails = new();
+    public HeldBudgets? HeldBudgets;
+
+    /// <summary>The shared file's own blocks (null for an extension, or when the shared file did not parse).</summary>
+    public SharedBlocks? Shared;
+
+    public DetailFile(string file, GearGrammar.ModuleOwner owner, DetailLintContext lint)
+    {
+        File = file;
+        Owner = owner;
+        _lint = lint;
+    }
+
+    /// <summary>The namespace of this file's ids in the merged blocks: none, <c>a.</c> or <c>w.</c>.</summary>
+    public string Prefix => Owner switch
+    {
+        GearGrammar.ModuleOwner.Armor => GearGrammar.ArmorPrefix,
+        GearGrammar.ModuleOwner.Held => GearGrammar.HeldPrefix,
+        _ => "",
+    };
+
+    /// <summary>The shared file's blocks that no extension may carry.</summary>
+    public sealed record SharedBlocks(int DetailVersion, DepthThresholds Depths, IReadOnlyList<FinishClassRow> Finish,
+                                      InkRoleTable InkRoles, IReadOnlyList<(string Material, string Family)> ByMaterial,
+                                      IReadOnlyList<(string Family, IReadOnlyList<string> Patterns)> Surfaces,
+                                      IReadOnlyList<PatternRow> Patterns, IReadOnlyList<string> Motifs, KeepOutRows KeepOuts,
+                                      DetailLevels Levels, DetailBudgets Budgets);
+
+    // ---- lines -----------------------------------------------------------------------------------------------------
+
+    private void Error(string path, string message)
+    {
+        var line = $"error: {File} {path}: {message}";
+        Lines.Add(line);
+        ErrorCount++;
+        FirstError ??= $"{path}: {message}";
+    }
+
+    private void Notice(string path, string message) => Lines.Add($"{File} {path}: {message}");
+
+    /// <summary>A row-level failure: the row is invalid (D21), its one error line names it, and reading moves on.</summary>
+    private sealed class RowError(string path, string message) : Exception(message)
+    {
+        public string Path { get; } = path;
+    }
+
+    private static string Join(string path, string key) => path.Length == 0 ? key : path + "." + key;
+
+    // ---- reading helpers (throw RowError; caught per row) ----------------------------------------------------------
+
+    private static JsonObject Obj(JsonNode? n, string path)
+        => n as JsonObject ?? throw new RowError(path, $"expected an object, got {KindOf(n)}");
+
+    private static JsonArray Arr(JsonNode? n, string path)
+        => n as JsonArray ?? throw new RowError(path, $"expected an array, got {KindOf(n)}");
+
+    private static string Str(JsonNode? n, string path)
+        => n is JsonValue v && v.GetValueKind() == JsonValueKind.String && v.GetValue<string>() is { Length: > 0 } s
+            ? s
+            : throw new RowError(path, $"expected a word, got {KindOf(n)}");
+
+    private static double Num(JsonNode? n, string path)
+        => n is JsonValue v && v.GetValueKind() == JsonValueKind.Number && v.TryGetValue<double>(out var d) && double.IsFinite(d)
+            ? d
+            : throw new RowError(path, $"expected a number, got {KindOf(n)}");
+
+    private static int Int(JsonNode? n, string path)
+    {
+        var d = Num(n, path);
+        if (d != Math.Floor(d) || d < int.MinValue || d > int.MaxValue) throw new RowError(path, "expected a whole number");
+        return (int)d;
+    }
+
+    private static bool Bool(JsonNode? n, string path)
+        => n is JsonValue v && v.GetValueKind() is JsonValueKind.True or JsonValueKind.False
+            ? v.GetValue<bool>()
+            : throw new RowError(path, $"expected true or false, got {KindOf(n)}");
+
+    private static JsonNode? Required(JsonObject o, string key, string path)
+        => o.TryGetPropertyValue(key, out var n) ? n : throw new RowError(Join(path, key), "missing (the row is invalid, D21)");
+
+    private static IReadOnlyList<double> Nums(JsonNode? n, string path, int count)
+    {
+        var a = Arr(n, path);
+        if (a.Count != count) throw new RowError(path, $"expected {count} numbers, got {a.Count}");
+        return a.Select((e, i) => Num(e, $"{path}[{i}]")).ToArray();
+    }
+
+    private static IReadOnlyList<string> Words(JsonNode? n, string path)
+    {
+        var a = Arr(n, path);
+        return a.Select((e, i) => Str(e, $"{path}[{i}]")).ToArray();
+    }
+
+    private static IEnumerable<(string Key, JsonNode? Value)> Entries(JsonObject o)
+    {
+        foreach (var (k, v) in o)
+            if (!SelectorParser.IsProse(k)) yield return (k, v);
+    }
+
+    private void OnlyKnown(JsonObject o, string path, params string[] known)
+    {
+        foreach (var (k, _) in Entries(o))
+            if (Array.IndexOf(known, k) < 0) Notice(Join(path, k), "unknown key, ignored");
+    }
+
+    private static string KindOf(JsonNode? n) => n switch
+    {
+        null => "null",
+        JsonObject => "an object",
+        JsonArray => "an array",
+        _ => n.GetValueKind().ToString().ToLowerInvariant(),
+    };
+
+    /// <summary>Reads one row; a RowError becomes one error line naming the row's path, and the row is skipped.</summary>
+    private T? Row<T>(Func<T> read) where T : class
+    {
+        try { return read(); }
+        catch (RowError e)
+        {
+            Error(e.Path, e.Message);
+            return null;
+        }
+    }
+
+    /// <summary>The file's root object, parsed WHOLE (<see cref="GearDetailsConfig.ParseWhole"/>): a duplicate key at any
+    /// depth is this one "not valid JSON" line (no library for the shared file; an extension refused whole), never an
+    /// ArgumentException on a later first read.</summary>
+    private JsonObject? Root(string json)
+    {
+        try
+        {
+            if (GearDetailsConfig.ParseWhole(json) is JsonObject o) return o;
+            Error("(root)", "the file is not a JSON object");
+        }
+        catch (JsonException e)
+        {
+            Error("(root)", $"not valid JSON: {e.Message}");
+        }
+        return null;
+    }
+
+    // ---- the shared file -------------------------------------------------------------------------------------------
+
+    private static readonly string[] SharedKeys =
+    [
+        "depthsByPx", "tiers", "finish", "inkRoles", "byMaterial", "surfaces", "patterns", "motifs", "modules",
+        "trimKits", "keepouts", "levels", "budgets",
+    ];
+
+    public void ReadShared(string json)
+    {
+        if (Root(json) is not { } root) return;
+        OnlyKnown(root, "", SharedKeys);
+        try
+        {
+            // metadata is prose, but metadata.detailVersion is the one read key in it (spec 3.7.10): it enters every
+            // piece key, so a change of the library's meaning re-meshes every cached piece.
+            var meta = Obj(Required(root, "metadata", ""), "metadata");
+            var version = Int(Required(meta, "detailVersion", "metadata"), "metadata.detailVersion");
+            if (version < 1) throw new RowError("metadata.detailVersion", "must be 1 or more");
+
+            var depthsNode = Obj(Required(root, "depthsByPx", ""), "depthsByPx");
+            OnlyKnown(depthsNode, "depthsByPx", "reliefMinPx", "inkLineMinPx", "inkMinPeriodPx", "inkFullPeriodPx", "silMinPlan");
+            double D(string k) => Num(Required(depthsNode, k, "depthsByPx"), "depthsByPx." + k);
+            var depths = new DepthThresholds(D("reliefMinPx"), D("inkLineMinPx"), D("inkMinPeriodPx"), D("inkFullPeriodPx"), D("silMinPlan"));
+
+            ReadTiers(Obj(Required(root, "tiers", ""), "tiers"));
+
+            var finish = new List<FinishClassRow>();
+            foreach (var (cls, node) in Entries(Obj(Required(root, "finish", ""), "finish")))
+                if (Row(() => ReadFinish(cls, node, "finish." + cls)) is { } f) finish.Add(f);
+
+            var ink = ReadInkRoles(Obj(Required(root, "inkRoles", ""), "inkRoles"));
+
+            var byMaterial = new List<(string, string)>();
+            foreach (var (mat, node) in Entries(Obj(Required(root, "byMaterial", ""), "byMaterial")))
+                byMaterial.Add((mat, Str(node, "byMaterial." + mat)));
+
+            var surfaces = new List<(string, IReadOnlyList<string>)>();
+            foreach (var (fam, node) in Entries(Obj(Required(root, "surfaces", ""), "surfaces")))
+            {
+                var w = Words(node, "surfaces." + fam);
+                if (w.Count != GearGrammar.MaxTier) throw new RowError("surfaces." + fam, $"a surface ladder has {GearGrammar.MaxTier} rungs, T1-T4");
+                surfaces.Add((fam, w));
+            }
+
+            var patterns = new List<PatternRow>();
+            foreach (var (id, node) in Entries(Obj(Required(root, "patterns", ""), "patterns")))
+                if (Row(() => ReadPattern(id, node, "patterns." + id)) is { } pr) patterns.Add(pr);
+
+            var motifs = Words(Required(root, "motifs", ""), "motifs");
+
+            ReadModules(Obj(Required(root, "modules", ""), "modules"));
+            ReadKits(Obj(Required(root, "trimKits", ""), "trimKits"));
+
+            var keep = Obj(Required(root, "keepouts", ""), "keepouts");
+            OnlyKnown(keep, "keepouts", "glyphReserve", "featurePad");
+            var reserves = new List<GlyphReserve>();
+            foreach (var (name, node) in Entries(Obj(Required(keep, "glyphReserve", "keepouts"), "keepouts.glyphReserve")))
+            {
+                var p = "keepouts.glyphReserve." + name;
+                var o = Obj(node, p);
+                OnlyKnown(o, p, "s", "theta");
+                var s = Nums(Required(o, "s", p), p + ".s", 2);
+                var t = Nums(Required(o, "theta", p), p + ".theta", 2);
+                reserves.Add(new GlyphReserve(name, s[0], s[1], t[0], t[1]));
+            }
+            var keepOuts = new KeepOutRows(reserves, Num(Required(keep, "featurePad", "keepouts"), "keepouts.featurePad"));
+
+            var lv = Obj(Required(root, "levels", ""), "levels");
+            OnlyKnown(lv, "levels", "hTiles", "hCellDiv", "vArmCellDiv", "hResident", "hLeaveTiles", "hStealTiles");
+            var levels = new DetailLevels(Num(Required(lv, "hTiles", "levels"), "levels.hTiles"),
+                                          Int(Required(lv, "hCellDiv", "levels"), "levels.hCellDiv"),
+                                          Int(Required(lv, "vArmCellDiv", "levels"), "levels.vArmCellDiv"),
+                                          Int(Required(lv, "hResident", "levels"), "levels.hResident"),
+                                          Num(Required(lv, "hLeaveTiles", "levels"), "levels.hLeaveTiles"),
+                                          Num(Required(lv, "hStealTiles", "levels"), "levels.hStealTiles"));
+
+            var bu = Obj(Required(root, "budgets", ""), "budgets");
+            OnlyKnown(bu, "budgets", "patternsPerFragment", "inkRegionsPerLook");
+            var budgets = new DetailBudgets(Int(Required(bu, "patternsPerFragment", "budgets"), "budgets.patternsPerFragment"),
+                                            Int(Required(bu, "inkRegionsPerLook", "budgets"), "budgets.inkRegionsPerLook"));
+
+            Shared = new SharedBlocks(version, depths, finish, ink, byMaterial, surfaces, patterns, motifs, keepOuts, levels, budgets);
+        }
+        catch (RowError e)
+        {
+            // A block of the shared file that will not read leaves no library (strict, spec 3.8.19.1).
+            Error(e.Path, e.Message);
+        }
+    }
+
+    private FinishClassRow ReadFinish(string cls, JsonNode? node, string path)
+    {
+        var o = Obj(node, path);
+        OnlyKnown(o, path, "raw", "polished");
+        var raw = Nums(Required(o, "raw", path), path + ".raw", 3);
+        var pol = Nums(Required(o, "polished", path), path + ".polished", 3);
+        return new FinishClassRow(cls, new FinishTriple((float)raw[0], (float)raw[1], (float)raw[2]),
+                                  new FinishTriple((float)pol[0], (float)pol[1], (float)pol[2]));
+    }
+
+    private InkRoleTable ReadInkRoles(JsonObject o)
+    {
+        var factors = new Dictionary<string, double>(StringComparer.Ordinal);
+        string? edgeRow = null;
+        double cap = 0;
+        IReadOnlyList<string> bright = [];
+        foreach (var (k, v) in Entries(o))
+        {
+            var p = "inkRoles." + k;
+            if (k == "brightLumaCap") cap = Num(v, p);
+            else if (k == "brightRoles") bright = Words(v, p);
+            else if (k == "ink.edge")
+            {
+                // ink.edge's factor is the tier's edge highlight: the file names the row, never a number, so the one
+                // law of the sharpness axis cannot be typed twice (spec 3.7.4).
+                var s = Str(v, p);
+                if (!s.StartsWith("tiers.", StringComparison.Ordinal))
+                    throw new RowError(p, "ink.edge names its tier row (\"tiers.<row>\"), never a number");
+                edgeRow = s["tiers.".Length..];
+            }
+            else if (GearGrammar.IndexOf(GearGrammar.InkRoles, k) >= 0) factors[k] = Num(v, p);
+            else Error(p, $"'{k}' is not an ink role; every INK value factor is one of {string.Join(", ", GearGrammar.InkRoles)} (spec 3.7.4, T54)");
+        }
+        foreach (var role in GearGrammar.InkRoles)
+            if (role != "ink.edge" && !factors.ContainsKey(role)) Error("inkRoles." + role, "missing: every ink role has its factor");
+        if (edgeRow is null) Error("inkRoles.ink.edge", "missing: ink.edge names its tier row");
+        if (!o.ContainsKey("brightLumaCap")) Error("inkRoles.brightLumaCap", "missing");
+        return new InkRoleTable(factors, edgeRow ?? "", cap, bright);
+    }
+
+    private static PatternRow ReadPattern(string id, JsonNode? node, string path)
+    {
+        var o = Obj(node, path);
+        double? aniso = o.TryGetPropertyValue("aniso", out var an) ? Num(an, path + ".aniso") : null;
+        foreach (var (k, _) in Entries(o))
+            if (k is not ("atlas" or "period" or "contrast" or "aniso")) throw new RowError(Join(path, k), "unknown key in a pattern row");
+        return new PatternRow(id, Bool(Required(o, "atlas", path), path + ".atlas"), Num(Required(o, "period", path), path + ".period"),
+                              Num(Required(o, "contrast", path), path + ".contrast"), aniso);
+    }
+
+    // ---- an extension ----------------------------------------------------------------------------------------------
+
+    public void ReadExtension(string json)
+    {
+        if (Root(json) is not { } root) return;
+        foreach (var (k, v) in Entries(root))
+        {
+            switch (k)
+            {
+                case "modules": Guarded(() => ReadModules(Obj(v, k))); break;
+                case "tiers": Guarded(() => ReadTiers(Obj(v, k))); break;
+                case "trimKits": Guarded(() => ReadKits(Obj(v, k))); break;
+                case "moduleVariants": Guarded(() => ReadModuleVariants(Obj(v, k))); break;
+                case "patterns":
+                    // The 17 field patterns are CLOSED (GearGrammar.FieldPatterns, the atlas's layers): an extension adds
+                    // none, as it adds no motif. A new surface is a Foundation request (spec 14.1.2.8).
+                    Guarded(() =>
+                    {
+                        foreach (var (id, _) in Entries(Obj(v, k)))
+                            Error("patterns." + id, "the field patterns are closed (17, GearGrammar.FieldPatterns); an extension adds none");
+                    });
+                    break;
+                case "idioms" when Owner == GearGrammar.ModuleOwner.Armor:
+                    Guarded(() =>
+                    {
+                        foreach (var (id, node) in Entries(Obj(v, k)))
+                            if (Row(() => ReadIdiom(id, node, "idioms." + id)) is { } idiom) Idioms.Add((idiom, "idioms." + id));
+                    });
+                    break;
+                case "tagDetails" when Owner == GearGrammar.ModuleOwner.Armor:
+                    Guarded(() =>
+                    {
+                        var a = Arr(v, k);
+                        for (var i = 0; i < a.Count; i++)
+                        {
+                            var p = $"tagDetails[{i}]";
+                            if (Row(() => ReadTagDetail(a[i], p)) is { } t) TagDetails.Add((t, p));
+                        }
+                    });
+                    break;
+                case "budgets" when Owner == GearGrammar.ModuleOwner.Held:
+                    Guarded(() =>
+                    {
+                        var o = Obj(v, k);
+                        OnlyKnown(o, k, "v", "lod0", "lod1", "lod2");
+                        HeldBudgets = new HeldBudgets(Int(Required(o, "v", k), "budgets.v"), Int(Required(o, "lod0", k), "budgets.lod0"),
+                                                      Int(Required(o, "lod1", k), "budgets.lod1"), Int(Required(o, "lod2", k), "budgets.lod2"));
+                    });
+                    break;
+                case "idioms" or "tagDetails" or "budgets":
+                    Error(k, Owner == GearGrammar.ModuleOwner.Armor
+                        ? "budgets are the held file's block (spec 3.9.12.4)"
+                        : "idioms and tagDetails are the armor file's blocks (spec 3.8.19.3)");
+                    break;
+                case "depthsByPx" or "finish" or "inkRoles" or "byMaterial" or "surfaces" or "motifs" or "keepouts" or "levels":
+                    Error(k, "a shared-only block: the tier, finish, surface and level rows are the Foundation's, in gear-details.json; " +
+                             "a track files a request instead (spec 14.1.2.8)");
+                    break;
+                default:
+                    Notice(k, "unknown key, ignored");
+                    break;
+            }
+        }
+    }
+
+    private void Guarded(Action read)
+    {
+        try { read(); }
+        catch (RowError e) { Error(e.Path, e.Message); }
+    }
+
+    private void ReadModuleVariants(JsonObject o)
+    {
+        foreach (var (module, node) in Entries(o))
+        {
+            var p = "moduleVariants." + module;
+            if (Row(() => Obj(node, p)) is not { } words) continue;
+            foreach (var (word, row) in Entries(words))
+            {
+                if (row is JsonObject ro) ModuleVariants.Add((module, word, ro, Join(p, word)));
+                else Error(Join(p, word), "a variant is a data row (an object), never a bare value (D172)");
+            }
+        }
+    }
+
+    // ---- blocks any file may carry ---------------------------------------------------------------------------------
+
+    private void ReadTiers(JsonObject o)
+    {
+        foreach (var (id, node) in Entries(o))
+            if (Row(() => ReadTier(id, node, "tiers." + id)) is { } t) Tiers.Add(t);
+    }
+
+    private TierRow ReadTier(string id, JsonNode? node, string path)
+    {
+        var o = Obj(node, path);
+        if (!o.TryGetPropertyValue("axis", out var axisNode))
+            throw new RowError(path, "a tier row with no axis: every tier row declares its axis and its type (spec 3.7.8, RV4R-42)");
+        var axis = Str(axisNode, path + ".axis");
+        if (GearGrammar.QNumber(axis) == 0)
+            throw new RowError(path + ".axis", $"'{axis}' is not a tier axis ({string.Join(", ", GearGrammar.TierAxes)})");
+        var typeWord = Str(Required(o, "type", path), path + ".type");
+        var ti = GearGrammar.IndexOf(GearGrammar.TierRowTypes, typeWord);
+        if (ti < 0) throw new RowError(path + ".type", $"'{typeWord}' is not a row type (lerp, rung, gated)");
+        var type = (GearGrammar.TierRowType)ti;
+        IReadOnlyList<double>? numbers = null;
+        IReadOnlyList<string>? words = null;
+        int? from = null;
+        var quantities = new Dictionary<string, IReadOnlyList<double>>(StringComparer.Ordinal);
+        switch (type)
+        {
+            case GearGrammar.TierRowType.Lerp:
+                numbers = Nums(Required(o, "v", path), path + ".v", 2);
+                foreach (var (k, _) in Entries(o))
+                    if (k is not ("axis" or "type" or "v")) throw new RowError(Join(path, k), "a lerp row is { axis, type, v: [t1, t4] }");
+                break;
+            case GearGrammar.TierRowType.Rung:
+            {
+                var a = Arr(Required(o, "v", path), path + ".v");
+                if (a.Count != GearGrammar.MaxTier) throw new RowError(path + ".v", "a rung has four entries, T1-T4");
+                if (a.All(e => e is JsonValue v && v.GetValueKind() == JsonValueKind.Number))
+                {
+                    numbers = Nums(a, path + ".v", GearGrammar.MaxTier);
+                    // "monotone in its axis's direction" (spec 3.7.8): a numeric rung only ever rises or only ever falls,
+                    // so no tier reads LESS fine than the one below it on its own axis.
+                    var up = numbers.Zip(numbers.Skip(1)).All(p => p.Second >= p.First);
+                    var down = numbers.Zip(numbers.Skip(1)).All(p => p.Second <= p.First);
+                    if (!up && !down) throw new RowError(path + ".v", "a numeric rung is monotone (it only rises or only falls, spec 3.7.8)");
+                }
+                else words = Words(a, path + ".v");
+                foreach (var (k, _) in Entries(o))
+                    if (k is not ("axis" or "type" or "v")) throw new RowError(Join(path, k), "a rung row is { axis, type, v: [t1, t2, t3, t4] }");
+                break;
+            }
+            default:
+                from = Int(Required(o, "from", path), path + ".from");
+                if (from is < GearGrammar.MinTier or > GearGrammar.MaxTier) throw new RowError(path + ".from", "a gated row enters at a tier 1-4");
+                foreach (var (k, v) in Entries(o))
+                {
+                    if (k is "axis" or "type" or "from") continue;
+                    if (k == "v") numbers = [Num(v, path + ".v")];
+                    else quantities[k] = Nums(v, Join(path, k), 2);
+                }
+                break;
+        }
+        return new TierRow(id, axis, type, numbers, words, from, quantities, Owner);
+    }
+
+    private static readonly string[] ModuleKeys = ["bind", "depth", "axes", "variants", "params", "budget", "role", "firstPerson"];
+
+    private void ReadModules(JsonObject o)
+    {
+        foreach (var (id, node) in Entries(o))
+            if (Row(() => ReadModule(id, node, "modules." + id)) is { } m) Modules.Add((id, m));
+    }
+
+    private ModuleRow ReadModule(string id, JsonNode? node, string path)
+    {
+        var o = Obj(node, path);
+        OnlyKnown(o, path, ModuleKeys);
+        var bind = new List<GearGrammar.AnchorKind>();
+        var bindWords = Words(Required(o, "bind", path), path + ".bind");
+        if (bindWords.Count == 0) throw new RowError(path + ".bind", "a module binds to at least one anchor kind");
+        foreach (var w in bindWords)
+            bind.Add(GearGrammar.AnchorOf(w) ?? throw new RowError(path + ".bind", $"'{w}' is not an anchor kind ({string.Join(", ", GearGrammar.AnchorWords)})"));
+
+        // The ladder: all five columns, or the module has no LOD ladder and the mesher could not honour it per level
+        // (D173, D175; T54's "a module with no LOD ladder").
+        if (!o.TryGetPropertyValue("depth", out var depthNode))
+            throw new RowError(path + ".depth", "a module with no LOD ladder (depth over v, lodH, lod0, lod1, lod2; D173)");
+        var d = Obj(depthNode, path + ".depth");
+        foreach (var (k, _) in Entries(d))
+            if (GearGrammar.IndexOf(GearGrammar.LadderColumns, k) < 0)
+                throw new RowError(Join(path + ".depth", k), $"'{k}' is not a ladder column ({string.Join(", ", GearGrammar.LadderColumns)})");
+        IReadOnlyList<string> Cell(string col)
+        {
+            var p = path + ".depth." + col;
+            if (!d.TryGetPropertyValue(col, out var c))
+                throw new RowError(p, "a module with no LOD ladder: every column v, lodH, lod0, lod1, lod2 is written (D173)");
+            var cell = c is JsonArray ? Words(c, p) : [Str(c, p)];
+            if (cell.Count == 0) throw new RowError(p, "an empty ladder cell");
+            foreach (var w in cell)
+                if (GearGrammar.IndexOf(GearGrammar.LadderWords, w) < 0)
+                    throw new RowError(p, $"'{w}' is not a depth ({string.Join(", ", GearGrammar.LadderWords)})");
+            if (cell.Count > 1 && cell.Any(w => w is GearGrammar.DepthNone or GearGrammar.DepthByDepth))
+                throw new RowError(p, "'none' and 'byDepth' stand alone in a cell, never in a list");
+            return cell;
+        }
+        var ladder = new DepthLadder(Cell("v"), Cell("lodH"), Cell("lod0"), Cell("lod1"), Cell("lod2"));
+
+        var axes = Words(Required(o, "axes", path), path + ".axes");
+        foreach (var a in axes)
+            if (GearGrammar.QNumber(a) == 0) throw new RowError(path + ".axes", $"'{a}' is not a tier axis ({string.Join(", ", GearGrammar.TierAxes)})");
+
+        var variantsNode = Obj(Required(o, "variants", path), path + ".variants");
+        var words = new List<string>();
+        var variants = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        foreach (var (w, v) in Entries(variantsNode))
+        {
+            if (v is not JsonObject vo) throw new RowError(Join(path + ".variants", w), "a variant is a data row (an object), never a bare value (D172)");
+            words.Add(w);
+            variants[w] = vo;
+        }
+        if (words.Count == 0) throw new RowError(path + ".variants", "a module has at least one variant (a kind with no form draws nothing)");
+
+        var pr = Obj(Required(o, "params", path), path + ".params");
+        foreach (var (k, _) in Entries(pr))
+            if (GearGrammar.IndexOf(GearGrammar.SizeBlockWords, k) < 0)
+                throw new RowError(Join(path + ".params", k), "params holds the size blocks worn and held only (D173)");
+        JsonObject? worn = pr.TryGetPropertyValue("worn", out var wn) ? Obj(wn, path + ".params.worn") : null;
+        JsonObject? held = pr.TryGetPropertyValue("held", out var hn) ? Obj(hn, path + ".params.held") : null;
+        if (worn is null && held is null) throw new RowError(path + ".params", "a module has a worn or a held size block (D173)");
+
+        var bu = Obj(Required(o, "budget", path), path + ".budget");
+        foreach (var (k, _) in Entries(bu))
+            if (k is not ("perInstance" or "lookCap")) throw new RowError(Join(path + ".budget", k), "a budget is { perInstance: [lod0, lod1, lod2], lookCap }");
+        var per = Nums(Required(bu, "perInstance", path + ".budget"), path + ".budget.perInstance", 3);
+        if (per.Any(x => x < 0 || x != Math.Floor(x))) throw new RowError(path + ".budget.perInstance", "vertex estimates are whole numbers, 0 or more");
+        var cap = Int(Required(bu, "lookCap", path + ".budget"), path + ".budget.lookCap");
+        if (cap < 0) throw new RowError(path + ".budget.lookCap", "a look cap is 0 or more");
+
+        var role = Str(Required(o, "role", path), path + ".role");
+        o.TryGetPropertyValue("firstPerson", out var fp);
+        return new ModuleRow(id, Owner, bind, ladder, axes, words, variants, worn, held,
+                             new ModuleBudget((int)per[0], (int)per[1], (int)per[2], cap), role, fp);
+    }
+
+    private void ReadKits(JsonObject o)
+    {
+        foreach (var (id, node) in Entries(o))
+        {
+            var p = "trimKits." + id;
+            if (Row(() => ReadKit(id, node, p)) is { } kit) Kits.Add((kit, p));
+        }
+    }
+
+    private TrimKit ReadKit(string id, JsonNode? node, string path)
+    {
+        var o = Obj(node, path);
+        OnlyKnown(o, path, "material", "calls");
+        var material = Str(Required(o, "material", path), path + ".material");
+        var a = Arr(Required(o, "calls", path), path + ".calls");
+        if (a.Count == 0) throw new RowError(path + ".calls", "a kit has at least one call");
+        var calls = new List<ModuleCall>();
+        for (var i = 0; i < a.Count; i++) calls.Add(Call(a[i], $"{path}.calls[{i}]"));
+        return new TrimKit(id, Owner, material, calls);
+    }
+
+    private static ModuleCall Call(JsonNode? node, string path)
+        => SelectorParser.ParseCall(Obj(node, path), out var error) is { } call
+            ? call
+            : throw new RowError(path, $"a call in another shape: {error} (T-D1, D172)");
+
+    private IdiomRow ReadIdiom(string id, JsonNode? node, string path)
+    {
+        var o = Obj(node, path);
+        OnlyKnown(o, path, "edges", "surface", "sil3", "sig4", "miss");
+        var edges = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (cls, k) in Entries(Obj(Required(o, "edges", path), path + ".edges")))
+            edges[cls] = Str(k, path + ".edges." + cls);
+        var surface = new List<ModuleCall>();
+        if (o.TryGetPropertyValue("surface", out var sn))
+        {
+            var a = Arr(sn, path + ".surface");
+            for (var i = 0; i < a.Count; i++) surface.Add(Call(a[i], $"{path}.surface[{i}]"));
+        }
+        IReadOnlyList<IdiomEntry> Entries3(string key)
+        {
+            var list = new List<IdiomEntry>();
+            if (!o.TryGetPropertyValue(key, out var n)) return list;
+            var a = Arr(n, path + "." + key);
+            for (var i = 0; i < a.Count; i++)
+            {
+                var p = $"{path}.{key}[{i}]";
+                var e = Obj(a[i], p);
+                if (e.ContainsKey("asset"))
+                {
+                    // An asset entry { asset, slot, ...placement } (spec 3.8.19.3): the archetype and slot are AR1a's to
+                    // resolve (T91); here only its shape, so a typo'd call never passes as an asset.
+                    if (e.ContainsKey("m")) throw new RowError(p, "an idiom entry is a call or an asset entry, never both");
+                    Str(e["asset"], p + ".asset");
+                    Str(Required(e, "slot", p), p + ".slot");
+                    list.Add(new IdiomEntry(null, e));
+                }
+                else list.Add(new IdiomEntry(Call(e, p), null));
+            }
+            return list;
+        }
+        var miss = Str(Required(o, "miss", path), path + ".miss");
+        if (miss != "edge") throw new RowError(path + ".miss", "the one miss policy is 'edge' (a magenta-banded edge, D21)");
+        return new IdiomRow(id, edges, surface, Entries3("sil3"), Entries3("sig4"), miss);
+    }
+
+    private static TagDetailRow ReadTagDetail(JsonNode? node, string path)
+    {
+        var o = Obj(node, path);
+        var match = Str(Required(o, "match", path), path + ".match");
+        if (!(match.StartsWith("tag:", StringComparison.Ordinal) || match.StartsWith("token:", StringComparison.Ordinal))
+            || match.EndsWith(':'))
+            throw new RowError(path + ".match", "a match is \"tag:<word>\" or \"token:<word>\" (D125)");
+        var type = Str(Required(o, "type", path), path + ".type");
+        var h = Obj(Required(o, "host", path), path + ".host");
+        var he = h.Where(kv => !SelectorParser.IsProse(kv.Key)).ToList();
+        if (he.Count != 1 || GearGrammar.IndexOf(GearGrammar.HostKinds, he[0].Key) < 0)
+            throw new RowError(path + ".host", $"a host names exactly one of {string.Join(", ", GearGrammar.HostKinds)}");
+        var host = (he[0].Key, Str(he[0].Value, path + ".host." + he[0].Key));
+        switch (type)
+        {
+            case "module":
+                foreach (var (k, _) in o)
+                    if (!SelectorParser.IsProse(k) && k is not ("match" or "type" or "host" or "call"))
+                        throw new RowError(Join(path, k), "a module row is { match, type, host, call }");
+                return new TagDetailRow(match, type, host, Call(Required(o, "call", path), path + ".call"), null, 0);
+            case "paramShift":
+                foreach (var (k, _) in o)
+                    if (!SelectorParser.IsProse(k) && k is not ("match" or "type" or "host" or "param" or "add"))
+                        throw new RowError(Join(path, k), "a paramShift row is { match, type, host, param, add }");
+                return new TagDetailRow(match, type, host, null, Str(Required(o, "param", path), path + ".param"),
+                                        Int(Required(o, "add", path), path + ".add"));
+            default:
+                throw new RowError(path + ".type", "a tag row's type is module or paramShift (D125)");
+        }
+    }
+
+    // ---- validation ------------------------------------------------------------------------------------------------
+
+    /// <summary>What one file's rows may reference: the shared file's rows and, for an extension, its own.</summary>
+    private sealed class View
+    {
+        public readonly Dictionary<string, ModuleRow> Modules = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, List<string>> Variants = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, TierRow> Tiers = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, TrimKit> Kits = new(StringComparer.Ordinal);
+        public readonly HashSet<string> Families = new(StringComparer.Ordinal);
+        public readonly HashSet<string> Patterns = new(StringComparer.Ordinal);
+
+        public void Add(DetailFile f)
+        {
+            foreach (var (id, m) in f.Modules)
+            {
+                Modules.TryAdd(id, m);
+                if (!Variants.ContainsKey(id)) Variants[id] = m.VariantWords.ToList();
+            }
+            foreach (var (module, word, _, _) in f.ModuleVariants)
+                if (Variants.TryGetValue(module, out var list) && !list.Contains(word)) list.Add(word);
+            foreach (var t in f.Tiers) Tiers.TryAdd(t.Id, t);
+            foreach (var (k, _) in f.Kits) Kits.TryAdd(k.Id, k);
+            if (f.Shared is { } s)
+            {
+                foreach (var (fam, _) in s.Surfaces) Families.Add(fam);
+                foreach (var p in s.Patterns) Patterns.Add(p.Id);
+            }
+        }
+    }
+
+    /// <summary>Where a call is used, which decides what it may read (D173) and whether it must name an anchor.</summary>
+    private enum CallPlace { Kit, Free, Child }
+
+    public void ValidateShared()
+    {
+        if (Shared is not { } s) return;
+        var view = new View();
+        view.Add(this);
+
+        if (s.DetailVersion < 1) Error("metadata.detailVersion", "must be 1 or more");
+        var d = s.Depths;
+        if (new[] { d.ReliefMinPx, d.InkLineMinPx, d.InkMinPeriodPx, d.InkFullPeriodPx, d.SilMinPlan }.Any(x => x <= 0))
+            Error("depthsByPx", "every threshold is above 0 (spec 3.7.1)");
+        if (d.InkMinPeriodPx > d.InkFullPeriodPx) Error("depthsByPx", "inkMinPeriodPx is at most inkFullPeriodPx (a pattern fades in, never out)");
+
+        // The tier table's namespace: shared rows carry no prefix.
+        foreach (var t in Tiers) NamespaceOf("tiers." + t.Id, t.Id);
+        ValidateTierAxesCovered(view);
+
+        foreach (var row in s.Finish)
+        {
+            var all = new[] { row.Raw.Rough, row.Raw.Spec, row.Raw.Metal, row.Polished.Rough, row.Polished.Spec, row.Polished.Metal };
+            if (all.Any(x => x is < 0 or > 1)) Error("finish." + row.Class, "roughness, specular and metal are each 0-1");
+        }
+        foreach (var cls in _lint.ShadingClasses)
+            if (s.Finish.All(f => f.Class != cls))
+                Error("finish", $"the palette's shading class '{cls}' has no finish row: every surface of it would be unfinished (D121)");
+
+        ValidateInkRoles(s.InkRoles, view);
+
+        // byMaterial: every palette key once, only palette keys (review 2, RV4R2-8), each to a family the surfaces
+        // ladder knows and the engine packs (RF's fix 1).
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (mat, fam) in s.ByMaterial)
+        {
+            seen.Add(mat);
+            if (!_lint.PaletteKeys.Contains(mat, StringComparer.Ordinal))
+                Error("byMaterial." + mat, $"'{mat}' is not a material-palette.json key, so no item can ever reach this row (RV4R2-8)");
+            if (!view.Families.Contains(fam))
+                Error("byMaterial." + mat, $"'{fam}' is not a surface family of surfaces ({string.Join(", ", view.Families.OrderBy(x => x, StringComparer.Ordinal))})");
+            else if (_lint.SurfaceFamilies is { } fams && !fams.Contains(fam, StringComparer.Ordinal))
+                Error("byMaterial." + mat, $"'{fam}' is not a family the channel layout packs (SurfaceChart.SubClasses); it would draw as the miss");
+        }
+        foreach (var key in _lint.PaletteKeys)
+            if (!seen.Contains(key))
+                Error("byMaterial", $"the palette key '{key}' has no row: an item of that material would reach no surface family (RV4R2-8)");
+
+        foreach (var (fam, ladder) in s.Surfaces)
+        {
+            if (_lint.SurfaceFamilies is { } fams && !fams.Contains(fam, StringComparer.Ordinal))
+                Error("surfaces." + fam, $"'{fam}' is not a family the channel layout packs (SurfaceChart.SubClasses)");
+            foreach (var p in ladder)
+                if (!view.Patterns.Contains(p)) Error("surfaces." + fam, $"'{p}' is not a field pattern of patterns");
+        }
+
+        // patterns: exactly the closed 17, each atlas flag equal to the atlas's own layer list (API.md section 6).
+        foreach (var p in s.Patterns)
+        {
+            var path = "patterns." + p.Id;
+            if (GearGrammar.IndexOf(GearGrammar.FieldPatterns, p.Id) < 0)
+                Error(path, $"'{p.Id}' is not one of the 17 field patterns (GearGrammar.FieldPatterns, closed)");
+            if (p.Atlas != DetailAtlas.LayerIndex(p.Id) >= 0)
+                Error(path, $"atlas is {p.Atlas.ToString().ToLowerInvariant()}, but the detail atlas {(p.Atlas ? "has no" : "has a")} layer '{p.Id}' (DetailAtlas.LayerIds)");
+            if (p.Id != "plain" && p.Period <= 0) Error(path, "a pattern's period is above 0");
+            if (p.Contrast is < 0 or > 1) Error(path, "a contrast is 0-1");
+            if (p.Aniso is < 0 or > 1) Error(path, "an anisotropy is 0-1");
+        }
+        foreach (var id in GearGrammar.FieldPatterns)
+            if (!view.Patterns.Contains(id)) Error("patterns", $"the field pattern '{id}' has no row");
+
+        if (!s.Motifs.SequenceEqual(GearGrammar.Motifs, StringComparer.Ordinal))
+            Error("motifs", $"the motifs are closed and listed in the grammar's order: {string.Join(", ", GearGrammar.Motifs)}");
+        foreach (var m in s.Motifs)
+            if (_lint.Reserved.Collision(m) is { } c) Error("motifs", $"the motif '{m}' is {c}, which already means something on screen (C2, T-D7)");
+
+        foreach (var g in s.KeepOuts.GlyphReserves)
+            if (g.S0 < 0 || g.S1 > 1 || g.S0 >= g.S1 || g.Theta0 >= g.Theta1)
+                Error("keepouts.glyphReserve." + g.Name, "a reserve is s [s0, s1] with 0 <= s0 < s1 <= 1 and theta [th0, th1] with th0 < th1");
+        if (s.KeepOuts.FeaturePad < 0) Error("keepouts.featurePad", "a pad is 0 or more");
+
+        var lv = s.Levels;
+        if (lv.HTiles <= 0) Error("levels.hTiles", "above 0");
+        if (lv.HCellDiv < 1 || lv.VArmCellDiv < 1 || lv.HResident < 1) Error("levels", "hCellDiv, vArmCellDiv and hResident are 1 or more");
+        // RF's fix 2: the hysteresis lives in the file, so it is linted here: a person must leave FARTHER than they
+        // enter, or LOD-H would flicker at the edge (LodHRanking throws on both too).
+        if (lv.HLeaveTiles < lv.HTiles) Error("levels.hLeaveTiles", $"hLeaveTiles {lv.HLeaveTiles} is below hTiles {lv.HTiles}: LOD-H would flicker at its edge");
+        if (lv.HStealTiles < 0) Error("levels.hStealTiles", "the steal margin is 0 or more");
+
+        if (s.Budgets.PatternsPerFragment is < 1 or > 2) Error("budgets.patternsPerFragment", "1 or 2: at most one border or band and one field per fragment (D176)");
+        if (s.Budgets.InkRegionsPerLook < 1 || s.Budgets.InkRegionsPerLook > InkRegions.MaxRecords)
+            Error("budgets.inkRegionsPerLook", $"1-{InkRegions.MaxRecords}: the region table's frozen size (D176)");
+
+        foreach (var (id, m) in Modules) ValidateModule(id, m, view);
+        foreach (var (kit, path) in Kits) ValidateKit(kit, path, view);
+        ValidateGlobalIds([this]);
+    }
+
+    public void ValidateExtension(DetailFile shared, IReadOnlyList<DetailFile> accepted)
+    {
+        var view = new View();
+        view.Add(shared);
+        view.Add(this);
+
+        foreach (var t in Tiers)
+        {
+            NamespaceOf("tiers." + t.Id, t.Id);
+            // An extension never redefines a shared tier row, under its own name or behind its prefix (spec 3.7.10):
+            // a second row for a (axis, quantity) the shared table already holds is a second law.
+            var bare = t.Id.StartsWith(Prefix, StringComparison.Ordinal) ? t.Id[Prefix.Length..] : t.Id;
+            if (shared.Tiers.Any(s => s.Id == bare))
+                Error("tiers." + t.Id, $"repeats the shared tier row '{bare}' (one law per axis and quantity, spec 3.7.8)");
+        }
+        ValidateTierAxesCovered(view);
+
+        foreach (var (id, m) in Modules) ValidateModule(id, m, view);
+
+        foreach (var (module, word, row, path) in ModuleVariants)
+        {
+            // D182: an extension ADDS a prefixed variant to a shared module, never redefines a shared word.
+            var target = shared.Modules.FirstOrDefault(x => x.Id == module).Row;
+            if (target is null)
+            {
+                Error(path, $"'{module}' is not a shared module of gear-details.json; an extension adds variants only to shared modules (D182)");
+                continue;
+            }
+            if (!word.StartsWith(Prefix, StringComparison.Ordinal))
+            {
+                Error(path, target.VariantWords.Contains(word)
+                    ? $"redefines the shared variant '{module}.{word}' (D182: an extension adds prefixed words, never a shared one)"
+                    : $"the word '{word}' carries no '{Prefix}' prefix (an extension's variant words are namespaced, D182)");
+                continue;
+            }
+            if (target.VariantWords.Contains(word) || ModuleVariants.Count(x => x.Module == module && x.Word == word) > 1)
+                Error(path, $"the variant '{module}.{word}' is defined twice");
+            ValidateVariantRow(path, row, view);
+            if (ReachesShape(target.Depth) && _lint.Reserved.Collision(word) is { } c)
+                Error(path, $"the variant '{word}' is {c}, which already means something on screen (C2, T-D7)");
+        }
+
+        foreach (var (kit, path) in Kits) ValidateKit(kit, path, view);
+
+        foreach (var (idiom, path) in Idioms)
+        {
+            foreach (var (cls, kitId) in idiom.Edges)
+            {
+                var p = path + ".edges." + cls;
+                if (GearGrammar.IndexOf(GearGrammar.EdgeClasses, cls) < 0)
+                    Error(p, $"'{cls}' is not an edge class ({string.Join(", ", GearGrammar.EdgeClasses)})");
+                else if (!GearGrammar.EdgeTakesModules(cls))
+                    Error(p, $"an {cls} edge takes no module (spec 3.8.4), so a kit there binds nothing");
+                if (!view.Kits.ContainsKey(kitId)) Error(p, $"no trim kit '{kitId}' (shared or {Prefix}-prefixed)");
+            }
+            for (var i = 0; i < idiom.Surface.Count; i++) ValidateCall(idiom.Surface[i], $"{path}.surface[{i}]", view, CallPlace.Free, 0);
+            foreach (var (key, list) in new[] { ("sil3", idiom.Sil3), ("sig4", idiom.Sig4) })
+                for (var i = 0; i < list.Count; i++)
+                    if (list[i].Call is { } call) ValidateCall(call, $"{path}.{key}[{i}]", view, CallPlace.Free, 0);
+        }
+        foreach (var (row, path) in TagDetails)
+        {
+            if (row.Host is { } h) ValidateHost(h, path + ".host", view);
+            if (row.Call is { } call)
+            {
+                if (call.Host is not null) Error(path + ".call.host", "a tag row's call takes the row's host, never its own");
+                ValidateCall(call, path + ".call", view, CallPlace.Free, 0);
+            }
+        }
+        if (HeldBudgets is { } hb && (hb.V < 0 || hb.Lod0 < 0 || hb.Lod1 < 0 || hb.Lod2 < 0))
+            Error("budgets", "vertex budgets are 0 or more");
+
+        var all = new List<DetailFile> { shared };
+        all.AddRange(accepted);
+        all.Add(this);
+        ValidateGlobalIds(all);
+    }
+
+    /// <summary>Every module's axes name an axis that has a tier row this file can see (T54: "a module axis with no
+    /// row"), so a kind can never claim a quality its tier law never moves.</summary>
+    private void ValidateTierAxesCovered(View view)
+    {
+        foreach (var (id, m) in Modules)
+            foreach (var axis in m.Axes)
+                if (!view.Tiers.Values.Any(t => t.Axis == axis))
+                    Error($"modules.{id}.axes", $"the axis '{axis}' has no tier row: every axis a module names has a typed row (spec 3.7.8)");
+    }
+
+    /// <summary>The namespace rule of a merged block's id (spec 3.7.10; T54): a shared id carries no prefix, an
+    /// extension id its own file's and never the other's.</summary>
+    private void NamespaceOf(string path, string id)
+    {
+        var armor = id.StartsWith(GearGrammar.ArmorPrefix, StringComparison.Ordinal);
+        var held = id.StartsWith(GearGrammar.HeldPrefix, StringComparison.Ordinal);
+        switch (Owner)
+        {
+            case GearGrammar.ModuleOwner.Shared when armor || held:
+                Error(path, $"a shared row carries no prefix ('{id}' is namespaced like an extension's, spec 3.7.10)");
+                break;
+            case GearGrammar.ModuleOwner.Armor when !armor:
+                Error(path, held ? $"'{id}' carries the held prefix in the armor file (spec 3.7.10)"
+                                 : $"'{id}' carries no '{GearGrammar.ArmorPrefix}' prefix: every id of the armor file's merged blocks does (spec 3.7.10)");
+                break;
+            case GearGrammar.ModuleOwner.Held when !held:
+                Error(path, armor ? $"'{id}' carries the armor prefix in the held file (spec 3.7.10)"
+                                  : $"'{id}' carries no '{GearGrammar.HeldPrefix}' prefix: every id of the held file's merged blocks does (spec 3.7.10)");
+                break;
+        }
+    }
+
+    private void ValidateInkRoles(InkRoleTable ink, View view)
+    {
+        foreach (var (role, f) in ink.Factors)
+            if (f <= 0) Error("inkRoles." + role, "a value factor is above 0");
+        if (ink.EdgeRow.Length > 0)
+        {
+            if (!view.Tiers.TryGetValue(ink.EdgeRow, out var t))
+                Error("inkRoles.ink.edge", $"names no tier row '{ink.EdgeRow}'");
+            else if (t.Type != GearGrammar.TierRowType.Gated || !t.Quantities.ContainsKey("value"))
+                Error("inkRoles.ink.edge", $"'{ink.EdgeRow}' is not a gated row with a value quantity (the edge highlight's factor)");
+        }
+        if (ink.BrightLumaCap is <= 0 or > 1) Error("inkRoles.brightLumaCap", "a luma cap is in (0, 1]");
+        foreach (var r in ink.BrightRoles)
+            if (GearGrammar.IndexOf(GearGrammar.InkRoles, r) < 0) Error("inkRoles.brightRoles", $"'{r}' is not an ink role");
+    }
+
+    /// <summary>A module row in the one schema (D173), in its namespace, its role a role, its size blocks the ones its
+    /// owner's hosts read, its variants data rows that bind, and its words free of every reserved word (T-D7).</summary>
+    private void ValidateModule(string id, ModuleRow m, View view)
+    {
+        var path = "modules." + id;
+        // The namespace first (a missing or foreign prefix names the real problem), then the closed kind list: a kind
+        // is behaviour, one generic emitter each, so a 21st kind is a Foundation request, never a row (D172).
+        NamespaceOf(path, id);
+        if (GearGrammar.OwnerOfModule(id) is null && GearGrammar.OwnerOfModule(Prefix + id) is null)
+            Error(path, $"'{id}' is not one of the 20 module kinds (GearGrammar.ModuleKinds, closed: a kind is behaviour; a new form is a variant row, D172)");
+        if (GearGrammar.IndexOf(GearGrammar.SurfaceRoles, m.Role) < 0 && GearGrammar.IndexOf(GearGrammar.InkRoles, m.Role) < 0)
+            Error(path + ".role", $"'{m.Role}' is neither a surface role nor an ink role (spec 3.7.4)");
+        // The size blocks a module's owner can bind (D173): a shared module serves worn and held hosts, so it has both;
+        // an armor module never binds a held host and a held module never a worn one, so the other block is dead weight
+        // a builder could one day read by mistake.
+        switch (Owner)
+        {
+            case GearGrammar.ModuleOwner.Shared when m.Worn is null || m.Held is null:
+                Error(path + ".params", "a shared module serves worn and held hosts: both size blocks, worn (plan) and held (tiles) (D173)");
+                break;
+            case GearGrammar.ModuleOwner.Armor when m.Worn is null || m.Held is not null:
+                Error(path + ".params", "an armor module has a worn block and no held block (it never binds a held host, D173)");
+                break;
+            case GearGrammar.ModuleOwner.Held when m.Held is null || m.Worn is not null:
+                Error(path + ".params", "a held module has a held block and no worn block (it never binds a worn host, D173)");
+                break;
+        }
+        foreach (var (block, node) in new[] { ("worn", m.Worn), ("held", m.Held) })
+            if (node is not null) ValidateValues($"{path}.params.{block}", node, view);
+        foreach (var w in m.VariantWords)
+        {
+            var vp = $"{path}.variants.{w}";
+            if (w.StartsWith('_')) Error(vp, "a variant word never starts with '_' (that is a prose key)");
+            ValidateVariantRow(vp, m.Variants[w], view);
+        }
+        if (ReachesShape(m.Depth))
+        {
+            if (_lint.Reserved.Collision(id) is { } c) Error(path, $"the kind '{id}' is {c}, which already means something on screen (C2, T-D7)");
+            foreach (var w in m.VariantWords)
+                if (_lint.Reserved.Collision(w) is { } cw)
+                    Error($"{path}.variants.{w}", $"the variant '{w}' is {cw}, which already means something on screen (C2, T-D7)");
+        }
+    }
+
+    /// <summary>Whether a module's ladder ever draws SHAPE (SIL, RELIEF, a crease, or byDepth, which may resolve to
+    /// either): T-D7 binds every kind name and variant that reaches SIL or RELIEF, because an outline reads as a word.</summary>
+    private static bool ReachesShape(DepthLadder d)
+        => new[] { d.V, d.LodH, d.Lod0, d.Lod1, d.Lod2 }.SelectMany(c => c)
+               .Any(w => w is "sil" or "relief" or "crease" or GearGrammar.DepthByDepth);
+
+    /// <summary>
+    /// A variant's data row (D172): the keys that NAME something must name a real word, so a profile can never point at
+    /// a role, a motif, a region or a tier row that is not there: <c>role</c>/<c>core</c> (a role), <c>roles</c>,
+    /// <c>motif</c>, <c>region</c> (an INK region kind), <c>hOverR</c> and <c>lengthBy</c> (a number, or a tier row id),
+    /// the 1D profiles (<c>revolve</c>, <c>profile</c>, a list <c>section</c>: pairs whose first coordinate never
+    /// falls), the CBS templates (<c>parts</c>: objects with an <c>id</c> and a <c>kind</c>, ids unique) and a strand
+    /// (an object with a <c>kind</c>). A value factor typed in a variant is refused: every INK value factor is an ink
+    /// role (T54).
+    /// </summary>
+    private void ValidateVariantRow(string path, JsonObject row, View view)
+    {
+        foreach (var (k, v) in Entries(row))
+        {
+            var p = Join(path, k);
+            try
+            {
+                switch (k)
+                {
+                    case "revolve" or "profile":
+                        Pairs(v, p);
+                        break;
+                    case "section" when v is JsonArray:
+                        Pairs(v, p);
+                        break;
+                    case "parts":
+                    {
+                        var a = Arr(v, p);
+                        if (a.Count == 0) throw new RowError(p, "a template has at least one part");
+                        var ids = new HashSet<string>(StringComparer.Ordinal);
+                        for (var i = 0; i < a.Count; i++)
+                        {
+                            var po = Obj(a[i], $"{p}[{i}]");
+                            if (!ids.Add(Str(Required(po, "id", $"{p}[{i}]"), $"{p}[{i}].id"))) throw new RowError($"{p}[{i}].id", "a part id appears twice in one template");
+                            Str(Required(po, "kind", $"{p}[{i}]"), $"{p}[{i}].kind");
+                        }
+                        break;
+                    }
+                    case "strand":
+                        Str(Required(Obj(v, p), "kind", p), p + ".kind");
+                        break;
+                    case "hOverR" or "lengthBy" when v is JsonValue sv && sv.GetValueKind() == JsonValueKind.String:
+                        if (!view.Tiers.ContainsKey(sv.GetValue<string>())) throw new RowError(p, $"names no tier row '{sv.GetValue<string>()}'");
+                        break;
+                    case "hOverR":
+                        Num(v, p);
+                        break;
+                    case "lengthBy":
+                        throw new RowError(p, "lengthBy names a tier row");
+                    default:
+                        ValidateValue(p, k, v, view);
+                        break;
+                }
+            }
+            catch (RowError e) { Error(e.Path, e.Message); }
+        }
+    }
+
+    /// <summary>Every key of a size block or a call's params that names something (role, motif) names a real word, and
+    /// no key types an INK value factor (T54).</summary>
+    private void ValidateValues(string path, JsonObject o, View view)
+    {
+        foreach (var (k, v) in Entries(o))
+        {
+            try { ValidateValue(Join(path, k), k, v, view); }
+            catch (RowError e) { Error(e.Path, e.Message); }
+        }
+    }
+
+    private static readonly string[] ValueFactorKeys = ["value", "factor", "valueFactor", "inkValue"];
+
+    private void ValidateValue(string path, string key, JsonNode? v, View view)
+    {
+        if (SelectorParser.IsTierRung(v, out var rung))
+        {
+            foreach (var (t, rv) in rung!) ValidateValue($"{path}.{t}", key, rv, view);
+            return;
+        }
+        switch (key)
+        {
+            case "role" or "core":
+            {
+                var w = Str(v, path);
+                if (GearGrammar.IndexOf(GearGrammar.SurfaceRoles, w) < 0 && GearGrammar.IndexOf(GearGrammar.InkRoles, w) < 0)
+                    throw new RowError(path, $"'{w}' is neither a surface role nor an ink role (spec 3.7.4)");
+                break;
+            }
+            case "roles":
+                foreach (var w in Words(v, path))
+                    if (GearGrammar.IndexOf(GearGrammar.SurfaceRoles, w) < 0 && GearGrammar.IndexOf(GearGrammar.InkRoles, w) < 0)
+                        throw new RowError(path, $"'{w}' is neither a surface role nor an ink role (spec 3.7.4)");
+                break;
+            case "motif":
+            {
+                var w = Str(v, path);
+                if (GearGrammar.MotifFamilyOf(w) is null) throw new RowError(path, $"'{w}' is not one of the 12 motifs (closed, spec 3.7.6)");
+                break;
+            }
+            case "region":
+            {
+                var w = Str(v, path);
+                if (GearGrammar.IndexOf(GearGrammar.InkRegionKinds, w) < 0) throw new RowError(path, $"'{w}' is not an INK region kind (border, band, field)");
+                break;
+            }
+            default:
+                if (GearGrammar.IndexOf(ValueFactorKeys, key) >= 0 && v is JsonValue nv && nv.GetValueKind() == JsonValueKind.Number)
+                    throw new RowError(path, "a value factor typed outside inkRoles: every INK value factor is an ink role (spec 3.7.4, T54)");
+                break;
+        }
+    }
+
+    private static void Pairs(JsonNode? v, string path)
+    {
+        var a = Arr(v, path);
+        if (a.Count < 2) throw new RowError(path, "a profile has at least two points");
+        double? last = null;
+        for (var i = 0; i < a.Count; i++)
+        {
+            var pt = Nums(a[i], $"{path}[{i}]", 2);
+            if (last is { } l && pt[0] < l) throw new RowError($"{path}[{i}]", "a profile's first coordinate never falls (a profile is a function of it)");
+            last = pt[0];
+        }
+    }
+
+    /// <summary>A trim kit (D173): a material family the surfaces ladder knows, then calls that are RELIEF and INK only
+    /// and bind where the kit is placed (an edge or a ring), each in the one call shape.</summary>
+    private void ValidateKit(TrimKit kit, string path, View view)
+    {
+        NamespaceOf(path, kit.Id);
+        if (!view.Families.Contains(kit.Material))
+            Error(path + ".material", $"'{kit.Material}' is not a surface family of surfaces");
+        for (var i = 0; i < kit.Calls.Count; i++) ValidateCall(kit.Calls[i], $"{path}.calls[{i}]", view, CallPlace.Kit, 0);
+    }
+
+    /// <summary>
+    /// One call, against the rows it may see (D172, D173; T-D1): its module a row of this file's view (never the other
+    /// track's), every variant word it can draw a row of that module, its selector an anchor kind the module binds and
+    /// an edge class that takes modules (else it binds nothing on any host), a kit call placed on an edge or a ring
+    /// with no host of its own, a free call naming its anchor, no SIL in a kit, its named values real words, and its
+    /// params read from its host's own size block: a call in the held file reading a key only <c>params.worn</c> has
+    /// (or the reverse) would scale a held rivet by a worn pitch. Children recurse with the same rules.
+    /// </summary>
+    private void ValidateCall(ModuleCall call, string path, View view, CallPlace place, int depth)
+    {
+        if (!view.Modules.TryGetValue(call.Module, out var row))
+        {
+            var owner = GearGrammar.OwnerOfModule(call.Module);
+            Error(path, owner is { } o && o != GearGrammar.ModuleOwner.Shared && o != Owner
+                ? $"'{call.Module}' is the other track's module; a track never reads the other's rows (spec 14.1.2.5)"
+                : $"no module '{call.Module}' in the library");
+            return;
+        }
+        var words = view.Variants[call.Module];
+        IEnumerable<string> drawn = call.Variant is not null ? new[] { call.Variant } : call.VariantByTier!.Values;
+        foreach (var w in drawn)
+            if (!words.Contains(w))
+                Error(path, $"the variant word '{w}' has no row in '{call.Module}' (D172: every variant is a data row; a word with no row is a load error, T92)");
+
+        if (call.At.Length == 0)
+        {
+            if (place != CallPlace.Kit)
+                Error(path, "names no anchor ('at'): only a kit's calls bind where the kit is placed");
+            else if (!row.Bind.Contains(GearGrammar.AnchorKind.Edge) && !row.Bind.Contains(GearGrammar.AnchorKind.Ring))
+                Error(path, $"'{call.Module}' binds neither an edge nor a ring, so placed by a kit it binds nothing (T-D1)");
+        }
+        else if (SelectorParser.ParseAt(call.At, out _) is { } at)
+        {
+            var kind = GearGrammar.AnchorOf(at.Kind)!.Value;
+            if (!row.Bind.Contains(kind))
+                Error(path, $"at '{call.At}' binds nothing: '{call.Module}' binds {string.Join(", ", row.Bind.Select(GearGrammar.Word))}, never a {at.Kind} (T-D1)");
+            if (kind == GearGrammar.AnchorKind.Edge && !GearGrammar.EdgeTakesModules(at.Name.Split('.')[0]))
+                Error(path, $"at '{call.At}' binds nothing: an {at.Name.Split('.')[0]} edge takes no module (spec 3.8.4)");
+        }
+
+        if (call.Host is { } host)
+        {
+            if (place == CallPlace.Kit) Error(path + ".host", "a kit's call binds where the kit is placed; it names no host");
+            else ValidateHost(host, path + ".host", view);
+        }
+        if (place == CallPlace.Kit && new[] { row.Depth.V, row.Depth.LodH, row.Depth.Lod0, row.Depth.Lod1, row.Depth.Lod2 }
+                .Any(c => c.Contains("sil")))
+            Error(path, $"'{call.Module}' draws SIL; a trim kit is RELIEF and INK only (D173)");
+
+        ValidateValues(path + ".params", call.Params, view);
+        // D173: which block the call's own params override is the host's. Shared kits serve both kinds of host, so
+        // only the extensions have a side: the armor file dresses worn hosts, the held file held ones.
+        var other = Owner switch
+        {
+            GearGrammar.ModuleOwner.Armor => (Mine: row.Worn, Theirs: row.Held, Name: "held"),
+            GearGrammar.ModuleOwner.Held => (Mine: row.Held, Theirs: row.Worn, Name: "worn"),
+            _ => (Mine: (JsonObject?)null, Theirs: (JsonObject?)null, Name: ""),
+        };
+        if (other.Theirs is { } theirs)
+            foreach (var (k, _) in Entries(call.Params))
+                if (theirs.ContainsKey(k) && !(other.Mine?.ContainsKey(k) ?? false))
+                    Error($"{path}.params.{k}", $"a {(Owner == GearGrammar.ModuleOwner.Held ? "held" : "worn")} call reads params.{other.Name}: " +
+                                                $"'{k}' is only in '{call.Module}''s {other.Name} block (D173)");
+
+        for (var i = 0; i < call.Children.Count; i++)
+            ValidateCall(call.Children[i], $"{path}.children[{i}]", view, CallPlace.Child, depth + 1);
+    }
+
+    /// <summary>A host names a real stratum, a surface family of the shared surfaces ladder (or a palette material) for a
+    /// material host, and (in the armor file, where
+    /// the layer kinds are the hosts) a real layer kind; asset ids and held part kinds are the tracks' data, bound by
+    /// their own loaders (T91, T77).</summary>
+    private void ValidateHost((string Kind, string Value) host, string path, View view)
+    {
+        switch (host.Kind)
+        {
+            case "stratum" when GearGrammar.StratumOrd(host.Value) < 0:
+                Error(path, $"'{host.Value}' is not a stratum ({string.Join(", ", GearGrammar.Strata)})");
+                break;
+            case "kind" when Owner == GearGrammar.ModuleOwner.Armor && GearGrammar.IndexOf(GearGrammar.LayerKinds, host.Value) < 0:
+                Error(path, $"'{host.Value}' is not a layer kind ({string.Join(", ", GearGrammar.LayerKinds)})");
+                break;
+            case "material" when !_lint.PaletteKeys.Contains(host.Value, StringComparer.Ordinal) && !view.Families.Contains(host.Value):
+                Error(path, $"'{host.Value}' is neither a surface family nor a palette material");
+                break;
+        }
+    }
+
+    /// <summary>Ids are global across the gear-details files (spec 3.7.10): a module, tier row, kit or idiom id defined
+    /// in two places is an error, so a name never resolves to the wrong file's row.</summary>
+    private void ValidateGlobalIds(IReadOnlyList<DetailFile> files)
+    {
+        var seen = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var f in files)
+        {
+            var ids = f.Modules.Select(x => ("modules", x.Id)).Concat(f.Tiers.Select(x => ("tiers", x.Id)))
+                       .Concat(f.Kits.Select(x => ("trimKits", x.Kit.Id))).Concat(f.Idioms.Select(x => ("idioms", x.Row.Id)));
+            foreach (var (block, id) in ids)
+            {
+                var where = $"{f.File} {block}.{id}";
+                if (seen.TryGetValue(id, out var first))
+                {
+                    if (f == this) Error($"{block}.{id}", $"the id '{id}' is also {first}: ids are global across the gear files (spec 3.7.10)");
+                }
+                else seen[id] = where;
+            }
+        }
+    }
+
+    // ---- the merged library ----------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The one library (RV4-R4): the shared rows, then each accepted extension's, every table keyed by id. The
+    /// extensions' <c>moduleVariants</c> are merged into their shared module's variants (D182), shared words first, then
+    /// the armor file's, then the held file's, in file order, so the builders read one map. Every JSON node is
+    /// materialised here, once, because a parsed JsonObject fills its own dictionary lazily on first read, and the
+    /// builders read the rows from many threads at once (T53: equal bytes across 1 and 8 threads).
+    /// </summary>
+    public static GearDetailsConfig Assemble(DetailFile shared, IReadOnlyList<DetailFile> extensions, IReadOnlyList<string> notices)
+    {
+        var s = shared.Shared!;
+        var tiers = new Dictionary<string, TierRow>(StringComparer.Ordinal);
+        var modules = new Dictionary<string, ModuleRow>(StringComparer.Ordinal);
+        var kits = new Dictionary<string, TrimKit>(StringComparer.Ordinal);
+        var idioms = new Dictionary<string, IdiomRow>(StringComparer.Ordinal);
+        var tags = new List<TagDetailRow>();
+        HeldBudgets? held = null;
+        foreach (var f in new[] { shared }.Concat(extensions))
+        {
+            foreach (var t in f.Tiers) tiers[t.Id] = t;
+            foreach (var (id, m) in f.Modules) modules[id] = m;
+            foreach (var (k, _) in f.Kits) kits[k.Id] = k;
+            foreach (var (i, _) in f.Idioms) idioms[i.Id] = i;
+            tags.AddRange(f.TagDetails.Select(x => x.Row));
+            held ??= f.HeldBudgets;
+        }
+        foreach (var f in extensions)
+            foreach (var (module, word, row, _) in f.ModuleVariants)
+            {
+                var m = modules[module];
+                var variants = new Dictionary<string, JsonObject>(m.Variants, StringComparer.Ordinal) { [word] = row };
+                modules[module] = m with { VariantWords = m.VariantWords.Append(word).ToArray(), Variants = variants };
+            }
+        foreach (var m in modules.Values)
+        {
+            foreach (var v in m.Variants.Values) Materialize(v);
+            Materialize(m.Worn);
+            Materialize(m.Held);
+            Materialize(m.FirstPerson);
+        }
+        foreach (var k in kits.Values) foreach (var c in k.Calls) MaterializeCall(c);
+        foreach (var i in idioms.Values)
+        {
+            foreach (var c in i.Surface) MaterializeCall(c);
+            foreach (var e in i.Sil3.Concat(i.Sig4))
+            {
+                if (e.Call is { } c) MaterializeCall(c);
+                Materialize(e.Asset);
+            }
+        }
+        foreach (var t in tags) if (t.Call is { } c) MaterializeCall(c);
+
+        return new GearDetailsConfig
+        {
+            DetailVersion = s.DetailVersion,
+            Depths = s.Depths,
+            Tiers = tiers,
+            Finish = s.Finish.ToDictionary(f => f.Class, f => f, StringComparer.Ordinal),
+            InkRoles = s.InkRoles,
+            ByMaterial = s.ByMaterial.ToDictionary(x => x.Material, x => x.Family, StringComparer.Ordinal),
+            Surfaces = s.Surfaces.ToDictionary(x => x.Family, x => x.Patterns, StringComparer.Ordinal),
+            Patterns = s.Patterns.ToDictionary(p => p.Id, p => p, StringComparer.Ordinal),
+            Motifs = s.Motifs,
+            Modules = modules,
+            TrimKits = kits,
+            KeepOuts = s.KeepOuts,
+            Levels = s.Levels,
+            Budgets = s.Budgets,
+            Idioms = idioms,
+            TagDetails = tags,
+            HeldBudgets = held,
+            Notices = notices.ToArray(),
+        };
+    }
+
+    private static void MaterializeCall(ModuleCall c)
+    {
+        Materialize(c.Params);
+        foreach (var child in c.Children) MaterializeCall(child);
+    }
+
+    /// <summary>Forces every object and array under a node to build its own storage now (see <see cref="Assemble"/>).</summary>
+    private static void Materialize(JsonNode? node)
+    {
+        switch (node)
+        {
+            case JsonObject o:
+                foreach (var (_, v) in o) Materialize(v);
+                break;
+            case JsonArray a:
+                foreach (var v in a) Materialize(v);
+                break;
+        }
+    }
 }

@@ -14,6 +14,14 @@ namespace Game1.Core.Tests;
 /// refuses an albedo row nobody bakes; S4 taught the builder and the assembler both, and FX-2S ships them, in section
 /// 2.3's order (after hair), in Section23, in gear-looks.json and in the built-in copy, with that test's lists.
 ///
+/// Revision 4 (section 2.5.1, 3.7.9; C1, C4, D121; T-D10; F2a): the table gains four rows, typed in Section23 after
+/// geometry: the finish (one row on the pseudo-surface "gear": body, trim, grip and haft, worn and held, written by one
+/// law), INK's value modulation ("albedoValue", never a hue), INK's normal (detail only) and the held sign (shape). The
+/// lint gains the stack's laws, each red on its fixture below: ink never emits, flair never darkens or polishes, the
+/// finish is tier and the glint is grade, and a tier on a non-shape channel names geometry as its partner. The finish's
+/// value side is typed too: two materials of one shading class at one tier get one finish (FinishRow reads the class
+/// and the tier, nothing else), so they differ only by their class baselines.
+///
 /// The mutation that turns each red: edit any shipped channel row (a fact, a partner, a source) and
 /// TheShippedTableIsSection23 goes red (so does dropping "race" from geometry in the file or the built-in copy); drop a ChannelLint rule and its fixture below passes when it must not
 /// (a duplicate (trim, albedo) row; a hue row carrying faction with no partner; a partner that is itself a hue;
@@ -51,6 +59,10 @@ public class ChannelLintTests
         R("mark", "rimHue", new[] { "team" }, null, "team", reserved: true),
         R("nameplate", "text", new[] { "who" }, null, "name"),
         R("geometry", "shape", new[] { "weight", "class", "tier", "coverage", "role", "build", "identity", "race" }, null, "kit"),
+        R("gear", "finish", new[] { "tier" }, "geometry.shape", "gearDetails.finish"),
+        R("ink", "albedoValue", new[] { "tier" }, "geometry.shape", "gearDetails.inkRoles"),
+        R("ink", "normal", Array.Empty<string>(), null, "gearDetails.patterns"),
+        R("sign", "shape", new[] { "element" }, null, "visualRows.shape"),
     };
 
     private static IReadOnlyList<ChannelRow> Shipped => GearLooksConfig.Load(LookConfigTests.Root).Config.Channels;
@@ -123,5 +135,84 @@ public class ChannelLintTests
         Assert.Contains(two, e => e.Contains("(body, albedo)") && e.Contains("2 facts"));
         // Shape may carry several, partitioned by part.
         Assert.DoesNotContain(two, e => e.Contains("(geometry, shape)"));
+    }
+
+    // ---- revision 4: the stack's laws (section 2.5.1, 3.7.9; C1, C4, D121; T-D10) --------------------------------
+
+    /// <summary>The four rows section 2.5.1 adds are the shipped table's last four, and none is a hue: INK's value is a
+    /// value factor inside the material's own hue (D18), so the material's albedo row stays the only hue on gear.</summary>
+    [Fact]
+    public void SectionTwoFiveOneRowsAreTyped()
+    {
+        Assert.Equal(new[] { "gear.finish", "ink.albedoValue", "ink.normal", "sign.shape" },
+                     Shipped.TakeLast(4).Select(r => $"{r.Surface}.{r.Channel}"));
+        Assert.DoesNotContain(Shipped.TakeLast(4), r => ChannelLint.HueChannels.Contains(r.Channel));
+        Assert.Equal("geometry.shape", Shipped.Single(r => r.Channel == "finish").Partner);
+    }
+
+    /// <summary>C1: INK writes the value, the finish and the normal only (stages 2-4), never emission.</summary>
+    [Fact]
+    public void InkNeverEmits()
+    {
+        var emits = With(rows => { rows.Add(R("ink", "emissive", new[] { "tier" }, "geometry.shape", "gearDetails.inkRoles")); return rows; });
+        Assert.Contains(emits, e => e.Contains("(ink, emissive)") && e.Contains("never emits"));
+        var albedo = With(rows => { rows.Add(R("ink", "albedo", new[] { "tier" }, "geometry.shape", "gearDetails.inkRoles")); return rows; });
+        Assert.Contains(albedo, e => e.Contains("(ink, albedo)") && e.Contains("never emits"));
+    }
+
+    /// <summary>C1 and T-D10: a flair fact (element, enchantment, grade, player, team) never rides albedo, a value, a
+    /// finish or a normal: flair never darkens and never polishes, and a villager never wears it.</summary>
+    [Fact]
+    public void FlairNeverDarkensOrPolishes()
+    {
+        var hum = With(rows => rows.Select(r => r.Surface == "hum" && r.Channel == "albedo" ? r with { Facts = new[] { "element" }, Partner = "geometry.shape" } : r).ToList());
+        Assert.Contains(hum, e => e.Contains("(hum, albedo)") && e.Contains("flair fact element"));
+        var ink = With(rows => rows.Select(r => r.Channel == "albedoValue" ? r with { Facts = new[] { "enchantment" } } : r).ToList());
+        Assert.Contains(ink, e => e.Contains("(ink, albedoValue)") && e.Contains("flair fact enchantment"));
+    }
+
+    /// <summary>C4, D121: the finish is tier and only tier, and the glint is grade and only grade, so grade never polishes
+    /// and the tier never glints. The amended T14's fixture: a finish row keyed by rarity.</summary>
+    [Fact]
+    public void TheFinishIsTierAndTheGlintIsGrade()
+    {
+        var rarity = With(rows => rows.Select(r => r.Channel == "finish" ? r with { Facts = new[] { "rarity" } } : r).ToList());
+        Assert.Contains(rarity, e => e.Contains("(gear, finish)") && e.Contains("the finish is tier and only tier"));
+        var grade = With(rows => rows.Select(r => r.Channel == "finish" ? r with { Facts = new[] { "grade" } } : r).ToList());
+        Assert.Contains(grade, e => e.Contains("(gear, finish)") && e.Contains("the finish is tier and only tier"));
+        var glint = With(rows => rows.Select(r => r.Surface == "glint" ? r with { Facts = new[] { "tier" } } : r).ToList());
+        Assert.Contains(glint, e => e.Contains("(glint, emissiveBand)") && e.Contains("the glint is grade and only grade"));
+    }
+
+    /// <summary>D120: tier is primary in shape, so a tier on a non-shape channel names geometry as its partner (the
+    /// finish row's partner is geometry, amended T14).</summary>
+    [Fact]
+    public void ATierOnAValueChannelNamesGeometry()
+    {
+        var none = With(rows => rows.Select(r => r.Channel == "finish" ? r with { Partner = null } : r).ToList());
+        Assert.Contains(none, e => e.Contains("(gear, finish)") && e.Contains("its partner is geometry.shape"));
+        var emblem = With(rows => rows.Select(r => r.Channel == "albedoValue" ? r with { Partner = "emblem.shape" } : r).ToList());
+        Assert.Contains(emblem, e => e.Contains("(ink, albedoValue)") && e.Contains("its partner is geometry.shape"));
+    }
+
+    /// <summary>
+    /// The amended T14's value half: two materials of one shading class at one tier differ in roughness only by their
+    /// class baselines, i.e. not at all within a class, because the finish is read by (class, tier) and nothing else;
+    /// across classes the difference is exactly the class rows' lerps. Every palette material, every tier.
+    /// </summary>
+    [Fact]
+    public void TwoMaterialsOfOneClassShareOneFinish()
+    {
+        var details = GearDetailsConfig.Load(LookConfigTests.Root).Config!;
+        var palette = MaterialPaletteConfig.Load(LookConfigTests.Root).Config;
+        for (var t = 1; t <= 4; t++)
+            foreach (var group in palette.Materials.GroupBy(kv => kv.Value.Mat, StringComparer.Ordinal))
+            {
+                var finishes = group.Select(kv => FinishRow.For(kv.Value.Mat, t, details)).Distinct().ToList();
+                Assert.Single(finishes);
+                var row = details.Finish[group.Key];
+                var q = TierQuality.Q(t);
+                Assert.Equal((float)TierQuality.Lerp(row.Raw.Rough, row.Polished.Rough, q), finishes[0].Rough);
+            }
     }
 }

@@ -16,5 +16,17 @@ public static class FinishRow
     /// at <paramref name="tier"/>. A class with no row throws: an unfinished surface is a load-time gap, never a
     /// plausible default.</summary>
     public static (float Rough, float Spec, float Metal) For(string matClass, int tier, GearDetailsConfig cfg)
-        => throw new NotImplementedException("FinishRow.For is F2a's (people spec 14.1.3.1); F1c froze its signature");
+    {
+        ArgumentNullException.ThrowIfNull(cfg);
+        var q = TierQuality.Q(tier);
+        if (!cfg.Finish.TryGetValue(matClass, out var row))
+            throw new KeyNotFoundException($"no finish row for shading class '{matClass}' (gear-details.json finish has " +
+                                           $"{string.Join(", ", cfg.Finish.Keys.OrderBy(k => k, StringComparer.Ordinal))}); " +
+                                           "an unfinished surface is a load-time gap, never a plausible default");
+        // One law: the tier's q and TierQuality's exact-ended lerp, in double, rounded ONCE to float. So T1 and T4 are
+        // the file's raw and polished triples exactly, and the bytes assembly writes are equal on every machine.
+        return ((float)TierQuality.Lerp(row.Raw.Rough, row.Polished.Rough, q),
+                (float)TierQuality.Lerp(row.Raw.Spec, row.Polished.Spec, q),
+                (float)TierQuality.Lerp(row.Raw.Metal, row.Polished.Metal, q));
+    }
 }

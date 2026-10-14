@@ -44,8 +44,16 @@ public sealed class NpcFacts
 /// Planoman every variation key gains the race in front ("{race}:{role}:{v}:{field}"), so a guard of one seed is a
 /// different look on each race; Planoman's keys, tables and steps are exactly revision 2's, so every Planoman
 /// villager's look is byte-equal to before (S3's inertness proof).
+///
+/// Revision 4 (review 2, RV4R2-11; fact 178; F2a): a STATIC PARTIAL class in two files, so the two tracks that each
+/// re-route half of a villager's look never write one file. This file is the armor track's (the race, the role, the
+/// identity, the worn gear, the worn props and the emblem; AR1b composes a preset's slots through GearLayers.Compose
+/// behind GearPath, AR8 retires the legacy branch); <c>NpcLook.Held.cs</c> is the weapons track's (step 5's held
+/// half: the preset's held classes and its held props; WE1 composes them through the held grammar behind HeldPath,
+/// WE9 retires the legacy branch). The split moved code only: every call, its order and every notice's order are as
+/// before, so every villager's look is byte-equal (NpcLookTests unedited, [peoplehash] unchanged).
 /// </summary>
-public static class NpcLook
+public static partial class NpcLook
 {
     /// <summary>The place a place-drawn detail layer keys on when the NPC is in no settlement (D102, spec 4.5).</summary>
     public const string NoPlace = "world";
@@ -176,20 +184,14 @@ public static class NpcLook
         // 5. Held items and props. A held class goes through WeaponModelLook's family, step and material rules
         // (there is no item, so the preset names them); a held prop names its own material (DAT-11). A worn prop is
         // listed as built; the race's fit replaces it in LookOutfit.Finish, in the prop's own material (spec 3.1.12).
-        var held = new List<HeldLook>();
-        foreach (var (hand, h) in preset.Held.OrderBy(kv => kv.Key, StringComparer.Ordinal))
-            held.Add(HeldClass(hand, h, Key("held:" + hand), role, ctx, notices));
+        // The held half lives in NpcLook.Held.cs (the weapons track's file); the props stay ONE loop here, in key
+        // order, so a held prop's notice and a worn prop's notice keep the order they always had (byte-equal looks).
+        var held = HeldClasses(preset, Key, role, ctx, notices);
         foreach (var (where, propId) in preset.Props.OrderBy(kv => kv.Key, StringComparer.Ordinal))
         {
-            if (where is "main" or "off")
+            if (IsHeldProp(where))
             {
-                if (ctx.Weapons.Props.TryGetValue(propId, out var prop) && prop.InvalidReason is null)
-                    held.Add(new HeldLook(where, propId, 1, 0, prop.Material, "", "one", where == "off", "prop"));
-                else
-                {
-                    notices.Add($"[looks] role '{role}': held prop '{propId}' is not in weapon-models.json props; drawn as the placeholder");
-                    held.Add(new HeldLook(where, "placeholder", 1, 0, "unknown", "", "one", where == "off", "unarmed"));
-                }
+                held.Add(HeldProp(where, propId, role, ctx, notices));
                 continue;
             }
             pieces.AddRange(WornProp(propId, role, ctx, notices));
@@ -375,27 +377,6 @@ public static class NpcLook
         => $"[looks] no role rule matched (settlementRole={f.SettlementRole ?? "-"}, template={f.TemplateName ?? "-"}, " +
            $"tags=[{string.Join(" ", f.Tags)}], title='{f.Title}', services=[{string.Join(" ", f.Services.Where(kv => kv.Value).Select(kv => kv.Key).OrderBy(k => k, StringComparer.Ordinal))}]); " +
            $"drawn as '{role}' with the dev marker";
-
-    /// <summary>A preset's held class (no item: the preset names family, step and material). Its variant is drawn
-    /// under <paramref name="variantKey"/>, the villager's "{role}:{v}:held:{hand}" (the race in front for a
-    /// non-Planoman race, as every variation key is, revision 3).</summary>
-    private static HeldLook HeldClass(string hand, PresetHeld h, string variantKey, string role, LookContext ctx, List<string> notices)
-    {
-        var family = h.Class;
-        if (!ctx.Weapons.Families.TryGetValue(family, out var hf) || hf.InvalidReason is not null)
-        {
-            notices.Add($"[looks] role '{role}': held class '{family}' has no model in weapon-models.json; drawn as the placeholder");
-            return new HeldLook(hand, "placeholder", 1, 0, "unknown", "", "one", hand == "off", "unarmed");
-        }
-        var step = Math.Clamp(h.Step, 1, 4);
-        var variant = LookHash.Pick(variantKey, Math.Max(1, ctx.Weapons.VariantCount(family, step)));
-        var material = ctx.Palette.Materials.ContainsKey(h.Material) ? h.Material : "unknown";
-        if (material == "unknown" && h.Material != "unknown")
-            notices.Add($"[looks] role '{role}': held material '{h.Material}' is not a palette key; drawn as 'unknown'");
-        // No item: the grip follows the class's default hands (a villager holds a spear in both, a sword in one).
-        var grip = WeaponModelLook.GripOf("default", family, hand != "off", ctx);
-        return new HeldLook(hand, family, step, variant, material, "", grip, family == "bow" || hand == "off", family);
-    }
 
     /// <summary>A worn prop (BACK, HEAD, TORSO): its kit piece plus the flaps authored as its companions
     /// ("&lt;prop&gt;.flap.X", the apron's, which section 3.1.6 lists in the prop's row), in its own fixed material.</summary>
