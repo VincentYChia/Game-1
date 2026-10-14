@@ -34,6 +34,19 @@ namespace Game1.Godot;
 // is built for the look's race, on that race's composed body and (race, build) lattice. The pose numbers a race changes -
 // its motion scales and its wings - are built here once per race (and per wing yield) and handed out by reference, because
 // the solver resolves a PeopleWings against its rig once per instance and would re-resolve a fresh copy every tick.
+//
+// REVISION 4 (spec 5.12.9, D178; task F2f). Four additions, each a rule the Foundation owns once:
+//   * THE KEY is PeopleCacheKey's ordered registry of every gear config file plus the detail atlas's hash, so a new outfit,
+//     fit or part file (data, never code) moves it; and the disk cache reports itself at boot
+//     ([people] cache files=<n> bytes=<b> stale=<s>) and keeps under its 256 MB soft cap, stale files first.
+//   * THE PUMP ORDER: one pending list picked by LodHRanking.ComparePump, so every LOD0 request runs before any LOD-H
+//     request (a live body's LOD0 look is what it draws meanwhile, fact 172), LOD-H by rank.
+//   * LOD-H BY PRIORITY: bodies submit themselves each frame (SubmitLodH); once per frame the ranking holds the player and
+//     the nearest hResident - 1 people within hTiles, with hysteresis; a look's LOD-H is built while a body wearing it
+//     ranks and released when none does (the never-evicted rule protects LOD0, not LOD-H), and at most one LOD-H mesh is
+//     uploaded per frame.
+//   * THE CONTEXT carries the shared detail library (PeopleConfigs.Details) and the layered armor's config (.Layers), with
+//     both strangler paths left Legacy (D157; review 2, RV4R2-10).
 
 /// <summary>
 /// THE PEOPLE LIBRARY (spec 5.5, D30): the one <see cref="Context"/> every look is computed against, and the caches that turn
@@ -59,9 +72,11 @@ public static class PeopleLibrary
     private static State? _state;
     private static readonly object StateGate = new();
 
-    // The pump: one dedicated thread, one queue (see the file comment).
+    // The pump: one dedicated thread, one pending list (see the file comment), picked in LodHRanking.ComparePump's order:
+    // every LOD0 request before any LOD-H request, LOD0 by arrival (today's FIFO, unchanged), LOD-H by rank.
     private static readonly object QueueGate = new();
-    private static readonly Queue<Action> Pending = new();
+    private static readonly List<(LodHRanking.PumpRequest Request, Action Job)> Pending = new();
+    private static long _arrival;
     private static bool _pumping;
 
     private static long _assembleCount;
@@ -106,7 +121,7 @@ public static class PeopleLibrary
         var st = Ensure();
         if (st.Unavailable is not null) return;
         var (slot, created) = SlotFor(st, look);
-        if (created) Enqueue(() => { _ = slot.Build.Value; });
+        if (created) Enqueue(() => { _ = slot.Build.Value; }, slot.Key);
     }
 
     /// <summary>Queues every look (spec 5.5 "Prewarm at boot": the player's look and every role preset's variant 0).</summary>
@@ -210,7 +225,7 @@ public static class PeopleLibrary
         var st = Ensure();
         if (st.Unavailable is not null) return false;
         var (slot, created) = SlotFor(st, look);
-        if (created) Enqueue(() => { _ = slot.Build.Value; });
+        if (created) Enqueue(() => { _ = slot.Build.Value; }, slot.Key);
         lock (st)
         {
             slot.LastUse = Interlocked.Increment(ref _useCounter);
@@ -270,7 +285,7 @@ public static class PeopleLibrary
             }
             if (slot.Mesh is { } done) { mesh = done; return true; }
         }
-        if (created) Enqueue(() => { _ = slot.Build.Value; });
+        if (created) Enqueue(() => { _ = slot.Build.Value; }, look.MeshKey);
         if (!slot.Build.IsValueCreated || !OnMainThread()) return false;
         if (slot.Build.Value is not { } arrays) return false;
         var made = PeopleAssets.ToLookMesh(arrays);
@@ -291,6 +306,34 @@ public static class PeopleLibrary
     public static ArrayMesh? HeldMesh(ulong heldKey, Func<BodyArrays> build)
     {
         ArgumentNullException.ThrowIfNull(build);
+        return HeldEntry(heldKey, () => PeopleAssets.ToStaticMesh(build()));
+    }
+
+    /// <summary>
+    /// The key of a held item's V level (spec 5.12.9): its mesh key with <c>|lod=v</c> appended, hashed as every look key is
+    /// (<see cref="LookHash.Fnv1a64"/>). Derived from the LOD0 key rather than from a second copy of the held text, so the
+    /// tokens the weapons track adds to <c>HeldLook.MeshKey</c> (WE0) reach the V key with no edit here, and the V mesh can
+    /// never be served for another item or collide with the item's own LOD0 entry.
+    /// </summary>
+    public static ulong HeldKeyV(ulong heldKey)
+        => LookHash.Fnv1a64(string.Create(CultureInfo.InvariantCulture, $"{heldKey:x16}|lod=v"));
+
+    /// <summary>
+    /// A held item at level V (spec 5.12.1, D144: the local player's held items and the inventory preview, cell 0.004, one
+    /// level), uploaded with the people channels (<c>PeopleAssets.ToHeldDetailMesh</c>, F2e) and kept in the same 64-entry
+    /// LRU as the LOD0 items, under <see cref="HeldKeyV"/>(<paramref name="heldKey"/>) (spec 5.12.9). <paramref name="build"/>
+    /// is the weapons track's (HeldBuilder's V recipe and HeldBuilder's channels). Main thread; null when the people are
+    /// unavailable or the build failed (logged once per key).
+    /// </summary>
+    public static ArrayMesh? HeldMeshV(ulong heldKey, Func<PeopleArrays> build)
+    {
+        ArgumentNullException.ThrowIfNull(build);
+        return HeldEntry(HeldKeyV(heldKey), () => PeopleAssets.ToHeldDetailMesh(build()));
+    }
+
+    // One held entry of the LRU 64, by key: a hit is only marked used; a miss is made on the calling (main) thread.
+    private static ArrayMesh? HeldEntry(ulong heldKey, Func<ArrayMesh> make)
+    {
         var st = Ensure();
         if (st.Unavailable is not null) return null;
         lock (st)
@@ -304,7 +347,7 @@ public static class PeopleLibrary
         ArrayMesh? mesh = null;
         try
         {
-            mesh = PeopleAssets.ToStaticMesh(build());
+            mesh = make();
         }
         catch (Exception e)
         {
@@ -321,6 +364,314 @@ public static class PeopleLibrary
         }
         return mesh;
     }
+
+    // =================================================================================================================
+    // LOD-H by priority (spec 5.12.9, D178; RV4R-22; task F2f)
+    // =================================================================================================================
+    //
+    // WHY HERE. The close level is 2.5-4 times a LOD0 look (probe 7: 53,488 vertices on the heaviest legacy stack), so it is
+    // held by priority, never by everyone in range ("8, pinned while in range" broke in a market, fact 172): the player and
+    // the nearest hResident - 1 people within hTiles, with hysteresis (LodHRanking, engine-free and tested, T100). The
+    // library owns the ranking because it owns the looks: one LOD-H mesh serves every body wearing that look, so residency
+    // is per look, and the ranking is per body. Bodies only submit and read back; PersonBody draws asset.LodH while its body
+    // ranks (F2e) and LOD0 otherwise, so a look whose LOD-H is not yet built, or was just released, is never a hole.
+
+    /// <summary>
+    /// A body in range asks for its look's close level this frame (D178). Main thread, once per body per frame, by the
+    /// body's owner (the player's body and NpcBody, LC4). <paramref name="personId"/> is the body's stable id (its look
+    /// owner, never an object hash); <paramref name="distanceTiles"/> its distance from the camera's subject in tiles.
+    /// The first call of each frame ranks the PREVIOUS frame's submissions (so the ranking never depends on the order the
+    /// bodies' _Process ran in), schedules the looks that now rank and releases the ones that no longer do, and uploads at
+    /// most one finished LOD-H mesh. Does nothing when the people or the ranking (gear-details.json's levels) are off.
+    /// </summary>
+    public static void SubmitLodH(long personId, LookRecipe look, float distanceTiles, bool isPlayer)
+    {
+        ArgumentNullException.ThrowIfNull(look);
+        var st = Ensure();
+        if (st.Unavailable is not null || st.Ranking is null) return;
+        Tick(st);
+        lock (st) st.Submitted.Add((new LodHRanking.Candidate(personId, distanceTiles, isPlayer), look));
+    }
+
+    /// <summary>Whether <paramref name="personId"/> holds a LOD-H slot in the current ranking (the last completed frame's).
+    /// PersonBody shows LOD-H only while its body ranks (LC4; F2e's <c>LodHRanked</c>). False when LOD-H is off.</summary>
+    public static bool HoldsLodH(long personId)
+    {
+        var st = Ensure();
+        if (st.Unavailable is not null || st.Ranking is null) return false;
+        Tick(st);
+        lock (st) return st.Ranking.Holds(personId);
+    }
+
+    /// <summary>LOD-H looks resident now (uploaded and held), and LOD-H looks wanted but not yet uploaded (queued or built):
+    /// I6's <c>[people-stress] resident lodh=&lt;n&gt; queue=&lt;q&gt;</c> (T100's crowd half).</summary>
+    public static (int Resident, int Queued) LodHCounts
+    {
+        get
+        {
+            var st = Ensure();
+            if (st.Unavailable is not null) return (0, 0);
+            lock (st)
+            {
+                var resident = st.LodH.Values.Count(s => s.Mesh is not null);
+                return (resident, st.LodH.Count - resident - st.LodH.Values.Count(s => s.Failed));
+            }
+        }
+    }
+
+    // Once per process frame, on the main thread (the first SubmitLodH or HoldsLodH of the frame): rank the frame that just
+    // ended, then upload at most one LOD-H mesh.
+    private static void Tick(State st)
+    {
+        if (!OnMainThread()) return;
+        var frame = (long)Engine.GetProcessFrames();
+        lock (st)
+        {
+            if (frame == st.SubmitFrame) return;
+            if (st.SubmitFrame >= 0) Rank(st);
+            st.Submitted.Clear();
+            st.SubmitFrame = frame;
+        }
+        UploadOne(st, frame);
+    }
+
+    // Under the state lock. The ranking of the frame that just ended, then the looks it needs at LOD-H: each wanted look is
+    // scheduled at its best body's rank, and every LOD-H look no ranked body wears is released at once (its mesh dropped
+    // from the asset; the engine frees it with its last reference).
+    private static void Rank(State st)
+    {
+        IReadOnlyList<long> ranked;
+        try
+        {
+            ranked = st.Ranking!.Update(st.Submitted.Select(s => s.Candidate).ToList());
+        }
+        catch (ArgumentException e)
+        {
+            // A caller's defect (one id submitted twice, two players): said once, and last frame's ranking kept, so the
+            // defect costs no flicker while it is fixed.
+            Notice(st, $"[people] LOD-H ranking refused a frame ({e.Message}); the last ranking stands");
+            return;
+        }
+        var lookOf = new Dictionary<long, LookRecipe>();
+        foreach (var (c, look) in st.Submitted) lookOf.TryAdd(c.Id, look);
+        var wanted = new Dictionary<ulong, (LookRecipe Look, int Rank)>();
+        for (var r = 0; r < ranked.Count; r++)
+        {
+            var look = lookOf[ranked[r]];
+            wanted.TryAdd(look.MeshKey, (look, r));
+        }
+        foreach (var key in st.LodH.Keys.Where(k => !wanted.ContainsKey(k)).ToList())
+        {
+            st.LodH.Remove(key);
+            if (st.Looks.TryGetValue(key, out var held) && held.Asset is { } asset) asset.LodH = null;
+        }
+        foreach (var (key, (look, rank)) in wanted)
+        {
+            if (st.LodH.TryGetValue(key, out var have))
+            {
+                have.Rank = rank;
+                continue;
+            }
+            var slot = new LodHSlot(key, rank);
+            slot.Build = new Lazy<PeopleArrays?>(() => BuildLookH(st, look), LazyThreadSafetyMode.ExecutionAndPublication);
+            st.LodH[key] = slot;
+            // A job whose look stopped ranking before the pump reached it builds nothing: the slot it was made for is
+            // gone, and a newer slot for the same look (if it ranks again) has a job of its own.
+            Enqueue(() => { if (StillWanted(st, slot)) _ = slot.Build?.Value; }, key, lodH: true, rank: rank);
+        }
+    }
+
+    /// <summary>
+    /// One look's close level, engine-free, on the pump (spec 5.12.1): the base body and every piece at LOD-H, each from
+    /// memory, else disk, else meshed from its one-level <c>.h</c> variant (F2c's makers; F2d's MeshLevel), then the look
+    /// assembled at level "h" with the people channels (F2d's AssemblePeople). The LOD0 meshes come from the same caches
+    /// the LOD0 look used, so a LOD-H build after the look's own build meshes only the close level. Total: a failure is
+    /// one notice and null, and the look's bodies keep LOD0 (degrade, never a hole).
+    /// </summary>
+    private static PeopleArrays? BuildLookH(State st, LookRecipe look)
+    {
+        try
+        {
+            // The ranking exists only when the library loaded (RankingOf), so its levels are here; the divisor is the
+            // file's (levels.hCellDiv), read through F2c's one mapping, never a 2 written here.
+            var levels = st.Context!.Details?.Levels
+                         ?? throw new InvalidOperationException("gear-details.json's levels are not loaded, so LOD-H has no cell");
+            var variant = LevelVariant.For(GearGrammar.DetailLevel.LodH, levels);
+            var baseMesh = GetBase(st, look.Race, look.Build, look.Head);
+            EnsureLevel(st, baseMesh, variant, () =>
+            {
+                var recipe = st.Kit.BaseRecipe(look.Race, look.Build, look.Head, variant, out var parse);
+                foreach (var n in parse) Notice(st, n);
+                return recipe;
+            });
+            var pieces = look.Pieces.Select(p => GetPiece(st, look.Race, look.Build, look.Head, p, look.Muted)).ToArray();
+            foreach (var piece in pieces)
+                EnsureLevel(st, piece, variant, () =>
+                {
+                    var built = st.Builder.Build(look.Race, look.Build, look.Head, piece.Piece, look.Muted, variant);
+                    foreach (var n in built.Notices) Notice(st, n);
+                    return built.Recipe;
+                });
+            var arrays = st.Assembler.AssemblePeople(look, baseMesh, pieces, Letter(variant), out var notices);
+            foreach (var n in notices) Notice(st, n);
+            // The masks this assembly cut at LOD-H belong to the meshes' .h files (as LOD0's belong to theirs).
+            PersistLevelMasks(st, baseMesh, variant);
+            foreach (var p in pieces) PersistLevelMasks(st, p, variant);
+            FlushUses(st);
+            return arrays;
+        }
+        catch (Exception e)
+        {
+            Notice(st, $"[people] LOD-H of look {look.MeshKey:x16} could not be built ({e.GetType().Name}: {e.Message}); its bodies keep LOD0");
+            return null;
+        }
+    }
+
+    // A level variant's letter as the people mesh names its slots ("h", "v").
+    private static string Letter(LevelVariant v) => v.Letter.ToString();
+
+    /// <summary>
+    /// A mesh's detail level, once per (mesh, level) for the process's life (the slot is filled once, PeopleMesh.SetLevel):
+    /// the variant recipe is made, then read from disk under ITS OWN hash (a one-level file beside the mesh's LOD0 file:
+    /// D175, "a separate cache entry with its own hash"), else meshed and written with its topology. A variant that resolves
+    /// to MISS throws, so the look's close level fails loudly (its bodies keep LOD0) rather than drawing a placeholder up
+    /// close that LOD0 never showed.
+    /// </summary>
+    private static void EnsureLevel(State st, PeopleMesh mesh, LevelVariant variant, Func<BodyRecipe> recipe)
+    {
+        var letter = Letter(variant);
+        _ = st.Levels.GetOrAdd((mesh, letter), _ => new Lazy<bool>(() =>
+        {
+            var v = recipe();
+            if (v.IsMiss) throw new InvalidOperationException($"{v.EnemyId} resolved to MISS ({v.MissReason}) at level {letter}");
+            if (st.Disk is { } disk)
+            {
+                if (disk.TryLoad(v.Hash, out var warning) is { } hit && hit.Lods.Length == 1)
+                {
+                    mesh.SetLevel(letter, new PeopleMesh.LevelSlot(v, hit.Lods[0], hit.Kinds[0], hit.Bands[0], hit.Epsilon[0]));
+                    RestoreTopology(st, mesh, letter, v, hit, 0);
+                    foreach (var m in hit.Masks) mesh.Masks.TryAdd(m.Key, m.Bits);
+                    st.StoredLevelMasks[(mesh, letter)] = PeopleCacheEntry.CountFitting(mesh.Masks, [hit.Lods[0]]);
+                    return true;
+                }
+                // A three-LOD file under a variant's hash cannot happen (the .h id differs from every LOD0 id); it is a
+                // foreign file, said and rebuilt over, never read as a level.
+                if (warning is not null) Notice(st, warning);
+            }
+            st.Assembler.MeshLevel(mesh, letter, v);
+            StoreLevel(st, mesh, letter);
+            return true;
+        }, LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+    }
+
+    // Writes a mesh's one-level file (its variant's hash) with the masks cut on it at that level and its topology.
+    private static void StoreLevel(State st, PeopleMesh mesh, string letter)
+    {
+        var slot = mesh.LevelOf(letter) ?? throw new InvalidOperationException($"{mesh.Recipe.EnemyId} has no level-{letter} mesh to store");
+        st.StoredLevelMasks[(mesh, letter)] = PeopleCacheEntry.CountFitting(mesh.Masks, [slot.Arrays]);
+        if (st.Disk is not { } disk) return;
+        var entry = PeopleCacheEntry.OfLevel(slot.Arrays, slot.Kinds, slot.Bands, slot.Epsilon, mesh.Masks, ToCached(mesh.TopologyOf(letter)));
+        var note = disk.Store(slot.Recipe.Hash, entry);
+        if (!note.StartsWith("cache=new", StringComparison.Ordinal)) Notice(st, $"[people] {slot.Recipe.EnemyId} {note}");
+    }
+
+    private static void PersistLevelMasks(State st, PeopleMesh mesh, LevelVariant variant)
+    {
+        var letter = Letter(variant);
+        if (mesh.LevelOf(letter) is not { } slot) return;
+        var now = PeopleCacheEntry.CountFitting(mesh.Masks, [slot.Arrays]);
+        if (st.StoredLevelMasks.TryGetValue((mesh, letter), out var stored) && stored >= now) return;
+        StoreLevel(st, mesh, letter);
+    }
+
+    // The assembler's topology record as the cache stores it, and back (the two records hold the same six fields; the
+    // cache's is its own so the engine-free file names no assembly type).
+    private static PeopleCachedTopology? ToCached(PeopleMeshTopology? t)
+        => t is null ? null : new PeopleCachedTopology(t.VertexPart, t.VertexSecond, t.D1, t.D2, t.MassVertexCount, t.CellPlan);
+
+    /// <summary>
+    /// Puts a cached level's topology back on the mesh, after checking it against the recipe it belongs to: every part
+    /// index inside the recipe's parts (the file cannot know the recipe; the checksum proves only that the bytes are the
+    /// ones written). A topology that fails is dropped with a notice: the chart then re-meshes that level once (the
+    /// assembler's fallback), which costs time and never a wrong channel.
+    /// </summary>
+    private static void RestoreTopology(State st, PeopleMesh mesh, string letter, BodyRecipe recipe, PeopleCacheEntry hit, int index)
+    {
+        if (hit.Topology.Count <= index || hit.Topology[index] is not { } t) return;
+        var parts = recipe.Parts.Length;
+        if (t.VertexPart.Any(p => p >= parts) || t.VertexSecond.Any(p => p >= parts))
+        {
+            Notice(st, $"[people] cache {recipe.EnemyId} level {letter}: its topology names a part past the recipe's {parts}; the chart re-meshes it");
+            return;
+        }
+        mesh.SetTopology(letter, new PeopleMeshTopology(t.VertexPart, t.VertexSecond, t.D1, t.D2, t.MassVertexCount, t.CellPlan));
+    }
+
+    private static bool StillWanted(State st, LodHSlot slot)
+    {
+        lock (st) return st.LodH.TryGetValue(slot.Key, out var now) && ReferenceEquals(now, slot);
+    }
+
+    // Main thread. The best-ranked LOD-H look that is built and whose LOD0 asset exists (the LOD-H mesh rides that asset,
+    // and shares its Skin) is uploaded, if the frame's allowance (one, D178) is not spent.
+    private static void UploadOne(State st, long frame)
+    {
+        LodHSlot? pick = null;
+        LookAsset? asset = null;
+        lock (st)
+        {
+            foreach (var s in st.LodH.Values)
+            {
+                if (s.Mesh is not null || s.Failed || s.Build is not { IsValueCreated: true }) continue;
+                if (!st.Looks.TryGetValue(s.Key, out var held) || held.Asset is not { } a) continue;
+                if (pick is null || s.Rank < pick.Rank || (s.Rank == pick.Rank && s.Key < pick.Key)) { pick = s; asset = a; }
+            }
+        }
+        if (pick is null || asset is null) return;
+        if (pick.Build!.Value is not { } arrays)
+        {
+            lock (st) pick.Failed = true;
+            return;
+        }
+        // One detail material per look serves LOD0 and LOD-H (F2e: the region table rides the look's material instance),
+        // so the close level must index the SAME table as LOD0. A level whose INK records differ (a builder that handed
+        // the levels different records) would draw every region with another record's pattern: refused, said once, and
+        // the bodies keep LOD0, which is right.
+        if (!InkTableOf(arrays.Regions).AsSpan().SequenceEqual(asset.InkTable))
+        {
+            Notice(st, $"[people] LOD-H of look {pick.Key:x16} has another INK region table than its LOD0 ({arrays.Regions.Count} records against {asset.InkTable.Length / InkRegions.FloatsPerRecord}); its bodies keep LOD0");
+            lock (st) pick.Failed = true;
+            return;
+        }
+        if (!st.LodHGate.TryTake(frame)) return;
+        ArrayMesh mesh;
+        try
+        {
+            mesh = PeopleAssets.ToDetailLookMesh(arrays);
+        }
+        catch (Exception e)
+        {
+            Notice(st, $"[people] LOD-H of look {pick.Key:x16} could not be uploaded ({e.GetType().Name}: {e.Message}); its bodies keep LOD0");
+            lock (st) pick.Failed = true;
+            return;
+        }
+        lock (st)
+        {
+            if (!st.LodH.TryGetValue(pick.Key, out var now) || !ReferenceEquals(now, pick)) return;   // released meanwhile
+            pick.Mesh = mesh;
+            asset.LodH = mesh;
+            // The engine holds its own copy of every vertex now (as Materialise lets LOD0's arrays go): a resident close
+            // level is several MB of managed arrays (probe 7's heaviest stack is 53,488 vertices with float channels), and
+            // eight of them would be held twice for nothing.
+            pick.Build = null;
+        }
+    }
+
+    /// <summary>A look's INK region table as its material carries it (F2e's <c>LookAsset.InkTable</c>): the packed records
+    /// (InkRegions.Pack, 12 floats each), or empty for a look with none (every legacy look), whose vertices all carry the
+    /// "no region" sentinels. One function, so LOD0's table and LOD-H's check compare like with like.</summary>
+    private static float[] InkTableOf(IReadOnlyList<InkRegion> regions)
+        => regions.Count == 0 ? [] : InkRegions.Pack(regions);
 
     // =================================================================================================================
     // The build (pump thread)
@@ -361,21 +712,21 @@ public static class PeopleLibrary
             var baseMesh = GetBase(st, look.Race, look.Build, look.Head);
             var pieces = look.Pieces.Select(p => GetPiece(st, look.Race, look.Build, look.Head, p, look.Muted)).ToArray();
             var arrays = new BodyArrays[3];
-            for (var lod = 0; lod < 3; lod++)
-            {
-                arrays[lod] = st.Assembler.Assemble(look, baseMesh, pieces, lod, out var notices);
-                foreach (var n in notices) Notice(st, n);
-            }
+            var lod0 = AssembleLod0(st, look, baseMesh, pieces);
+            arrays[0] = lod0?.Core ?? AssembleLite(st, look, baseMesh, pieces, 0);
+            for (var lod = 1; lod < 3; lod++) arrays[lod] = AssembleLite(st, look, baseMesh, pieces, lod);
             Interlocked.Increment(ref _assembleCount);
             // The masks this assembly cut are part of the meshes' files (spec 5.5); a mesh whose mask set grew is written
             // again, whole, so the next process cuts none of them.
             PersistMasks(st, baseMesh);
             foreach (var p in pieces) PersistMasks(st, p);
+            FlushUses(st);
             var rig = st.Assembler.Rig(baseMesh);
             var (head, headJoint) = HeadCentre(baseMesh, rig);
             return new LookProduct
             {
-                Arrays = arrays, Rig = rig, BaseRecipe = baseMesh.Recipe, Rest = arrays[0].Rest,
+                Arrays = arrays, Lod0 = lod0, InkTable = lod0 is null ? [] : InkTableOf(lod0.Regions),
+                Rig = rig, BaseRecipe = baseMesh.Recipe, Rest = arrays[0].Rest,
                 Stats = arrays.Select(a => a.Stats).ToArray(), HeadRest = head, HeadJoint = headJoint,
                 Race = look.Race, Build = look.Build, Head = look.Head,
             };
@@ -386,6 +737,36 @@ public static class PeopleLibrary
             Notice(st, why);
             return new LookProduct { Failure = why, Race = look.Race, Build = look.Build, Head = look.Head };
         }
+    }
+
+    /// <summary>
+    /// LOD0 with the people channels (spec 5.12.4; F2d's AssemblePeople at level "0"): today's assembly as Core (the finish
+    /// of every tiered piece written; a legacy piece untouched) and beside it CUSTOM2 (half), CUSTOM3, TANGENT and the
+    /// look's INK region table, so PersonBody draws LOD0 with the look's detail material (F2e). Null, said once per look,
+    /// when the channel assembly fails: LOD0 is then the lite arrays and the lite material, exactly today's look (degrade,
+    /// never a capsule: a defect in the channel path must not take the people away).
+    /// </summary>
+    private static PeopleArrays? AssembleLod0(State st, LookRecipe look, BaseMesh baseMesh, IReadOnlyList<PieceMesh> pieces)
+    {
+        try
+        {
+            var p = st.Assembler.AssemblePeople(look, baseMesh, pieces, "0", out var notices);
+            foreach (var n in notices) Notice(st, n);
+            return p;
+        }
+        catch (Exception e)
+        {
+            Notice(st, $"[people] look {look.MeshKey:x16} LOD0 could not carry the detail channels ({e.GetType().Name}: {e.Message}); drawn lite");
+            return null;
+        }
+    }
+
+    // One LOD as today (the lite arrays: LOD1, LOD2, and LOD0 when its channels failed), its notices said.
+    private static BodyArrays AssembleLite(State st, LookRecipe look, BaseMesh baseMesh, IReadOnlyList<PieceMesh> pieces, int lod)
+    {
+        var a = st.Assembler.Assemble(look, baseMesh, pieces, lod, out var notices);
+        foreach (var n in notices) Notice(st, n);
+        return a;
     }
 
     private static BodyArrays? BuildArms(State st, LookRecipe look)
@@ -417,7 +798,7 @@ public static class PeopleLibrary
     {
         cacheWarning = null;
         var recipe = st.Kit.BaseRecipe(race, build, head);
-        if (!recipe.IsMiss && st.Disk is { } disk && disk.TryLoad(recipe.Hash, out cacheWarning) is { } hit)
+        if (!recipe.IsMiss && st.Disk is { } disk && disk.TryLoad(recipe.Hash, out cacheWarning) is { Lods.Length: 3 } hit)
         {
             var m = new BaseMesh(race, build, head, recipe, st.Cfg, hit.Lods, hit.Kinds, hit.Bands, hit.Epsilon);
             Restore(st, m, hit);
@@ -446,7 +827,7 @@ public static class PeopleLibrary
                                        PieceResult built, out string? cacheWarning)
     {
         cacheWarning = null;
-        if (st.Disk is { } disk && disk.TryLoad(built.Recipe.Hash, out cacheWarning) is { } hit)
+        if (st.Disk is { } disk && disk.TryLoad(built.Recipe.Hash, out cacheWarning) is { Lods.Length: 3 } hit)
         {
             // The flags the assembler reads are recomputed exactly as MeshPiece computes them, from the kit and the piece;
             // the file holds only what the mesher made.
@@ -474,20 +855,36 @@ public static class PeopleLibrary
     private static void Restore(State st, PeopleMesh m, PeopleCacheEntry hit)
     {
         foreach (var mask in hit.Masks) m.Masks.TryAdd(mask.Key, mask.Bits);
-        st.StoredMasks[m] = m.Masks.Count;
+        // Revision 4: LOD0's topology, so the LOD0 chart is built from the file, not from a second meshing (LOD1 and LOD2
+        // carry no channels and need none).
+        RestoreTopology(st, m, "0", m.Recipe, hit, 0);
+        st.StoredMasks[m] = LodMasks(m);
     }
 
     private static void Store(State st, PeopleMesh m)
     {
-        st.StoredMasks[m] = m.Masks.Count;
+        st.StoredMasks[m] = LodMasks(m);
         if (st.Disk is not { } disk) return;
-        var note = disk.Store(m.Recipe.Hash, PeopleCacheEntry.Of(m));
+        var entry = PeopleCacheEntry.Of(m) with { Topology = [ToCached(m.TopologyOf("0")), null, null] };
+        var note = disk.Store(m.Recipe.Hash, entry);
         if (!note.StartsWith("cache=new", StringComparison.Ordinal)) Notice(st, $"[people] {m.Recipe.EnemyId} {note}");
+    }
+
+    // The masks the mesh's LOD0-LOD2 file holds (PeopleCacheEntry.Fitting's rule): a mask cut at LOD-H lands in the same
+    // table, and must not rewrite this file (it belongs in the .h file).
+    private static int LodMasks(PeopleMesh m) => PeopleCacheEntry.CountFitting(m.Masks, [m.Lod(0), m.Lod(1), m.Lod(2)]);
+
+    // The disk cache's use counts to cache.idx once per finished look (spec 5.12.9), off the main thread: the eviction
+    // order of the next boot reads them, and one small write per look is the cost (a failed write is said once and retried
+    // at the next look).
+    private static void FlushUses(State st)
+    {
+        if (st.Disk?.FlushUses() is { } warning) Notice(st, warning);
     }
 
     private static void PersistMasks(State st, PeopleMesh m)
     {
-        var now = m.Masks.Count;
+        var now = LodMasks(m);
         if (st.StoredMasks.TryGetValue(m, out var stored) && stored >= now) return;
         Store(st, m);
     }
@@ -523,9 +920,9 @@ public static class PeopleLibrary
         var asset = new LookAsset
         {
             MeshKey = slot.Key, Race = p.Race, Build = p.Build, Head = p.Head, BaseRecipe = p.BaseRecipe!, Rig = p.Rig!,
-            Lods = [PeopleAssets.ToLookMesh(a[0]), PeopleAssets.ToLookMesh(a[1]), PeopleAssets.ToLookMesh(a[2])],
+            Lods = [Lod0Mesh(st, slot.Key, p, a[0]), PeopleAssets.ToLookMesh(a[1]), PeopleAssets.ToLookMesh(a[2])],
             Skin = PeopleAssets.ToSkin(p.Rig!), Config = st.Cfg, Rest = p.Rest!, HeadRest = p.HeadRest, HeadJoint = p.HeadJoint,
-            Stats = p.Stats!,
+            Stats = p.Stats!, InkTable = p.InkTable,
         };
         if (Verbose)
             GD.Print($"[people] upload ms={sw.Elapsed.TotalMilliseconds.ToString("0.00", CultureInfo.InvariantCulture)} key={slot.Key:x16}");
@@ -534,7 +931,31 @@ public static class PeopleLibrary
             slot.Asset ??= asset;
             // The engine holds its own copy of every vertex now, so the managed arrays have no reader left.
             p.Arrays = null;
+            p.Lod0 = null;
+            // A look made again after an eviction while its close level is still resident (D178) gets that mesh back at
+            // once: the LOD-H mesh rides the asset, and uploading it twice would spend a frame's allowance for nothing.
+            if (st.LodH.TryGetValue(slot.Key, out var close) && close.Mesh is { } closeMesh) slot.Asset.LodH ??= closeMesh;
             return slot.Asset;
+        }
+    }
+
+    /// <summary>
+    /// LOD0's mesh (main thread): with the people channels when the look carries them (F2e's ToDetailLookMesh; PersonBody
+    /// then draws it with the look's detail material), else the lite mesh. An upload that refuses the carrier (a channel
+    /// array that breaks its level's contract) is said once and drawn lite from the same Core, so a channel defect costs
+    /// the detail, never the person.
+    /// </summary>
+    private static ArrayMesh Lod0Mesh(State st, ulong key, LookProduct p, BodyArrays lite)
+    {
+        if (p.Lod0 is not { } channels) return PeopleAssets.ToLookMesh(lite);
+        try
+        {
+            return PeopleAssets.ToDetailLookMesh(channels);
+        }
+        catch (Exception e)
+        {
+            Notice(st, $"[people] look {key:x16} LOD0 channels could not be uploaded ({e.GetType().Name}: {e.Message}); drawn lite");
+            return PeopleAssets.ToLookMesh(channels.Core);
         }
     }
 
@@ -554,11 +975,13 @@ public static class PeopleLibrary
 
     private static bool OnMainThread() => OS.GetThreadCallerId() == OS.GetMainThreadId();
 
-    private static void Enqueue(Action job)
+    /// <summary>Queues a job on the people pump. <paramref name="key"/> is the job's look (its MeshKey); a LOD-H job
+    /// carries its look's rank (0 the player) so the nearest person's close level is built first.</summary>
+    private static void Enqueue(Action job, ulong key, bool lodH = false, int rank = 0)
     {
         lock (QueueGate)
         {
-            Pending.Enqueue(job);
+            Pending.Add((new LodHRanking.PumpRequest(key, lodH, rank, ++_arrival), job));
             if (_pumping) return;
             _pumping = true;
         }
@@ -575,7 +998,14 @@ public static class PeopleLibrary
             lock (QueueGate)
             {
                 if (Pending.Count == 0) { _pumping = false; return; }
-                job = Pending.Dequeue();
+                // The least pending request by the one pump order (D178): a LOD0 request queued while LOD-H requests wait
+                // runs next, so a villager walking into view never waits behind a neighbour's close level. A linear scan:
+                // the list holds a few dozen requests at most (a village's looks, then at most hResident LOD-H looks).
+                var next = 0;
+                for (var i = 1; i < Pending.Count; i++)
+                    if (LodHRanking.ComparePump(Pending[i].Request, Pending[next].Request) < 0) next = i;
+                job = Pending[next].Job;
+                Pending.RemoveAt(next);
             }
             // Every job's own factory is total (BuildLook, BuildArms); this is the net under that net. A pump that died
             // here would leave every look queued behind this one unbuilt and its bodies capsules forever.
@@ -643,19 +1073,90 @@ public static class PeopleLibrary
                 recipes = null;
             }
         }
-        var (ctx, ctxNotices) = LookContext.Create(configs.Gear, kit, weapons, configs.Palette, configs.Npc, VisualTheme.Rows,
-                                                   WeaponFxConfig.Current, recipes, root);
+        var (created, ctxNotices) = LookContext.Create(configs.Gear, kit, weapons, configs.Palette, configs.Npc, VisualTheme.Rows,
+                                                       WeaponFxConfig.Current, recipes, root);
+        // Review 2 (RV4R2-10, note N6): the game's context carries the shared detail library and the layered armor's
+        // config, as PeopleLab's figures and the headless modes do, through WithPaths, with BOTH strangler paths left
+        // Legacy (D157): the game draws today's looks until a cut-over (AR8, WE9) makes the new path the default. Details
+        // is null exactly when gear-details.json did not load (PeopleConfigs printed why, once).
+        // LAYERS IS PASSED AS null, BY NAME, ON PURPOSE: the layered files' holder (PeopleConfigSet.Layers) is AR1a's to add
+        // with their load (review 2), and it does not exist at F2, so naming it here would not compile. The seam is in
+        // place (LookContext.Layers, IGearLayers); when AR1a adds the member, this one argument becomes configs.Layers
+        // (F2f's record and API note request it, because this file is frozen in the tracks).
+        var ctx = created.WithPaths(GearPathMode.Legacy, HeldPathMode.Legacy, configs.Details, layers: null);
         var peopleKit = new PeopleKit(kit, cfg, VisualTheme.Rows, Par);
         var builder = new PieceBuilder(peopleKit, configs.Palette, configs.Npc.Muted);
-        var assembler = new LookAssembler(kit, cfg, configs.Palette, configs.Npc.Muted, configs.Gear.SlotCodes, Par);
+        // The assembler reads the detail library for a tiered piece's finish, its field pattern and the look's INK region
+        // cap (F2d); a legacy look assembles exactly as before whether or not it is set.
+        var assembler = new LookAssembler(kit, cfg, configs.Palette, configs.Npc.Muted, configs.Gear.SlotCodes, Par) { Details = configs.Details };
         PeopleShaders.Configure(cfg, configs.Palette, configs.Gear, kit);
-        var configHash = PeopleCacheKey.Compose(BodyLibrary.ConfigHash(cfg), kit.KitVersion, LookAssembler.MaskVersion,
-                                                configs.KitBytes, configs.WeaponBytes, configs.PaletteBytes);
-        var st = new State(cfg, ctx, peopleKit, builder, assembler, OpenDisk(configHash, kit.KitVersion), configHash);
+        var (configHash, keyWarning) = ComposeKey(cfg, kit, root);
+        var ranking = RankingOf(configs.Details, out var rankWarning);
+        var disk = keyWarning is null ? OpenDisk(configHash, kit.KitVersion) : null;
+        var st = new State(cfg, ctx, peopleKit, builder, assembler, disk, configHash, ranking);
         foreach (var n in ctxNotices) Notice(st, n);
+        if (keyWarning is not null) Notice(st, keyWarning);
+        if (rankWarning is not null) Notice(st, rankWarning);
         return st;
     }
 
+    // The detail atlas's hash, computed once per process (the atlas is a pure function of its version and Core's code, so
+    // one process never needs it twice), or the reason it could not be.
+    private static readonly Lazy<(ulong Hash, string? Why)> AtlasHash = new(() =>
+    {
+        try { return (DetailAtlas.Hash(DetailAtlas.Build(DetailAtlas.Version)), null); }
+        catch (Exception e) { return (0UL, $"{e.GetType().Name}: {e.Message}"); }
+    }, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    /// <summary>
+    /// The people cache key of this session (spec 5.12.9): <see cref="PeopleCacheKey.Compose"/> over the body config's hash
+    /// (<c>BodyLibrary.ConfigHash</c>: every config block and the compiled code), kitVersion, MaskVersion, the registry of
+    /// gear config files under the content root (<see cref="PeopleCacheKey.Gather"/>) and the detail atlas's hash. When the
+    /// atlas cannot be built the key cannot be formed, so the answer is a warning instead of a key: the disk cache is then
+    /// OFF for the session (said once), never keyed without the atlas, because a key that silently skipped an input is the
+    /// stale-cache bug the key exists to prevent (fact 55).
+    /// </summary>
+    private static (ulong Key, string? Warning) ComposeKey(BodyConfig cfg, KitCatalog kit, string? root)
+    {
+        var (atlas, why) = AtlasHash.Value;
+        if (why is not null)
+            return (0UL, $"[people] disk cache off: the detail atlas could not be built for the cache key ({why})");
+        return (PeopleCacheKey.Compose(BodyLibrary.ConfigHash(cfg), kit.KitVersion, LookAssembler.MaskVersion,
+                                       PeopleCacheKey.Gather(root), atlas), null);
+    }
+
+    /// <summary>
+    /// The LOD-H ranking of this session from gear-details.json's <c>levels</c> (hResident, hTiles, hLeaveTiles,
+    /// hStealTiles; API.md section 9 item 11): every number is the file's, none is written here. Null, with the reason,
+    /// when the library did not load or its numbers are inconsistent: then no body ranks and every body draws LOD0, which
+    /// is today's look, said once.
+    /// </summary>
+    private static LodHRanking? RankingOf(GearDetailsConfig? details, out string? warning)
+    {
+        warning = null;
+        if (details is null)
+        {
+            warning = "[people] LOD-H off: gear-details.json did not load, so its levels are unknown; every body draws LOD0";
+            return null;
+        }
+        var l = details.Levels;
+        try
+        {
+            return new LodHRanking(l.HResident, (float)l.HTiles, (float)l.HLeaveTiles, (float)l.HStealTiles);
+        }
+        catch (ArgumentOutOfRangeException e)
+        {
+            warning = $"[people] LOD-H off: gear-details.json levels are inconsistent ({e.Message}); every body draws LOD0";
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Opens the disk cache under user://people_cache/ (spec 5.5) and reports it (spec 5.12.9): one boot line,
+    /// <c>[people] cache files=&lt;n&gt; bytes=&lt;b&gt; stale=&lt;s&gt;</c>, always (a cache that only grows is the failure the
+    /// line exists to show), then the soft cap enforced once (stale files first, then the least used; one summary line when
+    /// anything went, each file under PEOPLE_VERBOSE, and every file that could not be evicted as a warning).
+    /// </summary>
     private static PeopleDiskCache? OpenDisk(ulong configHash, int kitVersion)
     {
         if (System.Environment.GetEnvironmentVariable("PEOPLE_CACHE") == "0")
@@ -673,10 +1174,18 @@ public static class PeopleLibrary
             var dir = ProjectSettings.GlobalizePath("user://people_cache");
             Directory.CreateDirectory(dir);
             var disk = new PeopleDiskCache(dir, configHash, kitVersion);
-            if (Verbose)
+            var census = disk.Report();
+            GD.Print(string.Create(CultureInfo.InvariantCulture,
+                                   $"[people] cache files={census.Files} bytes={census.Bytes} stale={census.Stale}"));
+            if (disk.IndexWarning is { } indexWarning) GD.PushWarning(indexWarning);
+            var (evicted, freed, lines) = disk.Enforce(PeopleDiskCache.SoftCapBytes);
+            if (evicted > 0)
+                GD.Print(string.Create(CultureInfo.InvariantCulture,
+                    $"[people] cache evicted files={evicted} bytes={freed} (soft cap {PeopleDiskCache.SoftCapBytes}: stale first, then least used)"));
+            foreach (var line in lines)
             {
-                var (files, bytes) = disk.Census();
-                GD.Print($"[people] cache files={files} bytes={bytes}");
+                if (!line.StartsWith("[people] cache evicted ", StringComparison.Ordinal)) GD.PushWarning(line);
+                else if (Verbose) GD.Print(line);
             }
             return disk;
         }
@@ -690,9 +1199,10 @@ public static class PeopleLibrary
     private sealed class State
     {
         public State(BodyConfig cfg, LookContext ctx, PeopleKit kit, PieceBuilder builder, LookAssembler assembler,
-                     PeopleDiskCache? disk, ulong configHash)
+                     PeopleDiskCache? disk, ulong configHash, LodHRanking? ranking)
         {
             Cfg = cfg; Context = ctx; Kit = kit; Builder = builder; Assembler = assembler; Disk = disk; ConfigHash = configHash;
+            Ranking = ranking;
         }
 
         private State(string why)
@@ -715,9 +1225,21 @@ public static class PeopleLibrary
         public readonly LookAssembler Assembler;
         public readonly PeopleDiskCache? Disk;
         public readonly ulong ConfigHash;
+        // LOD-H by priority (D178): null when gear-details.json's levels are unavailable (then nobody ranks). The ranking,
+        // this frame's submissions and the LOD-H slots (by look MeshKey) are guarded by the state's own lock; the
+        // ranking and the uploads run on the main thread only.
+        public readonly LodHRanking? Ranking;
+        public readonly LodHRanking.UploadGate LodHGate = new();
+        public readonly List<(LodHRanking.Candidate Candidate, LookRecipe Look)> Submitted = new();
+        public long SubmitFrame = -1;
+        public readonly Dictionary<ulong, LodHSlot> LodH = new();
         public readonly ConcurrentDictionary<string, Lazy<BaseMesh>> Bases = new(StringComparer.Ordinal);
         public readonly ConcurrentDictionary<(ulong Hash, LookPiece Piece, bool Muted), Lazy<PieceMesh>> Pieces = new();
         public readonly ConcurrentDictionary<PeopleMesh, int> StoredMasks = new(ReferenceEqualityComparer.Instance);
+        // Revision 4 (F2f): each mesh's detail levels, filled once per (mesh, level letter) for the process's life (the
+        // mesh's slot takes one fill, PeopleMesh.SetLevel), and the masks each level's file was last written with.
+        public readonly ConcurrentDictionary<(PeopleMesh Mesh, string Level), Lazy<bool>> Levels = new();
+        public readonly ConcurrentDictionary<(PeopleMesh Mesh, string Level), int> StoredLevelMasks = new();
         public readonly ConcurrentDictionary<string, byte> Noticed = new(StringComparer.Ordinal);
         // A race's pose numbers, built once and shared by reference (see the file comment).
         public readonly ConcurrentDictionary<string, PeopleMotion> Motions = new(StringComparer.Ordinal);
@@ -743,6 +1265,19 @@ public static class PeopleLibrary
         public ArrayMesh? Mesh;
     }
 
+    /// <summary>One look's close level while a body wearing it ranks (D178): built on the pump at its best body's rank,
+    /// uploaded once on the main thread, dropped the frame no ranked body wears it.</summary>
+    private sealed class LodHSlot(ulong key, int rank)
+    {
+        public readonly ulong Key = key;
+        public int Rank = rank;
+        public Lazy<PeopleArrays?>? Build;
+        public ArrayMesh? Mesh;
+        // The build or the upload failed (said once): the look's bodies keep LOD0, and the slot is not retried while the
+        // look keeps ranking, so a defect costs one notice, not one build per frame.
+        public bool Failed;
+    }
+
     private sealed class HeldSlot(ArrayMesh? mesh)
     {
         public readonly ArrayMesh? Mesh = mesh;
@@ -753,6 +1288,11 @@ public static class PeopleLibrary
     private sealed class LookProduct
     {
         public BodyArrays[]? Arrays;
+        // Revision 4 (F2f): LOD0 with the people channels (spec 5.12.4: CUSTOM2 half, CUSTOM3, TANGENT; F2d's carrier), or
+        // null when the channel assembly failed and LOD0 is the lite arrays in Arrays[0]; and the look's INK region table
+        // as its material carries it (empty for a look with none).
+        public PeopleArrays? Lod0;
+        public float[] InkTable = [];
         public BodyRig? Rig;
         public BodyRecipe? BaseRecipe;
         public BodyRestGeometry? Rest;
@@ -781,6 +1321,17 @@ public static class PeopleLibrary
     ///   write it again (a further load must hit and decode to the fresh mesh's hashes);</item>
     /// <item>edits one mesher config value (newtonSteps + 1) on a freshly loaded copy of the creature-body config and
     ///   recomputes the people key, which must MOVE.</item>
+    /// <item>REVISION 4 (spec 5.12.9, task F2f): THE EVICTION ORDER on the engine path, in a scratch directory beside the real
+    ///   files (user://people_cache/selftest_evict/, deleted after): the piece written under two current recipe names and
+    ///   once under a superseded key; the first current name read back twice (two counted uses); the counts flushed to
+    ///   cache.idx and read by a NEW cache object, as the next boot reads them; then the cap set to one file's size must
+    ///   evict exactly the stale file first and the less used current file second, and keep the most used one.</item>
+    /// <item>review 2 (RV4R2-10): the game's context carries the detail library whenever gear-details.json exists.</item>
+    /// <item>REVISION 4 (spec 5.12.1, 5.12.9; F2f): THE CLOSE LEVEL through the library's own path - the player's bare look
+    ///   built at LOD-H exactly as a ranked body's job builds it (BuildLookH: the .h variants, the level meshes, the channel
+    ///   assembly), its carrier checked against the float-channel contract, the base body's one-level .h file read back
+    ///   from disk with its topology and its mesh hash, and the carrier uploaded through the detail upload on this (main)
+    ///   thread. Off (and passing) only when gear-details.json is absent, so there is no LOD-H to test.</item>
     /// </list>
     /// Returns the verdict line; never throws (an exception is a FAIL naming it).
     /// </summary>
@@ -826,23 +1377,117 @@ public static class PeopleLibrary
                 return Head + "RESULT FAIL no kit or content root to recompute the key";
             var (copy, cfgWarning, _) = BodyConfig.Load(root);
             if (copy is null) return Head + $"RESULT FAIL the creature-body config would not reload: {cfgWarning}";
-            var configs = PeopleConfigs.Current;
-            ulong Key(BodyConfig c) => PeopleCacheKey.Compose(BodyLibrary.ConfigHash(c), kit.KitVersion, LookAssembler.MaskVersion,
-                                                              configs.KitBytes, configs.WeaponBytes, configs.PaletteBytes);
+            // The key exactly as Open composed it (the registry under the content root and the atlas hash), over the copy.
+            ulong Key(BodyConfig c) => ComposeKey(c, kit, root).Key;
             var before = Key(copy);
             copy.Mesher.NewtonSteps += 1;
             var after = Key(copy);
             // The reloaded copy, unedited, must give the library's own key: otherwise "moved" could be the reload, not the edit.
             var moves = before == st.ConfigHash && after != before;
 
+            var (order, orderWhy) = EvictionSelfTest(disk, hash, PeopleCacheEntry.Of(fresh));
+            // Review 2: the context carries the detail library whenever its file is there (PeopleConfigs loads it, the
+            // context takes it through WithPaths). A file present and a context without it is the defect this catches.
+            var detailsFile = File.Exists(Path.Combine(root, "Definitions.JSON", GearDetailsConfig.FileName));
+            var details = ctx.Details is not null ? "loaded" : detailsFile ? "MISSING" : "absent";
+
+            var (closeOk, close, closeWhy) = LodHSelfTest(st, disk, look);
+
             var line = Head + $"corrupt={(reported ? "reported" : "missed")} deleted={(deleted ? "yes" : "no")} " +
-                       $"rebuilt={(rebuilt ? "yes" : "no")} confighash-moves={(moves ? "yes" : "no")}";
-            var pass = reported && deleted && rebuilt && moves;
-            return line + (pass ? " RESULT PASS" : $" RESULT FAIL piece={piece.PieceId} warning={warning ?? "none"} reload={againWarning ?? "ok"} key={st.ConfigHash:x16}/{before:x16}/{after:x16}");
+                       $"rebuilt={(rebuilt ? "yes" : "no")} confighash-moves={(moves ? "yes" : "no")} " +
+                       $"evict-order={(order ? "stale,least-used" : "WRONG")} details={details} {close}";
+            var pass = reported && deleted && rebuilt && moves && order && details != "MISSING" && closeOk;
+            return line + (pass ? " RESULT PASS" : $" RESULT FAIL piece={piece.PieceId} warning={warning ?? "none"} reload={againWarning ?? "ok"} key={st.ConfigHash:x16}/{before:x16}/{after:x16} evict={orderWhy} lodh={closeWhy}");
         }
         catch (Exception e)
         {
             return Head + $"RESULT FAIL {e.GetType().Name}: {e.Message}";
+        }
+    }
+
+    /// <summary>
+    /// The LOD-H half of the self-test (spec 5.12.1, 5.12.9): the close level of <paramref name="look"/> through BuildLookH,
+    /// the one path a ranked body's pump job takes; then its carrier, its base body's .h file and its upload. Returns
+    /// whether it held, the verdict words for the line (<c>lodh=built verts=&lt;n&gt; file=yes upload=yes ms=&lt;t&gt;</c>; the
+    /// time is diagnostic) and what failed. The build time is printed because B11 budgets it (the LOD-H base body takes
+    /// 160-470 ms cold, and a second process must read it from the file instead).
+    /// </summary>
+    private static (bool Ok, string Words, string Why) LodHSelfTest(State st, PeopleDiskCache disk, LookRecipe look)
+    {
+        if (st.Ranking is null || st.Context!.Details is not { } details)
+            return (st.Context?.Details is null, "lodh=off", "the ranking is off although the detail library loaded");
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            var arrays = BuildLookH(st, look);
+            var ms = sw.Elapsed.TotalMilliseconds;
+            if (arrays is null) return (false, "lodh=FAILED", "BuildLookH gave nothing (its notice says why)");
+            var n = arrays.Core.Positions.Length;
+            var carrier = arrays.Level == "h" && n > 0 && arrays.Custom2.Length == 16 * n && arrays.Custom3.Length == 4 * n
+                          && arrays.Uv.Length == 2 * n && arrays.Uv2.Length == 2 * n && arrays.Tangent.Length == 4 * n;
+            var variant = LevelVariant.For(GearGrammar.DetailLevel.LodH, details.Levels);
+            var baseH = st.Kit.BaseRecipe(look.Race, look.Build, look.Head, variant);
+            var inMemory = GetBase(st, look.Race, look.Build, look.Head).LevelOf(Letter(variant));
+            var file = disk.TryLoad(baseH.Hash, out var fileWarning) is { Lods.Length: 1 } hit
+                       && hit.Topology.Count == 1 && hit.Topology[0] is not null
+                       && inMemory is not null && hit.Lods[0].ComputeHash() == inMemory.Arrays.ComputeHash();
+            var mesh = PeopleAssets.ToDetailLookMesh(arrays);
+            var upload = PeopleAssets.HasDetailChannels(mesh) && mesh.GetSurfaceCount() == 1;
+            var words = string.Create(CultureInfo.InvariantCulture,
+                $"lodh=built verts={n} carrier={(carrier ? "ok" : "WRONG")} file={(file ? "yes" : "no")} upload={(upload ? "yes" : "no")} ms={ms:0}");
+            return (carrier && file && upload, words, file ? "" : $"the base body's .h file did not read back ({fileWarning ?? "absent or another shape"})");
+        }
+        catch (Exception e)
+        {
+            return (false, "lodh=FAILED", $"{e.GetType().Name}: {e.Message}");
+        }
+    }
+
+    /// <summary>
+    /// The eviction half of the self-test (spec 5.12.9): in <c>selftest_evict/</c> beside the real cache files, with the
+    /// real key, the real entry and the real file I/O. Returns whether the order held, and what was seen when it did not.
+    /// The scratch directory is deleted after, whatever happened, so the real cache is never the test's subject.
+    /// </summary>
+    private static (bool Ok, string Why) EvictionSelfTest(PeopleDiskCache real, ulong hash, PeopleCacheEntry entry)
+    {
+        var dir = Path.Combine(real.Directory, "selftest_evict");
+        try
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+            Directory.CreateDirectory(dir);
+            var cache = new PeopleDiskCache(dir, real.ConfigHash, real.KitVersion);
+            var superseded = new PeopleDiskCache(dir, real.ConfigHash ^ 1UL, real.KitVersion);
+            var (most, less, stale) = (hash, hash ^ 0x5555UL, hash ^ 0xAAAAUL);
+            foreach (var (c, h) in new[] { (cache, most), (cache, less), (superseded, stale) })
+                if (!c.Store(h, entry).StartsWith("cache=new", StringComparison.Ordinal))
+                    return (false, $"could not write {c.FileName(h)}");
+            // Two hits on the first current name: it is the most used (3 counts: its write and two reads); the other
+            // current name has its write only (1); the stale one is never read again by this key.
+            for (var i = 0; i < 2; i++)
+                if (cache.TryLoad(most, out var w) is null) return (false, $"a hit missed ({w ?? "no warning"})");
+            if (cache.FlushUses() is { } flush) return (false, flush);
+            superseded.FlushUses();
+            // A NEW cache object reads the counts from cache.idx, as the next boot would.
+            var next = new PeopleDiskCache(dir, real.ConfigHash, real.KitVersion);
+            if (next.IndexWarning is { } iw) return (false, iw);
+            var size = new FileInfo(next.PathOf(most)).Length;
+            var (evicted, _, lines) = next.Enforce(size);
+            var want = new[]
+            {
+                $"[people] cache evicted {superseded.FileName(stale)} stale",
+                $"[people] cache evicted {next.FileName(less)} uses=1",
+            };
+            var ok = evicted == 2 && lines.SequenceEqual(want) && File.Exists(next.PathOf(most));
+            return (ok, ok ? "" : string.Join(" | ", lines));
+        }
+        catch (Exception e)
+        {
+            return (false, $"{e.GetType().Name}: {e.Message}");
+        }
+        finally
+        {
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
+            catch (Exception) { /* a scratch directory left behind holds no current key's file the game reads */ }
         }
     }
 }
