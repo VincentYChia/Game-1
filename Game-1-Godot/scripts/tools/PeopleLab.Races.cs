@@ -23,10 +23,17 @@ public partial class PeopleLab
             Viewer = () => RacesSet().Where(f => f.Group is "layer" or "lineup" or "wings"
                                                  || (f.Group == "tone" && f.Tone == RefTone(f.Race) && f.Build == PreviewIdentity(f.Race).Build)).ToList(),
         });
+        // LC6b: the LOD figures alone (D109's rows and the up-close outlines), so a change to the far outlines is looked at
+        // in minutes instead of a full races capture. Not in "all": the races set already holds every one of its figures.
+        sets.Add(new LabSet
+        {
+            Name = "racesnear", Owner = owner + " (LC6b)", InAll = false, UsesLibrary = true,
+            Figures = () => RacesSet().Where(f => f.Group is "lod" or "lodnear").ToList(),
+        });
         foreach (var (name, record) in new[]
                  {
                      ("t37", true), ("contrast", true), ("lod0", true), ("lod1", true), ("lod2", true), ("wing", true),
-                     ("lineup", false), ("lineupSide", false),
+                     ("lineup", false), ("lineupSide", false), ("lodNear", false),
                  })
             sets.ViewSet(name, owner + " (S6)", (height, turnDist) => RacesViews(name, height, turnDist), record);
     }
@@ -192,6 +199,25 @@ public partial class PeopleLab
             }
         }
 
+        // LC6b: the far outlines up close (FeatureOutline). Each race's default figure at LOD0, LOD1 and LOD2, and every other
+        // option of its detail layers and every look state at LOD0 and LOD2, seen at the eye camera and at 4 tiles, so the
+        // LOD2 meshes the game only draws from 40 tiles are judged where a fault shows: a point lost, an outline off its
+        // roots. Not recorded (no test reads these views); the sheet's "up close by LOD" section stacks them.
+        foreach (var race in races.Where(r => BlockOf(kit, r) is not null))
+        {
+            var block = BlockOf(kit, race)!;
+            for (var lod = 0; lod < 3; lod++)
+                list.Add(Fig($"lodnear.{race}.default.L{lod}", "lodnear", race, lod: lod, views: "lodNear"));
+            foreach (var (name, layer) in block.Features)
+                foreach (var option in layer.Options.Keys.Where(o => o != layer.Default))
+                    foreach (var lod in new[] { 0, 2 })
+                        list.Add(Fig($"lodnear.{race}.{name}={option}.L{lod}", "lodnear", race, lod: lod, views: "lodNear",
+                                     features: new Dictionary<string, string>(StringComparer.Ordinal) { [name] = option }));
+            foreach (var state in Rungs.GetValueOrDefault(race).States ?? Array.Empty<string>())
+                foreach (var lod in new[] { 0, 2 })
+                    list.Add(Fig($"lodnear.{race}.state={state}.L{lod}", "lodnear", race, lod: lod, views: "lodNear", states: new[] { state }));
+        }
+
         if (races.Contains("solteria") && BlockOf(kit, "solteria") is not null)
             foreach (var s in new[] { 0f, 1f })
                 list.Add(Fig($"wings.solteria.s{s:0}", "wings", "solteria", spread: s, views: "wing"));
@@ -234,7 +260,8 @@ public partial class PeopleLab
     /// camera from the four sides at LOD N's distances (LOD0 at 14, 28 and 56, so LOD1 and LOD2 compare against LOD0 at
     /// their own scale, D109); wing: the turntable front and side and game14 and eye14 front and side; lineup: eye14 front,
     /// game14 (yaw 20) and front, and the turntable about the group; lineupSide: eye14 and game14 from the side, the
-    /// members standing in a row across that camera.
+    /// members standing in a row across that camera; lodNear (LC6b): the game camera at 4 tiles from the four sides and
+    /// eye14 front and side, so a LOD's mesh is judged up close.
     /// </summary>
     private static List<View> RacesViews(string set, float height, float turnDist)
     {
@@ -254,6 +281,10 @@ public partial class PeopleLab
                 var dists = lod == 0 ? LodDistances : new[] { LodDistances[lod] };
                 return dists.SelectMany(d => sides.Select(s => new View($"lod{lod}_d{d}_{s.Name}", s.Yaw, -18.3f, 72f, d, false))).ToList();
             }
+            case "lodNear":
+                return sides.Select(s => new View($"near4_{s.Name}", s.Yaw, -18.3f, 72f, 4f, false))
+                            .Concat(new[] { new View("eye14_front", 0f, 0f, eye, 14f, true), new View("eye14_side", 90f, 0f, eye, 14f, true) })
+                            .ToList();
             case "wing":
                 return new List<View>
                 {

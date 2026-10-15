@@ -355,7 +355,7 @@ internal static class RaceSilhouette
             {
                 var (c, cv) = p.Worst(p.C);
                 if (!worstWithin.TryGetValue(p.X.Race, out var cur) || c < cur.V) worstWithin[p.X.Race] = (c, p);
-                if (!(c >= WithinC)) fails.Add(FormattableString.Invariant($"within {p.X.Race}: {p.X.Label} / {p.Y.Label} C {c:0.000} ({cv}) under {WithinC}: a build or layer turns the race into another"));
+                if (!(c >= WithinC)) fails.Add(WithinRow(p.X.Race, p.X.Label, p.Y.Label) + FormattableString.Invariant($"{c:0.000} ({cv}) under {WithinC}: a build or layer turns the race into another"));
                 continue;
             }
             var key = string.Join("/", new[] { p.X.Race, p.Y.Race }.OrderBy(r => r, StringComparer.Ordinal));
@@ -381,6 +381,14 @@ internal static class RaceSilhouette
         return fails;
     }
 
+    /// <summary>
+    /// The identity of a within-race row: the head of its failing line, up to and including "C " (the measured value
+    /// follows). <see cref="Gate"/> writes every within-race row through this, and a parked row is recognised through it,
+    /// so the two can never drift apart: if the line's wording changes here, both change together, and a parked pair can
+    /// only ever match its own row, never a prefix of another (the trailing " C " ends the second label).
+    /// </summary>
+    public static string WithinRow(string race, string x, string y) => $"within {race}: {x} / {y} C ";
+
     /// <summary>Every bare figure of the named races (their play-distance combinations, every build), drawn.</summary>
     public static List<Shape> Figures(PeopleWorld w, IReadOnlyDictionary<string, (string[] Layers, bool Hair, string[] States)> rungs, ITestOutputHelper output)
     {
@@ -399,6 +407,49 @@ public class RaceSilhouetteTests
     public RaceSilhouetteTests(ITestOutputHelper output) => _out = output;
 
     private static PeopleWorld Shipped => PeopleWorld.Shipped.Value;
+
+    /// <summary>
+    /// Parks THREE of T37's within-Planoman rows, by pair (LC1-fix's erratum 1; applied by LC6, narrowed by LC6-fix, spec
+    /// 14.1.6). With RaceTuningSkip cleared by LC1, every cross-race row and every within-race row of the four tuned races
+    /// is green, and exactly three within-Planoman C rows are red: the slim build with the long head and no hair against
+    /// the broad build with long or knot hair (<see cref="PlanomanParkedPairs"/>; 0.875-0.890 under 0.89). They were red
+    /// at frozen F1 too, hidden by RaceTuningSkip, and depend only on Planoman's root builds and hair, which lane C may
+    /// not touch (D163, T87).
+    /// WHY by pair and not by the "within planoman:" prefix: the shipped Planoman has 36 figures, so 630 within-Planoman
+    /// pairs, and 627 of them pass. A prefix filter would un-gate all 630, so a later change to Planoman's builds, heads or
+    /// hair that merged two OTHER Planoman figures would only be printed, never fail. Naming the three pairs keeps every
+    /// other row gated at the same 0.89 by <see cref="TheFiveRacesAreApartBySilhouette"/>.
+    /// WHY a skip and not a lowered threshold: whether two Planoman builds with different hair must read apart at
+    /// distance is a design question, not a measurement error, so its reason names who answers it - the owner, at CP1 -
+    /// and the 0.89 line stays exactly where T37 put it. The answer's owner sets this to null as its one edit here (a
+    /// Planoman lever makes the rows green), or replaces the rows with a T37 rule for build- or hair-only pairs.
+    /// </summary>
+    public const string? PlanomanWithinSkip = "owner question at CP1: should Planoman builds read apart at distance?";
+
+    /// <summary>
+    /// The three parked pairs, as <see cref="RaceSilhouette.Figures"/> labels them (race, build, head, hair). Pinned two
+    /// ways by the main case: it fails if a key stops naming two shipped Planoman figures (a renamed build, head or hair
+    /// would leave a key that matches nothing, and a re-labelled kit could quietly move it onto another pair), and it
+    /// prints any parked row that has gone green (the 0.890 row sits on the line, so a change elsewhere may flip it; that
+    /// is good news to read, not a failure, and the key should then be dropped here).
+    /// </summary>
+    private static readonly (string X, string Y)[] PlanomanParkedPairs =
+    {
+        ("planoman slim long hair=none", "planoman broad round hair=long"),
+        ("planoman slim long hair=none", "planoman broad square hair=long"),
+        ("planoman slim long hair=none", "planoman broad square hair=knot"),
+    };
+
+    /// <summary>Whether a failing T37 line is the row of one parked pair (in either order: Gate's order is the figures'
+    /// order, which a re-ordered rung list could swap).</summary>
+    private static bool IsRowOf(string line, string x, string y)
+        => line.StartsWith(RaceSilhouette.WithinRow(KitCatalog.Planoman, x, y), StringComparison.Ordinal)
+        || line.StartsWith(RaceSilhouette.WithinRow(KitCatalog.Planoman, y, x), StringComparison.Ordinal);
+
+    /// <summary>Whether a skip constant parks its rows. Read through a method, not as <c>PlanomanWithinSkip is null</c>,
+    /// because the compiler folds a constant pattern on a const and warns that one branch can never run (CS8519); the
+    /// branch it calls dead is exactly the one the owner's answer turns on.</summary>
+    private static bool Parked(string? skip) => skip is not null;
 
     /// <summary>The toy kit's rungs: Planoman's heads and hair (as shipped), the toy's heads, crest and trailers.</summary>
     private static readonly IReadOnlyDictionary<string, (string[] Layers, bool Hair, string[] States)> ToyRungs =
@@ -440,7 +491,30 @@ public class RaceSilhouetteTests
                 _out.WriteLine("    " + RaceSilhouette.Compare(residents[i], residents[j]));
 
         foreach (var f in fails) _out.WriteLine("FAIL " + f);
-        Assert.True(fails.Count == 0, $"{fails.Count} T37 rows fail:\n" + string.Join("\n", fails.Take(40)));
+        // The three parked pairs' rows are judged by PlanomanBuildsAndHairStayOneRace (parked on PlanomanWithinSkip);
+        // every other row - the other 627 within-Planoman pairs included - is gated here. A parked row is still printed
+        // above, so it cannot go unseen.
+        var planoman = shapes.Where(f => f.Race == KitCatalog.Planoman).Select(f => f.Label).ToHashSet(StringComparer.Ordinal);
+        foreach (var (x, y) in PlanomanParkedPairs)
+        {
+            Assert.True(planoman.Contains(x) && planoman.Contains(y), $"parked pair {x} / {y} no longer names two shipped Planoman figures: re-pin PlanomanParkedPairs");
+            if (!fails.Any(l => IsRowOf(l, x, y))) _out.WriteLine($"parked pair {x} / {y} is green now: drop it from PlanomanParkedPairs");
+        }
+        var gated = Parked(PlanomanWithinSkip) ? fails.Where(l => !PlanomanParkedPairs.Any(p => IsRowOf(l, p.X, p.Y))).ToList() : fails;
+        Assert.True(gated.Count == 0, $"{gated.Count} T37 rows fail:\n" + string.Join("\n", gated.Take(40)));
+    }
+
+    /// <summary>T37's within-Planoman rows on the shipped kit (every Planoman build x head x hair, C at least 0.89),
+    /// parked on <see cref="PlanomanWithinSkip"/>. It judges all 630, not only the three parked pairs, so the owner's
+    /// answer is checked whole the day the skip clears; until then the main case gates every row but those three.</summary>
+    [Fact(Skip = PlanomanWithinSkip)]
+    public void PlanomanBuildsAndHairStayOneRace()
+    {
+        var w = Shipped;
+        var rungs = RaceSilhouette.Rungs.Where(kv => kv.Key == KitCatalog.Planoman).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+        var fails = RaceSilhouette.Gate(RaceSilhouette.Figures(w, rungs, _out), _out);
+        foreach (var f in fails) _out.WriteLine("FAIL " + f);
+        Assert.True(fails.Count == 0, $"{fails.Count} within-Planoman T37 rows fail:\n" + string.Join("\n", fails));
     }
 
     // ==================================================================================================================

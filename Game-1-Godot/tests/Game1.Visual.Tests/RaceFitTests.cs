@@ -62,6 +62,8 @@ namespace Game1.Visual.Tests;
 /// Mutations that turn this file red (each run once, seen red and restored byte-identical; scratchpad/w13/appendixA/S8b.md):
 /// T9's 0.50 applied to every vertex of a rich race - ARichRaceKeepsItsOtherSwatchesQuiet goes red; the LOD area rows
 /// reading LOD0 at every distance - ABladeWithoutLod2IsGoneAtLod2 goes red (the bold crest without lod2 keeps its area);
+/// LC6b's stand-in (StandIn): the spined crest's FeatureOutline part deleted from the kit, its members still masked "hv01" -
+/// EveryRaceNameFeatureSurvivesEveryLod goes red on every member ("owns no vertex (gone at LOD2, D109)");
 /// "without" keeping the base name-feature parts (Without handing back the world itself) - TheSurvivalRowsReadTheToy
 /// goes red (the blades' area is gone and the toy's own crest adds nothing from the front); the worn
 /// props' root row dropped - AStrawHatOverACrestFails goes red; the worn props measured against feature pieces only (no
@@ -337,7 +339,9 @@ internal static class RaceFit
     /// look, every part of every name-feature member that owns a vertex at LOD0 (a member base part; each part of a member
     /// feature piece) still owns one at LOD1 and at LOD2. The opened-area rows above measure what reads; at 56 tiles a
     /// part under the 0.045-plan-unit drop radius is under 2 px wide and the 2x2 opening removes it at LOD0 too, so its
-    /// "gone at LOD2" is seen here. Returns the failing lines.
+    /// "gone at LOD2" is seen here. A member part masked out of a level is present there when the FeatureOutline that stands
+    /// in for it owns a vertex at that level (<see cref="StandIn"/>, LC6b); removing that outline turns its members red here.
+    /// Returns the failing lines.
     /// </summary>
     public static List<string> LodPresence(PeopleWorld w, string race, ITestOutputHelper output)
     {
@@ -364,12 +368,42 @@ internal static class RaceFit
             {
                 var at0 = Owned(lod0, i);
                 var at = Owned(f, i);
+                var kp = w.Kit.Pieces[bare.Pieces[i].PieceId];
+                var stoodIn = 0;
                 foreach (var part in at0.Where(p => !at.Contains(p)).OrderBy(p => p, StringComparer.Ordinal))
+                {
+                    if (StandIn(kp, part, at) is { } outline)
+                    {
+                        stoodIn++;
+                        output.WriteLine($"{race} LOD{lod}: {bare.Pieces[i].PieceId} part {part} stood in for by {outline}");
+                        continue;
+                    }
                     fails.Add($"{race} LOD{lod}: name-feature piece {bare.Pieces[i].PieceId} part {part} owns no vertex (gone at LOD{lod}, D109)");
-                output.WriteLine($"{race} LOD{lod}: {bare.Pieces[i].PieceId} {at.Count(at0.Contains)} of {at0.Count} parts present");
+                }
+                output.WriteLine($"{race} LOD{lod}: {bare.Pieces[i].PieceId} {at.Count(at0.Contains)} of {at0.Count} parts present, {stoodIn} stood in for by an outline");
             }
         }
         return fails;
+    }
+
+    /// <summary>
+    /// LC6b's amendment to D109's structural half: a member part that owns no vertex at a level is still PRESENT when an
+    /// outline stands in for it there, i.e. its piece carries a FeatureOutline part (id "outline.k") whose "_of" names the
+    /// member's index in the piece's parts and that outline owns a vertex at this level. The outline is the member at LOD2
+    /// (D175's masks give the member "hv01" and the outline "2"), so the feature is never dropped, only drawn as one loft;
+    /// remove the outline from the kit and the member is gone at LOD2 again, which this row reports. The member's part id is
+    /// the builder's "pieceId.n" (n its index in the parts); an authored id is never a masked member. Null when nothing
+    /// stands in for it.
+    /// </summary>
+    internal static string? StandIn(KitPiece kp, string partId, IReadOnlySet<string> presentAtLevel)
+    {
+        var dot = partId.LastIndexOf('.');
+        if (dot < 0 || !int.TryParse(partId.AsSpan(dot + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var n)) return null;
+        foreach (var f in kp.Forms)
+            if (f.Id.StartsWith(FeatureOutline.IdPrefix, StringComparison.Ordinal) && presentAtLevel.Contains(f.Id) &&
+                f.Json[FeatureOutline.MembersKey] is JsonArray of && of.Any(x => x is JsonValue v && v.TryGetValue<int>(out var m) && m == n))
+                return f.Id;
+        return null;
     }
 
     // ---- the worn props ----------------------------------------------------------------------------------------------

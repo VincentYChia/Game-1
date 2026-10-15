@@ -792,6 +792,30 @@ def run_races(shot, raw, md, problems):
                   ).save(os.path.join(shot, 'races_lod.png'))
         written.append('races_lod.png')
 
+    # ---- LC6b: the far outlines up close (FeatureOutline), by LOD ---------------------------------------
+    # The LOD2 meshes are drawn by the game only from 40 tiles, so a lost point or an outline standing off its roots
+    # cannot be seen in the rows above; these figures put each race's default look (LOD0, LOD1, LOD2) and every other
+    # layer option and look state (LOD0 and LOD2) at 4 tiles from four sides and at eye14 front and side.
+    near = group('lodnear')
+    if near:
+        views = ('near4_front', 'near4_tq', 'near4_side', 'near4_back', 'eye14_front', 'eye14_side')
+        md += ['### The far outlines up close (LC6b; FeatureOutline)', '',
+               'The default figure of each race at LOD0, LOD1 and LOD2, and every other layer option and look state at LOD0 and '
+               'LOD2, at 4 tiles (game camera) from the front, three-quarter, side and back and at eye14 front and side. At '
+               'LOD2 a multi-part feature is one outline loft (its tips kept as points, its valleys seated in the body); '
+               'judge it here against LOD0 and the art of the owner. Sheet: `races_lod_near.png`.', '']
+        rows = []
+        for k in sorted(near, key=lambda x: (x.split('.')[1], x.split('.')[2] != 'default', x)):
+            tiles = []
+            for v in views:
+                c = cover(k, v)
+                tiles.append(_tile(P(k, v), '%s %s' % (k[len('lodnear.'):], v), _crop_box(c) if c is not None else None, 150))
+            rows.append(bs._row(tiles))
+        bs._stack(rows, 'races: the far outlines up close (LC6b): each figure at 4 tiles from four sides and eye14 front and '
+                        'side; .L0/.L1/.L2 = the LOD drawn. Crops upscaled (x<k>) from the 1080-px frame.'
+                  ).save(os.path.join(shot, 'races_lod_near.png'))
+        written.append('races_lod_near.png')
+
     # ---- D94 / T41: the Solteria wings at rest and unfurled ----------------------------------------------
     wings = group('wings')
     if wings:
@@ -904,4 +928,7 @@ def run_races(shot, raw, md, problems):
 # ---------------------------------------------------------------------------------------------------
 C.SETS.register('bases', run_bases)
 C.SETS.register('races', run_races)
+# LC6b: the LOD figures alone (PeopleLab's racesnear set) go through the same sheet; its sections skip the groups the set
+# does not hold, so it writes the LOD rows and the up-close outlines.
+C.SETS.register('racesnear', run_races)
 C.SELF_CHECKS.register('races', _self_check_races)

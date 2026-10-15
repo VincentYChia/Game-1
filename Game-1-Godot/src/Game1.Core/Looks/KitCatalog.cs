@@ -1625,9 +1625,13 @@ internal sealed class KitParser
     // fixed (a race colour baked as it is).
     private static string[] SurfacesOf() => new[] { "skin", "hair", "eye", "under", "body", "trim", "hum", "void", "tabard", "emblem", "accent", "fixed" };
 
+    // "lods" (LC6; D175, spec 14.1.6): a kit part may carry the per-part level mask the mesher already honours (F2c), so
+    // a multi-part name feature can leave its N parts out of LOD2 and draw one outline loft there instead (D129's body
+    // share). The piece builder passes the key to the species parser untouched; without it here the key was read and
+    // honoured by the engine but reported as unknown by Core, so Core and the engine disagreed about a valid part.
     private static readonly string[] SpeciesPartKeys =
     {
-        "id", "kind", "gen", "swatch", "rides", "join", "fuse", "op", "regions", "mirror", "sway", "lod2", "skirt",
+        "id", "kind", "gen", "swatch", "rides", "join", "fuse", "op", "regions", "mirror", "sway", "lod2", "lods", "skirt",
         "bone", "span", "ctrl", "prof", "sag", "caps", "superN", "flare", "frame", "ref", "center", "radii", "e", "rot",
         "half", "bevel", "taper", "sides", "radius", "halfDepth", "tip", "jitter", "spars", "thickness", "scallop",
         "count", "anchor", "lateral", "dir", "dirTo", "fanZ", "spreadDeg", "len", "bump", "falloff", "flat", "host",
