@@ -46,7 +46,12 @@ namespace Game1.Visual.Tests;
 ///     accent-substituted vertices (a base vertex whose recovered skin-key weight is over 0.02, a feature piece's skin
 ///     and accent vertices), which may reach 0.50.
 ///
-/// Gates (spec 11): every shipped-race case carries RaceTuningSkip (W2e). The machinery runs unskipped on S1a's toy-race
+/// Gates (spec 11; revision 4, review 2, RV4R2-12, split by LC1): each shipped-race row is split by what it dresses. The
+/// BARE halves (every race-owned piece built alone on the bare body, the bare name feature's bracket floor, D109's LOD
+/// rows, T9 on each resident ungeared) carry RaceTuningSkip: they measure the races' body numbers, which LC1 tunes and
+/// clears. The WORN halves (the legacy families' steps and pieces on a race, the survival rows under helmets, chests and
+/// role presets, the worn props, T9 on each resident dressed) carry LegacyKitSkip: LC1 tunes no gear, and AR6c re-points
+/// them at the layered outfits. The machinery runs unskipped on S1a's toy-race
 /// kit, and each fixture is red as designed: a race whose hide rules hide every member of an any-of set (the toy's crest
 /// under every helm); a helmet family that encloses a crest; a worn prop that encloses a crown's roots (the straw hat on
 /// the toy with its replace row removed, as on a Nerrus); a race fit whose replace empties a step (the light chest's
@@ -584,14 +589,22 @@ public class RaceFitTests
         return fails;
     }
 
-    private List<string> Residents(PeopleWorld w, string race)
+    /// <summary>
+    /// T9 per race on every resident of the race (through the preview, variants 0-3). <paramref name="bare"/> measures the
+    /// resident UNGEARED (<see cref="RaceFit.Ungeared"/>: its race's feature and always-worn pieces only, with the
+    /// resident's own hash-drawn tones, features and the villager mute kept), which is the race's body half of T9: its
+    /// skin, accent and palette swatches and its feature pieces' keys, the numbers LC1 tunes. Without it, the whole
+    /// dressed resident is measured, which is the legacy gear's half (review 2, RV4R2-12).
+    /// </summary>
+    private List<string> Residents(PeopleWorld w, string race, bool bare = false)
     {
         var fails = new List<string>();
         var residents = w.RoleLooks(race).Where(l => l.Name.Contains("resident", StringComparison.Ordinal)).ToArray();
         Assert.NotEmpty(residents);
-        foreach (var (name, look) in residents)
+        foreach (var (name0, look0) in residents)
         {
-            Assert.True(look.Muted, $"{name} is not muted");
+            Assert.True(look0.Muted, $"{name0} is not muted");
+            var (name, look) = bare ? (name0 + " ungeared", RaceFit.Ungeared(w, look0)) : (name0, look0);
             var (quiet, skin, f) = RaceFit.Muted(w, name, look);
             _out.WriteLine(FormattableString.Invariant($"{name}: max saturation {quiet:0.000}{(skin > 0 ? $", rich skin and accent {skin:0.000}" : "")}"));
             fails.AddRange(f);
@@ -599,31 +612,99 @@ public class RaceFitTests
         return fails;
     }
 
+    /// <summary>
+    /// The bare half of T40's build row (review 2, RV4R2-12): every piece a race owns (each option of each detail layer,
+    /// and the always-worn pieces), worn ALONE on the bare body as the finished look gives it (its Param included, so a
+    /// seated wing mount is seated on the skin), built on every build (the race's first head) with no builder notice and
+    /// meshed at LOD0, LOD1 and LOD2. One layer is switched at a time, the others at their defaults, so every option is
+    /// built exactly as a villager can draw it. The worn half (every admitted family's pieces) is
+    /// <see cref="Builds"/>'s, parked on LegacyKitSkip. Returns the failing lines.
+    /// </summary>
+    private List<string> FeatureBuilds(PeopleWorld w, string race)
+    {
+        var head = RaceTree.HeadsOf(w.Kit, race)[0];
+        var own = RaceFeatures.PieceIds(w.Kit, race);
+        var block = w.Kit.Races[race];
+        var pieces = new Dictionary<string, (string Build, LookPiece Piece, string From)>(StringComparer.Ordinal);
+        foreach (var build in RaceTree.BuildsOf(w.Kit, race).Keys)
+            foreach (var (layer, row) in block.Features)
+                foreach (var option in row.Options.Keys)
+                {
+                    var look = w.WearRace(race, build, Array.Empty<Outfit>(), head, new Dictionary<string, string> { [layer] = option });
+                    foreach (var p in look.Pieces.Where(p => own.Contains(p.PieceId)))
+                        pieces.TryAdd($"{build}|{p.PieceId}|{p.Material}|{p.Param}", (build, p, $"{layer}={option}"));
+                }
+        var list = pieces.Values.ToArray();
+        var lines = new string?[list.Length];
+        Parallel.For(0, list.Length, new ParallelOptions { MaxDegreeOfParallelism = 8 }, i =>
+        {
+            var (build, p, from) = list[i];
+            var res = w.Builder.Build(race, build, head, p, muted: false);
+            if (res.InvalidReason is not null || res.Notices.Count > 0)
+            {
+                lines[i] = $"{race} {build}: {p.PieceId} ('{p.Param}'), bare with {from}, builds with {res.InvalidReason ?? string.Join("; ", res.Notices)}";
+                return;
+            }
+            var mesh = w.Piece(race, build, head, p, muted: false);
+            for (var lod = 0; lod < 3; lod++) _ = mesh.Lod(lod);
+        });
+        _out.WriteLine($"{w.Name}: {race}: {list.Length} distinct race-owned pieces built bare on every build at every LOD");
+        return lines.OfType<string>().ToList();
+    }
+
     // ==================================================================================================================
-    // Shipped kit: the four races (RaceTuningSkip: W2e)
+    // Shipped kit: the four races. Review 2 (RV4R2-12, LC1): each of S8b's five shipped-race cases is split by what it
+    // DRESSES. Its BARE half (the race's own body, feature and always-worn pieces, no gear) carries RaceTuningSkip: the
+    // races' body numbers LC1 tunes, so LC1 clears it. Its WORN half (the race dressed in the legacy families or role
+    // presets) carries LegacyKitSkip: LC1 tunes no gear and cannot make it green, and AR6c re-points it at the layered
+    // outfits fitted by rules (spec 11.4.4, T40's worn rows), as F1a did for the other gear-on-race loops (note N1).
     // ==================================================================================================================
 
+    /// <summary>T40's build row, bare half: every race-owned piece builds on every build at every LOD, alone on the
+    /// bare body.</summary>
     [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
-    public void EveryRaceKeepsEveryStepAndBuildsEveryPiece()
+    public void EveryRaceBuildsEveryFeaturePiece()
     {
-        var fails = ShippedRaces.SelectMany(r => Steps(Shipped, r).Concat(Builds(Shipped, r))).ToList();
-        Print(fails, "shipped races, steps and builds");
+        var fails = ShippedRaces.SelectMany(r => FeatureBuilds(Shipped, r)).ToList();
+        Print(fails, "shipped races, the race-owned pieces bare");
         Assert.True(fails.Count == 0, string.Join("\n", fails.Take(40)));
     }
 
+    /// <summary>T40's step and build rows, worn half: every admitted legacy family adds a piece at every step on the race
+    /// (T4's structural half) and every worn piece builds; the race's own pieces are the bare half's.</summary>
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
+    public void EveryRaceKeepsEveryStepAndBuildsEveryWornPiece()
+    {
+        var fails = ShippedRaces.SelectMany(r =>
+        {
+            var own = RaceFeatures.PieceIds(Shipped.Kit, r);
+            return Steps(Shipped, r).Concat(Builds(Shipped, r, id => !own.Contains(id)));
+        }).ToList();
+        Print(fails, "shipped races, steps and worn builds");
+        Assert.True(fails.Count == 0, string.Join("\n", fails.Take(40)));
+    }
+
+    /// <summary>T40's floor row, bare half: the bare race's name features clear T4's bracket floor in every T37 view
+    /// (a race named by proportion excepted).</summary>
     [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    public void TheBareNameFeatureClearsTheBracketFloor()
+    {
+        var fails = ShippedRaces.SelectMany(r => RaceFit.FloorRows(Shipped, r, _out)).ToList();
+        Print(fails, "shipped races, the bare name feature's floor");
+        Assert.True(fails.Count == 0, string.Join("\n", fails.Take(40)));
+    }
+
+    /// <summary>T40's survival rows, worn half: in every helmet and chest family and every role preset the name features
+    /// keep 80% of the bare race's (D99).</summary>
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void NoGearCoversARaceNameFeature()
     {
-        var fails = new List<string>();
-        foreach (var race in ShippedRaces)
-        {
-            fails.AddRange(RaceFit.FloorRows(Shipped, race, _out));
-            fails.AddRange(RaceFit.SurvivalRows(Shipped, race, _out));
-        }
+        var fails = ShippedRaces.SelectMany(r => RaceFit.SurvivalRows(Shipped, r, _out)).ToList();
         Print(fails, "shipped races, the name feature survives");
         Assert.True(fails.Count == 0, string.Join("\n", fails.Take(40)));
     }
 
+    /// <summary>D109's rows (bare: the race's default look, no gear), whole.</summary>
     [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
     public void EveryRaceNameFeatureSurvivesEveryLod()
     {
@@ -632,7 +713,8 @@ public class RaceFitTests
         Assert.True(fails.Count == 0, string.Join("\n", fails));
     }
 
-    [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    /// <summary>The worn props (D104), whole: every row dresses a race in a role preset, so all of it is worn.</summary>
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void WornPropsFitEveryRace()
     {
         var fails = ShippedRaces.SelectMany(r => Props(Shipped, r)).ToList();
@@ -640,10 +722,21 @@ public class RaceFitTests
         Assert.True(fails.Count == 0, string.Join("\n", fails.Take(40)));
     }
 
+    /// <summary>T9 per race, bare half: every resident of every race, ungeared, muted at 0.45 (a rich race's skin and
+    /// accent at 0.50). This is the "T9 holds per race" of LC1's done-when.</summary>
     [Fact(Skip = PeopleTestGates.RaceTuningSkip)]
+    public void EveryRaceResidentBodyIsMuted()
+    {
+        var fails = ShippedRaces.SelectMany(r => Residents(Shipped, r, bare: true)).ToList();
+        Print(fails, "shipped races, T9 ungeared");
+        Assert.True(fails.Count == 0, string.Join("\n", fails));
+    }
+
+    /// <summary>T9 per race, worn half: every resident of every race as dressed in the legacy role preset.</summary>
+    [Fact(Skip = PeopleTestGates.LegacyKitSkip)]
     public void EveryRaceResidentIsMuted()
     {
-        var fails = ShippedRaces.SelectMany(r => Residents(Shipped, r)).ToList();
+        var fails = ShippedRaces.SelectMany(r => Residents(Shipped, r, bare: false)).ToList();
         Print(fails, "shipped races, T9");
         Assert.True(fails.Count == 0, string.Join("\n", fails));
     }
@@ -684,6 +777,36 @@ public class RaceFitTests
         var fails = Builds(Toy, "toy", id => id != "toy.mount");
         Print(fails, "toy, builds");
         Assert.True(fails.Count == 0, string.Join("\n", fails));
+    }
+
+    /// <summary>The bare build row's machinery (review 2, LC1): every toy-owned piece, each option of each layer and the
+    /// always-worn mount, builds alone on the bare toy on every build at every LOD.</summary>
+    [Fact]
+    public void EveryToyFeaturePieceBuildsBare()
+    {
+        var fails = FeatureBuilds(Toy, "toy");
+        Print(fails, "toy, race-owned pieces bare");
+        Assert.True(fails.Count == 0, string.Join("\n", fails));
+    }
+
+    /// <summary>
+    /// The bare build row reaches a NON-default option: the ridged crest (the toy's default is spined) seated on a part
+    /// the toy has not got is a builder notice, and FeatureBuilds reports it on every build. <see cref="Builds"/> draws
+    /// every look with the default features and would never build this piece, which is why the bare row walks the
+    /// options one layer at a time.
+    /// </summary>
+    [Fact]
+    public void ABrokenNonDefaultFeatureFailsTheBareBuildRow()
+    {
+        var w = PeopleWorld.ToyFixture("toy, ridged crest seated on a missing part", j =>
+            PeopleWorld.PieceJson(j, "toy.crest.ridged")["parts"] = JsonNode.Parse(
+                """[{ "kind": "blob", "place": { "seat": { "part": "nosuchpart", "s": 0.5, "dir": "front" }, "standoff": 0.004 }, "radii": [0.02, 0.02, 0.02], "lod2": true }]"""));
+        var fails = FeatureBuilds(w, "toy");
+        Print(fails, "fixture, a broken non-default feature");
+        Assert.NotEmpty(fails);
+        Assert.All(fails, l => Assert.Contains("toy.crest.ridged", l, StringComparison.Ordinal));
+        Assert.Equal(RaceTree.BuildsOf(w.Kit, "toy").Count, fails.Count);
+        Assert.Empty(Builds(w, "toy", id => id == "toy.crest.ridged"));
     }
 
     /// <summary>

@@ -3,9 +3,10 @@
 The bases and races sets' sheets (people and gear build spec, sections 11.1, 11.2 and 12): `bases` (W1d: the bare base
 bodies, 3 builds x 3 heads x 5 skin tones) and `races` (S6, revision 3: T37's A, B and C over eight views and every
 layer combination, T38 per ramp, the name features by LOD, the wings, the lineup and blind-naming sheet #3 with its
-key), with T37's and T38's self-check fixtures. Moved out of people_sheet.py by F1b (spec 14.1.2.5) unchanged; lane C's
-race tuning (LC1) owns this file in the tracks. It registers its sets and fixtures in people_sheet_common's registries
-at import; people_sheet.py imports it.
+key; T37 and T40's bare rows gated from LC1: a miss is a problem of the run), with T37's and T38's self-check
+fixtures. Moved out of people_sheet.py by F1b (spec 14.1.2.5) unchanged; lane C's race tuning (LC1) owns this file in
+the tracks. It registers its sets and fixtures in people_sheet_common's registries at import; people_sheet.py imports
+it.
 """
 import hashlib
 import json
@@ -554,11 +555,15 @@ def run_races(shot, raw, md, problems):
         written.append('races_t37.csv')
         t37 = {'ids': ids, 'race': race_of, 'worst': worst, 'where': where, 'per': per}
 
-        md += ['### T37: race distinctness by silhouette (S6 prints; W2e gates)', '',
+        # Gated from LC1 (W2e's body half, spec 14.1.6): every cross-race and within-race row below that misses its
+        # threshold is a problem of the run, exactly as RaceSilhouetteTests' replica fails it, so the sheet and the suite
+        # can never disagree about whether T37 holds; they measure the same rows on two rasterisers (the game's renderer
+        # here, the CPU replica there), which is why both are kept.
+        md += ['### T37: race distinctness by silhouette (S6 prints; gated from LC1)', '',
                'Masks at the 1080-px frame, opened 2x2; eight views (game14 and eye14, each front, three-quarter, side, back); a '
                'pair\'s value is its worst (largest) view. Cross-race: A < %.2f, B < %.2f, C < %.2f; within a race: C >= %.2f. '
-               'Every pair and every view is in `races_t37.csv` (%d figures, %d pairs). A miss here is a FLAG for W2e '
-               '(RaceTuningSkip), never a gate edit.' % (T37_CROSS_A, T37_CROSS_B, T37_CROSS_C, T37_WITHIN_C, n, n * (n - 1) // 2), '',
+               'Every pair and every view is in `races_t37.csv` (%d figures, %d pairs). A miss here FAILS the run (gated '
+               'from LC1); the fix is the race data, never a gate edit.' % (T37_CROSS_A, T37_CROSS_B, T37_CROSS_C, T37_WITHIN_C, n, n * (n - 1) // 2), '',
                '| race pair | pairs | worst A (pair, view) | worst B | worst C | over A / B / C | verdict |',
                '|---|---|---|---|---|---|---|']
         for ai, ra in enumerate(races):
@@ -577,7 +582,10 @@ def run_races(shot, raw, md, problems):
                     over.append(int((sub >= lim).sum()))
                 md.append('| %s vs %s | %d | %s | %s | %s | %d / %d / %d | %s |' % (
                     ra, rb, len(ii) * len(jj), cells[0], cells[1], cells[2], over[0], over[1], over[2],
-                    'PASS' if sum(over) == 0 else 'FLAG (W2e)'))
+                    'PASS' if sum(over) == 0 else 'FAIL'))
+                if sum(over):
+                    problems.append('races T37: %s vs %s: %d / %d / %d pairs at or over A %.2f / B %.2f / C %.2f (worst A %s; B %s; C %s)'
+                                    % (ra, rb, over[0], over[1], over[2], T37_CROSS_A, T37_CROSS_B, T37_CROSS_C, cells[0], cells[1], cells[2]))
         md += ['', '| race | figures | lowest within-race C (pair, view) | pairs under %.2f | verdict |' % T37_WITHIN_C,
                '|---|---|---|---|---|']
         for r in races:
@@ -591,7 +599,11 @@ def run_races(shot, raw, md, problems):
             under = int(((sub < T37_WITHIN_C) & np.triu(np.ones_like(sub, dtype=bool), 1)).sum())
             md.append('| %s | %d | %.3f (%s vs %s, %s) | %d | %s |' % (
                 r, len(ii), sub[i0, j0], ids[ii[i0]][len('combo.'):], ids[ii[j0]][len('combo.'):],
-                T37_VIEWS[where['C'][ii[i0], ii[j0]]], under, 'PASS' if under == 0 else 'FLAG (W2e)'))
+                T37_VIEWS[where['C'][ii[i0], ii[j0]]], under, 'PASS' if under == 0 else 'FAIL'))
+            if under:
+                problems.append('races T37: within %s: %d pairs under C %.2f (lowest %.3f, %s vs %s, %s): a build or layer turns the race into another'
+                                % (r, under, T37_WITHIN_C, sub[i0, j0], ids[ii[i0]][len('combo.'):], ids[ii[j0]][len('combo.'):],
+                                   T37_VIEWS[where['C'][ii[i0], ii[j0]]]))
         md += ['', 'Each race\'s **minimal combination** (spec 11.2: the one most likely to drift toward a neighbour): the figure '
                'whose closest cross-race pair is the most similar, per metric.', '',
                '| race | metric | minimal combination | closest other-race figure | IoU | view |', '|---|---|---|---|---|---|']
@@ -638,7 +650,8 @@ def run_races(shot, raw, md, problems):
 
     # ---- blind-naming sheet #3 (T36): shuffled, unlabelled masks at game14 and eye14, and its key --------
     # T36's figures: each race at every build bare (its default layers) and every combination of its play-distance
-    # layers at the standard build; the resident preset's rows join with W2e (the races set's role rows).
+    # layers at the standard build. The resident preset's rows dress a race in the legacy gear, so they are AR6's (W2e's
+    # worn half, spec 14.1.6); LC1's sheet is bare.
     # A combination is its race's bare default look exactly when its MeshKey is the default tone figure's of the
     # same build, head and tone (every layer at its default, Planoman's hair none): the look says so, no rule here.
     default_key = {(f['race'], f['build'], f['head'], int(f['tone'])): f.get('meshKey') for f in group('tone').values()}
@@ -671,11 +684,11 @@ def run_races(shot, raw, md, problems):
             json.dump(key, fh, indent=1, sort_keys=True)
         written.append('races_blind_key.json')
         md += ['### Blind-naming sheet #3 (T36)', '', '%d figures x 4 sides at game14 and at eye14, shuffled by a fixed hash: '
-               '`races_blind_game14_*.png`, `races_blind_eye14_*.png`, key `races_blind_key.json`. The agent pre-check and the '
-               'resident-preset rows are W2e\'s; the owner names them at W6.' % len(blind), '']
+               '`races_blind_game14_*.png`, `races_blind_eye14_*.png`, key `races_blind_key.json`. The agent pre-check is LC1\'s '
+               '(its record); the resident-preset rows dress a race in gear and are AR6\'s; the owner names them at W6.' % len(blind), '']
 
     # ---- T38: race edge contrast (every race x skin tone; every accent tone on its feature pieces) ---------
-    md += ['### T38: race edge contrast (noon; >= %.2f at %s; S6 prints, W2e gates)' % (CONTRAST_MIN, ', '.join(CONTRAST_VIEWS)), '',
+    md += ['### T38: race edge contrast (noon; >= %.2f at %s; printed per ramp by S6 and LC1; a palest tone that fails is the O19 flag)' % (CONTRAST_MIN, ', '.join(CONTRAST_VIEWS)), '',
            'Every race x build x head x skin tone, bare with its default features. A palest tone that fails is O19\'s FLAG '
            '(as O7), never a gate edit.', '', '| race | tone | skin | lowest over builds x heads x views (figure, view) | verdict |',
            '|---|---|---|---|---|']
@@ -722,7 +735,7 @@ def run_races(shot, raw, md, problems):
 
     # ---- D109 / T40: the name features at LOD0, LOD1 and LOD2 (14, 28, 56 tiles) -------------------------
     lods = group('lod')
-    md += ['### Name features by LOD (D109; S6 prints, T40 gates at W2e)', '',
+    md += ['### Name features by LOD (D109; S6 prints; the bare rows gated from LC1)', '',
            'The game camera (FOV 72, pitch -18.3) from four sides; masks opened 2x2. Feature area = the opened mask with the '
            'piece-borne name features less the one without them; the floor (%d px^2 at game14) is read at LOD0 and 14 tiles, '
            'the worst side; at 28 and 56 tiles LOD1 and LOD2 must keep >= %d%% of LOD0\'s area at the same distance. A race '
@@ -756,7 +769,11 @@ def run_races(shot, raw, md, problems):
         fl = min(x for x in floor if x is not None) if any(x is not None for x in floor) else None
         ok = q1 is not None and q2 is not None and q1 >= LOD_KEEP and q2 >= LOD_KEEP and (not has_wo or (fl is not None and fl >= NAME_FLOOR_PX['game14']))
         md.append('| %s | %s | %s | %s | %s | %s |' % (r, 'name features (with - without)' if has_wo else 'whole silhouette',
-                                                     fl, bs.fmt(q1, 2), bs.fmt(q2, 2), 'PASS' if ok else 'FLAG (W2e)'))
+                                                     fl, bs.fmt(q1, 2), bs.fmt(q2, 2), 'PASS' if ok else 'FAIL'))
+        # T40's bare rows (the floor at LOD0 and D109's LOD keep) are gated from LC1, as RaceFitTests' bare halves are.
+        if not ok:
+            problems.append('races T40 (bare): %s: name-feature floor %s px (>= %d), LOD1/LOD0 %s, LOD2/LOD0 %s (>= %.2f)'
+                            % (r, fl, NAME_FLOOR_PX['game14'], bs.fmt(q1, 2), bs.fmt(q2, 2), LOD_KEEP))
         lod_rows.append(r)
     md.append('')
     rows = []
@@ -778,7 +795,7 @@ def run_races(shot, raw, md, problems):
     # ---- D94 / T41: the Solteria wings at rest and unfurled ----------------------------------------------
     wings = group('wings')
     if wings:
-        md += ['### The Solteria wings (D94; T41 gates in S2 and W2e)', '',
+        md += ['### The Solteria wings (D94; T41 gates in S2 and LC1)', '',
                'Measured on the eye14 masks: the half-width (largest distance of the opened mask from the axis, front) and the '
                'top (front), in tiles. Spec 9.4: at rest the apex 2.16 and the half-width 0.44 at the standard build; unfurled '
                'a half-span of about 0.75-0.95.', '', '| figure | spread | half-width front (tiles) | top front (tiles) | '

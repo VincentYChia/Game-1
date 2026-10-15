@@ -95,5 +95,5 @@ public static class PeopleTestGates
     /// bare rows stay here; its worn rows go to LegacyKitSkip for AR6c). Every case that dresses a race in the legacy gear
     /// is on <see cref="LegacyKitSkip"/>.
     /// </summary>
-    public const string? RaceTuningSkip = "tuned by LC1";
+    public const string? RaceTuningSkip = null;
 }
