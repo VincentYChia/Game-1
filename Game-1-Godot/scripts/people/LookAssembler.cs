@@ -983,7 +983,9 @@ public sealed class LookAssembler
             notices.Add($"[people] piece {piece.PieceId} is tier {piece.Tier} in material '{piece.Material}', which material-palette.json does not hold; its finish is left as meshed (D21)");
             return null;
         }
-        var (rough, spec, metal) = FinishRow.For(swatch.Mat, piece.Tier, Details);
+        // FW1: the piece's surface family's own finish row when it has one (finishByFamily: a mail asset of steel reads
+        // mail's response, rough and ring-shadowed, never the plate's polish), else its class's (spec 5.12.6).
+        var (rough, spec, metal) = FinishRow.For(swatch.Mat, piece.Tier, Details, PieceFamily(piece));
         var ao = 1f;
         if (li is 1 or 2 && FieldPatternOf(piece, notices) is { } row)
         {
@@ -1075,9 +1077,12 @@ public sealed class LookAssembler
     /// <item>CUSTOM2.z, the signed distance to the nearest EXPOSED edge (D177): the exposure is the look's
     ///   (<see cref="PeopleAssemblyOptions.Exposure"/>), never the piece's, so a helmet swap rewrites a float and
     ///   re-meshes nothing (T99);</item>
-    /// <item>the look's INK region table (D176): every mesh's records in look order (base first, then the pieces), merged
-    ///   and degraded by InkRegions.Build to the library's cap, each step one <c>[details] degraded</c> notice, and each
-    ///   vertex's region indices re-pointed into it;</item>
+    /// <item>the look's INK region table (D176): every mesh's records in look order (base first, then the pieces), the
+    ///   field patterns first (FW1, N16), merged and degraded by InkRegions.Build to the library's cap, each step one
+    ///   <c>[details] degraded</c> notice, and each vertex's region indices re-pointed into it; a table still over its cap
+    ///   after every step keeps its first records (the surfaces always among them) and every vertex of a record past the
+    ///   cap is re-pointed to the MISS index (InkRegions.MissByte / MissFloat, drawn in the marked colour), one notice per
+    ///   such record (FW1, N16 item 4): T52's failure in tests and a visible miss in the game, never a silent drop;</item>
     /// <item>CUSTOM3.b, the convexity post-pass (one fixed step, every level; spec 5.12.4);</item>
     /// <item>the theta-seam split (SurfaceChart.SplitSeam), which appends the vertices it copies after every assembled
     ///   one, so Core's vertex count can grow by the seam rings.</item>
@@ -1223,12 +1228,24 @@ public sealed class LookAssembler
         if (over)
             list.Add(string.Create(CultureInfo.InvariantCulture,
                 $"[details] {who} level {level} needs {table.Count} INK regions after every step, over its cap {cap} (T52)"));
-        var regions = table.Count > InkRegions.MaxRecords ? table.Take(InkRegions.MaxRecords).ToArray() : table;
+        // FW1 (review-2 note N16 item 4): JF kept the first MaxRecords records and pointed every later vertex at NO record,
+        // so a heavy figure's legs lost their mail with only the over-cap notice above. The field patterns are first in
+        // the table now (InkRegions.Build) and fit (one record per drawing); what can still be over is ornament the steps
+        // could not merge, and each such record is SAID and its vertices take the MISS index, which the detail shader draws
+        // in the marked colour (D21): the table the GPU gets holds what fits, and nothing that did not fit is quiet.
+        IReadOnlyList<InkRegion> regions = table;
+        if (table.Count > cap)
+        {
+            regions = table.Take(cap).ToArray();
+            for (var r = cap; r < table.Count; r++)
+                list.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"[details] {who} level {level}: INK record {r} ({table[r].Kind} {table[r].PatternOrMotif}) is over the cap {cap}; its vertices draw the miss (D21, T52)"));
+        }
         int Remap(int m, int local)
         {
             if (local < 0) return -1;
             var g = map[offsets[m] + local];
-            return g < regions.Count ? g : -1;
+            return g < regions.Count ? g : MissIndex;
         }
 
         var total = core.Positions.Length;
@@ -1246,10 +1263,11 @@ public sealed class LookAssembler
             Array.Copy(ch.Custom2, v * per, c2, o * per, per);
             SurfaceChart.WriteC2(c2, precision, o, 2, z[m][v]);
             var border = SurfaceChart.ReadC2(ch.Custom2, precision, v, 3);
-            SurfaceChart.WriteC2(c2, precision, o, 3, Remap(m, border >= 0 ? (int)border : -1));
+            var borderAt = Remap(m, border >= 0 ? (int)border : -1);
+            SurfaceChart.WriteC2(c2, precision, o, 3, borderAt == MissIndex ? InkRegions.MissFloat : borderAt);
             var field = ch.Custom3[v * 4];
             var fieldAt = field == InkRegions.NoRegionByte ? -1 : Remap(m, field);
-            c3[o * 4] = fieldAt < 0 ? InkRegions.NoRegionByte : (byte)fieldAt;
+            c3[o * 4] = fieldAt == MissIndex ? InkRegions.MissByte : fieldAt < 0 ? InkRegions.NoRegionByte : (byte)fieldAt;
             c3[o * 4 + 1] = ch.Custom3[v * 4 + 1];
             c3[o * 4 + 2] = entries[m].Convexity[v];
             c3[o * 4 + 3] = ch.Custom3[v * 4 + 3];
@@ -1276,6 +1294,9 @@ public sealed class LookAssembler
             Level = level,
         };
     }
+
+    /// <summary>FW1: Remap's answer for a record past the cap (never a table index, never "no region").</summary>
+    private const int MissIndex = int.MinValue;
 
     /// <summary>One mesh's chart at one level, with what the assembly reads beside it: the level's cell in tiles (the
     /// clamp of CUSTOM2.z), the convexity byte per vertex and the notices the chart raised (an unmapped family).</summary>

@@ -36,7 +36,7 @@
   "_pbr": "Revision 4 (people spec 5.12.7; RF's fix 1): the response each SURFACE FAMILY shows beyond its per-vertex finish, keyed by family (SurfaceChart.SubClasses), never by material: sheen is the per-vertex cloth sheen (RIM), clearcoat the polish lobe a tier 3-4 piece gains (ramped in by the shader, 0 below tier 3; a garnish, never the tier read), anisotropy the highlight's stretch along the grain (TANGENT). Fractions in [0, 1]. Starting values from spec 5.12.7, calibrated on the details sheet and CP1 with T5 and T33 as the gates.",
   "pbr": {
     "metal":   { "sheen": 0.0,  "clearcoat": 0.0, "anisotropy": 0.0 },
-    "mail":    { "sheen": 0.0,  "clearcoat": 0.0, "anisotropy": 0.0 },
+    "mail":    { "sheen": 0.0,  "clearcoat": 0.0, "anisotropy": 0.0, "cavityLight": 0.7 },
     "leather": { "sheen": 0.0,  "clearcoat": 0.4, "anisotropy": 0.0 },
     "cloth":   { "sheen": 0.25, "clearcoat": 0.0, "anisotropy": 0.0 },
     "quilted": { "sheen": 0.2,  "clearcoat": 0.0, "anisotropy": 0.15 },

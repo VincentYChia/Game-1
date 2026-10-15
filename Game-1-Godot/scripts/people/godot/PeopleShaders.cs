@@ -205,12 +205,29 @@ void fragment() {
     //                     capture or a graphics option. A global uniform must be REGISTERED before any shader that names it
     //                     is built (RV4R-32); Configure's first statement does that (B8).
     //   detail_atlas      the Texture2DArray of PeopleAtlas (Core's bytes and mips), anisotropic mipmapped and repeating (R4).
-    //   ink_regions       the look's (or item's) INK region table, InkRegions.Pack's 16 x 12 floats as 48 vec4: record r is
-    //                     vec4s 3r (u0, u1, v0, v1), 3r+1 (kind code, pattern code, role code, period) and 3r+2 (contrast,
-    //                     inset, wrap, reserved): the wrap (JF) is the u of one turn of the record's chart, 0 on an open
-    //                     chart, so pd_inside tests u, u + wrap and u - wrap and a record across the chart's theta seam is
-    //                     drawn on both sides of it. A per-material-instance array: one instance per look (looks are few
-    //                     and cached, fact 172), because Godot has no instance-uniform arrays.
+    //   ink_regions       the look's (or item's) INK region table, InkRegions.Pack's MaxRecords x 12 floats as
+    //                     PD_INK_VEC4S vec4: record r is vec4s 3r (u0, u1, v0, v1), 3r+1 (kind code, pattern code, role
+    //                     code, period) and 3r+2 (contrast, inset, wrap, surface code): the wrap (JF) is the u of one turn
+    //                     of the record's chart, 0 on an open chart, so pd_inside tests u, u + wrap and u - wrap and a
+    //                     record across the chart's theta seam is drawn on both sides of it; the surface code (FW1,
+    //                     request F2b-3) is 1 + the fixed swatch's index, 0 for a value-only record. A full-chart record
+    //                     (InkRegions.FieldEverywhere: every bound at the 1e6 sentinel) is inside everywhere without any
+    //                     arithmetic at its edge. A per-material-instance array: one instance per look (looks are few and
+    //                     cached, fact 172), because Godot has no instance-uniform arrays. FW1 (review-2 note N16): the
+    //                     array and every region test take their size from InkRegions.MaxRecords when the variant is
+    //                     composed (InkRegions.ComposeShader replaces PD_INK_VEC4S, PD_INK_RECORDS and PD_INK_MISS), so no
+    //                     literal count is left here to drift from the table; a vertex whose record was over the look's
+    //                     cap carries PD_INK_MISS (CUSTOM3.r) or -2 (CUSTOM2.w) and draws the marked colour (D21).
+    //   ink_surface       FW1 (request F2b-3): the linear albedo of each fixed surface role (material-palette.json `fixed`:
+    //                     thread, fur_dark, fur_light) in rgb, w 1, which a record with a surface code draws where its line
+    //                     is on (edge.leather's contrast stitching from T3), under the same desaturate and lean as the body.
+    //   ink_surface_finish FW1: the finish of each fixed role's own class at T1 (FinishRow: thread is matte cloth), rough,
+    //                     spec, metal and 1 (0 in w: keep the host's finish, before ConfigureDetails ran), taken where the
+    //                     surface draws, so a thread on boiled leather reads as cloth, not as a dark mirror of the sky
+    //                     (FW1's first thread capture: the swatch on the leather's own gloss read blue).
+    //   family_resp       FW1: one vec4 per sub-class beside family_pbr: x the family's cavity light share (material-palette.json
+    //                     pbr cavityLight, AO_LIGHT_AFFECT: 0.3 for a closed surface, more for mail, whose ring holes take
+    //                     the sun too); yzw reserved 0.
     //   family_pbr        one vec4 per CUSTOM3.g sub-class (SurfaceChart.SubClasses order; 16 slots): sheen, clearcoat,
     //                     anisotropy, and 1 where the family has a row (0: the marked family, drawn as the miss, D21).
     //   pattern_rows      one vec4 per pattern code (InkRegions.PatternCode: the 17 field patterns, then the 12 motifs):
@@ -239,8 +256,11 @@ void fragment() {
     internal const string DetailUniforms = @"
 global uniform float people_detail;
 uniform sampler2DArray detail_atlas : filter_linear_mipmap_anisotropic, repeat_enable;
-uniform vec4 ink_regions[48];
+uniform vec4 ink_regions[PD_INK_VEC4S];
+uniform vec4 ink_surface[3];
+uniform vec4 ink_surface_finish[3];
 uniform vec4 family_pbr[16];
+uniform vec4 family_resp[16];
 uniform vec4 pattern_rows[29];
 uniform float pattern_scale[29];
 uniform vec4 ink_roles[7];
@@ -302,6 +322,7 @@ float pd_inu(vec4 b, float u, float fw) {
     return clamp(smoothstep(b.x - fw, b.x + fw, u) - smoothstep(b.y - fw, b.y + fw, u), 0.0, 1.0);
 }
 float pd_inside(vec4 b, float wrap, vec2 uv) {
+    if (b.x <= -5e5 && b.y >= 5e5 && b.z <= -5e5 && b.w >= 5e5) return 1.0;
     vec2 fw = max(fwidth(uv), vec2(1e-6));
     float inv = smoothstep(b.z - fw.y, b.z + fw.y, uv.y) - smoothstep(b.w - fw.y, b.w + fw.y, uv.y);
     float inu = 1.0;
@@ -343,7 +364,8 @@ void vertex() {
     // THE DETAIL BLOCK (5.12.7), in order:
     // 1. AO THROUGH AO (FP's probe 3, API.md B5). LitFragmentBody multiplied the albedo by the baked AO (the enemies'
     //    model, unchanged); the detail variants re-derive the same albedo WITHOUT that multiply (the desaturate and the
-    //    lean exactly as LitFragmentBody applies them) and hand the AO to Godot's AO with AO_LIGHT_AFFECT 0.3, so baked
+    //    lean exactly as LitFragmentBody applies them) and hand the AO to Godot's AO with AO_LIGHT_AFFECT 0.3 (FW1: the
+    //    family's cavity light share, family_resp, 0.3 unless its row says otherwise: mail's ring holes), so baked
     //    contact darkens the ambient and only partly the sun; Godot 4.4.1 takes min(material AO, SSAO), so the two never
     //    stack. BACKLIGHT stays the overrides' zero.
     // 2. THE FAMILY. CUSTOM3.g (SurfaceChart.PackSubClassTier): bits 0-3 the surface family, bits 4-5 the tier - 1, bit 6
@@ -376,11 +398,11 @@ void vertex() {
     float pd_l = dot(base, vec3(0.2126, 0.7152, 0.0722));
     ALBEDO = mix(mix(base, vec3(pd_l), state.x), lean.rgb, lean.a);
     AO = mix(1.0, COLOR.a, ao_strength);
-    AO_LIGHT_AFFECT = 0.3;
     int pd_g = int(v_family + 0.5);
     int pd_sub = pd_g & 15;
     int pd_tier = (pd_g & 64) != 0 ? ((pd_g >> 4) & 3) + 1 : 0;
     vec4 pd_fam = family_pbr[pd_sub];
+    AO_LIGHT_AFFECT = clamp(family_resp[pd_sub].x, 0.0, 1.0);
     float pd_seam = clamp(v_c3ba.y, 0.0, 1.0);
     vec2 pd_uv = v_c2.xy;
     float pd_z = v_c2.z;
@@ -391,7 +413,11 @@ void vertex() {
     float pd_aniso = pd_fam.z;
     float pd_cav = 1.0;
     int pd_fr = int(v_field + 0.5);
-    if (pd_fr >= 0 && pd_fr < 16) {
+    bool pd_miss = pd_fr == PD_INK_MISS || v_border < -1.5;
+    vec3 pd_surf = vec3(0.0);
+    vec4 pd_surf_fin = vec4(0.0);
+    float pd_surf_w = 0.0;
+    if (pd_fr >= 0 && pd_fr < PD_INK_RECORDS) {
         vec4 pd_r0 = ink_regions[pd_fr * 3];
         vec4 pd_r1 = ink_regions[pd_fr * 3 + 1];
         vec4 pd_r2 = ink_regions[pd_fr * 3 + 2];
@@ -450,7 +476,7 @@ void vertex() {
         }
     }
     int pd_br = int(v_border + 0.5);
-    if (v_border > -0.5 && pd_br < 16) {
+    if (v_border > -0.5 && pd_br < PD_INK_RECORDS) {
         vec4 pd_b0 = ink_regions[pd_br * 3];
         vec4 pd_b1 = ink_regions[pd_br * 3 + 1];
         vec4 pd_b2 = ink_regions[pd_br * 3 + 2];
@@ -476,7 +502,12 @@ void vertex() {
         vec4 pd_brr = ink_roles[clamp(int(pd_b1.z + 0.5), 0, 6)];
         float pd_bf = (pd_brr.y > 0.5 && ink_bright_on < 0.5) ? 1.0 : pd_brr.x;
         float pd_bw = clamp(pd_bm * mix(1.0, pd_motif, clamp(pd_b2.x, 0.0, 1.0)), 0.0, 1.0) * pd_amp;
-        if (pd_brr.z > 0.5) pd_bright *= mix(1.0, pd_bf, pd_bw); else pd_value *= mix(1.0, pd_bf, pd_bw);
+        int pd_bs = int(pd_b2.w + 0.5);
+        if (pd_bs > 0) {
+            pd_surf = ink_surface[clamp(pd_bs - 1, 0, 2)].rgb;
+            pd_surf_fin = ink_surface_finish[clamp(pd_bs - 1, 0, 2)];
+            pd_surf_w = pd_bw;
+        } else if (pd_brr.z > 0.5) pd_bright *= mix(1.0, pd_bf, pd_bw); else pd_value *= mix(1.0, pd_bf, pd_bw);
     }
     if (pd_tier >= 1) {
         vec4 pd_te = tier_edge[pd_tier - 1];
@@ -492,6 +523,10 @@ void vertex() {
     float pd_cavity = smoothstep(bevel_c0, bevel_c1, 1.0 - v_c3ba.x) * pd_amp;
     pd_bright *= mix(1.0, bevel_value, pd_bevel);
     AO = min(AO, min(1.0 - 0.5 * pd_cavity, pd_cav));
+    if (pd_surf_w > 0.0) {
+        float pd_sl = dot(pd_surf, vec3(0.2126, 0.7152, 0.0722));
+        ALBEDO = mix(ALBEDO, mix(mix(pd_surf, vec3(pd_sl), state.x), lean.rgb, lean.a), pd_surf_w);
+    }
     ALBEDO *= clamp(pd_value, 0.0, 2.0);
     float pd_lum = dot(ALBEDO, vec3(0.2126, 0.7152, 0.0722));
     float pd_cap = pd_lum > 0.0 ? max(1.0, bright_luma_cap / pd_lum) : 1.0;
@@ -503,22 +538,30 @@ void vertex() {
     CLEARCOAT_ROUGHNESS = clearcoat_roughness;
     ANISOTROPY = clamp(pd_aniso, 0.0, 1.0) * pd_amp;
     ANISOTROPY_FLOW = vec2(1.0, 0.0);
-    if (pd_fam.w < 0.5) ALBEDO = detail_miss;
+    if (pd_surf_w > 0.0 && pd_surf_fin.w > 0.5) {
+        ROUGHNESS = mix(ROUGHNESS, pd_surf_fin.x, pd_surf_w);
+        SPECULAR = mix(SPECULAR, pd_surf_fin.y, pd_surf_w);
+        METALLIC = mix(METALLIC, pd_surf_fin.z, pd_surf_w);
+    }
+    if (pd_fam.w < 0.5 || pd_miss) ALBEDO = detail_miss;
 ";
 
     // THE SIGN STAMP (spec 3.9.9.1, D136; held contract item 7): the item's element sign drawn at its cartouche as a closed
     // 2D outline, r(theta) = R * polygon(facets, theta) * (1 + ripple * cos(rippleFreq * theta)) * serrate(theta), from the
-    // word's ShapeProfile. The 26 profiles reach the shader ONCE, as one uniform array of 26 x 8 floats in
-    // visual-rows.json's order (facets, ripple, rippleFreq, streaks, serration, edgeSerration, ribs, frontWidth), so the
-    // stamp, the staff's focus (D185) and the swing read one table and agree by construction: a word added to
-    // visual-rows.json has a stamp with no shader edit. sign_shape is the word's row (-1: no sign); sign_cartouche is
+    // word's ShapeProfile. The profiles reach the shader ONCE, as one uniform array of N x 8 floats (two vec4 per word,
+    // because a float array may take a 16-byte stride per element in a material's uniform buffer) in visual-rows.json's
+    // order (facets, ripple, rippleFreq, streaks | serration, edgeSerration, ribs, frontWidth), so the stamp, the staff's
+    // focus (D185) and the swing read one table and agree by construction. FW1 (review-2 note N17): N is the LOADED rows'
+    // count (Core's SignStamp.Table; InkRegions.ComposeShader writes PD_SHAPE_VEC4S and PD_SHAPE_LAST at configure), so a
+    // 27th word has its own row instead of wearing row 25's outline, and a word with no row draws `missing`'s outline,
+    // found by its WORD wherever it sits in the file (ShapeIndex), never by position. sign_shape is the word's row (-1: no sign); sign_cartouche is
     // (the field region index of the cartouche's part, s0, s1, R) in chart tiles: the stamp is centred at the middle of
     // that region's u span and of [s0, s1] in v, and drawn only on fragments of that region, so it never spills onto a
     // neighbouring part. By tier (the shared tiers.stamp rung): T1 a dark punched line, T2 a ring around it, T3 the relief
     // frame (geometry, the roll module: not drawn here), T4 bright-cut inside the outline (ink.bright, players only).
     // Every width is in units of R, from uniforms, so a held class's cartouche radius scales the whole stamp.
     internal const string HeldSignUniforms = @"
-uniform float shape_profile[208];
+uniform vec4 shape_profile[PD_SHAPE_VEC4S];
 uniform int sign_shape = -1;
 uniform vec4 sign_cartouche = vec4(-1.0, 0.0, 0.0, 0.0);
 uniform float stamp_line = 0.06;
@@ -526,19 +569,21 @@ uniform float stamp_ring = 1.35;
 uniform int stamp_line_role = 0;
 uniform int stamp_fill_role = 6;
 float pd_stamp_r(int s, float a) {
-    int o = clamp(s, 0, 25) * 8;
-    float facets = shape_profile[o];
+    int o = clamp(s, 0, PD_SHAPE_LAST) * 2;
+    vec4 pd_p0 = shape_profile[o];
+    vec4 pd_p1 = shape_profile[o + 1];
+    float facets = pd_p0.x;
     float pd_poly = facets >= 3.0 ? cos(3.14159265 / facets) / cos(mod(a, 6.2831853 / facets) - 3.14159265 / facets) : 1.0;
-    float pd_rip = 1.0 + shape_profile[o + 1] * cos(shape_profile[o + 2] * a);
-    float pd_teeth = max(2.0 * shape_profile[o + 3], 8.0);
-    float pd_ser = 1.0 - max(shape_profile[o + 4], shape_profile[o + 5]) * abs(fract(a * pd_teeth / 6.2831853) * 2.0 - 1.0);
+    float pd_rip = 1.0 + pd_p0.y * cos(pd_p0.z * a);
+    float pd_teeth = max(2.0 * pd_p0.w, 8.0);
+    float pd_ser = 1.0 - max(pd_p1.x, pd_p1.y) * abs(fract(a * pd_teeth / 6.2831853) * 2.0 - 1.0);
     return pd_poly * pd_rip * pd_ser;
 }
 ";
 
     internal const string HeldSignFragment = @"
     int pd_sr = int(sign_cartouche.x + 0.5);
-    if (sign_shape >= 0 && sign_cartouche.w > 0.0 && pd_sr >= 0 && pd_sr < 16 && int(v_field + 0.5) == pd_sr) {
+    if (sign_shape >= 0 && sign_cartouche.w > 0.0 && pd_sr >= 0 && pd_sr < PD_INK_RECORDS && int(v_field + 0.5) == pd_sr) {
         vec4 pd_s0 = ink_regions[pd_sr * 3];
         vec2 pd_sc = vec2(0.5 * (pd_s0.x + pd_s0.y), 0.5 * (sign_cartouche.y + sign_cartouche.z));
         vec2 pd_sq = (v_c2.xy - pd_sc) / sign_cartouche.w;
@@ -720,7 +765,10 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
 
     private static readonly StringName PDetailAtlas = "detail_atlas";
     private static readonly StringName PInkRegions = "ink_regions";
+    private static readonly StringName PInkSurface = "ink_surface";
+    private static readonly StringName PInkSurfaceFinish = "ink_surface_finish";
     private static readonly StringName PFamilyPbr = "family_pbr";
+    private static readonly StringName PFamilyResp = "family_resp";
     private static readonly StringName PPatternRows = "pattern_rows";
     private static readonly StringName PPatternScale = "pattern_scale";
     private static readonly StringName PInkRoles = "ink_roles";
@@ -759,7 +807,13 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
     /// <see cref="ConfigureDetails"/> builds it from the loaded library; the details sheet hands its own.
     /// </summary>
     public sealed record DetailTables(float[] RoleFactor, bool[] RolePlayerOnly, bool[] RoleBright, Vector4[] TierEdge,
-                                      float[] PatternAniso, float BrightLumaCap, string Source);
+                                      float[] PatternAniso, float BrightLumaCap, string Source)
+    {
+        /// <summary>FW1 (F2b-3): per fixed surface role (MaterialPaletteConfig.FixedRoles order), the finish of its own
+        /// class at T1 (rough, spec, metal, 1), which a record drawing that surface takes where it is on; empty keeps the
+        /// host's finish (a table built before FW1, or the sheet's stand-in).</summary>
+        public Vector4[] SurfaceFinish { get; init; } = [];
+    }
 
     // B8: the managed guard. GlobalShaderParameterGetList, GetType and Get are editor-only on 4.4.1 at run time (each
     // prints an ERROR and returns an empty list, Max or nil: FP's probe 6), so the only safe "already registered?" is
@@ -772,8 +826,12 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
     private static float[] _layerScale = [];
     private static string? _atlasFailure;
     private static DetailTables? _tables;
-    private static float[] _shapeProfile = [];
-    private static List<string> _shapeWords = new();
+    private static Vector4[] _shapeProfile = [];
+    private static IReadOnlyList<string> _shapeWords = [];
+    private static int _shapeMiss = -1;
+    private static readonly HashSet<string> _shapeMissSaid = new(StringComparer.OrdinalIgnoreCase);
+    private static Vector4[] _inkSurface = new Vector4[3];
+    private static MaterialPaletteConfig? _paletteForDetails;
     private static readonly List<WeakReference<ShaderMaterial>> _detailInstances = new();
 
     /// <summary>
@@ -831,16 +889,32 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
         lock (Gate)
         {
             if (!_detailRegistered) return;
-            _detailShader ??= new Shader { Code = PeopleDetailCode, ResourceName = "PeopleDetail" };
-            _detailDitherShader ??= new Shader { Code = PeopleDetailDitherCode, ResourceName = "PeopleDetailDither" };
-            _heldDetailShader ??= new Shader { Code = PeopleHeldDetailCode, ResourceName = "PeopleHeldDetail" };
+            // The sign table first (N17): its row count is a size the variants are composed with, so the shader text and
+            // the table it reads are made from the one loaded visual-rows.json. The text names its sizes, so a table of
+            // another length is another shader (its own pipelines), never a short table read past its end.
+            (_shapeWords, _shapeProfile, _shapeMiss) = ShapeProfiles(VisualTheme.Rows);
+            var words = Math.Max(1, _shapeWords.Count);
+            _detailShader ??= new Shader { Code = InkRegions.ComposeShader(PeopleDetailCode, words), ResourceName = "PeopleDetail" };
+            _detailDitherShader ??= new Shader { Code = InkRegions.ComposeShader(PeopleDetailDitherCode, words), ResourceName = "PeopleDetailDither" };
+            _heldDetailShader ??= new Shader { Code = InkRegions.ComposeShader(PeopleHeldDetailCode, words), ResourceName = "PeopleHeldDetail" };
             var pbr = FamilyRows(palette);
+            var resp = FamilyResponses(palette);
+            _paletteForDetails = palette;
             var miss = Linear(palette.Flair.Miss);
-            (_shapeWords, _shapeProfile) = ShapeProfiles(VisualTheme.Rows);
+            // F2b-3: the fixed surface roles' albedo (linear, D17), in MaterialPaletteConfig.FixedRoles order: the colour a
+            // record's surface code draws. A palette without one draws the miss colour there (and Load already said it).
+            for (var i = 0; i < MaterialPaletteConfig.FixedRoles.Count && i < _inkSurface.Length; i++)
+            {
+                var c = palette.Fixed.TryGetValue(MaterialPaletteConfig.FixedRoles[i], out var sw) ? Linear(sw.Hex) : miss;
+                _inkSurface[i] = new Vector4(c.R, c.G, c.B, 1f);
+            }
+            var surfaces = (Vector4[])_inkSurface.Clone();
             _detailApply = m =>
             {
                 m.SetShaderParameter(PFamilyPbr, pbr);
+                m.SetShaderParameter(PFamilyResp, resp);
                 m.SetShaderParameter(PDetailMiss, new Vector3(miss.R, miss.G, miss.B));
+                m.SetShaderParameter(PInkSurface, surfaces);
             };
             foreach (var w in _detailInstances)
                 if (w.TryGetTarget(out var dm) && GodotObject.IsInstanceValid(dm)) ApplyDetail(dm);
@@ -853,6 +927,18 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
     /// misses, the spare codes 12-14 and the marked 15) is (0, 0, 0, 0), which the block draws as the miss. A family
     /// missing its row is a warning here and a red test (PeopleShaderSourceTests), never a borrowed response.
     /// </summary>
+    internal static Vector4[] FamilyResponses(MaterialPaletteConfig palette)
+    {
+        // FW1: the cavity light share per family, in the same slots as FamilyRows; a slot with no row keeps F2e's 0.3 (its
+        // vertices draw the miss anyway, FamilyRows' fourth component).
+        var rows = new Vector4[16];
+        for (var i = 0; i < rows.Length; i++) rows[i] = new Vector4((float)PbrRow.DefaultCavityLight, 0f, 0f, 0f);
+        for (var i = 0; i < SurfaceChart.SubClasses.Count; i++)
+            if (palette.Pbr.TryGetValue(SurfaceChart.SubClasses[i], out var r))
+                rows[i] = new Vector4((float)r.CavityLight, 0f, 0f, 0f);
+        return rows;
+    }
+
     internal static Vector4[] FamilyRows(MaterialPaletteConfig palette)
     {
         var rows = new Vector4[16];
@@ -867,29 +953,33 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
         return rows;
     }
 
-    /// <summary>The 26 x 8 ShapeProfile table (spec 3.9.9.1) in visual-rows.json's order, with the word list that indexes
-    /// it: facets, ripple, rippleFreq, streaks, serration, edgeSerration, ribs, frontWidth per word.</summary>
-    internal static (List<string> Words, float[] Profile) ShapeProfiles(VisualRows rows)
+    /// <summary>The N x 8 ShapeProfile table (spec 3.9.9.1) as the shader's 2N vec4 (Core's SignStamp.Table: every shape word
+    /// of the loaded rows in visual-rows.json's order, facets, ripple, rippleFreq, streaks | serration, edgeSerration,
+    /// ribs, frontWidth), the word list that indexes it and the MISS row (`missing`, found by its word). FW1 (N17): no cap
+    /// and no log - the array is as long as the rows - and a file with no `missing` row is an error, said once here,
+    /// because a sign word with no row would then have no deliberately wrong outline to draw.</summary>
+    internal static (IReadOnlyList<string> Words, Vector4[] Profile, int MissRow) ShapeProfiles(VisualRows rows)
     {
-        var words = rows.Shapes.Keys.ToList();
-        var p = new float[208];
-        for (var i = 0; i < Math.Min(words.Count, 26); i++)
-        {
-            var s = rows.Shapes[words[i]];
-            var o = i * 8;
-            p[o] = s.Facets; p[o + 1] = s.Ripple; p[o + 2] = s.RippleFreq; p[o + 3] = s.Streaks;
-            p[o + 4] = s.Serration; p[o + 5] = s.EdgeSerration; p[o + 6] = s.Ribs; p[o + 7] = s.FrontWidth;
-        }
-        if (words.Count > 26)
-            GD.PushError($"[people] visual-rows.json has {words.Count} shape words; the sign stamp's array holds 26, so words past it draw no sign");
-        return (words, p);
+        var (words, p, miss) = SignStamp.Table(rows);
+        var v = new Vector4[p.Length / 4];
+        for (var i = 0; i < v.Length; i++) v[i] = new Vector4(p[4 * i], p[4 * i + 1], p[4 * i + 2], p[4 * i + 3]);
+        if (miss < 0)
+            GD.PushError($"[people] visual-rows.json has no '{SignStamp.MissWord}' shape row: a sign word with no row has no MISS outline to draw (D21, D136)");
+        return (words, v, miss);
     }
 
-    /// <summary>The row of a sign word in the ShapeProfile array (spec 3.9.9.1), or -1 for no sign ("") or an unknown word.
-    /// "miss" is the MISS row's word (D136): it has a row, so a miss draws its own deliberately wrong outline.</summary>
+    /// <summary>The row of a sign word in the ShapeProfile array (spec 3.9.9.1), or -1 for no sign (""). A word with no row
+    /// draws the MISS row's outline (`missing`, D136: deliberately wrong) and is said ONCE per word (D21), never a silent
+    /// clamp onto another word's row (FW1, N17).</summary>
     public static int ShapeIndex(string word)
     {
-        lock (Gate) return string.IsNullOrEmpty(word) ? -1 : _shapeWords.FindIndex(w => string.Equals(w, word, StringComparison.OrdinalIgnoreCase));
+        lock (Gate)
+        {
+            var row = SignStamp.RowOf(_shapeWords, _shapeMiss, word, out var miss);
+            if (miss && _shapeMissSaid.Add(word))
+                GD.PushWarning($"[people] sign word '{word}' has no visual-rows.json shape row: it draws the '{SignStamp.MissWord}' outline (D21)");
+            return row;
+        }
     }
 
     /// <summary>
@@ -930,7 +1020,20 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
             var word = c < GearGrammar.FieldPatterns.Count ? GearGrammar.FieldPatterns[c] : GearGrammar.Motifs[c - GearGrammar.FieldPatterns.Count];
             if (details.Patterns.TryGetValue(word, out var row) && row.Aniso is { } a) aniso[c] = (float)a;
         }
-        SetDetailTables(new DetailTables(factor, playerOnly, bright, edges, aniso, (float)details.InkRoles.BrightLumaCap, "gear-details.json"));
+        // F2b-3: each fixed role's finish, from its own swatch's class (material-palette.json fixed: thread is matte) at T1,
+        // through the one finish law; a role whose class has no row keeps the host's finish (w 0), and Load said it.
+        var surfaceFinish = new Vector4[3];
+        var palette = _paletteForDetails;
+        for (var i = 0; i < MaterialPaletteConfig.FixedRoles.Count && i < surfaceFinish.Length; i++)
+            if (palette is not null && palette.Fixed.TryGetValue(MaterialPaletteConfig.FixedRoles[i], out var sw) && details.Finish.ContainsKey(sw.Mat))
+            {
+                var (fr, fs, fm) = FinishRow.For(sw.Mat, GearGrammar.MinTier, details);
+                surfaceFinish[i] = new Vector4(fr, fs, fm, 1f);
+            }
+        SetDetailTables(new DetailTables(factor, playerOnly, bright, edges, aniso, (float)details.InkRoles.BrightLumaCap, "gear-details.json")
+        {
+            SurfaceFinish = surfaceFinish,
+        });
     }
 
     /// <summary>Installs resolved detail tables (from <see cref="ConfigureDetails"/>, or the details sheet's own) and
@@ -1083,14 +1186,15 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
                 : new Vector4(t.RoleFactor[i], t.RolePlayerOnly[i] ? 1f : 0f, t.RoleBright[i] ? 1f : 0f, 0f);
         m.SetShaderParameter(PInkRoles, roles);
         m.SetShaderParameter(PTierEdge, t?.TierEdge ?? new Vector4[4]);
+        m.SetShaderParameter(PInkSurfaceFinish, t is { SurfaceFinish.Length: 3 } ? t.SurfaceFinish : new Vector4[3]);
         if (t is not null) m.SetShaderParameter(PBrightLumaCap, t.BrightLumaCap);
-        if (_shapeProfile.Length == 208) m.SetShaderParameter(PShapeProfile, _shapeProfile);
+        if (_shapeProfile.Length > 0) m.SetShaderParameter(PShapeProfile, _shapeProfile);
         m.SetShaderParameter(PStampLineRole, InkRegions.RoleCode("ink.dark"));
         m.SetShaderParameter(PStampFillRole, InkRegions.RoleCode("ink.bright"));
     }
 
-    /// <summary>The packed region table (InkRegions.Pack's 192 floats) as the shader's 48 vec4s; an empty table is all
-    /// zeros (no vertex points into it: a vertex with no region carries the sentinel, never index 0).</summary>
+    /// <summary>The packed region table (InkRegions.Pack's MaxRecords x 12 floats) as the shader's PD_INK_VEC4S vec4s; an
+    /// empty table is all zeros (no vertex points into it: a vertex with no region carries the sentinel, never index 0).</summary>
     private static Vector4[] RegionUniform(float[] packed)
     {
         var expect = InkRegions.MaxRecords * InkRegions.FloatsPerRecord;

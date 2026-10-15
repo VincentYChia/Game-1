@@ -582,6 +582,8 @@ public static class BodyMesher
                 throw new InvalidOperationException($"recipe '{r.EnemyId}' RingSnap {snap} must be at least 1 (D144)");
             if (r.CreaseDeg is { } cd && !(cd > 0f && cd < 180f))
                 throw new InvalidOperationException($"recipe '{r.EnemyId}' CreaseDeg {cd} must lie strictly between 0 and 180 degrees (spec 5.12.2)");
+            if (r.SharpDeg is { } sd && !(sd > 0f && sd < 180f))
+                throw new InvalidOperationException($"recipe '{r.EnemyId}' SharpDeg {sd} must lie strictly between 0 and 180 degrees (FW1, spec 5.12.2)");
             foreach (var p in r.Parts)
                 if (p.Lods is { } mask)
                 {
@@ -1170,11 +1172,16 @@ public static class BodyMesher
                 slabs[z] = list;
             });
             var positions = geo.P;
+            // FW1: with SharpDeg set, each vertex remembers its cell, so the refine below can rebuild the cell's crossings
+            // and place a feature vertex (FeatureVertex); null keeps today's loop and allocates nothing more.
+            var sharp = _r.SharpDeg;
+            var vertexCell = sharp is null ? null : new List<int>();
             foreach (var slab in slabs)
                 foreach (var (ci, p) in slab)
                 {
                     cellVert[ci] = positions.Count;
                     positions.Add(p);
+                    vertexCell?.Add(ci);
                 }
             int CV(int x, int y, int z) => cellVert[x + cx * (y + cy * z)];
 
@@ -1207,10 +1214,17 @@ public static class BodyMesher
             var part = new int[pArr.Length]; var second = new int[pArr.Length];
             var d1 = new float[pArr.Length]; var d2 = new float[pArr.Length];
             var unionIdx = unionParts.ToArray();
+            var cosSharp = sharp is { } sharpDeg ? MathF.Cos(sharpDeg * MathF.PI / 180f) : 2f;
+            var cellArr = vertexCell?.ToArray();
             Parallel.For(0, pArr.Length, _par, () => new float[Math.Max(1, count)], (v, _, d) =>
             {
                 var p = pArr[v];
-                for (var s = 0; s < steps; s++)
+                // A feature vertex sits ON the corner its crossings' planes meet at, so Newton (which slides a vertex onto
+                // the nearer face) must not move it; every other vertex refines exactly as before.
+                var featured = cellArr is not null
+                               && FeatureVertex(field, vals, cellArr[v], cx, cy, nx, ny, lo, z0, ox, oy, oz, cell, cosSharp, d, out p);
+                if (!featured) p = pArr[v];
+                for (var s = 0; s < (featured ? 0 : steps); s++)
                 {
                     var f = field.Eval(p, d);
                     var g = field.Gradient(p, 0.25f * cell, d);
@@ -1269,6 +1283,129 @@ public static class BodyMesher
             geo.N.AddRange(nArr);
             geo.Part.AddRange(part); geo.Second.AddRange(second);
             geo.D1.AddRange(d1); geo.D2.AddRange(d2);
+        }
+
+        /// <summary>
+        /// FW1 (BodyRecipe.SharpDeg): the FEATURE vertex of one Surface Nets cell, or false to leave the cell its mass point
+        /// (which Newton then refines as before). The cell's crossings are rebuilt from the same corner values and the same
+        /// linear crossing rule as the vertex loop; each crossing takes the field's gradient there (a short step, 0.05 cell,
+        /// so a crossing a little way from a corner reads its own face, not the corner's average). When two crossing normals
+        /// differ by more than the switch's angle the cell straddles a crease or a corner, and the vertex is the point that
+        /// best fits every crossing's tangent plane (the quadratic error function of Dual Contouring, Ju et al. 2002),
+        /// solved about the mass point with the small eigenvalues of the normal matrix truncated (below 0.1 of the largest),
+        /// so on a crease (two planes) it lies on the crease line nearest the mass point, and on a corner (three) at the
+        /// corner. It is kept only if it stays inside the cell grown by a quarter cell (no fold-over into a neighbour's
+        /// quad) and lies on the surface within a tenth of a cell (a thin wall whose two faces share a cell reads as two
+        /// opposite normals and would solve to its midplane: that cell keeps its mass point). Pure per vertex: the same
+        /// inputs give the same bits at any thread count.
+        /// </summary>
+        private static bool FeatureVertex(FusedField field, float[] vals, int ci, int cx, int cy, int nx, int ny, Vector3 lo, float z0,
+                                          int ox, int oy, int oz, float cell, float cosSharp, Span<float> d, out Vector3 vertex)
+        {
+            vertex = default;
+            var x = ci % cx;
+            var y = (ci / cx) % cy;
+            var z = ci / (cx * cy);
+            var origin = new Vector3(lo.X + (x + ox) * cell, lo.Y + (y + oy) * cell, z0 + (z + oz) * cell);
+            Span<float> c = stackalloc float[8];
+            for (var k = 0; k < 8; k++)
+                c[k] = vals[(x + (k & 1)) + nx * ((y + ((k >> 1) & 1)) + ny * (z + ((k >> 2) & 1)))];
+            Span<Vector3> q = stackalloc Vector3[12];
+            Span<Vector3> n = stackalloc Vector3[12];
+            var m = 0;
+            for (var a = 0; a < 8; a++)
+                for (var bit = 1; bit <= 4; bit <<= 1)
+                {
+                    if ((a & bit) != 0) continue;
+                    var b = a | bit;
+                    if ((c[a] < 0f) == (c[b] < 0f)) continue;
+                    var t = c[a] / (c[a] - c[b]);
+                    var pa = new Vector3(a & 1, (a >> 1) & 1, (a >> 2) & 1);
+                    var pb = new Vector3(b & 1, (b >> 1) & 1, (b >> 2) & 1);
+                    var pt = origin + (pa + (pb - pa) * t) * cell;
+                    var g = field.Gradient(pt, 0.05f * cell, d);
+                    var gl = g.Length();
+                    if (!(gl > 1e-12f) || !float.IsFinite(gl)) return false;
+                    q[m] = pt;
+                    n[m] = g / gl;
+                    m++;
+                }
+            if (m < 2) return false;
+            var spread = false;
+            for (var i = 0; i < m && !spread; i++)
+                for (var j = i + 1; j < m; j++)
+                    if (n[i].Dot(n[j]) < cosSharp) { spread = true; break; }
+            if (!spread) return false;
+
+            // The normal matrix A = sum n n^T and the right side about the mass point, in double (a 3x3 eigen solve).
+            var mass = Vector3.Zero;
+            for (var i = 0; i < m; i++) mass += q[i];
+            mass /= m;
+            double a00 = 0, a01 = 0, a02 = 0, a11 = 0, a12 = 0, a22 = 0, r0 = 0, r1 = 0, r2 = 0;
+            for (var i = 0; i < m; i++)
+            {
+                double nx0 = n[i].X, ny0 = n[i].Y, nz0 = n[i].Z;
+                var off = nx0 * (q[i].X - mass.X) + ny0 * (q[i].Y - mass.Y) + nz0 * (q[i].Z - mass.Z);
+                a00 += nx0 * nx0; a01 += nx0 * ny0; a02 += nx0 * nz0; a11 += ny0 * ny0; a12 += ny0 * nz0; a22 += nz0 * nz0;
+                r0 += nx0 * off; r1 += ny0 * off; r2 += nz0 * off;
+            }
+            var (eig, vecs) = SymmetricEigen(a00, a01, a02, a11, a12, a22);
+            var top = Math.Max(eig[0], Math.Max(eig[1], eig[2]));
+            if (!(top > 1e-12)) return false;
+            double sx = 0, sy = 0, sz = 0;
+            for (var k = 0; k < 3; k++)
+            {
+                if (eig[k] < 0.1 * top) continue;
+                var vx = vecs[0, k]; var vy = vecs[1, k]; var vz = vecs[2, k];
+                var w = (vx * r0 + vy * r1 + vz * r2) / eig[k];
+                sx += vx * w; sy += vy * w; sz += vz * w;
+            }
+            var candidate = new Vector3(mass.X + (float)sx, mass.Y + (float)sy, mass.Z + (float)sz);
+            var slack = 0.25f * cell;
+            var rel = candidate - origin;
+            if (rel.X < -slack || rel.Y < -slack || rel.Z < -slack || rel.X > cell + slack || rel.Y > cell + slack || rel.Z > cell + slack)
+                return false;
+            var f = field.Eval(candidate, d);
+            if (!(MathF.Abs(f) <= 0.1f * cell)) return false;
+            vertex = candidate;
+            return true;
+        }
+
+        /// <summary>The eigenvalues and unit eigenvectors (columns) of a symmetric 3x3 matrix by cyclic Jacobi rotations, a
+        /// fixed number of sweeps (deterministic; a 3x3 converges long before the last).</summary>
+        private static (double[] Values, double[,] Vectors) SymmetricEigen(double a00, double a01, double a02, double a11, double a12, double a22)
+        {
+            var a = new double[3, 3] { { a00, a01, a02 }, { a01, a11, a12 }, { a02, a12, a22 } };
+            var v = new double[3, 3] { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+            for (var sweep = 0; sweep < 12; sweep++)
+                for (var p = 0; p < 2; p++)
+                    for (var r = p + 1; r < 3; r++)
+                    {
+                        if (Math.Abs(a[p, r]) < 1e-18) continue;
+                        var theta = (a[r, r] - a[p, p]) / (2 * a[p, r]);
+                        var t = theta == 0 ? 1.0 : Math.Sign(theta) / (Math.Abs(theta) + Math.Sqrt(theta * theta + 1));
+                        var cs = 1 / Math.Sqrt(t * t + 1);
+                        var sn = t * cs;
+                        for (var k = 0; k < 3; k++)
+                        {
+                            var akp = a[k, p]; var akr = a[k, r];
+                            a[k, p] = cs * akp - sn * akr;
+                            a[k, r] = sn * akp + cs * akr;
+                        }
+                        for (var k = 0; k < 3; k++)
+                        {
+                            var apk = a[p, k]; var ark = a[r, k];
+                            a[p, k] = cs * apk - sn * ark;
+                            a[r, k] = sn * apk + cs * ark;
+                        }
+                        for (var k = 0; k < 3; k++)
+                        {
+                            var vkp = v[k, p]; var vkr = v[k, r];
+                            v[k, p] = cs * vkp - sn * vkr;
+                            v[k, r] = sn * vkp + cs * vkr;
+                        }
+                    }
+            return (new[] { a[0, 0], a[1, 1], a[2, 2] }, v);
         }
 
         /// <summary>One DETAIL part's emitted mesh, its F per vertex, and the triangles the interior cull keeps.</summary>

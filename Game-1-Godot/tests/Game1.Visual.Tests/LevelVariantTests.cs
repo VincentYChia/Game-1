@@ -36,7 +36,9 @@ public class LevelVariantTests
 
     /// <summary>The spec's levels block (5.12.1: hCellDiv 2, vArmCellDiv 4), as F1c's LookContextTests fixture writes it;
     /// the shipped file is F2a's and is read by the same <see cref="LevelVariant.For"/>.</summary>
-    private static readonly DetailLevels Levels = new(6, 2, 4, 8, 7, 0.5);
+    // FW1: the shipped block carries the sharp-rim angle (levels.sharpDeg 35, the joint window's item 1), which the
+    // variant makers do not read (it is a recipe switch the tiered builders set), so the cases below are unchanged by it.
+    private static readonly DetailLevels Levels = new(6, 2, 4, 8, 7, 0.5) { SharpDeg = 35 };
 
     private static LevelVariant H => LevelVariant.For(GearGrammar.DetailLevel.LodH, Levels);
     private static LevelVariant V => LevelVariant.For(GearGrammar.DetailLevel.LodV, Levels);

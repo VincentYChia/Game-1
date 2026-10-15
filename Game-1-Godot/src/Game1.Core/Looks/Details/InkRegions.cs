@@ -30,6 +30,19 @@ public sealed record InkRegion(float U0, float U1, float V0, float V1, string Ki
     /// positional one, so every existing record (and every record on an open chart) reads 0 and draws as before.
     /// </summary>
     public float Wrap { get; init; }
+
+    /// <summary>
+    /// FW1 (request F2b-3; spec 3.7.4): the FIXED SURFACE ROLE whose albedo the record's pattern draws in where it is on
+    /// (<c>thread</c>, <c>fur_dark</c> or <c>fur_light</c>, material-palette.json <c>fixed</c>), or null for a value-only
+    /// record (every record before FW1). WHY: edge.leather's contrast stitching from T3 is the fixed <c>thread</c> swatch,
+    /// a HUE, and a record's role code covers only the seven ink roles, which change value only; so the stitch row drew
+    /// in the stitch holes' ink.dark and the thread's colour never reached the leather. The record keeps its ink role (the
+    /// value the row's off-part keeps, and what a villager's muted read falls back to) and carries this beside it, packed
+    /// at float 11 (the last reserved float, <see cref="InkRegions.OffSurface"/>) as 1 + the role's index in
+    /// <see cref="MaterialPaletteConfig.FixedRoles"/>, 0 for none, so every record packed before FW1 reads 0 and draws as
+    /// before. An init member, so every positional record is unchanged.
+    /// </summary>
+    public string? Surface { get; init; }
 }
 
 /// <summary>
@@ -41,19 +54,32 @@ public sealed record InkRegion(float U0, float U1, float V0, float V1, string Ki
 ///
 /// THE LAYOUT (frozen): <see cref="MaxRecords"/> records of <see cref="FloatsPerRecord"/> floats (48 bytes), record i
 /// at floats [12 i, 12 i + 12): u0, u1, v0, v1, kind code, pattern code, role code, period, contrast, inset, the wrap
-/// (JF: the first of the two floats reserved "for a later field", so no record moved), then one zero reserved. Codes
-/// are indices into closed vocabularies
-/// (<see cref="KindCode"/>, <see cref="PatternCode"/>, <see cref="RoleCode"/>), so the shader switches on small integers
-/// and a word never crosses into GPU memory. A vertex with no region carries <see cref="NoRegionByte"/> in CUSTOM3.r and
-/// <see cref="NoRegionFloat"/> in CUSTOM2.w: values outside 0-15, so "no region" never aliases record 0.
+/// (JF: the first of the two floats reserved "for a later field", so no record moved), then the surface code (FW1,
+/// request F2b-3: the last reserved float, 0 for none). Codes are indices into closed vocabularies
+/// (<see cref="KindCode"/>, <see cref="PatternCode"/>, <see cref="RoleCode"/>, <see cref="SurfaceCode"/>), so the shader
+/// switches on small integers and a word never crosses into GPU memory. A vertex with no region carries
+/// <see cref="NoRegionByte"/> in CUSTOM3.r and <see cref="NoRegionFloat"/> in CUSTOM2.w, and a vertex whose record did
+/// not fit the table carries <see cref="MissByte"/> and <see cref="MissFloat"/> (drawn in the marked colour, D21): values
+/// outside 0 to MaxRecords - 1, so neither ever aliases a record.
+///
+/// FW1 (review-2 note N16; RV4R2-50): THE TABLE IS 64 RECORDS, AND A FIELD PATTERN IS NEVER DROPPED. A head-to-toe
+/// layered figure wants a field-pattern record per (asset, part chart) - about 20-26 of them (the mail rings, the
+/// quilting, the grain, the planish: what each layer IS) - before any ornament, and JF's 16 kept only the first 16, so
+/// the legs and boots, last in look order, lost their mail with only a notice. Now a field pattern is written once per
+/// DRAWING over its whole chart (<see cref="FieldEverywhere"/>: sentinel bounds, wrap 0), so equal drawings on different
+/// pieces are exact duplicates and merge into one record (about one per material family); field-pattern records go
+/// first in the table and never step; only ornament steps down (spec 3.7.7 step 6); and the index is a byte (CUSTOM3.r)
+/// and a float (CUSTOM2.w), so 64 records cost nothing at the vertex and 3 KB per look on the GPU (64 x 48 B).
 /// </summary>
 public static class InkRegions
 {
-    /// <summary>Records per look (D176's 4-bit index; <c>budgets.inkRegionsPerLook</c> is 16 and may not exceed this).</summary>
-    public const int MaxRecords = 16;
-    /// <summary>Floats per packed record: eleven used (the wrap since JF), one reserved.</summary>
+    /// <summary>Records per look (D176 as FW1 amends it: the index is a byte, so the table is sized by its GPU cost, 64 x
+    /// 48 B = 3 KB; <c>budgets.inkRegionsPerLook</c> is 64 and may not exceed this). The detail shaders size their region
+    /// array and their region tests from this number (<see cref="ComposeShader"/>), never from a literal.</summary>
+    public const int MaxRecords = 64;
+    /// <summary>Floats per packed record: all twelve used (the wrap since JF, the surface code since FW1).</summary>
     public const int FloatsPerRecord = 12;
-    /// <summary>Bytes per packed record (spec 5.12.4: 16 x 48 B per look).</summary>
+    /// <summary>Bytes per packed record (spec 5.12.4: 64 x 48 B per look).</summary>
     public const int BytesPerRecord = FloatsPerRecord * sizeof(float);
 
     /// <summary>The field-region index of a vertex that is in no region (CUSTOM3.r).</summary>
@@ -61,9 +87,24 @@ public static class InkRegions
     /// <summary>The border-region index of a vertex that is in no border (CUSTOM2.w).</summary>
     public const float NoRegionFloat = -1f;
 
+    /// <summary>FW1 (N16 item 4): the field-region index of a vertex whose record is over the look's cap (an ornament
+    /// record the steps could not fit). The detail shader draws it in the marked colour (D21), and the assembler says each
+    /// such record once: a visible miss, never a vertex silently pointing at no record.</summary>
+    public const byte MissByte = 254;
+
+    /// <summary>FW1 (N16 item 4): the border-region index of a vertex whose border record is over the cap (see
+    /// <see cref="MissByte"/>).</summary>
+    public const float MissFloat = -2f;
+
+    /// <summary>FW1 (N16): the bound a full-chart field record writes on every side (<see cref="FieldEverywhere"/>), in
+    /// chart tiles: far past any chart (a look is under 2 tiles tall), so every vertex is inside it; the vertex test and
+    /// the shader's pd_inside read any record at or past half of it as "everywhere" and never do arithmetic at its edge
+    /// (at 1e6 a float has no room for a fwidth, so a smoothstep there would be 0/0).</summary>
+    public const float EverywhereBound = 1e6f;
+
     /// <summary>Offsets of a packed record's floats.</summary>
     public const int OffU0 = 0, OffU1 = 1, OffV0 = 2, OffV1 = 3, OffKind = 4, OffPattern = 5, OffRole = 6,
-                     OffPeriod = 7, OffContrast = 8, OffInset = 9, OffWrap = 10;
+                     OffPeriod = 7, OffContrast = 8, OffInset = 9, OffWrap = 10, OffSurface = 11;
 
     /// <summary>The kind code: the index in <see cref="GearGrammar.InkRegionKinds"/> (border 0, band 1, field 2), or -1.</summary>
     public static int KindCode(string kind) => GearGrammar.IndexOf(GearGrammar.InkRegionKinds, kind);
@@ -81,6 +122,52 @@ public static class InkRegions
 
     /// <summary>The role code: the index in <see cref="GearGrammar.InkRoles"/> (0-6), or -1.</summary>
     public static int RoleCode(string inkRole) => GearGrammar.IndexOf(GearGrammar.InkRoles, inkRole);
+
+    /// <summary>FW1 (F2b-3): the surface code of a record's fixed surface role: 0 for none (null), 1 + its index in
+    /// <see cref="MaterialPaletteConfig.FixedRoles"/> (thread 1, fur_dark 2, fur_light 3), or -1 for any other word.</summary>
+    public static int SurfaceCode(string? fixedRole)
+    {
+        if (fixedRole is null) return 0;
+        var i = GearGrammar.IndexOf(MaterialPaletteConfig.FixedRoles, fixedRole);
+        return i < 0 ? -1 : i + 1;
+    }
+
+    /// <summary>
+    /// FW1 (review-2 note N16 item 1): THE full-chart field record of one surface drawing - <paramref name="pattern"/> (a
+    /// field pattern, never a motif) in <paramref name="role"/> at <paramref name="period"/> and
+    /// <paramref name="contrast"/> - with the sentinel bounds (<see cref="EverywhereBound"/>) and wrap 0. The one helper
+    /// the armor and held emitters call for what a layer IS (AR2a's surfaces, WE2a's blanks): two pieces that ask for the
+    /// same drawing ask for the same record, so the table merges them into one (exact duplicates, Build's step 1) and a
+    /// whole figure carries about one surface record per material family. Where a bounded field (an ornament field, a
+    /// diaper face) reaches a vertex, that record wins the vertex's one field slot; this one fills the rest
+    /// (SurfaceChart's vertex pass), whatever order the emitters wrote them in.
+    /// </summary>
+    public static InkRegion FieldEverywhere(string pattern, string role, float period, float contrast)
+    {
+        if (GearGrammar.IndexOf(GearGrammar.FieldPatterns, pattern) < 0)
+            throw new ArgumentException($"'{pattern}' is not a field pattern (spec 3.7.6): a full-chart record is what a surface IS, never an ornament motif", nameof(pattern));
+        var r = new InkRegion(-EverywhereBound, EverywhereBound, -EverywhereBound, EverywhereBound, GearGrammar.InkRegionKinds[2],
+                              pattern, role, period, contrast, 0f);
+        Validate(r);
+        return r;
+    }
+
+    /// <summary>Whether a record is a full-chart one (<see cref="FieldEverywhere"/>): every bound at or past half the
+    /// sentinel.</summary>
+    public static bool IsEverywhere(InkRegion r)
+    {
+        ArgumentNullException.ThrowIfNull(r);
+        const float half = EverywhereBound / 2;
+        return r.U0 <= -half && r.U1 >= half && r.V0 <= -half && r.V1 >= half;
+    }
+
+    /// <summary>Whether a record draws a FIELD PATTERN as a field (what a surface is: never steps, never dropped, first in
+    /// the table), as against ornament (a motif) or a line pattern drawn as a band or border (a stitch row).</summary>
+    public static bool IsFieldPattern(InkRegion r)
+    {
+        ArgumentNullException.ThrowIfNull(r);
+        return r.Kind == GearGrammar.InkRegionKinds[2] && GearGrammar.IndexOf(GearGrammar.FieldPatterns, r.PatternOrMotif) >= 0;
+    }
 
     /// <summary>
     /// The look's table from every record it wants, in a deterministic order (the wanted order, duplicates merged), at
@@ -102,6 +189,9 @@ public static class InkRegions
     /// table exactly, and "every vertex's region index names a record" (T101) holds by construction: no wanted record is
     /// ever without a home. <c>Over</c> is true when the table is still longer than <paramref name="cap"/> after every
     /// step (the caller's T52 gate failure; the table is returned whole, never truncated).
+    ///
+    /// THE ORDER (FW1, N16 item 4): every field-pattern record (<see cref="IsFieldPattern"/>) first, in wanted order, then
+    /// every other record in wanted order, so the surfaces always hold the first slots and only ornament can be over.
     ///
     /// THE STEPS, in order, each step printed as one line:
     /// <list type="number">
@@ -135,14 +225,18 @@ public static class InkRegions
     {
         ArgumentNullException.ThrowIfNull(wanted);
         if (cap is < 0 or > MaxRecords)
-            throw new ArgumentOutOfRangeException(nameof(cap), cap, $"an INK region table holds at most {MaxRecords} records (D176's 4-bit index)");
+            throw new ArgumentOutOfRangeException(nameof(cap), cap, $"an INK region table holds at most {MaxRecords} records (D176 as FW1 amends it: 64 x 48 B per look)");
         var input = wanted.ToList();
         var table = new List<InkRegion>(input.Count);
         map = new int[input.Count];
+        foreach (var r in input) Validate(r);
+        // The surfaces first (FW1, N16): a stable two-pass order, field patterns then the rest, so a figure's surface
+        // records hold the first slots whatever order its pieces came in; within each pass the wanted order stands.
+        var order = Enumerable.Range(0, input.Count).Where(i => IsFieldPattern(input[i]))
+                              .Concat(Enumerable.Range(0, input.Count).Where(i => !IsFieldPattern(input[i])));
         // Step 1: exact duplicates are one record.
-        for (var i = 0; i < input.Count; i++)
+        foreach (var i in order)
         {
-            Validate(input[i]);
             var at = table.IndexOf(input[i]);
             if (at < 0) { at = table.Count; table.Add(input[i]); }
             map[i] = at;
@@ -190,6 +284,7 @@ public static class InkRegions
         if (PatternCode(r.PatternOrMotif) < 0) throw new ArgumentException($"INK region pattern '{r.PatternOrMotif}' is neither a field pattern nor a motif (spec 3.7.6)");
         if (RoleCode(r.Role) < 0) throw new ArgumentException($"INK region role '{r.Role}' is not an ink role (spec 3.7.4)");
         if (!(r.Wrap >= 0f) || float.IsInfinity(r.Wrap)) throw new ArgumentException($"INK region wrap {r.Wrap} is not a chart's turn (0 on an open chart, else positive tiles)");
+        if (SurfaceCode(r.Surface) < 0) throw new ArgumentException($"INK region surface '{r.Surface}' is not a fixed surface role ({string.Join(", ", MaterialPaletteConfig.FixedRoles)}; spec 3.7.4)");
     }
 
     /// <summary>Step 3: the last ornament border that draws like an earlier one merges into it. False when none does.</summary>
@@ -228,7 +323,7 @@ public static class InkRegions
     // be drawn modulo only one of them.
     private static bool SameDrawing(InkRegion a, InkRegion b)
         => a.Kind == b.Kind && a.PatternOrMotif == b.PatternOrMotif && a.Role == b.Role && a.Period == b.Period
-           && a.Contrast == b.Contrast && a.Inset == b.Inset && a.Wrap == b.Wrap;
+           && a.Contrast == b.Contrast && a.Inset == b.Inset && a.Wrap == b.Wrap && a.Surface == b.Surface;
 
     private static InkRegion Union(InkRegion a, InkRegion b)
         => a with { U0 = Math.Min(a.U0, b.U0), U1 = Math.Max(a.U1, b.U1), V0 = Math.Min(a.V0, b.V0), V1 = Math.Max(a.V1, b.V1) };
@@ -257,7 +352,93 @@ public static class InkRegions
             f[o + OffContrast] = r.Contrast;
             f[o + OffInset] = r.Inset;
             f[o + OffWrap] = r.Wrap;
+            f[o + OffSurface] = SurfaceCode(r.Surface);
         }
         return f;
+    }
+
+    // ---- the detail shaders' sizes (FW1, N16 item 3 and N17) ------------------------------------------------------
+
+    /// <summary>The tokens the detail shader sources name their table sizes by (scripts/people/godot/PeopleShaders.cs):
+    /// the region array's vec4 count, the record count its region tests compare with, the over-cap index, the sign
+    /// stamp's vec4 count and its last row.</summary>
+    public const string TokInkVec4s = "PD_INK_VEC4S", TokInkRecords = "PD_INK_RECORDS", TokInkMiss = "PD_INK_MISS",
+                        TokShapeVec4s = "PD_SHAPE_VEC4S", TokShapeLast = "PD_SHAPE_LAST";
+
+    /// <summary>
+    /// FW1 (review-2 notes N16 item 3 and N17): the detail shader text with its table sizes written in from the ONE
+    /// source of each: the region array is <see cref="MaxRecords"/> x 3 vec4 and every region test compares with
+    /// <see cref="MaxRecords"/> (JF's literal 48 and 16 are gone, so a table and its shader can never disagree); the
+    /// over-cap index is <see cref="MissByte"/>; the sign stamp's array is two vec4 per shape word of the LOADED
+    /// visual-rows.json (<see cref="SignStamp.Table"/>) and its index clamps to the last of them. PeopleShaders composes
+    /// every detail variant through this at configure, and PeopleShaderSourceTests composes the same text the same way,
+    /// so the sizes the GPU sees are tested, not assumed. A token left in the output is a throw: a shader with a bare
+    /// token would not compile, and the miss is said where it is made.
+    /// </summary>
+    public static string ComposeShader(string code, int shapeWords)
+    {
+        ArgumentNullException.ThrowIfNull(code);
+        if (shapeWords < 1) throw new ArgumentOutOfRangeException(nameof(shapeWords), shapeWords, "the sign stamp needs at least the missing row");
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var text = code.Replace(TokInkVec4s, (MaxRecords * FloatsPerRecord / 4).ToString(inv), StringComparison.Ordinal)
+                       .Replace(TokInkRecords, MaxRecords.ToString(inv), StringComparison.Ordinal)
+                       .Replace(TokInkMiss, MissByte.ToString(inv), StringComparison.Ordinal)
+                       .Replace(TokShapeVec4s, (SignStamp.FloatsPerWord / 4 * shapeWords).ToString(inv), StringComparison.Ordinal)
+                       .Replace(TokShapeLast, (shapeWords - 1).ToString(inv), StringComparison.Ordinal);
+        foreach (var tok in new[] { TokInkVec4s, TokInkRecords, TokInkMiss, TokShapeVec4s, TokShapeLast })
+            if (text.Contains(tok, StringComparison.Ordinal))
+                throw new InvalidOperationException($"the composed shader still names {tok}");
+        return text;
+    }
+}
+
+/// <summary>
+/// THE SIGN STAMP'S TABLE (FW1; review-2 note N17, RV4R2-56; spec 3.9.9.1, D136): every shape word of the loaded
+/// visual-rows.json as eight floats (facets, ripple, rippleFreq, streaks, serration, edgeSerration, ribs, frontWidth), in
+/// the file's order, and the MISS row found by its word. Engine-free, so the packing the GPU receives is tested.
+///
+/// WHY. F2e's array held exactly 26 rows, and visual-rows.json has exactly 26 words with <c>missing</c> last. A 27th word
+/// (a data addition to the effect maker) indexed 26, which the shader clamped to 25: the new word silently wore another
+/// word's sign, and a word inserted before <c>missing</c> pushed the MISS row out of the array, so a miss drew a real
+/// word's outline (D21's deliberate wrongness lost). Now the array is as long as the rows, the shader clamps to the last
+/// row the rows have, and a word with no row resolves to <c>missing</c>'s row by its WORD, wherever it sits in the file.
+/// </summary>
+public static class SignStamp
+{
+    /// <summary>Floats per shape word (two vec4 in the shader's array).</summary>
+    public const int FloatsPerWord = 8;
+
+    /// <summary>The MISS row's word (VisualRows' fallback shape; D136): a sign word with no row draws its outline.</summary>
+    public const string MissWord = "missing";
+
+    /// <summary>The words in file order, the packed table (<see cref="FloatsPerWord"/> per word) and the MISS row's index
+    /// (-1 when the rows carry no <see cref="MissWord"/>, which <see cref="RowOf"/> then reports as a miss with no row).</summary>
+    public static (IReadOnlyList<string> Words, float[] Profile, int MissRow) Table(Game1.Core.Data.VisualRows rows)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        var words = rows.Shapes.Keys.ToList();
+        var p = new float[words.Count * FloatsPerWord];
+        for (var i = 0; i < words.Count; i++)
+        {
+            var s = rows.Shapes[words[i]];
+            var o = i * FloatsPerWord;
+            p[o] = s.Facets; p[o + 1] = s.Ripple; p[o + 2] = s.RippleFreq; p[o + 3] = s.Streaks;
+            p[o + 4] = s.Serration; p[o + 5] = s.EdgeSerration; p[o + 6] = s.Ribs; p[o + 7] = s.FrontWidth;
+        }
+        var miss = words.FindIndex(w => string.Equals(w, MissWord, StringComparison.OrdinalIgnoreCase));
+        return (words, p, miss);
+    }
+
+    /// <summary>The row of a sign word (case-insensitive, as the effect maker reads its words), -1 for no sign (""), and
+    /// for a word with no row the MISS row with <paramref name="miss"/> set, so the caller says it once (D21).</summary>
+    public static int RowOf(IReadOnlyList<string> words, int missRow, string? word, out bool miss)
+    {
+        ArgumentNullException.ThrowIfNull(words);
+        miss = false;
+        if (string.IsNullOrEmpty(word)) return -1;
+        for (var i = 0; i < words.Count; i++)
+            if (string.Equals(words[i], word, StringComparison.OrdinalIgnoreCase)) return i;
+        miss = true;
+        return missRow;
     }
 }

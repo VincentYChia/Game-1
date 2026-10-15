@@ -823,14 +823,14 @@ public static partial class DetailBuilder
                     inst = inst with { Lods = "" };
                 }
                 // A value-only kind (its row's role is an ink role: engraving, inlay, stitching) called in a SURFACE
-                // role draws its records in an ink role instead, since the region table's record carries value only
-                // (D176): edge.leather's T3 contrast stitching in `thread` paints as the stitch holes' ink.dark. The
-                // row still draws (never deleted), but the swap is said once per host, module and role, so the lost
-                // hue stays visible until request F2b-3 (a surface-role slot in the record, or the value-only
-                // erratum) is answered.
+                // role. FW1 (request F2b-3): a FIXED surface role (thread, fur_dark, fur_light: material-palette.json
+                // `fixed`) rides the record itself (InkRegion.Surface), so edge.leather's T3 contrast stitching draws in
+                // the thread swatch where the dash is on, over the stitch holes' ink.dark; nothing is lost and nothing is
+                // said. Any other surface role (a material's, body, trim, leather) has no swatch a record can carry, so
+                // its records keep their ink role and the swap is said once per host, module and role, never silent.
                 if (GearGrammar.IndexOf(GearGrammar.InkRoles, row.Role) >= 0 && GearGrammar.IndexOf(GearGrammar.InkRoles, inst.Role) < 0
-                    && inst.Ink.FirstOrDefault(r => r.Role != inst.Role) is { } swapped)
-                    Notice($"[details] {host.Id}: {row.Id} is called in the surface role '{inst.Role}', but an INK record carries value only (spec 3.7.4, D176): it draws in '{swapped.Role}' and the role's hue is not drawn (request F2b-3)");
+                    && inst.Ink.FirstOrDefault(r => r.Role != inst.Role && r.Surface != inst.Role) is { } swapped)
+                    Notice($"[details] {host.Id}: {row.Id} is called in the surface role '{inst.Role}', but an INK record carries value only and a fixed swatch ({string.Join(", ", MaterialPaletteConfig.FixedRoles)}) at most (spec 3.7.4, D176): it draws in '{swapped.Role}' and the role's hue is not drawn");
                 var ink = ClipInk(CheckInk(inst, full), line.Samples.Count > 0 ? line.Samples[0].Part : "", cutBy);
                 var idx = Instances.Count;
                 // The checked and clipped records replace the emitter's whenever they differ in any record, not only in
@@ -961,6 +961,18 @@ public static partial class DetailBuilder
             // ring density, spec 3.7.2, not the lattice's), and its LOD1/LOD2 numbers there.
             var b = row.Budget;
             var u = Math.Max(1, inst.Units);
+            // FW1 (JF's flag 8): a HELD host counts by the row's held numbers (budget.held: V, LOD0, LOD1, LOD2, measured on
+            // held hosts), since a held instance meshes another count than a worn one (JF: up to five times apart); a
+            // module with no held row (an extension's, worn-only) keeps the worn numbers it always had.
+            if (_host.Block == GearGrammar.SizeBlock.Held && b.Held is { } hb)
+            {
+                if (inst.Lods.Contains('h')) _verts[0] += hb.Lod0 * u;
+                if (inst.Lods.Contains('v')) _verts[1] += hb.V * u;
+                if (inst.Lods.Contains('0')) _verts[2] += hb.Lod0 * u;
+                if (inst.Lods.Contains('1')) _verts[3] += hb.Lod1 * u;
+                if (inst.Lods.Contains('2')) _verts[4] += hb.Lod2 * u;
+                return;
+            }
             if (inst.Lods.Contains('h')) _verts[0] += b.Lod0 * u;
             if (inst.Lods.Contains('v')) _verts[1] += b.Lod0 * u;
             if (inst.Lods.Contains('0')) _verts[2] += b.Lod0 * u;
@@ -3109,14 +3121,16 @@ public static partial class DetailBuilder
         var kind = RegionFor(input.Anchor.Kind);
         var pattern = GearGrammar.FieldPatterns[16];
         // The row's value role. A stitch called in a SURFACE role (edge.leather's contrast stitching from T3, the
-        // fixed `thread` swatch, spec 3.7.4-3.7.5) keeps that role on the instance, but its INK record can carry only
-        // an ink role (the region table's role code, D176, which InkRegions refuses otherwise): the stitch holes'
-        // ink.dark, the value read every stitch row has. The thread's hue needs a surface-role slot in the table
-        // (F2b's request to F2d/F2e, recorded in its appendix); until then the row still draws, never vanishes.
+        // fixed `thread` swatch, spec 3.7.4-3.7.5) keeps that role on the instance; its record's role code is an ink
+        // role (D176), the stitch holes' ink.dark, the value every stitch row has. FW1 (request F2b-3): a FIXED role
+        // rides the record as its surface (InkRegion.Surface), and the detail shader draws the dash in that swatch
+        // where it is on, so the T3 leather edge shows its contrast thread at eye4 and in first person; a role with no
+        // fixed swatch stays value-only (said once by the pass).
         var role = GearGrammar.IndexOf(GearGrammar.InkRoles, i.Role) >= 0 ? i.Role : StitchHoleRole;
-        ink.Add(InkAlong(input, kind, pattern, role, period, 1, input.Inset, dash));
+        var surface = GearGrammar.IndexOf(MaterialPaletteConfig.FixedRoles, i.Role) >= 0 ? i.Role : null;
+        ink.Add(InkAlong(input, kind, pattern, role, period, 1, input.Inset, dash) with { Surface = surface });
         if (v["double"] is JsonValue dv && dv.TryGetValue<bool>(out var twice) && twice)
-            ink.Add(InkAlong(input, kind, pattern, role, period, 1, input.Inset + 2 * dash, dash));
+            ink.Add(InkAlong(input, kind, pattern, role, period, 1, input.Inset + 2 * dash, dash) with { Surface = surface });
         return ([], ink, []);
     });
 
@@ -3131,6 +3145,18 @@ public static partial class DetailBuilder
     /// <c>width</c>, else L), z along the edge or path (the run's length when it spans one, else the call's
     /// <c>length</c>, else L) - rooted the block's <c>rootIn</c> of L inside its host (C-4: a free child roots at least
     /// 25%), and scaled by spec 3.9.12.3's one rule.
+    ///
+    /// FW1 (JF's flag 4): ON A LINE THE BOX BENDS WITH THE LINE. The box's z is the run's ARC, so every station of a part
+    /// takes the frame of the line at its own arc (its own normal, across and running direction), never the middle
+    /// sample's. A part that, placed rigidly on the middle sample's tangent, would FLOAT somewhere along its span - its
+    /// root lifted off the host by more than the root is sunk into it (<see cref="RigidDeparture"/>'s component along the
+    /// normal over rootIn x L plus <see cref="SweepSeatGap"/>), or its footprint carried off the line sideways by more than
+    /// its own half-width - is swept along it (<see cref="SweepPart"/>: a comb along a helm's meridian or round a brow band
+    /// is a fin that follows the curve); every other part, and every part at a POINT, is placed rigidly exactly as before,
+    /// so a straight run, a tab or plate thin along the run (a haute, a cheekplate, a wing) and a point keep their exact
+    /// template shape, taper and bevel, and the bytes they always had.
+    /// Before FW1 every part took the middle sample's frame and the run's whole length along its tangent: a comb on a
+    /// curved rim was a straight plank standing off the curve at both ends.
     /// </summary>
     private static IReadOnlyList<ModuleInstance> EmitCrest(EmitInput input) => EachInstance(input, (c, i, k) =>
     {
@@ -3140,13 +3166,307 @@ public static partial class DetailBuilder
         var L = (double)i.Size;
         if (v["lengthBy"] is { } by) L *= c.Num(by);
         var W = c.P.Num("width") is { } w ? w * c.Scale : L;
-        var T = input.Anchor.Kind == GearGrammar.AnchorKind.Point ? (c.P.Num("length") is { } l ? l * c.Scale : L) : TotalArc(input.Anchor);
+        var onPoint = input.Anchor.Kind == GearGrammar.AnchorKind.Point;
+        var T = onPoint ? (c.P.Num("length") is { } l ? l * c.Scale : L) : TotalArc(input.Anchor);
         var rootIn = c.P.Num("rootIn") ?? 0;
         var at = input.At[k];
         var across = at.T.Cross(at.N);   // x (out) cross y (across) = z (along): a right-handed crest box
-        PlaceTemplate(parts, c, i, k, template, at.P - at.N * (float)(rootIn * L), at.N, across, at.T, (L, W, Math.Max(T, 1e-6)));
+        var box = (L, W, Math.Max(T, 1e-6));
+        foreach (var part in template.OfType<JsonObject>())
+        {
+            var one = new JsonArray(part.DeepClone());
+            if (!onPoint && input.Anchor.Samples.Count > 1 && SweepPart(parts, c, i, k, part, input.Anchor, at.Arc, rootIn * L, box))
+                continue;
+            PlaceTemplate(parts, c, i, k, one, at.P - at.N * (float)(rootIn * L), at.N, across, at.T, box);
+        }
         return (parts, [], []);
     });
+
+    /// <summary>
+    /// A crest part bends with its line once its rigid placement would open a gap wider than this between its root and
+    /// its host, in the host's units: the seat gap every placed relief stands within (<see cref="SeatProblems"/>' maxGap,
+    /// 0.002 plan; T45's relief-seat half). WHY a gap and not an angle: what the eye reads is the gap, and the departure
+    /// grows with the square of the span (span^2 / 2r). WHY the root depth counts: a crest is sunk rootIn x L into its
+    /// host (C-4), so a departure smaller than that leaves the root inside the host and nothing floats: a long comb on a
+    /// forearm rim stands off by a centimetre and must bend, while a haute, a cheekplate or a wing - plates thin along
+    /// the run, hanging from it - depart by a few thousandths, stay rooted, and keep the exact template they were drawn
+    /// as (their taper and bevel are a slab's, which a swept superellipse section can only average). FW1's first pass
+    /// bent every part whose span turned the line by 3 degrees, and its second every part past the bare gap: on a
+    /// bracer rim the three tabs then came out as one identical block (FW1's picture crest_rows_tabs.png).
+    /// </summary>
+    private const double SweepSeatGap = 0.002;
+
+    /// <summary>A swept blob's or loft's stations at the least (its profile along the run - a bead's round ends, a point's
+    /// taper - needs them whatever the line's turning); a slab's constant section needs only the turning's.</summary>
+    private const int SweepProfileStations = 9;
+
+    /// <summary>A swept part's stations: at most this many degrees of the line's turning apart (a crest follows a tight
+    /// rim as a roll does, stationTurnDeg 30, and finer: a crest is SIL, read in outline).</summary>
+    private const double SweepTurnDeg = 10.0;
+
+    /// <summary>
+    /// FW1: sweeps one crest template part along the run it spans, or returns false to leave it to the rigid placement.
+    /// The part's extent along the box's z (template units, times the run's arc <c>box.Z</c>) is measured
+    /// (<see cref="ZSpan"/>); when its rigid placement would float (<see cref="RigidDeparture"/>: its root lifted by more
+    /// than <paramref name="root"/> plus <see cref="SweepSeatGap"/>, or its footprint carried sideways by more than its own
+    /// half-width; a part that spans a closed line's whole loop always sweeps), it becomes ONE loft whose
+    /// stations follow the line: station k sits at arc <c>mid + z_k x box.Z</c>, in the line's own frame there (x along its
+    /// normal, y across), at the centre of the part's slice at z_k (<see cref="Slice"/>), with that slice's half-extents
+    /// as its section (a along the normal, b across) and the part's own superellipse exponent. A slab is its constant box
+    /// section (its taper, a wedge across its thickness, is held at its mean: a loft section is a superellipse), a blob its
+    /// ellipsoid's slices, a loft its own slices (a point crest spanning a rim is a fin highest at the middle). A part that
+    /// spans a closed line's whole loop closes on itself (its first two stations repeated, as a roll's loop), never a
+    /// seam. A facet (a gadling) is never swept: it is a point form. The station's root is the crest's (rootIn x L inside
+    /// the seat) at every station, so a bent comb roots along its whole length, never only at its middle.
+    /// </summary>
+    private static bool SweepPart(List<JsonObject> parts, EmitCtx c, ModuleInstance i, int k, JsonObject part, FieldAnchor line,
+                                  float midArc, double root, (double X, double Y, double Z) box)
+    {
+        var kind = part["kind"]?.GetValue<string>() ?? "";
+        if (kind is not ("slab" or "blob" or "loft")) return false;
+        var (z0, z1) = ZSpan(part);
+        if (!(z1 > z0)) return false;
+        var total = TotalArc(line);
+        var a0 = midArc + z0 * box.Z;
+        var a1 = midArc + z1 * box.Z;
+        var closedLoop = line.Closed && a1 - a0 >= 0.99 * total;
+        if (closedLoop) { a0 = midArc - 0.5 * total; a1 = a0 + total; }
+        else if (!line.Closed) { a0 = Math.Max(a0, 0); a1 = Math.Min(a1, total); }
+        if (!(a1 > a0)) return false;
+        if (!closedLoop)
+        {
+            // Floats only if the root lifts off by more than it is sunk, or the footprint slides off the line sideways by
+            // more than the part's own half-width at its middle (its slice there, in host units): else it stays rigid.
+            var (lift, side) = RigidDeparture(line, midArc, a0, a1);
+            var halfAcross = Slice(part, 0.5 * (z0 + z1)) is { } mid ? mid.Hy * box.Y : 0.0;
+            if (lift <= root + SweepSeatGap && side <= halfAcross + SweepSeatGap) return false;
+        }
+        var turn = TurningDeg(line, a0, a1);
+
+        var n = Math.Max(kind == "slab" ? 4 : SweepProfileStations, (int)Math.Ceiling(turn / SweepTurnDeg) + 1);
+        var ctrl = new List<Vector3>();
+        var halves = new List<(double A, double B)>();
+        Vector3? firstN = null;
+        for (var q = 0; q < n; q++)
+        {
+            var f = closedLoop ? q / (double)n : q / (double)(n - 1);
+            var arc = a0 + (a1 - a0) * f;
+            var z = closedLoop ? 0.0 : (arc - midArc) / box.Z;
+            var sl = Slice(part, z);
+            if (sl is not { } sv) continue;
+            var st = SampleAtArc(line, (float)arc);
+            var acrossK = st.T.Cross(st.N);
+            ctrl.Add(st.P - st.N * (float)root + st.N * (float)(sv.Cx * box.X) + acrossK * (float)(sv.Cy * box.Y));
+            halves.Add((Math.Max(sv.Hx * box.X, TipFloor * box.X), Math.Max(sv.Hy * box.Y, TipFloor * box.Y)));
+            firstN ??= st.N;
+        }
+        if (ctrl.Count < 2) return false;
+        if (closedLoop)
+        {
+            ctrl.Add(ctrl[0]); halves.Add(halves[0]);
+            ctrl.Add(ctrl[1]); halves.Add(halves[1]);
+        }
+        var arcs = CumulativeArc(ctrl);
+        var len = Math.Max(arcs[^1], 1e-9f);
+        var prof = new JsonArray();
+        for (var q = 0; q < ctrl.Count; q++)
+            prof.Add(new JsonArray(R6(arcs[q] / len), R6(halves[q].A), R6(halves[q].B)));
+        var (start, end) = closedLoop ? (CapKind.Flat, CapKind.Flat) : SweepCaps(part);
+        var o = new JsonObject
+        {
+            ["kind"] = "loft",
+            ["ctrl"] = new JsonArray(ctrl.Select(p => (JsonNode)V3(p)).ToArray()),
+            ["prof"] = prof,
+            ["caps"] = new JsonArray(Cap(start), Cap(end)),
+            ["frame"] = Lower(FrameMode.Rmf),
+            ["ref"] = V3(firstN!.Value),
+            ["superN"] = R6(SweepSuperN(part, box)),
+        };
+        AddPart(parts, c, i, k, part["id"]?.GetValue<string>() ?? $"t{parts.Count}", o, i.Role);
+        return true;
+    }
+
+    /// <summary>
+    /// How far a part placed RIGIDLY at <paramref name="midArc"/> (the middle sample's point and tangent, as
+    /// <see cref="PlaceTemplate"/> places it) would stand from its line over the arcs it spans, over 33 stations, between
+    /// the line's point at arc s and the rigid part's point at the same run length (the middle sample's point plus its
+    /// tangent times s - midArc), in the host's units: the largest component along the middle sample's normal (the root
+    /// lifted off or sunk into the host: a rim curving round a limb) and across it (the footprint carried sideways: a rim
+    /// curving within its face). Both 0 on a straight run.
+    /// </summary>
+    private static (double Lift, double Side) RigidDeparture(FieldAnchor line, float midArc, double a0, double a1)
+    {
+        const int stations = 33;
+        var mid = SampleAtArc(line, midArc);
+        var across = mid.T.Cross(mid.N);
+        double lift = 0, side = 0;
+        for (var q = 0; q < stations; q++)
+        {
+            var s = a0 + (a1 - a0) * q / (stations - 1);
+            var off = SampleAtArc(line, (float)s).P - (mid.P + mid.T * (float)(s - midArc));
+            lift = Math.Max(lift, Math.Abs(off.Dot(mid.N)));
+            side = Math.Max(side, Math.Abs(off.Dot(across)));
+        }
+        return (lift, side);
+    }
+
+    /// <summary>The line's turning, in degrees, between two arcs (its tangent's angle summed over 2-degree-or-finer steps;
+    /// a closed line's arcs wrap).</summary>
+    private static double TurningDeg(FieldAnchor line, double a0, double a1)
+    {
+        const int steps = 48;
+        var turn = 0.0;
+        var prev = SampleAtArc(line, (float)a0).T;
+        for (var q = 1; q <= steps; q++)
+        {
+            var t = SampleAtArc(line, (float)(a0 + (a1 - a0) * q / steps)).T;
+            turn += Math.Acos(Math.Clamp(prev.Dot(t), -1f, 1f)) * 180 / Math.PI;
+            prev = t;
+        }
+        return turn;
+    }
+
+    /// <summary>A template part's extent along the crest box's z, in template units (a slab's half at its mean taper, a blob's z
+    /// radius, a loft's control points widened by its largest section).</summary>
+    private static (double Z0, double Z1) ZSpan(JsonObject part)
+    {
+        double C(JsonNode? node, int axis) => node is JsonArray a && a.Count > axis ? NumOf(a[axis], 1) ?? 0 : 0;
+        switch (part["kind"]?.GetValue<string>())
+        {
+            case "slab":
+            {
+                var hz = Math.Abs(C(part["half"], 2));
+                return (C(part["center"], 2) - hz, C(part["center"], 2) + hz);
+            }
+            case "blob":
+                return (C(part["center"], 2) - Math.Abs(C(part["radii"], 2)), C(part["center"], 2) + Math.Abs(C(part["radii"], 2)));
+            case "loft":
+            {
+                var ctrl = (part["ctrl"] as JsonArray ?? []).Select(pt => C(pt, 2)).ToList();
+                var b = (part["prof"] as JsonArray ?? []).OfType<JsonArray>().Select(q => Math.Abs(NumOf(q[2], 1) ?? 0)).DefaultIfEmpty(0).Max();
+                return ctrl.Count == 0 ? (0, 0) : (ctrl.Min() - b, ctrl.Max() + b);
+            }
+            default:
+                return (0, 0);
+        }
+    }
+
+    /// <summary>
+    /// A template part's slice at box z (template units): the centre (x, y) and half-extents (x, y) of its cross-section
+    /// in the x-y plane, or null where the slice is empty. A slab's is its box (constant; its taper held at its mean), a
+    /// blob's its superellipsoid's (e) slice, a loft's the bound of every station of its centreline whose section reaches
+    /// z (sampled at 33 stations along the control polyline, its a and b keys interpolated): a loft running out along x
+    /// (a point, a horn) is cut into a fin as tall as its stations that reach that z.
+    /// </summary>
+    private static (double Cx, double Cy, double Hx, double Hy)? Slice(JsonObject part, double z)
+    {
+        double C(JsonNode? node, int axis) => node is JsonArray a && a.Count > axis ? NumOf(a[axis], 1) ?? 0 : 0;
+        switch (part["kind"]?.GetValue<string>())
+        {
+            case "slab":
+            {
+                var cz = C(part["center"], 2);
+                var hz = Math.Abs(C(part["half"], 2));
+                if (Math.Abs(z - cz) > hz + 1e-9) return null;
+                return (C(part["center"], 0), C(part["center"], 1), Math.Abs(C(part["half"], 0)), Math.Abs(C(part["half"], 1)));
+            }
+            case "blob":
+            {
+                var rz = Math.Abs(C(part["radii"], 2));
+                var u = rz > 0 ? Math.Abs(z - C(part["center"], 2)) / rz : 2;
+                if (u >= 1) return null;
+                var e = NumOf(part["e"], 1) ?? 2;
+                var f = Math.Pow(1 - Math.Pow(u, e), 1 / e);
+                return (C(part["center"], 0), C(part["center"], 1), Math.Abs(C(part["radii"], 0)) * f, Math.Abs(C(part["radii"], 1)) * f);
+            }
+            case "loft":
+            {
+                var ctrl = (part["ctrl"] as JsonArray ?? []).Select(pt => (X: C(pt, 0), Y: C(pt, 1), Z: C(pt, 2))).ToList();
+                var keys = (part["prof"] as JsonArray ?? []).OfType<JsonArray>()
+                    .Select(q => (S: NumOf(q[0], 1) ?? 0, A: Math.Abs(NumOf(q[1], 1) ?? 0), B: Math.Abs(NumOf(q[2], 1) ?? 0))).OrderBy(q => q.S).ToList();
+                if (ctrl.Count < 2 || keys.Count == 0) return null;
+                var seg = new double[ctrl.Count];
+                for (var q = 1; q < ctrl.Count; q++)
+                    seg[q] = seg[q - 1] + Math.Sqrt(Math.Pow(ctrl[q].X - ctrl[q - 1].X, 2) + Math.Pow(ctrl[q].Y - ctrl[q - 1].Y, 2) + Math.Pow(ctrl[q].Z - ctrl[q - 1].Z, 2));
+                var len = Math.Max(seg[^1], 1e-12);
+                double xmin = double.MaxValue, xmax = double.MinValue, ymin = double.MaxValue, ymax = double.MinValue;
+                const int samples = 33;
+                for (var q = 0; q < samples; q++)
+                {
+                    var s = q / (double)(samples - 1);
+                    var at = s * len;
+                    var j = 1;
+                    while (j < ctrl.Count - 1 && seg[j] < at) j++;
+                    var t = seg[j] > seg[j - 1] ? (at - seg[j - 1]) / (seg[j] - seg[j - 1]) : 0;
+                    var x = ctrl[j - 1].X + (ctrl[j].X - ctrl[j - 1].X) * t;
+                    var y = ctrl[j - 1].Y + (ctrl[j].Y - ctrl[j - 1].Y) * t;
+                    var cz = ctrl[j - 1].Z + (ctrl[j].Z - ctrl[j - 1].Z) * t;
+                    var (a, b) = KeyAt(keys, s);
+                    var dz = Math.Abs(z - cz);
+                    if (b <= 0 || dz > b) continue;
+                    var ay = a * Math.Sqrt(1 - dz / b * (dz / b));
+                    xmin = Math.Min(xmin, x); xmax = Math.Max(xmax, x);
+                    ymin = Math.Min(ymin, y - ay); ymax = Math.Max(ymax, y + ay);
+                }
+                if (xmin > xmax) return null;
+                // A loft's x thickness at a station is its section's (it runs along x), so the fin keeps its root half.
+                var root = KeyAt(keys, 0).A;
+                return ((xmin + xmax) / 2, (ymin + ymax) / 2, Math.Max((xmax - xmin) / 2, 0.5 * root), Math.Max((ymax - ymin) / 2, 1e-4));
+            }
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>A loft's (a, b) at arc fraction s, its keys interpolated linearly (clamped at the ends).</summary>
+    private static (double A, double B) KeyAt(List<(double S, double A, double B)> keys, double s)
+    {
+        if (s <= keys[0].S) return (keys[0].A, keys[0].B);
+        for (var q = 1; q < keys.Count; q++)
+            if (s <= keys[q].S)
+            {
+                var t = keys[q].S > keys[q - 1].S ? (s - keys[q - 1].S) / (keys[q].S - keys[q - 1].S) : 0;
+                return (keys[q - 1].A + (keys[q].A - keys[q - 1].A) * t, keys[q - 1].B + (keys[q].B - keys[q - 1].B) * t);
+            }
+        return (keys[^1].A, keys[^1].B);
+    }
+
+    /// <summary>
+    /// A swept part's superellipse exponent: a blob's own <c>e</c>; a loft's <c>superN</c> (2, round, when it has none); a
+    /// slab's from its bevel - the exponent whose corner lies where the rounded box's does: a box of half h with a bevel r
+    /// has its corner (h - r) sqrt 2 + r from the centre along the diagonal, and a superellipse of exponent n has it at
+    /// h 2^(1/2 - 1/n), so n = -ln 2 / ln(1 - (r / h)(1 - 1/sqrt 2)), h the section's thinner half (a bevel of the whole
+    /// half is round, n 2; a small bevel is boxy). The bevel is the template's, scaled by the box as PlaceTemplate scales
+    /// it (by the smaller of the y and z sizes).
+    /// </summary>
+    private static double SweepSuperN(JsonObject part, (double X, double Y, double Z) box)
+    {
+        switch (part["kind"]?.GetValue<string>())
+        {
+            case "blob": return NumOf(part["e"], 1) ?? 2;
+            case "loft": return NumOf(part["superN"], 1) ?? 2;
+            default:
+            {
+                double C(JsonNode? node, int axis) => node is JsonArray a && a.Count > axis ? NumOf(a[axis], 1) ?? 0 : 0;
+                var h = Math.Min(Math.Abs(C(part["half"], 0)) * box.X, Math.Abs(C(part["half"], 1)) * box.Y);
+                var r = Math.Clamp((NumOf(part["bevel"], 1) ?? 0) * Math.Min(box.Y, box.Z), 0, h);
+                if (!(h > 0) || !(r > 0)) return 8;
+                return Math.Clamp(-Math.Log(2) / Math.Log(1 - r / h * (1 - 1 / Math.Sqrt(2))), 2, 8);
+            }
+        }
+    }
+
+    /// <summary>A swept open part's caps: a slab's flat ends, a blob's round ones, a loft's own.</summary>
+    private static (CapKind Start, CapKind End) SweepCaps(JsonObject part)
+    {
+        switch (part["kind"]?.GetValue<string>())
+        {
+            case "slab": return (CapKind.Flat, CapKind.Flat);
+            case "blob": return (CapKind.Round, CapKind.Round);
+            default:
+                return (CapKind.Round, CapKind.Round);
+        }
+    }
 
     // ---- setting: a bezel or cabochon template AT a point ------------------------------------------------------
 

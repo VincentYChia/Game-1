@@ -216,7 +216,7 @@ public partial class PeopleLab
     }
 
     /// <summary>The one-record INK region table of a swatch (a field over the whole chart), packed: through Core's
-    /// InkRegions.Pack when F2d has written it, else by the frozen layout (16 x 12 floats; record 0 at floats 0-11: u0,
+    /// InkRegions.Pack when F2d has written it, else by the frozen layout (MaxRecords x 12 floats; record 0 at floats 0-11: u0,
     /// u1, v0, v1, kind, pattern, role, period, contrast, inset), which is what Pack must produce.</summary>
     private static float[] FieldTable(DetailSwatch s, string role)
     {
@@ -278,16 +278,16 @@ public partial class PeopleLab
         => PeopleShaders.DetailInstance(table, dither, brightInk: true, wornUnitTiles: 1f)
            ?? throw new InvalidOperationException("the detail path turned off mid-run: " + PeopleShaders.DetailFailure);
 
-    private (float R, float S, float M) FinishFor(string shadingClass, int tier, GearDetailsConfig? details)
+    private (float R, float S, float M) FinishFor(string shadingClass, int tier, GearDetailsConfig? details, string? family = null)
     {
-        if (details is not null) return FinishRow.For(shadingClass, tier, details);
+        if (details is not null) return FinishRow.For(shadingClass, tier, details, family);
         // Spec 3.7.10's finish endpoints (raw at T1, polished at T4), lerped by the tier law's q (TierQuality.Q, real).
         var (raw, pol) = shadingClass switch
         {
-            "metal" => ((0.58f, 0.40f, 0.70f), (0.24f, 0.64f, 0.90f)),
-            "vinyl" => ((0.72f, 0.28f, 0.00f), (0.48f, 0.42f, 0.00f)),
-            "matte" => ((0.92f, 0.15f, 0.00f), (0.80f, 0.26f, 0.00f)),
-            "gloss" => ((0.40f, 0.50f, 0.00f), (0.22f, 0.62f, 0.00f)),
+            "metal" => ((0.58f, 0.40f, 0.80f), (0.24f, 0.64f, 0.60f)),
+            "vinyl" => ((0.72f, 0.28f, 0.00f), (0.55f, 0.50f, 0.00f)),
+            "matte" => ((0.92f, 0.15f, 0.00f), (0.92f, 0.26f, 0.00f)),
+            "gloss" => ((0.40f, 0.50f, 0.00f), (0.30f, 0.70f, 0.00f)),
             "crystal" => ((0.20f, 0.65f, 0.00f), (0.10f, 0.75f, 0.00f)),
             _ => throw new ArgumentException($"no finish class '{shadingClass}'"),
         };
@@ -483,35 +483,95 @@ public partial class PeopleLab
 
     private async Task FinishGrid(DetailRecord r, string dir, GearDetailsConfig? details)
     {
-        var classes = new[] { ("metal", "steel", "metal"), ("vinyl", "leather", "leather"), ("matte", "cloth", "cloth"), ("gloss", "chitin", "horn"), ("crystal", "crystal", "crystal") };
+        // FW1: the mail family's own finish row (finishByFamily) as a sixth row, on steel, so its tier read is checked too.
+        var classes = new[] { ("metal", "steel", "metal"), ("vinyl", "leather", "leather"), ("matte", "cloth", "cloth"), ("gloss", "chitin", "horn"), ("crystal", "crystal", "crystal"), ("metal", "steel", "mail") };
         var spawned = new List<MeshInstance3D>();
         var rows = new JsonArray();
         for (var ci = 0; ci < classes.Length; ci++)
             for (var t = 1; t <= 4; t++)
             {
                 var (cls, mat, family) = classes[ci];
-                var f = FinishFor(cls, t, details);
+                var f = FinishFor(cls, t, details, family);
                 var arrays = SynthCylinder("h", SurfaceChart.SubClassOf(family), t, Albedo(mat), f, false, 0.02f, true, 0.0163f);
                 var at = new Vector3(-0.45f + 0.3f * (t - 1), 0f, -0.3f * ci);
                 spawned.Add(SpawnSynth(PeopleAssets.ToDetailLookMesh(arrays), Detail(Array.Empty<float>()), at));
-                rows.Add(new JsonObject { ["class"] = cls, ["tier"] = t, ["rough"] = Math.Round(f.R, 3), ["spec"] = Math.Round(f.S, 3), ["metal"] = Math.Round(f.M, 3) });
+                rows.Add(new JsonObject { ["class"] = cls, ["family"] = family, ["tier"] = t, ["rough"] = Math.Round(f.R, 3), ["spec"] = Math.Round(f.S, 3), ["metal"] = Math.Round(f.M, 3) });
             }
-        // Two reads of one grid: close (the edge highlight and clearcoat by tier) and eye8.
+        // Two pictures of one grid: close (the edge highlight and clearcoat by tier) and eye8.
         _cam.Fov = VerticalFov(EyeFovH);
         foreach (var (name, d, pitch) in new[] { ("finish_close.png", 2.2f, -22f), ("finish_eye8.png", 8f, -8f) })
         {
-            var target = new Vector3(0f, CylMidY, -0.6f);
+            var target = new Vector3(0f, CylMidY, -0.75f);
             var p = Mathf.DegToRad(pitch);
             _cam.Position = target + new Vector3(0f, -MathF.Sin(p), MathF.Cos(p)) * d;
             _cam.LookAt(target, Vector3.Up);
             await Shot(Path.Combine(dir, name));
         }
         r.Json["finishGrid"] = rows;
-        r.Line("finish grid: rows (back to front) metal, vinyl, matte, gloss, crystal; columns T1-T4 left to right; each cylinder carries its class's finish row at its tier, tiered (CUSTOM3.g bit 6), with its top rim as the exposed edge (the edge highlight from the gated tier) -> finish_close.png, finish_eye8.png");
+        r.Line("finish grid: rows (back to front) metal, vinyl, matte, gloss, crystal, then mail (steel on mail's own row); columns T1-T4 left to right; each cylinder carries its class's (or family's) finish row at its tier, tiered (CUSTOM3.g bit 6), with its top rim as the exposed edge (the edge highlight from the gated tier) -> finish_close.png, finish_eye8.png");
         foreach (var mi in spawned) Despawn(mi);
+        await Frames(2);
+        await FinishValueByTier(r, details, classes);
         _cam.Fov = VerticalFov(EyeFovH);
         await Frames(2);
     }
+
+    /// <summary>The views FinishValueByTier reads each finish row from: the close picture's (22 degrees above), eye8's,
+    /// level and 45 degrees above, all at noon. Polish moves what a surface reflects with the view (a smoother metal
+    /// mirrors the sky's darker lower half from above, its bright horizon from the level), so one view could pass a row
+    /// that darkens in another.</summary>
+    private static readonly (string View, float D, float Pitch)[] FinishViews =
+        { ("close", 2.2f, -22f), ("eye8", 8f, -8f), ("level", 2.2f, 0f), ("above", 2.2f, -45f) };
+
+    /// <summary>
+    /// FW1 (the joint window's item 3: "finish and polish hold or lift value with tier along the tier axes, never darken
+    /// it"): each finish row (every class's, and mail's family row) at T1-T4 on its own palette material, ONE CYLINDER AT
+    /// A TIME at the stage's centre (four cylinders side by side would each see the sun and the sky from another angle,
+    /// and that bias was as large as the effect: FW1's first sweeps), read as the mean luma of its inner box from every
+    /// view of <see cref="FinishViews"/>. A row whose luma falls from one tier to the next, or from T1 to T4, by more than
+    /// <see cref="FinishFallLuma"/> in any view is an error on the sheet: JF's metal row read 73.7, 67.9, 60.9, 53.1 from
+    /// 22 degrees above (T4 the darkest), and this is the check that sees it.
+    /// </summary>
+    private async Task FinishValueByTier(DetailRecord r, GearDetailsConfig? details, (string Class, string Material, string Family)[] rowsOf)
+    {
+        var table = new JsonArray();
+        foreach (var (cls, mat, family) in rowsOf)
+        {
+            var row = new JsonObject { ["class"] = cls, ["family"] = family };
+            foreach (var (view, d, pitch) in FinishViews)
+            {
+                var target = new Vector3(0f, CylMidY, 0f);
+                var pr = Mathf.DegToRad(pitch);
+                var lumas = new double[4];
+                for (var t = 1; t <= 4; t++)
+                {
+                    var f = FinishFor(cls, t, details, family);
+                    var arrays = SynthCylinder("h", SurfaceChart.SubClassOf(family), t, Albedo(mat), f, false, 0.02f, true, 0.0163f);
+                    var mi = SpawnSynth(PeopleAssets.ToDetailLookMesh(arrays), Detail(Array.Empty<float>()), Vector3.Zero);
+                    _cam.Position = target + new Vector3(0f, -MathF.Sin(pr), MathF.Cos(pr)) * d;
+                    _cam.LookAt(target, Vector3.Up);
+                    var img = await Shot(null);
+                    lumas[t - 1] = BoxLumaMean(img, mi);
+                    Despawn(mi);
+                }
+                row[view] = new JsonArray(lumas.Select(x => (JsonNode)Math.Round(x, 2)).ToArray());
+                r.Line($"finish value by tier: {family} ({cls}) {view}: T1-T4 {string.Join(", ", lumas.Select(x => x.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)))} luma");
+                for (var t = 1; t < 4; t++)
+                    if (lumas[t] < lumas[t - 1] - FinishFallLuma)
+                        r.Errors.Add($"[details] finish: {family} ({cls}) reads darker at T{t + 1} than at T{t} from the {view} view ({lumas[t]:F2} < {lumas[t - 1]:F2} luma): polish must hold or lift value with tier");
+                if (lumas[3] < lumas[0] - FinishFallLuma)
+                    r.Errors.Add($"[details] finish: {family} ({cls}) reads darker at T4 than at T1 from the {view} view ({lumas[3]:F2} < {lumas[0]:F2} luma): polish must hold or lift value with tier");
+            }
+            table.Add(row);
+            await Frames(2);
+        }
+        r.Json["finishValueByTier"] = table;
+    }
+
+    /// <summary>The fall from one tier to the next a finish row may show in a view before it is an error: half a luma
+    /// step, under the eye's notice and over the capture's noise (the grid is deterministic; repeated runs agree to the
+    /// hundredth).</summary>
+    private const double FinishFallLuma = 0.5;
 
     // =================================================================================================================
     // B2: mail and brushed plate stay apart at 8 and 14 tiles with the fade on
@@ -522,9 +582,12 @@ public partial class PeopleLab
         var mail = swatches.First(s => s.Pattern == "mail.riveted");
         var plate = swatches.First(s => s.Pattern == "metal.brushed");
         var steel = Albedo("steel");
-        // Mail is its own family, raw-ish (T2); the plate polished (T3): each as an item of its kind would be.
-        var mailArr = SynthCylinder("0", SurfaceChart.SubClassOf("mail"), 2, steel, FinishFor("metal", 2, _ctx?.Details), true, mail.Period, false, 0.0326f);
-        var plateArr = SynthCylinder("0", SurfaceChart.SubClassOf("metal"), 3, steel, FinishFor("metal", 3, _ctx?.Details), true, plate.Period, false, 0.0326f);
+        // Mail is its own family, raw-ish (T2); the plate polished (T3): each as an item of its kind would be. FW1: each takes
+        // its family's finish as the assembly writes it (FinishRow's family overload: mail's own row, the plate the metal
+        // class row), and the mail's rings shadow the sun by its family's cavity light share (material-palette.json pbr):
+        // the mail response itself, never a recolour.
+        var mailArr = SynthCylinder("0", SurfaceChart.SubClassOf("mail"), 2, steel, FinishFor("metal", 2, _ctx?.Details, "mail"), true, mail.Period, false, 0.0326f);
+        var plateArr = SynthCylinder("0", SurfaceChart.SubClassOf("metal"), 3, steel, FinishFor("metal", 3, _ctx?.Details, "metal"), true, plate.Period, false, 0.0326f);
         var b2 = new JsonObject();
         // The picture an agent reads beside the number (B2: "an agent also reads the picture"): per distance, mail left and
         // plate right, each the same centre crop enlarged nearest-neighbour as in the atlas grid.
@@ -558,26 +621,6 @@ public partial class PeopleLab
             row2++;
             r.Line($"B2 mail vs brushed plate at {d:0} tiles (fade on, limiter as the game has it): mean abs luma {diff:F2} (RF's provisional bar 10)");
             if (diff < 10) r.Errors.Add($"[details] B2: mail and brushed plate read alike at {d:0} tiles ({diff:F2} < 10 luma)");
-        }
-        // JF: the same pair with the mail on the response spec 5.12.7 gives it ("mail 0.45 plus mip variance, metal 0.85"),
-        // which no data row carries today (the finish is one row per shading class, and mail is metal; F2a's erratum 1).
-        // Whether a mail response would close B2 is CP1's question, so it is measured BESIDE the as-built pair, never in
-        // its place, and it adds no error: B2's verdict is the as-built pair's.
-        var finT2 = FinishFor("metal", 2, _ctx?.Details);
-        var mailSpec = SynthCylinder("0", SurfaceChart.SubClassOf("mail"), 2, steel, (0.45f, finT2.S, 0.85f), true, mail.Period, false, 0.0326f);
-        foreach (var d in new[] { 8f, 14f })
-        {
-            var a = SpawnSynth(PeopleAssets.ToDetailLookMesh(mailSpec), Detail(FieldTable(mail, "ink.mid")), Vector3.Zero);
-            AimAt(new Vector3(0f, CylMidY, 0f), d);
-            var ia = await Shot(null);
-            var box = InnerBox(a);
-            Despawn(a);
-            var b = SpawnSynth(PeopleAssets.ToDetailLookMesh(plateArr), Detail(FieldTable(plate, "ink.mid")), Vector3.Zero);
-            var ib = await Shot(null);
-            Despawn(b);
-            var diff = MeanAbsLuma(ia, ib, box);
-            b2[$"specMailResponse{d:0}"] = Math.Round(diff, 2);
-            r.Line($"B2 with the spec's mail response (roughness 0.45, metal 0.85: spec 5.12.7, no data row carries it) vs brushed plate at {d:0} tiles: mean abs luma {diff:F2} (information for CP1)");
         }
         r.Json["b2"] = b2;
         pair.SavePng(Path.Combine(dir, "b2_mail_vs_plate.png"));
@@ -1227,6 +1270,10 @@ public partial class PeopleLab
             EnemyId = id, Plan = "biped", Units = "H", Unit = unit, VisualSize = 1f, HurtboxRadius = 0.4f, Tier = 1,
             Category = "humanoid", Rim = 0f, Parts = defs, Palette = palette,
             PieceCells = lattice.Cells.ToArray(), PieceOrigins = lattice.Origins.ToArray(),
+            // FW1 (item 1): a tiered host's MASS rim is meshed with its feature vertices (levels.sharpDeg), as AR2a's and
+            // WE2a's tiered recipes will be, so a trim kit's roll sits on the corner itself at every level and the rim
+            // reads crisp, never a chamfer that changes size round the loop.
+            SharpDeg = (float)(_ctx?.Details?.Levels.SharpDeg ?? 0) is var sd && sd > 0f ? sd : null,
         };
         r.Hash = r.ComputeHash();
         return r;

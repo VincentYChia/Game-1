@@ -413,6 +413,41 @@ public class SurfaceChartTests
     }
 
     /// <summary>
+    /// FW1 (review-2 note N16 item 2): a vertex has ONE field slot, and a full-chart surface record (InkRegions.FieldEverywhere:
+    /// the mail rings, what the layer IS) reaches every vertex. A BOUNDED field (an ornament field: a foliate stole, a diaper
+    /// face) wins every vertex it reaches, exactly or within the reach, and the surface fills the rest - whichever of the two
+    /// the table lists first, since the order a figure's emitters wrote them in must not decide what a vertex draws. Every
+    /// vertex carries one of the two. Mutation (FW1's records): the table-order rule of JF (the first field record that reaches
+    /// wins) turns the surface-first table red: the surface shadows the ornament everywhere.
+    /// </summary>
+    [Fact]
+    public void ABoundedFieldWinsWhereItReaches()
+    {
+        var loft = Cone(9, 24, 0.06f, 0.06f, 0.4f, Vector3.Zero);   // rings every 0.05 tiles
+        var part = new SurfaceChart.ChartPart(0, "arm.R", "fixture.sleeve", 0.4, 2 * Math.PI * 0.06, 0.02, false);
+        var wrap = (float)SurfaceChart.WrapOf(part);
+        var surface = InkRegions.FieldEverywhere("mail.riveted", "ink.dark", 0.02f, 0.45f);
+        // Its v bounds and the reach (1.5 x 0.0326) all fall between rings, so no expectation hangs on a rounding.
+        var ornament = new InkRegion(0f, wrap, 0.14f, 0.26f, "field", "foliate", "ink.mid", 0.03f, 0.4f, 0f);
+        var reach = SurfaceChart.RegionReachCells * CellLod0;
+        foreach (var table in new[] { new[] { surface, ornament }, new[] { ornament, surface } })
+        {
+            var chart = SurfaceChart.Build(loft.Arrays, SideOf(loft.Locals), [part], [], table, GearGrammar.DetailLevel.Lod0, CellLod0, "mail", 2);
+            var (iS, iO) = (Array.IndexOf(table, surface), Array.IndexOf(table, ornament));
+            int onOrnament = 0, onSurface = 0;
+            for (var v = 0; v < loft.Arrays.Positions.Length; v++)
+            {
+                var vv = V(chart, v);
+                var reaches = vv >= 0.14f - reach && vv <= 0.26f + reach;
+                var r = chart.Custom3[v * 4];
+                Assert.True(r == (reaches ? iO : iS), $"table [{string.Join(", ", table.Select(t => t.PatternOrMotif))}] vertex {v} (v {vv:0.###}): field {r}, want {(reaches ? iO : iS)}");
+                if (reaches) onOrnament++; else onSurface++;
+            }
+            Assert.True(onOrnament > 0 && onSurface > 0, $"the fixture must exercise both ({onOrnament}/{onSurface})");
+        }
+    }
+
+    /// <summary>
     /// JF: a band narrower than a triangle (a seam band, a stitch row, an inset border line) reaches every triangle it
     /// touches: the region index is read through a flat varying, so a triangle whose provoking vertex lacks it draws no
     /// band at all, and the band is then cut from the interpolated v (spec 5.12.4). Here no vertex lies inside the band

@@ -139,19 +139,26 @@ public class GearDetailsConfigTests
         Assert.Equal(new[] { 0.006, 0.003 }, eh["widthHeld"]);
         Assert.Equal(new[] { 1.10, 1.30 }, eh["value"]);
 
-        // Q3: the finish rows (D121).
+        // Q3: the finish rows (D121), as FW1 re-typed them (the joint window's item 3: polish holds or lifts value with
+        // tier, measured one cylinder at a time from four views; FinishRow's doc and FW1's records hold the numbers): metal
+        // falls in metalness as it polishes (0.80 to 0.60), and the dielectrics gain specular without a roughness that
+        // would darken them (matte keeps 0.92: cloth does not polish).
         var finish = new (string Class, float[] Raw, float[] Polished)[]
         {
-            ("metal", [0.58f, 0.40f, 0.70f], [0.24f, 0.64f, 0.90f]),
-            ("vinyl", [0.72f, 0.28f, 0.00f], [0.48f, 0.42f, 0.00f]),
-            ("matte", [0.92f, 0.15f, 0.00f], [0.80f, 0.26f, 0.00f]),
-            ("gloss", [0.40f, 0.50f, 0.00f], [0.22f, 0.62f, 0.00f]),
+            ("metal", [0.58f, 0.40f, 0.80f], [0.24f, 0.64f, 0.60f]),
+            ("vinyl", [0.72f, 0.28f, 0.00f], [0.55f, 0.50f, 0.00f]),
+            ("matte", [0.92f, 0.15f, 0.00f], [0.92f, 0.26f, 0.00f]),
+            ("gloss", [0.40f, 0.50f, 0.00f], [0.30f, 0.70f, 0.00f]),
             ("crystal", [0.20f, 0.65f, 0.00f], [0.10f, 0.75f, 0.00f]),
         };
         Assert.Equal(finish.Length, c.Finish.Count);
         foreach (var f in finish)
             Assert.Equal(new FinishClassRow(f.Class, new FinishTriple(f.Raw[0], f.Raw[1], f.Raw[2]),
                                             new FinishTriple(f.Polished[0], f.Polished[1], f.Polished[2])), c.Finish[f.Class]);
+        // FW1 (item 4): the one family row, mail's own response (spec 5.12.7: roughness 0.45, metal 0.85 at every tier; its
+        // specular rises with tier as the class row's does), which B2 reads mail apart from plate by.
+        Assert.Equal(new[] { new FinishFamilyRow("mail", new FinishTriple(0.45f, 0.40f, 0.85f), new FinishTriple(0.45f, 0.64f, 0.85f)) },
+                     c.FinishByFamily.Values.ToArray());
 
         // The seven ink roles (spec 3.7.4): six factors, ink.edge read from the edge highlight's value, the bright cap.
         Assert.Equal(new Dictionary<string, double>
@@ -241,7 +248,7 @@ public class GearDetailsConfigTests
             Assert.Equal(m.Variants, string.Join(' ', row.VariantWords));
             Assert.Equal(m.Worn, string.Join(' ', row.Worn!.Select(kv => kv.Key)));
             Assert.Equal(m.Held, string.Join(' ', row.Held!.Select(kv => kv.Key)));
-            Assert.Equal(new ModuleBudget(m.Budget[0], m.Budget[1], m.Budget[2], m.Budget[3]), row.Budget);
+            Assert.Equal(new ModuleBudget(m.Budget[0], m.Budget[1], m.Budget[2], m.Budget[3]) { Held = HeldBudgets[m.Id] }, row.Budget);
             Assert.Equal(m.Role, row.Role);
             Assert.Equal(GearGrammar.ModuleOwner.Shared, row.Owner);
             Assert.DoesNotContain(row.VariantWords, w => w.StartsWith('_'));
@@ -275,9 +282,22 @@ public class GearDetailsConfigTests
         Assert.Equal(new[] { new GlyphReserve("chest", 0.62, 0.74, -40, 40), new GlyphReserve("forearm", 0.60, 0.80, 60, 120) },
                      c.KeepOuts.GlyphReserves);
         Assert.Equal(0.010, c.KeepOuts.FeaturePad);
-        Assert.Equal(new DetailLevels(6, 2, 4, 8, 7, 0.5), c.Levels);
-        Assert.Equal(new DetailBudgets(2, 16), c.Budgets);
+        // FW1: the sharp-rim angle (item 1; the crease emitter's 35) and the 64-record INK table (review-2 note N16).
+        Assert.Equal(new DetailLevels(6, 2, 4, 8, 7, 0.5) { SharpDeg = 35 }, c.Levels);
+        Assert.Equal(new DetailBudgets(2, 64), c.Budgets);
+        Assert.Equal(InkRegions.MaxRecords, c.Budgets.InkRegionsPerLook);
     }
+
+    /// <summary>FW1 (JF's flag 8): every shared module's held budget per unit [V, LOD0, LOD1, LOD2], typed from
+    /// DetailBuilderTests.MeasuresTheSharedBudgets on the held shield host (the median variant per unit, rounded up; FW1's
+    /// sweeps/budgets_measured_held.log). A held rivet meshes only at V (at LOD0 a held rivet is under the cell and reads
+    /// as INK); a held ridge flute is eleven times a worn one's count; engrave and stitch are INK at every level.</summary>
+    private static readonly Dictionary<string, HeldModuleBudget> HeldBudgets = new(StringComparer.Ordinal)
+    {
+        ["rivet"] = new(65, 0, 0, 0), ["roll"] = new(3, 3, 0, 0), ["ridge"] = new(1812, 856, 0, 0),
+        ["edgeProfile"] = new(420, 252, 132, 132), ["engrave"] = new(0, 0, 0, 0), ["inlay"] = new(51, 0, 0, 0),
+        ["strap"] = new(51, 51, 0, 0), ["stitch"] = new(0, 0, 0, 0), ["crest"] = new(401, 401, 185, 117), ["setting"] = new(52, 52, 0, 0),
+    };
 
     // ---- the tier law, typed -------------------------------------------------------------------------------------
 
@@ -368,10 +388,10 @@ public class GearDetailsConfigTests
         var c = Cfg.Value;
         var table = new (string Class, float[][] AtTier)[]
         {
-            ("metal", [[0.58f, 0.40f, 0.70f], [0.4667f, 0.48f, 0.7667f], [0.3533f, 0.56f, 0.8333f], [0.24f, 0.64f, 0.90f]]),
-            ("vinyl", [[0.72f, 0.28f, 0f], [0.64f, 0.3267f, 0f], [0.56f, 0.3733f, 0f], [0.48f, 0.42f, 0f]]),
-            ("matte", [[0.92f, 0.15f, 0f], [0.88f, 0.1867f, 0f], [0.84f, 0.2233f, 0f], [0.80f, 0.26f, 0f]]),
-            ("gloss", [[0.40f, 0.50f, 0f], [0.34f, 0.54f, 0f], [0.28f, 0.58f, 0f], [0.22f, 0.62f, 0f]]),
+            ("metal", [[0.58f, 0.40f, 0.80f], [0.4667f, 0.48f, 0.7333f], [0.3533f, 0.56f, 0.6667f], [0.24f, 0.64f, 0.60f]]),
+            ("vinyl", [[0.72f, 0.28f, 0f], [0.6633f, 0.3533f, 0f], [0.6067f, 0.4267f, 0f], [0.55f, 0.50f, 0f]]),
+            ("matte", [[0.92f, 0.15f, 0f], [0.92f, 0.1867f, 0f], [0.92f, 0.2233f, 0f], [0.92f, 0.26f, 0f]]),
+            ("gloss", [[0.40f, 0.50f, 0f], [0.3667f, 0.5667f, 0f], [0.3333f, 0.6333f, 0f], [0.30f, 0.70f, 0f]]),
             ("crystal", [[0.20f, 0.65f, 0f], [0.1667f, 0.6833f, 0f], [0.1333f, 0.7167f, 0f], [0.10f, 0.75f, 0f]]),
         };
         foreach (var (cls, at) in table)
@@ -382,18 +402,34 @@ public class GearDetailsConfigTests
                 Assert.InRange(s, at[t - 1][1] - 1e-4f, at[t - 1][1] + 1e-4f);
                 Assert.InRange(m, at[t - 1][2] - 1e-4f, at[t - 1][2] + 1e-4f);
             }
-        Assert.Equal((0.58f, 0.40f, 0.70f), FinishRow.For("metal", 1, c));
-        Assert.Equal((0.24f, 0.64f, 0.90f), FinishRow.For("metal", 4, c));
-        // Spec 3.9.5's printed steel_longsword (T2): roughness 0.47 / 0.48 / 0.77, two decimals (T97 holds the sentence).
+        Assert.Equal((0.58f, 0.40f, 0.80f), FinishRow.For("metal", 1, c));
+        Assert.Equal((0.24f, 0.64f, 0.60f), FinishRow.For("metal", 4, c));
+        // Spec 3.9.5's printed steel_longsword (T2), as FW1 re-types it: roughness 0.47 / 0.48 / 0.73, two decimals (T97
+        // holds the sentence; FW1 folds the spec's line and flags WE1's fixture, spec 14.1.2.8's re-measure).
         var (r2, s2, m2) = FinishRow.For("metal", 2, c);
-        Assert.Equal((0.47, 0.48, 0.77), (Math.Round(r2, 2), Math.Round(s2, 2), Math.Round(m2, 2)));
-        // Polish rises with tier for every class (T49's finish row): roughness falls and specular rises.
+        Assert.Equal((0.47, 0.48, 0.73), (Math.Round(r2, 2), Math.Round(s2, 2), Math.Round(m2, 2)));
+        // Polish rises with tier for every class (T49's finish row): specular rises and roughness never rises. FW1: cloth
+        // (matte) keeps its roughness - a smoother matte read darker from above and at eye8 (FW1's sweep 3), and cloth
+        // does not polish; its tier is its weave and its ornament - so "falls" became "never rises". Whether the value a
+        // row gives holds or rises with tier is a picture's question: PeopleLab's FinishValueByTier reads it.
         foreach (var cls in c.Finish.Keys)
             for (var t = 1; t < 4; t++)
             {
-                Assert.True(FinishRow.For(cls, t + 1, c).Rough < FinishRow.For(cls, t, c).Rough, cls);
+                Assert.True(FinishRow.For(cls, t + 1, c).Rough <= FinishRow.For(cls, t, c).Rough, cls);
                 Assert.True(FinishRow.For(cls, t + 1, c).Spec > FinishRow.For(cls, t, c).Spec, cls);
             }
+        // FW1 (item 4): a family with its own row (mail) takes it whatever its class, by the same lerp; a family with none,
+        // and no family at all, take the class row.
+        var mailRows = new (float R, float S, float M)[] { (0.45f, 0.40f, 0.85f), (0.45f, 0.48f, 0.85f), (0.45f, 0.56f, 0.85f), (0.45f, 0.64f, 0.85f) };
+        for (var t = 1; t <= 4; t++)
+        {
+            var (r, s, m) = FinishRow.For("metal", t, c, "mail");
+            Assert.InRange(r, mailRows[t - 1].R - 1e-4f, mailRows[t - 1].R + 1e-4f);
+            Assert.InRange(s, mailRows[t - 1].S - 1e-4f, mailRows[t - 1].S + 1e-4f);
+            Assert.InRange(m, mailRows[t - 1].M - 1e-4f, mailRows[t - 1].M + 1e-4f);
+            Assert.Equal(FinishRow.For("metal", t, c), FinishRow.For("metal", t, c, "metal"));
+            Assert.Equal(FinishRow.For("metal", t, c), FinishRow.For("metal", t, c, null));
+        }
     }
 
     // ---- calls, kits and idioms ----------------------------------------------------------------------------------
@@ -569,6 +605,7 @@ public class GearDetailsConfigTests
         "valueFactorOutsideInkRoles", "inkRoleUnknown", "levelsLeaveBelowEnter", "levelsStealNegative",
         "atlasFlag", "patternNotClosed", "extensionPattern", "finishClassMissing", "kindNotOneOfTwenty",
         "sharedBlockInExtension", "idiomInWeapons", "idiomKitMissing", "idiomEdgeInner", "duplicateId",
+        "finishFamilyNotAFamily", "finishFamilyOutOfRange", "sharpDegOutOfRange", "heldBudgetMissing", "heldBudgetWithoutHeldBlock",
     };
 
     private static readonly IReadOnlyDictionary<string, (string File, Func<(GearDetailsConfig?, string?, IReadOnlyList<string>)> Run, string Says)> Lints =
@@ -667,6 +704,13 @@ public class GearDetailsConfigTests
             ["duplicateId"] = ("gear-details.armor.json", () => With(armor: f => f["idioms"] = J("""
                 { "edge.metal": { "edges": {}, "surface": [], "sil3": [], "sig4": [], "miss": "edge" } }
                 """)), "ids are global across the gear files"),
+            // FW1: a family finish row names a surface family and is 0-1; the sharp-rim angle is a crease angle; a shared
+            // module a held host draws carries its held budget, and only such a module does.
+            ["finishFamilyNotAFamily"] = ("gear-details.json", () => With(shared: f => f["finishByFamily"]!.AsObject()["steel"] = J("""{ "raw": [0.5, 0.4, 0.8], "polished": [0.3, 0.6, 0.8] }""")), "'steel' is not a surface family"),
+            ["finishFamilyOutOfRange"] = ("gear-details.json", () => With(shared: f => f["finishByFamily"]!["mail"]!["polished"] = new JsonArray(0.45, 0.64, 1.2)), "roughness, specular and metal are each 0-1"),
+            ["sharpDegOutOfRange"] = ("gear-details.json", () => With(shared: f => f["levels"]!["sharpDeg"] = 180), "the sharp-rim angle lies strictly between 0 and 180 degrees"),
+            ["heldBudgetMissing"] = ("gear-details.json", () => With(shared: f => Module(f, "roll")["budget"]!.AsObject().Remove("held")), "carries budget.held"),
+            ["heldBudgetWithoutHeldBlock"] = ("gear-details.json", () => With(shared: f => Module(f, "inlay")["params"]!.AsObject().Remove("held")), "a held budget on a module with no params.held"),
         };
 
     private static void RenameVariant(JsonObject module, string from, string to)

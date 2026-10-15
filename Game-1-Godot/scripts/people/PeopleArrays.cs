@@ -75,7 +75,7 @@ public sealed class PeopleArrays
         Floats(Uv);
         Floats(Uv2);
         Floats(Tangent);
-        // The table as the shader receives it (InkRegions.Pack: 16 records x 12 floats, unused records zero), behind
+        // The table as the shader receives it (InkRegions.Pack: MaxRecords (64, FW1) x 12 floats, unused records zero), behind
         // its length like every side array, so an empty table and a table of zero records hash alike only because they
         // ARE alike on the GPU.
         Floats(InkRegions.Pack(Regions));

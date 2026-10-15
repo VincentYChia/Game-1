@@ -182,4 +182,67 @@ public class CreaseEmitterTests
         Assert.EndsWith("|CreaseDeg=35", creased.CanonicalText());
         Assert.DoesNotContain("CreaseDeg", plain.CanonicalText());
     }
+
+    /// <summary>A flat-capped MASS tube (radius 0.1, length 0.3) on a lattice whose origin meets neither cap nor wall,
+    /// meshed in piece mode at LOD0's 0.02 cell (or LOD-H's 0.01, a one-level variant).</summary>
+    private static BodyArrays RimTube(float? sharpDeg, float cell, int threads)
+    {
+        var r = ToyBodies.Recipe("toy.rim", "{\"id\":\"tube\",\"kind\":\"loft\",\"swatch\":\"body\",\"rides\":\"root\","
+                                            + "\"ctrl\":[[0,0,0],[0,0.3,0]],\"prof\":[[0,0.1,0.1],[1,0.1,0.1]],\"caps\":[\"flat\",\"flat\"]}");
+        var o = new Vector3(-1.0037f, -1.0113f, -0.9929f);
+        r.PieceCells = [cell, 0.045f, 0.1f];
+        r.PieceOrigins = [o, o, o];
+        r.SharpDeg = sharpDeg;
+        r.Hash = r.ComputeHash();
+        return BodyMesher.Build(r, ToyBodies.Cfg, 0, new ParallelOptions { MaxDegreeOfParallelism = threads });
+    }
+
+    /// <summary>The top rim's corner cut round the loop: in each of 24 theta bins (15 degrees, over a cell of arc at LOD0), the least of max(R - r, L - y) over the
+    /// vertices near the corner (0 where a vertex sits on the true corner), and its mean and largest over the bins.</summary>
+    private static (double Mean, double Max) RimCut(BodyArrays a, float cell)
+    {
+        const float R = 0.1f, L = 0.3f;
+        var cut = Enumerable.Repeat(double.MaxValue, 24).ToArray();
+        foreach (var p in a.Positions)
+        {
+            var rr = MathF.Sqrt(p.X * p.X + p.Z * p.Z);
+            var dy = L - p.Y;
+            if (dy > 3 * cell || R - rr > 3 * cell) continue;
+            var b = (int)((MathF.Atan2(p.Z, p.X) * 180f / MathF.PI + 360f) % 360f / 15f) % 24;
+            cut[b] = Math.Min(cut[b], Math.Max(R - rr, dy));
+        }
+        Assert.All(cut, c => Assert.True(c < double.MaxValue, "a theta bin of the rim has no vertex near the corner"));
+        return (cut.Average(), cut.Max());
+    }
+
+    /// <summary>
+    /// FW1 (the joint window's item 1, JF's flag 3: "LOD0 rims float off the cap's corner chamfer; LOD-H rims sawtooth"; spec
+    /// 5.12.2 levels.sharpDeg). A flat-capped shell's rim is a 90-degree corner the lattice almost never meets, so Surface
+    /// Nets cut it with a chamfer of up to two cells that changes size round the loop (a sawtooth on the silhouette) and a
+    /// trim roll seated on the true rim floats off it. With <c>SharpDeg</c> a cell whose crossing normals spread past the
+    /// angle takes its FEATURE vertex (the point that best fits every crossing's plane): the rim is the corner itself at
+    /// LOD0 and at LOD-H, the cut a small fraction of a cell, where the plain mesher's is several times larger. The switch
+    /// is pure per vertex (equal on 1 and 8 threads), reaches the canonical text only when set (every enemy leaves it
+    /// null: NoEnemyCarriesAFidelityToken), and refuses an angle outside (0, 180). Mutation (FW1's records): FeatureVertex
+    /// returning false (the plain mass point) turns the sharp bounds red.
+    /// </summary>
+    [Fact]
+    public void ASharpRimSitsOnItsCorner()
+    {
+        foreach (var cell in new[] { 0.02f, 0.01f })
+        {
+            var plain = RimCut(RimTube(null, cell, 4), cell);
+            var sharp = RimCut(RimTube(35f, cell, 4), cell);
+            _out.WriteLine($"cell {cell}: rim cut plain mean {plain.Mean:0.#####} max {plain.Max:0.#####}; sharp mean {sharp.Mean:0.#####} max {sharp.Max:0.#####}");
+            Assert.True(sharp.Mean <= 0.15 * cell, $"cell {cell}: the sharp rim's mean cut {sharp.Mean:0.#####} is over 0.15 cell");
+            Assert.True(sharp.Max <= 0.35 * cell, $"cell {cell}: the sharp rim's largest cut {sharp.Max:0.#####} is over 0.35 cell");
+            Assert.True(plain.Mean >= 3 * sharp.Mean, $"cell {cell}: the plain rim's mean cut {plain.Mean:0.#####} is not three times the sharp one's");
+        }
+        Assert.Equal(RimTube(35f, 0.02f, 1).Positions, RimTube(35f, 0.02f, 8).Positions);
+        var text = ToyBodies.Recipe("toy.rim", Slab(0f));
+        Assert.DoesNotContain("SharpDeg", text.CanonicalText());
+        text.SharpDeg = 35f;
+        Assert.EndsWith("|SharpDeg=35", text.CanonicalText());
+        Assert.Throws<InvalidOperationException>(() => RimTube(180f, 0.02f, 1));
+    }
 }

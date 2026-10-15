@@ -19,11 +19,14 @@
     "stamp":          { "axis": "ornament",    "type": "rung",  "v": ["line", "ring", "frame", "brightcut"] }
   },
   "finish": {
-      "metal":   { "raw": [0.58, 0.40, 0.70], "polished": [0.24, 0.64, 0.90] },
-      "vinyl":   { "raw": [0.72, 0.28, 0.00], "polished": [0.48, 0.42, 0.00] },
-      "matte":   { "raw": [0.92, 0.15, 0.00], "polished": [0.80, 0.26, 0.00] },
-      "gloss":   { "raw": [0.40, 0.50, 0.00], "polished": [0.22, 0.62, 0.00] },
+      "metal":   { "raw": [0.58, 0.40, 0.80], "polished": [0.24, 0.64, 0.60] },
+      "vinyl":   { "raw": [0.72, 0.28, 0.00], "polished": [0.55, 0.50, 0.00] },
+      "matte":   { "raw": [0.92, 0.15, 0.00], "polished": [0.92, 0.26, 0.00] },
+      "gloss":   { "raw": [0.40, 0.50, 0.00], "polished": [0.30, 0.70, 0.00] },
       "crystal": { "raw": [0.20, 0.65, 0.00], "polished": [0.10, 0.75, 0.00] }
+  },
+  "finishByFamily": {
+      "mail":    { "raw": [0.45, 0.40, 0.85], "polished": [0.45, 0.64, 0.85] }
   },
   "inkRoles": { "ink.dark": 0.55, "ink.mid": 0.60, "ink.low": 0.80, "ink.channel": 0.88, "ink.lift": 1.15, "ink.bright": 1.25,
                 "ink.edge": "tiers.edgeHighlight", "brightLumaCap": 0.45, "brightRoles": ["ink.bright", "ink.edge"] },
@@ -70,19 +73,19 @@
                   "stud":    { "revolve": [[0, 1.0], [0.6, 0.9], [1, 0]], "hOverR": 0.75 },
                   "boss":    { "revolve": [[0, 1.0], [0.3, 0.95], [0.7, 0.5], [0.9, 0.15], [1, 0]], "hOverR": 0.50, "scale": 2.5 } },
                 "params": { "worn": { "pitch1": 0.060, "rOverPitch": 0.28, "inset": 0.022, "reliefMin": 0 }, "held": { "R": 0.003, "reliefMin": 0.006, "pitch1": 0.20 } },
-                "budget": { "perInstance": [65, 0, 0], "lookCap": 96 }, "role": "trim" },
+                "budget": { "perInstance": [65, 0, 0], "held": [65, 0, 0, 0], "lookCap": 96 }, "role": "trim" },
     "roll":   { "bind": ["edge", "ring"], "depth": { "v": "relief", "lodH": "relief", "lod0": "relief", "lod1": "ink", "lod2": "none" }, "axes": ["sharpness"],
                 "variants": { "round": { "superN": 2.0, "aspect": 1.0 }, "flat": { "superN": 3.5, "aspect": 0.5 },
                               "roped": { "superN": 2.0, "aspect": 1.0, "motif": "rope" }, "double": { "superN": 2.0, "aspect": 1.0, "count": 2, "gap": 0.3 } },
                 "params": { "worn": { "d": [0.010, 0.018], "proudMin": 0.015, "stationPlan": 0.02, "stationTurnDeg": 30 }, "held": { "d": 0.004, "proudMin": 0.002 } },
-                "budget": { "perInstance": [11, 0, 0], "lookCap": 10 }, "role": "trim" },
+                "budget": { "perInstance": [11, 0, 0], "held": [3, 3, 0, 0], "lookCap": 10 }, "role": "trim" },
     "ridge":  { "bind": ["face", "point", "seam", "path"], "depth": { "v": "relief", "lodH": "relief", "lod0": "relief", "lod1": "ink", "lod2": "none" }, "axes": ["density", "sharpness"],
                 "variants": { "medial":   { "section": [[-1, 0], [0, 1], [1, 0]], "width": 0.16 },
                               "flute":    { "section": [[-1, 0], [-0.5, 1], [0, 0], [0.5, 1], [1, 0]], "width": 0.08 },
                               "comb":     { "section": [[-1, 0], [-0.15, 1], [0.15, 1], [1, 0]], "width": 0.04 },
                               "meridian": { "section": [[-1, 0], [0, 1], [1, 0]], "width": 0.05 } },
                 "params": { "worn": { "fluteHeight": [0.006, 0.012], "combHeight": [0.030, 0.070], "pitch1": 0.060 }, "held": { "proud": 0.0015 } },
-                "budget": { "perInstance": [160, 0, 0], "lookCap": 24 }, "role": "body" },
+                "budget": { "perInstance": [160, 0, 0], "held": [1812, 856, 0, 0], "lookCap": 24 }, "role": "body" },
     "edgeProfile": { "bind": ["edge"], "depth": { "v": "byDepth", "lodH": "byDepth", "lod0": "byDepth", "lod1": "byDepth", "lod2": "byDepth" }, "axes": ["sharpness"],
                 "variants": { "scallop":  { "profile": [[0, 1], [0.1, 0.45], [0.3, 0.12], [0.5, 0], [0.7, 0.12], [0.9, 0.45], [1, 1]] },
                               "cusp":     { "profile": [[0, 0], [0.1, 0.45], [0.3, 0.85], [0.5, 1], [0.7, 0.85], [0.9, 0.45], [1, 0]] },
@@ -92,15 +95,15 @@
                               "undulate": { "profile": [[0, 0.5], [0.25, 0], [0.5, 0.5], [0.75, 1], [1, 0.5]] },
                               "pinked":   { "profile": [[0, 1], [0.5, 0], [1, 1]], "ink": true } },
                 "params": { "worn": { "shellPitchMin": 0.088, "panelPitch": [0.060, 0.090], "taper": 0.5, "silDepthMin": 0.032 }, "held": { "silDepthMin": 0.047 } },
-                "budget": { "perInstance": [252, 132, 132], "lookCap": 4 }, "role": "body" },
+                "budget": { "perInstance": [252, 132, 132], "held": [420, 252, 132, 132], "lookCap": 4 }, "role": "body" },
     "engrave": { "bind": ["edge", "ring", "seam", "face", "point", "path"], "depth": { "v": "ink", "lodH": "ink", "lod0": "ink", "lod1": "none", "lod2": "none" }, "axes": ["ornament", "density"],
                 "variants": { "border": { "region": "border" }, "band": { "region": "band" }, "field": { "region": "field" }, "radial": { "region": "field", "polar": true } },
                 "params": { "worn": { "borderPeriod": [0.024, 0.040], "fieldPeriod": [0.030, 0.060], "line": [0.004, 0.006], "inset": 0.012, "roughAdd": 0.15 },
                             "held": { "line": 0.0012, "period": [0.006, 0.012], "inset": 0.004, "roughAdd": 0.15 } },
-                "budget": { "perInstance": [0, 0, 0], "lookCap": 0 }, "role": "ink.dark" },
+                "budget": { "perInstance": [0, 0, 0], "held": [0, 0, 0, 0], "lookCap": 0 }, "role": "ink.dark" },
     "inlay":  { "bind": ["face", "point"], "depth": { "v": "relief", "lodH": "ink", "lod0": "ink", "lod1": "none", "lod2": "none" }, "axes": ["ornament"],
                 "variants": { "niello": { "role": "ink.dark" }, "bright": { "role": "ink.bright" } },
-                "params": { "worn": {}, "held": { "wire": 0.0008 } }, "budget": { "perInstance": [0, 0, 0], "lookCap": 0 }, "role": "ink.dark" },
+                "params": { "worn": {}, "held": { "wire": 0.0008 } }, "budget": { "perInstance": [0, 0, 0], "held": [51, 0, 0, 0], "lookCap": 0 }, "role": "ink.dark" },
     "strap":  { "bind": ["seam", "ring", "point", "path"], "depth": { "v": "relief", "lodH": "relief", "lod0": "relief", "lod1": "ink", "lod2": "none" }, "axes": ["elaboration"],
                 "variants": {
                   "strap":         { "section": { "superN": 4.0, "aspect": 0.2 } },
@@ -112,11 +115,11 @@
                   "chape":         { "parts": [ { "id": "chape", "kind": "slab", "center": [0, 0, 0], "half": [0.5, 0.5, 0.12], "bevel": 0.2 } ] },
                   "keeper":        { "parts": [ { "id": "keeper", "kind": "slab", "center": [0, 0, 0], "half": [0.12, 0.55, 0.10], "bevel": 0.3 } ] } },
                 "params": { "worn": { "width": 0.020, "thick": 0.004, "holePitch": 0.020 }, "held": { "width": 0.010, "thick": 0.002 } },
-                "budget": { "perInstance": [51, 0, 0], "lookCap": 8 }, "role": "leather" },
+                "budget": { "perInstance": [51, 0, 0], "held": [51, 51, 0, 0], "lookCap": 8 }, "role": "leather" },
     "stitch": { "bind": ["edge", "seam", "path"], "depth": { "v": "ink", "lodH": "ink", "lod0": "ink", "lod1": "none", "lod2": "none" }, "axes": ["sharpness", "precision"],
                 "variants": { "row": { "dash": 1.0, "gap": 0.6 }, "quilt": { "dash": 1.0, "gap": 0.4, "double": true } },
                 "params": { "worn": { "dash": [0.006, 0.004], "inset": 0.008 }, "held": { "dash": 0.004, "inset": 0.002 } },
-                "budget": { "perInstance": [0, 0, 0], "lookCap": 0 }, "role": "ink.dark" },
+                "budget": { "perInstance": [0, 0, 0], "held": [0, 0, 0, 0], "lookCap": 0 }, "role": "ink.dark" },
     "crest":  { "bind": ["point", "edge", "path"], "depth": { "v": "sil", "lodH": "sil", "lod0": "sil", "lod1": "sil", "lod2": "sil" }, "axes": ["sharpness"],
                 "variants": {
                   "_": "CBS part templates in the crest box: x along the anchor's outward normal (the call's height L), y across (W), z along the edge or path (T); scaled by §3.9.12.3's rule.",
@@ -136,14 +139,14 @@
                   "liripipe":      { "parts": [ { "id": "tail", "kind": "loft", "ctrl": [[0, 0, 0], [0.4, -0.1, 0], [1, -0.35, 0]], "prof": [[0, 0.35, 0.20], [1, 0.06, 0.04]], "caps": ["flat", "round"] } ] },
                   "wing":          { "parts": [ { "id": "wing", "kind": "slab", "center": [0.5, 0, 0], "half": [0.5, 0.5, 0.05], "bevel": 0.25, "taper": 0.3 } ] } },
                 "params": { "worn": { "rootIn": 0.25 }, "held": { "rootIn": 0.25, "beadR": 0.006, "silLod1Min": 0.045 } },
-                "budget": { "perInstance": [101, 47, 47], "lookCap": 12 }, "role": "body" },
+                "budget": { "perInstance": [101, 47, 47], "held": [401, 401, 185, 117], "lookCap": 12 }, "role": "body" },
     "setting": { "bind": ["point"], "depth": { "v": "relief", "lodH": "relief", "lod0": "relief", "lod1": "none", "lod2": "none" }, "axes": ["elaboration"],
                 "variants": {
                   "bezel":    { "parts": [ { "id": "ring", "kind": "loft", "ctrl": [[0, -0.5, 0], [0.5, 0, 0], [0, 0.5, 0], [-0.5, 0, 0], [0, -0.5, 0]], "prof": [[0, 0.12, 0.12], [1, 0.12, 0.12]], "caps": ["flat", "flat"] },
                                            { "id": "stone", "kind": "blob", "center": [0, 0, 0.1], "radii": [0.42, 0.42, 0.25], "e": 2.0 } ] },
                   "cabochon": { "parts": [ { "id": "stone", "kind": "blob", "center": [0, 0, 0.1], "radii": [0.5, 0.5, 0.3], "e": 2.0 } ] } },
                 "params": { "worn": {}, "held": { "rMin": 0.008 } },
-                "budget": { "perInstance": [52, 0, 0], "lookCap": 4, "_": "re-measured at JF (F2b-2): bezel 77, cabochon 26 at LOD0; the median per setting, rounded up" }, "role": "trim" }
+                "budget": { "perInstance": [52, 0, 0], "held": [52, 52, 0, 0], "lookCap": 4, "_": "re-measured at JF (F2b-2): bezel 77, cabochon 26 at LOD0; the median per setting, rounded up" }, "role": "trim" }
   },
   "trimKits": {
     "edge.metal":       { "material": "metal", "calls": [
@@ -166,6 +169,6 @@
                             { "m": "engrave", "variant": "band", "from": 4, "params": { "motif": "rope", "role": "ink.bright" } } ] }
   },
   "keepouts": { "glyphReserve": { "chest": { "s": [0.62, 0.74], "theta": [-40, 40] }, "forearm": { "s": [0.60, 0.80], "theta": [60, 120] } }, "featurePad": 0.010 },
-  "levels": { "hTiles": 6, "hCellDiv": 2, "vArmCellDiv": 4, "hResident": 8, "hLeaveTiles": 7, "hStealTiles": 0.5 },
-  "budgets": { "patternsPerFragment": 2, "inkRegionsPerLook": 16 }
+  "levels": { "hTiles": 6, "hCellDiv": 2, "vArmCellDiv": 4, "hResident": 8, "hLeaveTiles": 7, "hStealTiles": 0.5, "sharpDeg": 35 },
+  "budgets": { "patternsPerFragment": 2, "inkRegionsPerLook": 64 }
 }

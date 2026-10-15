@@ -357,8 +357,16 @@ public static class SurfaceChart
             // a broken strip - and an exact index always wins over a reached one, so two neighbouring regions keep their
             // own vertices. u is tested modulo the record's wrap (InkRegion.Wrap): a record across theta 0 reaches the
             // vertices on both sides of the chart's seam.
+            //
+            // FW1 (review-2 note N16 item 2): a vertex has ONE field slot, so a full-chart surface record
+            // (InkRegions.FieldEverywhere: the mail rings, the quilting, what the layer IS) would shadow every bounded
+            // ornament field on its piece if it were taken in table order. A bounded field record wins wherever it reaches
+            // (exact, then within reach, as before), and the full-chart record fills only the vertices no bounded field
+            // reaches: an ornament field keeps its region and the surface pattern fills the rest, whatever order the
+            // emitters wrote them in. With no full-chart record in the table this is the pass JF wrote, record for record.
             var field = (byte)InkRegions.NoRegionByte;
             var border = InkRegions.NoRegionFloat;
+            var everywhere = -1;
             for (var pass = 0; pass < 2 && (field == InkRegions.NoRegionByte || border < 0); pass++)
             {
                 var grow = pass == 0 ? 0.0 : RegionReachCells * cell;
@@ -366,10 +374,15 @@ public static class SurfaceChart
                 {
                     var rec = table[r];
                     if (!Reaches(rec, us[v], vs[v], grow)) continue;
-                    if (rec.Kind == "field") { if (field == InkRegions.NoRegionByte) field = (byte)r; }
+                    if (rec.Kind == "field")
+                    {
+                        if (InkRegions.IsEverywhere(rec)) { if (everywhere < 0) everywhere = r; }
+                        else if (field == InkRegions.NoRegionByte) field = (byte)r;
+                    }
                     else if (border < 0) border = r;
                 }
             }
+            if (field == InkRegions.NoRegionByte && everywhere >= 0) field = (byte)everywhere;
 
             var seam = SeamWeight(side, v);
             if (lod0 && part.BindSpace) seam = Math.Min(seam, PoleWeight(l));

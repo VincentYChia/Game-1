@@ -89,7 +89,7 @@ internal static class ToyBodies
 
     /// <summary>Every token the fidelity switches can write (recipe and part level): none may appear on an enemy.</summary>
     internal static readonly string[] Tokens =
-        ["|RingMax=", "|RingSnap=", "|CreaseDeg=", "|BlobMax=", "|SlabMax=", "|PieceLevels=", "Lods:", "ThetaT:"];
+        ["|RingMax=", "|RingSnap=", "|CreaseDeg=", "|BlobMax=", "|SlabMax=", "|PieceLevels=", "Lods:", "ThetaT:", "|SharpDeg="];
 }
 
 /// <summary>
@@ -306,6 +306,7 @@ public class LevelMaskTests
             var text = r.CanonicalText();
             foreach (var t in ToyBodies.Tokens) Assert.DoesNotContain(t, text);
             Assert.Null(r.PieceLevels);
+            Assert.Null(r.SharpDeg);
             Assert.All(r.Parts, p => Assert.Null(p.Lods));
             Assert.All(r.Parts.OfType<LoftDef>(), l => Assert.Null(l.ThetaT));
             Assert.EndsWith("|MesherVersion=1", text);

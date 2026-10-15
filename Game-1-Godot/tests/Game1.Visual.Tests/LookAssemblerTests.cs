@@ -702,8 +702,9 @@ public class LookAssemblerTests
     // ==================================================================================================================
 
     /// <summary>A detail library with every required member and nothing in it (the LookContextTests fixture): enough
-    /// for a legacy look, whose untiered pieces never read a row, and for the region cap (16).</summary>
-    private static GearDetailsConfig EmptyLibrary() => new()
+    /// for a legacy look, whose untiered pieces never read a row, and for the region cap (16 by default, F2d's; FW1's
+    /// table cases ask for their own).</summary>
+    private static GearDetailsConfig EmptyLibrary(int regionCap = 16) => new()
     {
         DetailVersion = 1,
         Depths = new DepthThresholds(2.0, 1.5, 3.0, 6.0, 0.032),
@@ -718,7 +719,7 @@ public class LookAssemblerTests
         TrimKits = new Dictionary<string, TrimKit>(StringComparer.Ordinal),
         KeepOuts = new KeepOutRows([], 0.010),
         Levels = new DetailLevels(6, 2, 4, 8, 7, 0.5),
-        Budgets = new DetailBudgets(2, 16),
+        Budgets = new DetailBudgets(2, regionCap),
         Idioms = new Dictionary<string, IdiomRow>(StringComparer.Ordinal),
         TagDetails = [],
         HeldBudgets = null,
@@ -917,9 +918,12 @@ public class LookAssemblerTests
     /// and every channel level took LOD0's scale per part: u and v move with the part's corrected length and
     /// circumference, and the seam split's copied vertices with them, since the LOD0 split reads u back at half
     /// precision against half the wrap; the legacy Assemble core, and so every [peoplehash] line, does not move):
-    /// equal there, here, and on 1 and 8 threads.</summary>
-    private const ulong PeopleHashLod0 = 0x014E530560400B80UL;
-    private const ulong PeopleHashLodH = 0xA4F4A0F2ECA680E5UL;
+    /// equal there, here, and on 1 and 8 threads. Retyped by FW1 (2026-10-15) from its sandbox's suite run: the hash covers
+    /// the packed INK table as the shader receives it, which is MaxRecords x 12 floats, and the table grew from 16 records
+    /// to 64 (review-2 note N16), so 576 more zero floats are hashed; no vertex byte of this look moved (its pieces are
+    /// untiered and it wants no records).</summary>
+    private const ulong PeopleHashLod0 = 0x6E7C1B4724B72C69UL;
+    private const ulong PeopleHashLodH = 0x05232173F2771F7CUL;
 
     [Fact]
     public void PeopleHashIsTypedAndThreadFree()
@@ -1022,8 +1026,72 @@ public class LookAssemblerTests
             }
         }
         Assert.True(fieldHits > 0 && borderHits > 0, $"the fixture must reach both kinds ({fieldHits}/{borderHits})");
-        // The packed table is the shader's: 16 records, unused ones zero.
+        // The packed table is the shader's: MaxRecords records (64 since FW1, N16), unused ones zero.
         Assert.Equal(InkRegions.MaxRecords * InkRegions.FloatsPerRecord, InkRegions.Pack(arr.Regions).Length);
+    }
+
+    /// <summary>
+    /// FW1 (review-2 note N16, RV4R2-50; T101's look half): a head-to-toe figure's surfaces are ONE full-chart record per
+    /// drawing and are never dropped. Every mesh of a heavy T4 figure (base and pieces) wants the full-chart record of one
+    /// of four drawings (mail, quilting, leather, planished plate: what each layer IS), and the base also wants six
+    /// ornament borders of six distinct drawings, so the look wants 4 + 6 records against a cap of 8. The table keeps the
+    /// four surfaces first; every charted vertex of every mesh carries its own mesh's surface; the two ornament records
+    /// past the cap are said (one notice each, besides T52's over line) and their vertices carry the MISS index (drawn in
+    /// the marked colour, D21), never "no record". Mutation (FW1's records): JF's Remap (a record past the cap pointing at
+    /// no record) turns the miss half red.
+    /// </summary>
+    [Fact]
+    public void SurfacesAreOneRecordPerDrawingAndAnOverCapRecordIsAMiss()
+    {
+        const int cap = 8;
+        var asm = PeopleAssembler(EmptyLibrary(cap));
+        var look = PlayerLookOf(Dress(("helmet", "heavy", 4), ("chestplate", "heavy", 4), ("gauntlets", "heavy", 4), ("leggings", "heavy", 4), ("boots", "heavy", 4)));
+        var (bm, pieces) = FreshMeshes(asm, look, levelH: false);
+        var meshes = pieces.Cast<PeopleMesh>().Prepend(bm).ToList();
+        InkRegion[] drawings =
+        [
+            InkRegions.FieldEverywhere("mail.riveted", "ink.dark", 0.020f, 0.45f), InkRegions.FieldEverywhere("quilt.diamond", "ink.dark", 0.060f, 0.25f),
+            InkRegions.FieldEverywhere("leather.grain", "ink.dark", 0.012f, 0.10f), InkRegions.FieldEverywhere("metal.planished", "ink.dark", 0.030f, 0.12f),
+        ];
+        string[] motifs = ["pearl", "rope", "meander", "interlace", "line", "doubleLine"];
+        var borders = motifs.Select((m, i) => new InkRegion(0f, 100f, 0.06f * i, 0.06f * i + 0.05f, "border", m, "ink.mid", 0.025f, 0.4f, 0.012f)).ToList();
+        for (var m = 0; m < meshes.Count; m++)
+            meshes[m].SetDetailInputs("0", [], m == 0 ? borders.Prepend(drawings[0]).ToList() : [drawings[m % 4]]);
+        _out.WriteLine($"{meshes.Count} meshes (the base and {pieces.Length} pieces)");
+        Assert.True(meshes.Count >= 8, $"a heavy head-to-toe figure has only {meshes.Count} meshes");
+
+        var arr = asm.AssemblePeople(look, bm, pieces, "0", out var notices);
+        foreach (var n in notices.Where(n => n.StartsWith("[details]", StringComparison.Ordinal))) _out.WriteLine(n);
+        Assert.Equal(cap, arr.Regions.Count);
+        Assert.Equal(drawings, arr.Regions.Take(4));
+        Assert.Contains(notices, n => n.Contains("over its cap 8 (T52)", StringComparison.Ordinal));
+        Assert.Equal(2, notices.Count(n => n.Contains("its vertices draw the miss", StringComparison.Ordinal)));
+
+        var core = asm.Assemble(look, bm, pieces, 0, out _, out var src);
+        var surfaced = new int[meshes.Count];
+        int misses = 0, kept = 0;
+        for (var o = 0; o < core.Positions.Length; o++)
+        {
+            var m = src.Mesh[o] + 1;
+            var chart = asm.ChartOf(meshes[m], "0");
+            var field = arr.Custom3[o * 4];
+            var border = SurfaceChart.ReadC2(arr.Custom2, SurfaceChart.ChannelPrecision.Half, o, 3);
+            if (chart.Custom3[src.Vertex[o] * 4] != InkRegions.NoRegionByte)
+            {
+                Assert.True(field < cap, $"vertex {o} of mesh {m}: field index {field}");
+                Assert.Equal(drawings[m == 0 ? 0 : m % 4], arr.Regions[field]);
+                surfaced[m]++;
+            }
+            var localBorder = SurfaceChart.ReadC2(chart.Custom2, chart.Precision, src.Vertex[o], 3);
+            if (m != 0 || localBorder < 0) continue;
+            // The base's border records sit in the table after the surface, in wanted order: index 4 + i for border i.
+            var want = 4 + (int)localBorder - 1;
+            if (want >= cap) { Assert.Equal(InkRegions.MissFloat, border); misses++; }
+            else { Assert.Equal(want, (int)border); kept++; }
+        }
+        Assert.All(Enumerable.Range(0, meshes.Count), m => Assert.True(surfaced[m] > 0, $"mesh {m} carries no surface on any vertex"));
+        _out.WriteLine($"border vertices kept {kept}, drawn as the miss {misses}");
+        Assert.True(kept > 0 && misses > 0, $"the fixture must reach a kept and an over-cap border ({kept}/{misses})");
     }
 
     [Fact]
@@ -1257,13 +1325,16 @@ public class LookAssemblerTests
     }
 
     /// <summary>Spec 3.7.10's finish rows lerped by q = (t - 1) / 3 and written as unorm8 (CUSTOM0.g, CUSTOM0.b,
-    /// CUSTOM1.a), typed: rough falls and spec rises with the tier on every class, and only metal has metal.</summary>
+    /// CUSTOM1.a), typed: spec rises with the tier on every class, rough never rises (FW1: matte keeps 0.92, cloth does not
+    /// polish), and only metal has metal, falling as it polishes (FW1, the joint window's item 3: 0.80 to 0.60, so polish
+    /// holds or lifts the value instead of mirroring the sky's dark half; JF's row read T4 darker than T3). Re-typed by FW1
+    /// from the rows as FinishRow lerps them and BodyMesher.Unorm8 rounds them, and confirmed by the run.</summary>
     private static readonly Dictionary<string, (string Material, (byte R, byte S, byte M)[] Tiers)> TypedFinish = new(StringComparer.Ordinal)
     {
-        ["metal"] = ("iron", [(148, 102, 179), (119, 122, 196), (90, 143, 213), (61, 163, 230)]),
-        ["vinyl"] = ("leather", [(184, 71, 0), (163, 83, 0), (143, 95, 0), (122, 107, 0)]),
-        ["matte"] = ("cloth", [(235, 38, 0), (224, 48, 0), (214, 57, 0), (204, 66, 0)]),
-        ["gloss"] = ("chitin", [(102, 128, 0), (87, 138, 0), (71, 148, 0), (56, 158, 0)]),
+        ["metal"] = ("iron", [(148, 102, 204), (119, 122, 187), (90, 143, 170), (61, 163, 153)]),
+        ["vinyl"] = ("leather", [(184, 71, 0), (169, 90, 0), (155, 109, 0), (140, 128, 0)]),
+        ["matte"] = ("cloth", [(235, 38, 0), (235, 48, 0), (235, 57, 0), (235, 66, 0)]),
+        ["gloss"] = ("chitin", [(102, 128, 0), (94, 145, 0), (85, 162, 0), (77, 179, 0)]),
         ["crystal"] = ("crystal", [(51, 166, 0), (43, 174, 0), (34, 183, 0), (26, 191, 0)]),
     };
 
@@ -1284,6 +1355,7 @@ public class LookAssemblerTests
             for (var t = 1; t <= 4; t++)
             {
                 var piece = new LookPiece("x", material, 1, "TORSO", "body", "chestplate", "") { Tier = t, Stratum = "rigid" };
+                _out.WriteLine($"{cls} T{t}: {asm.FinishBytesOf(piece)!.Value}");
                 Assert.Equal(tiers[t - 1], asm.FinishBytesOf(piece)!.Value);
             }
         }

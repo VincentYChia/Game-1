@@ -303,6 +303,23 @@ public sealed class BodyRecipe
     /// normals split where a dihedral exceeds this many degrees (35). Null: today's smooth emitters.</summary>
     public float? CreaseDeg { get; set; }
 
+    /// <summary>
+    /// SHARP RIMS on the MASS surface (FW1; PEOPLE_AND_GEAR_BUILD_SPEC 5.12.2, the joint window's item 1): a Surface Nets
+    /// cell whose crossing normals spread by more than this many degrees takes its FEATURE vertex (the point that best
+    /// fits every crossing's tangent plane, BodyMesher.FeatureVertex) instead of the mass point Newton then slides onto
+    /// one face. Null, the default, is today's Surface Nets exactly.
+    ///
+    /// WHY. A flat-capped shell's rim is a 90 degree corner that the lattice almost never meets: each corner cell's mass
+    /// point falls a different distance inside it, and Newton projects it onto whichever face is nearer, so the rim
+    /// was cut by a chamfer of up to two cells at LOD0 that changed size round the loop (a sawtooth on the silhouette,
+    /// 0.023 plan of spread at LOD0 and 0.007 at LOD-H on the details sheet's bracer), and a trim kit's roll, seated on
+    /// the true rim, floated off it by up to 0.017 plan (JF's flag 3). With the feature vertex the rim is the corner
+    /// itself at every level, so the shell's edge is crisp and the roll sits where its seat says. A recipe opts in (a
+    /// tiered layered piece, a held part, the details sheet's hosts); every enemy and every legacy people recipe leaves
+    /// it null, so their meshes and hashes cannot move (T16).
+    /// </summary>
+    public float? SharpDeg { get; set; }
+
     /// <summary>The DETAIL blob longitude cap; null reads today's literal <see cref="BodyGeometry.BlobMaxDefault"/>
     /// (24, fact 169).</summary>
     public int? BlobMax { get; set; }
@@ -393,6 +410,8 @@ public sealed class BodyRecipe
         if (BlobMax is { } blobMax) sb.Append("|BlobMax=").Append(blobMax.ToString(CultureInfo.InvariantCulture));
         if (SlabMax is { } slabMax) sb.Append("|SlabMax=").Append(slabMax.ToString(CultureInfo.InvariantCulture));
         if (PieceLevels is { } levels) sb.Append("|PieceLevels=").Append(Canon.Str(levels));
+        // FW1's switch, last and by the same rule (null on every enemy and every legacy people recipe).
+        if (SharpDeg is { } sharp) sb.Append("|SharpDeg=").Append(Canon.Num(sharp));
         return sb.ToString();
     }
 

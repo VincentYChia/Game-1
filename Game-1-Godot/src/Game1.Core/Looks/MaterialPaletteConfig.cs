@@ -20,7 +20,23 @@ public sealed record FlairSwatches(string Glyph, double GlyphEmit, string Glint,
 /// tiers 3-4, so a tier read never rests on it) and <see cref="Anisotropy"/> the stretch of the highlight along the
 /// part's grain (the TANGENT: quilting channels 0.15, fur strands 0.40). Each is a fraction in [0, 1].
 /// </summary>
-public sealed record PbrRow(double Sheen, double Clearcoat, double Anisotropy);
+public sealed record PbrRow(double Sheen, double Clearcoat, double Anisotropy)
+{
+    /// <summary>
+    /// FW1 (the joint window's item 4; spec 5.12.7): the share of the family's own occlusion - its surface pattern's
+    /// cavity (mail ring holes, quilting seams) and its contact AO - that reaches the DIRECT light (Godot's
+    /// AO_LIGHT_AFFECT), a fraction in [0, 1]. A closed surface keeps F2e's 0.3 (baked contact darkens the ambient and
+    /// only partly the sun, B5). A PERMEABLE layer differs in kind: the sun that falls into the gaps between mail rings
+    /// lands on the coat beneath and does not come back, so the rings' own shadowing darkens the direct light too, and at
+    /// play distance, where a ring is under a pixel, that is most of what mail looks like against a plate of the same
+    /// steel (B2). The family's response, never its colour: its albedo is untouched (C8, C9). Optional in the file
+    /// (absent reads 0.3, F2e's constant), so every row written before FW1 reads as before.
+    /// </summary>
+    public double CavityLight { get; init; } = DefaultCavityLight;
+
+    /// <summary>F2e's AO_LIGHT_AFFECT, the cavity light share of a family whose row does not set its own.</summary>
+    public const double DefaultCavityLight = 0.3;
+}
 
 /// <summary>
 /// material-palette.json: the ONE material table for people gear (people spec 3.4, D18), keyed by material and
@@ -131,7 +147,7 @@ public sealed class MaterialPaletteConfig
         Pbr = new Dictionary<string, PbrRow>(StringComparer.Ordinal)
         {
             ["metal"] = new(0.0, 0.0, 0.0),
-            ["mail"] = new(0.0, 0.0, 0.0),
+            ["mail"] = new(0.0, 0.0, 0.0) { CavityLight = 0.7 },
             ["leather"] = new(0.0, 0.4, 0.0),
             ["cloth"] = new(0.25, 0.0, 0.0),
             ["quilted"] = new(0.20, 0.0, 0.15),
@@ -195,10 +211,13 @@ public sealed class MaterialPaletteConfig
         var pbr = r.Field(root, "pbr", "", d.Pbr, (n, p) => r.Map(n, p, (e, ep) =>
         {
             var o = r.Obj(e, ep);
-            r.OnlyKnown(o, ep, "sheen", "clearcoat", "anisotropy");
+            r.OnlyKnown(o, ep, "sheen", "clearcoat", "anisotropy", "cavityLight");
             return new PbrRow(r.Num(r.Required(o, "sheen", ep), ep + ".sheen"),
                               r.Num(r.Required(o, "clearcoat", ep), ep + ".clearcoat"),
-                              r.Num(r.Required(o, "anisotropy", ep), ep + ".anisotropy"));
+                              r.Num(r.Required(o, "anisotropy", ep), ep + ".anisotropy"))
+            {
+                CavityLight = o["cavityLight"] is { } cl ? r.Num(cl, ep + ".cavityLight") : PbrRow.DefaultCavityLight,
+            };
         }));
         var fixedRoles = r.Field(root, "fixed", "", d.Fixed, (n, p) => r.Map(n, p, (e, ep) =>
         {
@@ -225,7 +244,7 @@ public sealed class MaterialPaletteConfig
         // The pbr numbers are fractions the shader writes straight into RIM, CLEARCOAT and ANISOTROPY: outside [0, 1] a
         // sheen would out-shine its own albedo and an anisotropy would invert the grain, so each one is a notice.
         foreach (var (family, row) in pbr)
-            foreach (var (name, v) in new[] { ("sheen", row.Sheen), ("clearcoat", row.Clearcoat), ("anisotropy", row.Anisotropy) })
+            foreach (var (name, v) in new[] { ("sheen", row.Sheen), ("clearcoat", row.Clearcoat), ("anisotropy", row.Anisotropy), ("cavityLight", row.CavityLight) })
                 if (v is < 0 or > 1 || double.IsNaN(v))
                     r.Notice($"pbr.{family}.{name}: {LookConfigReader.F(v)} is outside [0, 1]");
         // Spec 3.7.4: the detail library draws these three roles from this block; a missing one has nothing to draw.

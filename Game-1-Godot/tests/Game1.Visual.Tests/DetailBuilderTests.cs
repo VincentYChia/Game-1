@@ -1298,9 +1298,12 @@ public class DetailBuilderTests
     }
 
     /// <summary>
-    /// A value-only kind called in a SURFACE role (edge.leather's T3 contrast stitching in <c>thread</c>, spec 3.7.4) still
-    /// draws - its record in the stitch holes' ink.dark, since an INK record carries value only (D176) - and the swap is
-    /// said once per host, module and role, so the lost hue stays visible until request F2b-3 is answered.
+    /// A value-only kind called in a SURFACE role. Request F2b-3, answered by FW1: edge.leather's T3 contrast stitching in
+    /// the FIXED role <c>thread</c> (spec 3.7.4) draws its records in the stitch holes' ink.dark with the thread riding the
+    /// record as its surface (InkRegion.Surface), so the detail shader paints the dash in the thread swatch: nothing is lost
+    /// and nothing is said. A surface role with no fixed swatch (a material's own, <c>leather</c>) has nothing a record can
+    /// carry, so it still draws value-only and the swap is said once per host, module and role (never silent).
+    /// Mutation (FW1's records): the stitch emitter writing no surface turns the thread half red.
     /// </summary>
     [Fact]
     [Trait(PeopleTestGates.Trait, PeopleTestGates.Gate)]
@@ -1311,13 +1314,97 @@ public class DetailBuilderTests
         var thread = new JsonObject { ["role"] = "thread" };
         var o = DetailBuilder.Build(host, [DetailFixture.Call(id, "stitch", "row", "edge.lower", thread),
                                            DetailFixture.Call(id, "stitch", "row", "edge.upper", (JsonObject)thread.DeepClone())], Lib, null);
-        var notice = Assert.Single(o.Notices);
-        Assert.Contains("surface role 'thread'", notice, StringComparison.Ordinal);
-        Assert.Contains("F2b-3", notice, StringComparison.Ordinal);
+        Assert.Empty(o.Notices);
         Assert.Equal(2, o.Ink.Count);
-        Assert.All(o.Ink, r => Assert.Equal("ink.dark", r.Role));
+        Assert.All(o.Ink, r => Assert.Equal(("ink.dark", "thread"), (r.Role, r.Surface)));
+        Assert.All(InkRegions.Pack(o.Ink).Chunk(InkRegions.FloatsPerRecord).Take(2), f => Assert.Equal(1f, f[InkRegions.OffSurface]));
+
+        var leather = new JsonObject { ["role"] = "leather" };
+        var said = DetailBuilder.Build(host, [DetailFixture.Call(id, "stitch", "row", "edge.lower", leather),
+                                              DetailFixture.Call(id, "stitch", "row", "edge.upper", (JsonObject)leather.DeepClone())], Lib, null);
+        var notice = Assert.Single(said.Notices);
+        Assert.Contains("surface role 'leather'", notice, StringComparison.Ordinal);
+        Assert.Equal(2, said.Ink.Count);
+        Assert.All(said.Ink, r => Assert.Equal(("ink.dark", (string?)null), (r.Role, r.Surface)));
+
         var plain = DetailBuilder.Build(host, [DetailFixture.Call(id, "stitch", "row", "edge.lower")], Lib, null);
         Assert.Empty(plain.Notices);
+        Assert.All(plain.Ink, r => Assert.Null(r.Surface));
+    }
+
+    /// <summary>The line's total turning, in degrees, from its samples' tangents.</summary>
+    private static double TurningDeg(DetailBuilder.FieldAnchor a)
+    {
+        var turn = 0.0;
+        for (var k = 1; k < a.Samples.Count; k++)
+            turn += Math.Acos(Math.Clamp(a.Samples[k - 1].T.Dot(a.Samples[k].T), -1f, 1f)) * 180 / Math.PI;
+        return turn;
+    }
+
+    /// <summary>The distance from a point to a polyline (the line's samples, closed when the line is).</summary>
+    private static float DistanceToLine(Vector3 p, DetailBuilder.FieldAnchor a)
+    {
+        var best = float.MaxValue;
+        var n = a.Samples.Count;
+        for (var k = 0; k < (a.Closed ? n : n - 1); k++)
+        {
+            var s0 = a.Samples[k].P;
+            var s1 = a.Samples[(k + 1) % n].P;
+            var d = s1 - s0;
+            var t = d.LengthSquared() > 0 ? Math.Clamp((p - s0).Dot(d) / d.LengthSquared(), 0f, 1f) : 0f;
+            best = Math.Min(best, (p - (s0 + d * t)).Length());
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// FW1 (JF's flag 4: "crests run tangent on curved edges"). A crest that spans a CURVED line bends with it: the
+    /// shell span's hem turns 200 degrees round the torso, and a comb along it (spec 3.7.5's comb, a fin along a helm's
+    /// meridian or a brow band) placed rigidly on the middle sample's tangent would leave the hem by the span's sagitta
+    /// (about 0.16 here) at both ends - a straight plank standing off the curve. Each part whose rigid placement would
+    /// leave its line by more than the seat gap is swept along it instead: one loft whose stations take the line's own
+    /// frame at their own arc, so every station sits within the crest's own height of the hem. A haute on the same hem - a
+    /// plate thin along the run, hanging from it - departs by less than its root is sunk, so it stays the rigid slab it was
+    /// drawn as (its taper and bevel kept; FW1's second pass swept it into a block). Mutations (FW1's records): the sweep
+    /// never taken (the seat gap raised past any departure) leaves the comb a rigid slab, and the root depth left out of
+    /// the float test sweeps the haute: each turns this red.
+    /// </summary>
+    [Fact]
+    [Trait(PeopleTestGates.Trait, PeopleTestGates.Gate)]
+    public void ACrestBendsWithItsCurvedLine()
+    {
+        var id = "fix.shell.span";
+        var host = DetailFixture.Host(id, 4);
+        var line = host.Anchors.Anchors.Where(a => a.Kind == GearGrammar.AnchorKind.Edge && GearGrammar.EdgeTakesModules(DetailBuilder.EdgeClassOf(a)))
+                       .OrderByDescending(TurningDeg).ThenBy(a => a.Name, StringComparer.Ordinal).First();
+        _out.WriteLine($"line {DetailBuilder.FullName(line)}: {line.Samples.Count} samples, turning {TurningDeg(line):0.#} degrees");
+        Assert.True(TurningDeg(line) > 90, $"the fixture's curved edge turns only {TurningDeg(line):0.#} degrees");
+        const double height = 0.05;
+        var o = DetailBuilder.Build(host, [DetailFixture.Call(id, "crest", "comb", DetailBuilder.FullName(line), new JsonObject { ["height"] = height })], Lib, null);
+        Assert.Empty(o.Notices);
+        var parts = o.Instances.SelectMany(i => i.Parts).ToList();
+        Assert.NotEmpty(parts);
+        var stations = 0;
+        foreach (var part in parts)
+        {
+            var kind = part["kind"]?.GetValue<string>();
+            Assert.True(kind == "loft", $"a comb part spanning a {TurningDeg(line):0}-degree hem is a rigid {kind}: it cannot follow the curve");
+            var ctrl = part["ctrl"]!.AsArray().Select(DetailFixture.V).ToList();
+            Assert.True(ctrl.Count >= 4, $"a swept comb has {ctrl.Count} stations");
+            foreach (var p in ctrl)
+            {
+                var d = DistanceToLine(p, line);
+                Assert.True(d <= height + 0.002, $"a comb station stands {d:0.####} from the hem (its height is {height})");
+                stations++;
+            }
+        }
+        _out.WriteLine($"{parts.Count} part(s), {stations} stations, every one within {height + 0.002} of the hem");
+
+        var haute = DetailBuilder.Build(host, [DetailFixture.Call(id, "crest", "haute", DetailBuilder.FullName(line), new JsonObject { ["height"] = height })], Lib, null);
+        Assert.Empty(haute.Notices);
+        var plate = Assert.Single(haute.Instances.SelectMany(i => i.Parts));
+        Assert.Equal("slab", plate["kind"]?.GetValue<string>());
+        Assert.NotNull(plate["taper"]);
     }
 
     /// <summary>
@@ -1474,10 +1561,17 @@ public class DetailBuilderTests
         var rim = new List<DetailCall> { DetailFixture.Call("fix.shield", "rivet", "boss", "edge.rim", new JsonObject { ["n"] = 8, ["R"] = 0.012 }) };
         var whole = DetailBuilder.Build(shield, rim, Lib, null);
         Assert.Equal(8, whole.Instances.Count);
-        var halved = DetailBuilder.Build(shield, rim, Lib, new DetailBuilder.BudgetShare(whole.Vertices.Lod0 / 2, 9999, 9999) { V = 99999 });
+        // FW1 (JF's flag 8): a held host counts by the row's HELD numbers (budget.held: V, LOD0, LOD1, LOD2 per unit). A
+        // held rivet meshes at V only (65 a head; at LOD0 it is under the cell, 0), where the worn row would have said 65
+        // at LOD0 too: so the share that halves an echo is V's, and the LOD0 count is the held row's.
+        var heldRow = Lib.Modules["rivet"].Budget.Held!;
+        Assert.Equal(8 * heldRow.V, whole.Vertices.V);
+        Assert.Equal(8 * heldRow.Lod0, whole.Vertices.Lod0);
+        Assert.Equal(0, heldRow.Lod0);
+        var halved = DetailBuilder.Build(shield, rim, Lib, new DetailBuilder.BudgetShare(9999, 9999, 9999) { V = whole.Vertices.V!.Value / 2 });
         Assert.Equal(4, halved.Instances.Count);
         Assert.Equal(["[details] degraded rivet@edge.rim n 8->4"], halved.Degraded);
-        var quarter = DetailBuilder.Build(shield, rim, Lib, new DetailBuilder.BudgetShare(whole.Vertices.Lod0 / 4, 9999, 9999) { V = 99999 });
+        var quarter = DetailBuilder.Build(shield, rim, Lib, new DetailBuilder.BudgetShare(9999, 9999, 9999) { V = whole.Vertices.V!.Value / 4 });
         Assert.Equal(2, quarter.Instances.Count);
         Assert.Equal(["[details] degraded rivet@edge.rim n 8->4", "[details] degraded rivet@edge.rim n 4->2"], quarter.Degraded);
     }

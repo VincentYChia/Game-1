@@ -479,6 +479,73 @@ public class PeopleShaderSourceTests
     }
 
     /// <summary>F2e's four mutations of spec 14.1.3.1, applied to the texts in memory; each must turn its check red.</summary>
+    /// <summary>The detail variants' table sizes as tokens (FW1, review-2 notes N16 item 3 and N17): the region array and
+    /// every region test name InkRegions' tokens, the sign stamp's array and clamp name the shape tokens, and no literal
+    /// count of JF's (48 vec4, 16 records, 208 floats, 25 the last row) is left; one line per variant that breaks it.</summary>
+    private static List<string> TableSizeProblems(IReadOnlyDictionary<string, string> all)
+    {
+        var problems = new List<string>();
+        foreach (var code in DetailCodes)
+        {
+            var text = all[code];
+            if (!text.Contains("uniform vec4 ink_regions[PD_INK_VEC4S];", StringComparison.Ordinal))
+                problems.Add($"{code}: the region array is not sized by PD_INK_VEC4S (Game1.Core.Looks.InkRegions.MaxRecords x 3)");
+            if (Count(text, "< PD_INK_RECORDS") < 2)
+                problems.Add($"{code}: the field and border region tests do not both compare with PD_INK_RECORDS");
+            foreach (var literal in new[] { "ink_regions[48]", "< 16)", "< 16 ", "shape_profile[208]", "clamp(s, 0, 25)" })
+                if (text.Contains(literal, StringComparison.Ordinal))
+                    problems.Add($"{code}: a literal table size '{literal}' is left (it can drift from the table it reads)");
+            if (code == "PeopleHeldDetailCode")
+            {
+                if (!text.Contains("uniform vec4 shape_profile[PD_SHAPE_VEC4S];", StringComparison.Ordinal))
+                    problems.Add($"{code}: the sign stamp's array is not sized by PD_SHAPE_VEC4S (two vec4 per loaded shape word)");
+                if (!text.Contains("clamp(s, 0, PD_SHAPE_LAST)", StringComparison.Ordinal))
+                    problems.Add($"{code}: the sign stamp's index does not clamp to PD_SHAPE_LAST (the loaded rows' last)");
+            }
+        }
+        return problems;
+    }
+
+    /// <summary>
+    /// FW1 (review-2 notes N16 item 3 and N17): the detail variants take their table sizes from the one source of each -
+    /// Game1.Core.Looks.InkRegions.MaxRecords for the region array and its tests, the loaded visual-rows.json for the sign stamp - through
+    /// Game1.Core.Looks.InkRegions.ComposeShader, which PeopleShaders runs at configure: so 64 records reach every region test, and a 27th
+    /// shape word gets its own row (54 vec4, clamp 26) instead of wearing row 25's outline. JF's literals put back are
+    /// red. Request F2b-3: the fragment draws a record's fixed surface swatch where its line is on.
+    /// </summary>
+    [Fact]
+    public void TheDetailTablesAreSizedFromTheirSources()
+    {
+        var (body, people) = Texts();
+        var all = Resolve(body, people);
+        Assert.Empty(TableSizeProblems(all));
+        foreach (var code in DetailCodes)
+        {
+            var text = Game1.Core.Looks.InkRegions.ComposeShader(all[code], 27);
+            Assert.Contains($"uniform vec4 ink_regions[{Game1.Core.Looks.InkRegions.MaxRecords * 3}];", text, StringComparison.Ordinal);
+            Assert.Equal(Count(all[code], "< PD_INK_RECORDS"), Count(text, $"< {Game1.Core.Looks.InkRegions.MaxRecords}"));
+            Assert.DoesNotContain("PD_INK_", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("PD_SHAPE_", text, StringComparison.Ordinal);
+            if (code == "PeopleHeldDetailCode")
+            {
+                Assert.Contains("uniform vec4 shape_profile[54];", text, StringComparison.Ordinal);
+                Assert.Contains("clamp(s, 0, 26)", text, StringComparison.Ordinal);
+            }
+        }
+        // JF's literal sizes as a fixture: red.
+        var jf = Resolve(body, people.Replace("uniform vec4 ink_regions[PD_INK_VEC4S];", "uniform vec4 ink_regions[48];", StringComparison.Ordinal)
+                                     .Replace("pd_fr < PD_INK_RECORDS", "pd_fr < 16", StringComparison.Ordinal)
+                                     .Replace("clamp(s, 0, PD_SHAPE_LAST)", "clamp(s, 0, 25)", StringComparison.Ordinal));
+        var red = TableSizeProblems(jf);
+        Assert.Contains(red, p => p.Contains("PD_INK_VEC4S", StringComparison.Ordinal));
+        Assert.Contains(red, p => p.Contains("PD_SHAPE_LAST", StringComparison.Ordinal));
+        // F2b-3: the border pass reads the record's surface code (its fourth float of the third vec4) and draws the swatch.
+        var detail = all["PeopleDetailCode"];
+        Assert.Contains("uniform vec4 ink_surface[3];", detail, StringComparison.Ordinal);
+        Assert.Contains("int pd_bs = int(pd_b2.w + 0.5);", detail, StringComparison.Ordinal);
+        Assert.Contains("pd_surf = ink_surface[clamp(pd_bs - 1, 0, 2)].rgb;", detail, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheDetailChecksSeeTheirMutations()
     {

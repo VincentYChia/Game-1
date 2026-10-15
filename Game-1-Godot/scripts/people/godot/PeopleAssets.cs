@@ -51,7 +51,7 @@ public sealed class LookAsset
     /// </summary>
     public ArrayMesh? LodH { get; set; }
 
-    /// <summary>Revision 4 (D176, spec 5.12.4): the look's INK region table packed (InkRegions.Pack: 16 x 12 floats), the
+    /// <summary>Revision 4 (D176, spec 5.12.4): the look's INK region table packed (InkRegions.Pack: MaxRecords x 12 floats, 64 x 12 since FW1), the
     /// array its detail material instance carries; empty for a look with no INK record (legacy looks), whose vertices all
     /// carry the "no region" sentinels.</summary>
     public float[] InkTable { get; init; } = [];

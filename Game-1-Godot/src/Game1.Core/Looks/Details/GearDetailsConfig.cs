@@ -49,6 +49,15 @@ public readonly record struct FinishTriple(float Rough, float Spec, float Metal)
 public sealed record FinishClassRow(string Class, FinishTriple Raw, FinishTriple Polished);
 
 /// <summary>
+/// FW1 (the joint window's item 4; spec 3.7.10 <c>finishByFamily</c>, 5.12.7): the finish of a SURFACE FAMILY whose
+/// response is its own rather than its shading class's, at T1 and T4, lerped by q exactly as a class row. Shipped: mail
+/// alone ("mail 0.45 plus mip variance, metal 0.85", spec 5.12.7): a field of rings is rough at every tier (its facets
+/// face every way, so a polished ring still scatters), so its tier read is the ring density (Q4) and the riveted rung
+/// (Q3's surface), never a polish that would make it a darker mirror. A family with no row takes its class's row.
+/// </summary>
+public sealed record FinishFamilyRow(string Family, FinishTriple Raw, FinishTriple Polished);
+
+/// <summary>
 /// <c>inkRoles</c> (spec 3.7.4): the value factor of each numeric ink role (every role of
 /// <see cref="GearGrammar.InkRoles"/> but <c>ink.edge</c>), the tier row <c>ink.edge</c> reads its factor from
 /// (<c>tiers.edgeHighlight</c>), the luma cap of the brightening roles and which roles it caps.
@@ -84,7 +93,22 @@ public sealed record DepthLadder(IReadOnlyList<string> V, IReadOnlyList<string> 
 
 /// <summary><c>budget</c> of a module row: the estimated vertices per instance at LOD0, LOD1 and LOD2 (F2b, AR4h and
 /// WE2a measure them) and the cap of instances per look (spec 3.7.5's last column).</summary>
-public sealed record ModuleBudget(int Lod0, int Lod1, int Lod2, int LookCap);
+public sealed record ModuleBudget(int Lod0, int Lod1, int Lod2, int LookCap)
+{
+    /// <summary>
+    /// FW1 (JF's flag 8; spec 3.7.10 <c>budget.held</c>): the estimated vertices per UNIT on a HELD host at V, LOD0, LOD1
+    /// and LOD2, measured like the worn row (DetailBuilderTests.MeasuresTheSharedBudgets on the held fixture hosts, the
+    /// median variant per unit, rounded up), or null for a module no held host draws (no <c>params.held</c>). WHY: a held
+    /// size block is in tiles and a held host's levels are V and LOD0-LOD2, so one instance of a held rivet or roll meshes
+    /// a different count than the worn row's (JF measured up to five times apart), and WE's budgets summed the worn
+    /// numbers. DetailBuilder counts a held host's instances by this row. An init member, so every positional record is
+    /// unchanged.
+    /// </summary>
+    public HeldModuleBudget? Held { get; init; }
+}
+
+/// <summary>FW1: a module's per-unit vertex estimate on a held host, at V, LOD0, LOD1 and LOD2 (<see cref="ModuleBudget.Held"/>).</summary>
+public sealed record HeldModuleBudget(int V, int Lod0, int Lod1, int Lod2);
 
 /// <summary>
 /// One module row in THE one schema (D173), shared or from an extension: <c>bind</c>, <c>depth</c> over the five
@@ -172,7 +196,19 @@ public sealed record KeepOutRows(IReadOnlyList<GlyphReserve> GlyphReserves, doub
 /// hTiles and hStealTiles is not negative (LodHRanking throws on both as well).
 /// </summary>
 public sealed record DetailLevels(double HTiles, int HCellDiv, int VArmCellDiv, int HResident, double HLeaveTiles,
-                                  double HStealTiles);
+                                  double HStealTiles)
+{
+    /// <summary>
+    /// FW1 (the joint window's item 1; spec 5.12.2 <c>levels.sharpDeg</c>): the crease angle above which a lattice cell
+    /// of a tiered (layered or held) recipe takes its FEATURE vertex (BodyRecipe.SharpDeg, BodyMesher.FeatureVertex), so
+    /// a shell's rim is the corner itself at every level - no chamfer for a trim roll to float off at LOD0, no sawtooth
+    /// round the rim at LOD-H. 35, the crease-loop emitter's split angle (spec 5.12.2): a corner a crease would split is a
+    /// corner the lattice must keep. The builders of tiered recipes read it (AR2a's LayerBuilder, WE2a's HeldBuilder; the
+    /// details sheet's hosts); an untiered (legacy) recipe never sets the switch. An init member: 0 where a record is
+    /// built positionally (a test fake), the file's value wherever the library is loaded.
+    /// </summary>
+    public double SharpDeg { get; init; }
+}
 
 /// <summary><c>budgets</c> (D176): at most this many pattern evaluations per fragment (one border or band, one field)
 /// and this many INK region records per look.</summary>
@@ -206,6 +242,10 @@ public sealed class GearDetailsConfig
     public required IReadOnlyDictionary<string, TierRow> Tiers { get; init; }
     /// <summary>The finish rows by shading class (metal, vinyl, matte, gloss, crystal in the shipped file).</summary>
     public required IReadOnlyDictionary<string, FinishClassRow> Finish { get; init; }
+    /// <summary>FW1: the finish rows by surface family (<c>finishByFamily</c>; mail in the shipped file), which override
+    /// their class's row for that family (FinishRow.For's family overload). Not required, so a library built in a test
+    /// with no such block has none.</summary>
+    public IReadOnlyDictionary<string, FinishFamilyRow> FinishByFamily { get; init; } = new Dictionary<string, FinishFamilyRow>(StringComparer.Ordinal);
     public required InkRoleTable InkRoles { get; init; }
     /// <summary>A material key to its surface family (<c>byMaterial</c>; a mail asset is <c>mail</c> whatever its metal).</summary>
     public required IReadOnlyDictionary<string, string> ByMaterial { get; init; }
@@ -642,7 +682,11 @@ internal sealed class DetailFile
                                       InkRoleTable InkRoles, IReadOnlyList<(string Material, string Family)> ByMaterial,
                                       IReadOnlyList<(string Family, IReadOnlyList<string> Patterns)> Surfaces,
                                       IReadOnlyList<PatternRow> Patterns, IReadOnlyList<string> Motifs, KeepOutRows KeepOuts,
-                                      DetailLevels Levels, DetailBudgets Budgets);
+                                      DetailLevels Levels, DetailBudgets Budgets)
+    {
+        /// <summary>FW1: <c>finishByFamily</c>, in file order (empty when the file has none).</summary>
+        public IReadOnlyList<FinishFamilyRow> FinishByFamily { get; init; } = [];
+    }
 
     // ---- lines -----------------------------------------------------------------------------------------------------
 
@@ -762,7 +806,7 @@ internal sealed class DetailFile
 
     private static readonly string[] SharedKeys =
     [
-        "depthsByPx", "tiers", "finish", "inkRoles", "byMaterial", "surfaces", "patterns", "motifs", "modules",
+        "depthsByPx", "tiers", "finish", "finishByFamily", "inkRoles", "byMaterial", "surfaces", "patterns", "motifs", "modules",
         "trimKits", "keepouts", "levels", "budgets",
     ];
 
@@ -788,6 +832,12 @@ internal sealed class DetailFile
             var finish = new List<FinishClassRow>();
             foreach (var (cls, node) in Entries(Obj(Required(root, "finish", ""), "finish")))
                 if (Row(() => ReadFinish(cls, node, "finish." + cls)) is { } f) finish.Add(f);
+            // FW1: the family rows (optional): the same raw/polished shape as a class row, keyed by surface family.
+            var finishByFamily = new List<FinishFamilyRow>();
+            if (root["finishByFamily"] is { } fbf)
+                foreach (var (fam, node) in Entries(Obj(fbf, "finishByFamily")))
+                    if (Row(() => ReadFinish(fam, node, "finishByFamily." + fam)) is { } f)
+                        finishByFamily.Add(new FinishFamilyRow(fam, f.Raw, f.Polished));
 
             var ink = ReadInkRoles(Obj(Required(root, "inkRoles", ""), "inkRoles"));
 
@@ -827,20 +877,26 @@ internal sealed class DetailFile
             var keepOuts = new KeepOutRows(reserves, Num(Required(keep, "featurePad", "keepouts"), "keepouts.featurePad"));
 
             var lv = Obj(Required(root, "levels", ""), "levels");
-            OnlyKnown(lv, "levels", "hTiles", "hCellDiv", "vArmCellDiv", "hResident", "hLeaveTiles", "hStealTiles");
+            OnlyKnown(lv, "levels", "hTiles", "hCellDiv", "vArmCellDiv", "hResident", "hLeaveTiles", "hStealTiles", "sharpDeg");
             var levels = new DetailLevels(Num(Required(lv, "hTiles", "levels"), "levels.hTiles"),
                                           Int(Required(lv, "hCellDiv", "levels"), "levels.hCellDiv"),
                                           Int(Required(lv, "vArmCellDiv", "levels"), "levels.vArmCellDiv"),
                                           Int(Required(lv, "hResident", "levels"), "levels.hResident"),
                                           Num(Required(lv, "hLeaveTiles", "levels"), "levels.hLeaveTiles"),
-                                          Num(Required(lv, "hStealTiles", "levels"), "levels.hStealTiles"));
+                                          Num(Required(lv, "hStealTiles", "levels"), "levels.hStealTiles"))
+            {
+                SharpDeg = Num(Required(lv, "sharpDeg", "levels"), "levels.sharpDeg"),
+            };
 
             var bu = Obj(Required(root, "budgets", ""), "budgets");
             OnlyKnown(bu, "budgets", "patternsPerFragment", "inkRegionsPerLook");
             var budgets = new DetailBudgets(Int(Required(bu, "patternsPerFragment", "budgets"), "budgets.patternsPerFragment"),
                                             Int(Required(bu, "inkRegionsPerLook", "budgets"), "budgets.inkRegionsPerLook"));
 
-            Shared = new SharedBlocks(version, depths, finish, ink, byMaterial, surfaces, patterns, motifs, keepOuts, levels, budgets);
+            Shared = new SharedBlocks(version, depths, finish, ink, byMaterial, surfaces, patterns, motifs, keepOuts, levels, budgets)
+            {
+                FinishByFamily = finishByFamily,
+            };
         }
         catch (RowError e)
         {
@@ -953,7 +1009,7 @@ internal sealed class DetailFile
                         ? "budgets are the held file's block (spec 3.9.12.4)"
                         : "idioms and tagDetails are the armor file's blocks (spec 3.8.19.3)");
                     break;
-                case "depthsByPx" or "finish" or "inkRoles" or "byMaterial" or "surfaces" or "motifs" or "keepouts" or "levels":
+                case "depthsByPx" or "finish" or "finishByFamily" or "inkRoles" or "byMaterial" or "surfaces" or "motifs" or "keepouts" or "levels":
                     Error(k, "a shared-only block: the tier, finish, surface and level rows are the Foundation's, in gear-details.json; " +
                              "a track files a request instead (spec 14.1.2.8)");
                     break;
@@ -1114,16 +1170,28 @@ internal sealed class DetailFile
 
         var bu = Obj(Required(o, "budget", path), path + ".budget");
         foreach (var (k, _) in Entries(bu))
-            if (k is not ("perInstance" or "lookCap")) throw new RowError(Join(path + ".budget", k), "a budget is { perInstance: [lod0, lod1, lod2], lookCap }");
+            if (k is not ("perInstance" or "lookCap" or "held")) throw new RowError(Join(path + ".budget", k), "a budget is { perInstance: [lod0, lod1, lod2], held: [v, lod0, lod1, lod2], lookCap }");
         var per = Nums(Required(bu, "perInstance", path + ".budget"), path + ".budget.perInstance", 3);
         if (per.Any(x => x < 0 || x != Math.Floor(x))) throw new RowError(path + ".budget.perInstance", "vertex estimates are whole numbers, 0 or more");
         var cap = Int(Required(bu, "lookCap", path + ".budget"), path + ".budget.lookCap");
         if (cap < 0) throw new RowError(path + ".budget.lookCap", "a look cap is 0 or more");
+        // FW1 (JF's flag 8): the held per-unit row, required exactly where the module has a held size block (a held host
+        // draws it, so its count must be the held one) and refused where it has none (a number no host reads).
+        HeldModuleBudget? heldBudget = null;
+        if (bu["held"] is { } hb)
+        {
+            if (held is null) throw new RowError(path + ".budget.held", "a held budget on a module with no params.held: no held host draws it");
+            var hv = Nums(hb, path + ".budget.held", 4);
+            if (hv.Any(x => x < 0 || x != Math.Floor(x))) throw new RowError(path + ".budget.held", "vertex estimates are whole numbers, 0 or more");
+            heldBudget = new HeldModuleBudget((int)hv[0], (int)hv[1], (int)hv[2], (int)hv[3]);
+        }
+        else if (held is not null && Owner == GearGrammar.ModuleOwner.Shared)
+            throw new RowError(path + ".budget", "a shared module with params.held carries budget.held [v, lod0, lod1, lod2], measured on a held host (FW1: a held instance is not a worn one's count)");
 
         var role = Str(Required(o, "role", path), path + ".role");
         o.TryGetPropertyValue("firstPerson", out var fp);
         return new ModuleRow(id, Owner, bind, ladder, axes, words, variants, worn, held,
-                             new ModuleBudget((int)per[0], (int)per[1], (int)per[2], cap), role, fp);
+                             new ModuleBudget((int)per[0], (int)per[1], (int)per[2], cap) { Held = heldBudget }, role, fp);
     }
 
     private void ReadKits(JsonObject o)
@@ -1281,6 +1349,16 @@ internal sealed class DetailFile
         foreach (var cls in _lint.ShadingClasses)
             if (s.Finish.All(f => f.Class != cls))
                 Error("finish", $"the palette's shading class '{cls}' has no finish row: every surface of it would be unfinished (D121)");
+        // FW1: a family row is 0-1 like a class row, and names a surface family (a key of `surfaces`), never a class.
+        foreach (var row in s.FinishByFamily)
+        {
+            var all = new[] { row.Raw.Rough, row.Raw.Spec, row.Raw.Metal, row.Polished.Rough, row.Polished.Spec, row.Polished.Metal };
+            if (all.Any(x => x is < 0 or > 1)) Error("finishByFamily." + row.Family, "roughness, specular and metal are each 0-1");
+            if (s.Surfaces.All(x => x.Family != row.Family))
+                Error("finishByFamily." + row.Family, $"'{row.Family}' is not a surface family (a key of surfaces): a family row overrides its class's row for that family only");
+        }
+        // FW1 (item 1): the sharp-rim angle is a crease angle, strictly between 0 and 180 degrees (BodyMesher refuses any other).
+        if (!(s.Levels.SharpDeg > 0 && s.Levels.SharpDeg < 180)) Error("levels.sharpDeg", "the sharp-rim angle lies strictly between 0 and 180 degrees");
 
         ValidateInkRoles(s.InkRoles, view);
 
@@ -1828,6 +1906,7 @@ internal sealed class DetailFile
             Depths = s.Depths,
             Tiers = tiers,
             Finish = s.Finish.ToDictionary(f => f.Class, f => f, StringComparer.Ordinal),
+            FinishByFamily = s.FinishByFamily.ToDictionary(f => f.Family, f => f, StringComparer.Ordinal),
             InkRoles = s.InkRoles,
             ByMaterial = s.ByMaterial.ToDictionary(x => x.Material, x => x.Family, StringComparer.Ordinal),
             Surfaces = s.Surfaces.ToDictionary(x => x.Family, x => x.Patterns, StringComparer.Ordinal),

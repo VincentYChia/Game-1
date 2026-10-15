@@ -208,10 +208,12 @@ public class MaterialPaletteTests
 
     /// <summary>Spec 5.12.7's starting values, keyed by SURFACE FAMILY (SurfaceChart.SubClasses' words; the Visual suite holds
     /// the key set to that list): sheen, clearcoat, anisotropy. Everything not listed is (0, 0, 0): metal, mail, wood, horn,
-    /// crystal and bare read through their finish row, the atlas tail and ink.edge, never a sheen or a coat (B2, B6).</summary>
+    /// crystal and bare read through their finish row, the atlas tail and ink.edge, never a sheen or a coat (B2, B6). FW1
+    /// (item 4): the cavity light share (AO_LIGHT_AFFECT) is F2e's 0.3 on every closed surface and 0.7 on mail, whose ring
+    /// holes swallow the sun as well as the sky (B2 through the mail response, never a recolour).</summary>
     private static readonly Dictionary<string, PbrRow> SpecPbr = new(StringComparer.Ordinal)
     {
-        ["metal"] = new(0, 0, 0), ["mail"] = new(0, 0, 0), ["leather"] = new(0, 0.4, 0), ["cloth"] = new(0.25, 0, 0),
+        ["metal"] = new(0, 0, 0), ["mail"] = new(0, 0, 0) { CavityLight = 0.7 }, ["leather"] = new(0, 0.4, 0), ["cloth"] = new(0.25, 0, 0),
         ["quilted"] = new(0.20, 0, 0.15), ["wool"] = new(0.40, 0, 0), ["fur"] = new(0, 0, 0.40), ["wood"] = new(0, 0, 0),
         ["horn"] = new(0, 0, 0), ["crystal"] = new(0, 0, 0), ["bare"] = new(0, 0, 0), ["skin"] = new(0.10, 0, 0),
     };
@@ -269,5 +271,16 @@ public class MaterialPaletteTests
         var noField = LookConfigTests.ShippedJson(MaterialPaletteConfig.FileName);
         noField["pbr"]!["leather"]!.AsObject().Remove("clearcoat");
         Assert.ThrowsAny<Exception>(() => MaterialPaletteConfig.Parse(noField.ToJsonString()));
+
+        // FW1: cavityLight is optional (absent reads F2e's 0.3, so a row written before FW1 reads as before) and a fraction.
+        var noCavity = LookConfigTests.ShippedJson(MaterialPaletteConfig.FileName);
+        noCavity["pbr"]!["mail"]!.AsObject().Remove("cavityLight");
+        var parsed = MaterialPaletteConfig.Parse(noCavity.ToJsonString());
+        Assert.Empty(parsed.Notices);
+        Assert.Equal(PbrRow.DefaultCavityLight, parsed.Pbr["mail"].CavityLight);
+        Assert.Equal(0.3, PbrRow.DefaultCavityLight);
+        var cavityHigh = LookConfigTests.ShippedJson(MaterialPaletteConfig.FileName);
+        cavityHigh["pbr"]!["mail"]!["cavityLight"] = 1.3;
+        Assert.Contains(MaterialPaletteConfig.Parse(cavityHigh.ToJsonString()).Notices, n => n.StartsWith("pbr.mail.cavityLight", StringComparison.Ordinal));
     }
 }
