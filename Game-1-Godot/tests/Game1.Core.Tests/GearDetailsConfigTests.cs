@@ -5,9 +5,9 @@ using Xunit;
 namespace Game1.Core.Tests;
 
 /// <summary>
-/// T54's shared half (people spec 3.7, 3.7.10, 11.4.1; T-D1, T-D7, the one-law and namespace lints; F2a), the library's
-/// typed values (<c>GearDetailsDefaultsEqualTheFile</c>), and TierQuality, FinishRow and IdiomResolver typed for every
-/// row, class and tier. The armor rows of T54 are AR1a's (<c>GearDetailsArmorTests</c>) and the held rows WE1's
+/// T54's shared half (people spec 3.7, 3.7.10, 11.4.1; T-D1, T-D7, the one-law and namespace lints; F2a), the shared
+/// library's typed values (<c>GearDetailsDefaultsEqualTheFile</c>), and TierQuality, FinishRow and IdiomResolver typed
+/// for every row, class and tier. The armor rows of T54 are AR1a's (<c>GearDetailsArmorTests</c>) and the held rows WE1's
 /// (<c>WeaponPartsConfigTests</c>): each task owns its own file (RV4-R26).
 ///
 /// gear-details.json is STRICT, with no built-in copy (spec 3.8.19.1; CBS D20: a second copy of a table is the
@@ -19,6 +19,11 @@ namespace Game1.Core.Tests;
 /// - <see cref="EachLintIsRedOnItsFixture"/>: one fixture per law; delete the lint and its row passes when it must not;
 /// - delete a shared variant row and the kit that names it is refused (T92's load half);
 /// - change any typed number in gear-details.json: <see cref="GearDetailsDefaultsEqualTheFile"/> goes red;
+/// - add, drop or rename a shared module, tier, kit or variant word, with or without the extensions' rows loaded beside
+///   it: <see cref="GearDetailsDefaultsEqualTheFile"/> goes red (FW2: it reads the shared rows by owner);
+/// - file a track row as shared or a shared row as a track's, let an extension drop or rename a shared row or drop,
+///   rename or reorder a shared module's own variant words, or carry an idiom, a tag row or held budgets from the wrong
+///   file: <see cref="TheShippedLibraryLoadsWithZeroNotices"/> goes red whatever the extensions hold (FW2);
 /// - break TierQuality's lerp or the gated progress: <see cref="TierQualityIsTypedForEveryRowAndTier"/> goes red;
 /// - key FinishRow by anything but (class, tier): <see cref="FinishRowIsTypedForEveryClassAndTier"/> goes red;
 /// - let the one-law scan read a module's size range as a tier ladder, or skip more than the module schema's sizes:
@@ -83,21 +88,96 @@ public class GearDetailsConfigTests
             Assert.Empty(cfg!.Notices);
         }
         Assert.Empty(GearDetailsConfig.LintGearFiles(Root));
-        // The two extensions ship valid and EMPTY (F2a): no armor or held row yet, both files present and parsed.
+        // FW2 (requests AR1a-1 and WE1-1). F2a shipped the two extensions valid and EMPTY and pinned the emptiness here, so
+        // AR1a's first armor row and WE1's first held row turned this case red although the library loaded them with zero
+        // notices. What it holds on the shipped tree is OWNERSHIP, never emptiness, so it stays true whatever the tracks
+        // have written: every row sits in the file its namespace names, and each extension only ADDS rows to the one
+        // library, never moves a shared one. The shared rows' own numbers and words are GearDetailsDefaultsEqualTheFile's;
+        // each extension's rows are typed by their owner (AR1a's GearDetailsArmorTests, WE1's WeaponPartsConfigTests).
         var cfgShipped = Cfg.Value;
-        Assert.DoesNotContain(cfgShipped.Modules.Keys, k => k.StartsWith("a.", StringComparison.Ordinal) || k.StartsWith("w.", StringComparison.Ordinal));
-        Assert.DoesNotContain(cfgShipped.Tiers.Keys, k => k.StartsWith("a.", StringComparison.Ordinal) || k.StartsWith("w.", StringComparison.Ordinal));
-        Assert.Empty(cfgShipped.Idioms);
-        Assert.Empty(cfgShipped.TagDetails);
-        Assert.Null(cfgShipped.HeldBudgets);
+        // The namespace law (spec 3.7.10), typed: a loader that files a track row as shared, or a shared row as a
+        // track's, is red here even when every file is clean.
+        Assert.All(cfgShipped.Modules.Values, m => Assert.Equal(OwnerOfId(m.Id), m.Owner));
+        Assert.All(cfgShipped.Tiers.Values, t => Assert.Equal(OwnerOfId(t.Id), t.Owner));
+        Assert.All(cfgShipped.TrimKits.Values, k => Assert.Equal(OwnerOfId(k.Id), k.Owner));
+        // Withhold an extension (its rows replaced by none) and exactly its own rows leave, its prefixed variant words on
+        // the shared modules with them; withhold both and what remains is the shared file alone. Two loads of the same
+        // files are compared, so nothing here is read from config as an expected value (spec 11's rule): the shared
+        // rows that remain are typed in GearDetailsDefaultsEqualTheFile.
+        var sharedOnly = Clean(With(armorText: NoRows, weaponsText: NoRows));
+        var noArmor = Clean(With(armorText: NoRows));
+        var noHeld = Clean(With(weaponsText: NoRows));
+        AssertOnlyAdds(cfgShipped, sharedOnly, GearGrammar.ModuleOwner.Armor, GearGrammar.ModuleOwner.Held);
+        AssertOnlyAdds(cfgShipped, noArmor, GearGrammar.ModuleOwner.Armor);
+        AssertOnlyAdds(cfgShipped, noHeld, GearGrammar.ModuleOwner.Held);
+        // Idioms and tag rows are the armor file's alone, the held budgets the held file's alone (spec 3.8.19.3, 3.9.12.4;
+        // the loader refuses either block in any other file, idiomInWeapons below): without the armor file there is no
+        // idiom and no tag row, without the held file no budget, and withholding the other file moves neither.
+        Assert.Empty(sharedOnly.Idioms);
+        Assert.Empty(sharedOnly.TagDetails);
+        Assert.Null(sharedOnly.HeldBudgets);
+        Assert.Empty(noArmor.Idioms);
+        Assert.Empty(noArmor.TagDetails);
+        Assert.Equal(cfgShipped.HeldBudgets, noArmor.HeldBudgets);
+        Assert.Null(noHeld.HeldBudgets);
+        Assert.Equal(cfgShipped.Idioms.Keys.OrderBy(k => k, StringComparer.Ordinal), noHeld.Idioms.Keys.OrderBy(k => k, StringComparer.Ordinal));
+        static string TagText(TagDetailRow t) => $"{t.Match} {t.Type} {t.Host} {t.Call?.Module}:{t.Call?.Variant} {t.Param} {t.Add}";
+        Assert.Equal(cfgShipped.TagDetails.Select(TagText), noHeld.TagDetails.Select(TagText));
         foreach (var f in new[] { GearDetailsConfig.ArmorFileName, GearDetailsConfig.WeaponsFileName })
             Assert.True(File.Exists(LookConfigTests.ShippedPath(f)), f);
+    }
+
+    /// <summary>FW2: an extension carrying the four blocks both extensions may carry, each empty: a withheld file's
+    /// stand-in. Parsed beside either file it must give zero notices (<see cref="Clean"/>).</summary>
+    private const string NoRows = """{ "modules": {}, "moduleVariants": {}, "tiers": {}, "trimKits": {} }""";
+
+    /// <summary>FW2: the namespace law of spec 3.7.10, typed here rather than read from GearGrammar's prefixes, so a moved
+    /// prefix is red: "a." is the armor file's, "w." the held file's, an id with neither the shared file's.</summary>
+    private static GearGrammar.ModuleOwner OwnerOfId(string id)
+        => id.StartsWith("a.", StringComparison.Ordinal) ? GearGrammar.ModuleOwner.Armor
+         : id.StartsWith("w.", StringComparison.Ordinal) ? GearGrammar.ModuleOwner.Held
+         : GearGrammar.ModuleOwner.Shared;
+
+    /// <summary>FW2: the ids the loader filed as SHARED, sorted: the rows GearDetailsDefaultsEqualTheFile types. Read by
+    /// the row's owner, not its prefix, so a track row the loader files as shared is in the list (red), and a shared row
+    /// it files as a track's leaves it (red).</summary>
+    private static string[] SharedIds(IEnumerable<(string Id, GearGrammar.ModuleOwner Owner)> rows)
+        => rows.Where(r => r.Owner == GearGrammar.ModuleOwner.Shared).Select(r => r.Id).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+
+    /// <summary>FW2: a library that loaded with no warning and no notice, or the reason it did not.</summary>
+    private static GearDetailsConfig Clean((GearDetailsConfig? Config, string? Warning, IReadOnlyList<string> Notices) parsed)
+    {
+        Assert.Null(parsed.Warning);
+        Assert.Empty(parsed.Notices);
+        return parsed.Config!;
+    }
+
+    /// <summary>
+    /// FW2: <paramref name="without"/> is the shipped library with the <paramref name="withheld"/> owners' files replaced
+    /// by <see cref="NoRows"/>. Every module, tier and kit id it keeps is the shipped library's minus exactly the withheld
+    /// owners' rows, and every module it keeps carries the shipped variant words minus exactly the withheld owners'
+    /// prefixed words, in the shipped order (D182: an extension adds a prefixed word to a shared module and never
+    /// redefines one). A loader that let an extension drop or rename a shared row, or drop, rename or reorder a shared
+    /// module's own words, is red here.
+    /// </summary>
+    private static void AssertOnlyAdds(GearDetailsConfig shipped, GearDetailsConfig without, params GearGrammar.ModuleOwner[] withheld)
+    {
+        bool Kept(GearGrammar.ModuleOwner o) => Array.IndexOf(withheld, o) < 0;
+        static string[] Sorted(IEnumerable<string> ids) => ids.OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        Assert.Equal(Sorted(shipped.Modules.Values.Where(m => Kept(m.Owner)).Select(m => m.Id)), Sorted(without.Modules.Keys));
+        Assert.Equal(Sorted(shipped.Tiers.Values.Where(t => Kept(t.Owner)).Select(t => t.Id)), Sorted(without.Tiers.Keys));
+        Assert.Equal(Sorted(shipped.TrimKits.Values.Where(k => Kept(k.Owner)).Select(k => k.Id)), Sorted(without.TrimKits.Keys));
+        foreach (var m in without.Modules.Values)
+            Assert.Equal(shipped.Modules[m.Id].VariantWords.Where(w => Kept(OwnerOfId(w))), m.VariantWords);
     }
 
     /// <summary>
     /// Spec 3.7.10, typed: every block of the shipped gear-details.json read back as the numbers and words the spec
     /// prints. There is no built-in copy to compare against (strict posture, D54/CBS D20); the spec's table, typed here,
     /// is the second side, so neither the file nor the loader can drift from it unseen.
+    /// FW2 (requests AR1a-1, WE1-1): it types the SHARED rows. The tier, module and kit lists are the rows the loader
+    /// filed as shared, and a shared module's variant words are its own (the unprefixed ones), because the extensions
+    /// add prefixed rows and words that their owners type (AR1a, WE1); every shared assertion is kept whole.
     /// </summary>
     [Fact]
     public void GearDetailsDefaultsEqualTheFile()
@@ -124,7 +204,9 @@ public class GearDetailsConfigTests
             ("buckle", "elaboration", "rung", null, ["square", "D", "double", "oval"], null),
             ("stamp", "ornament", "rung", null, ["line", "ring", "frame", "brightcut"], null),
         };
-        Assert.Equal(tiers.Select(t => t.Id).OrderBy(x => x, StringComparer.Ordinal), c.Tiers.Keys.OrderBy(x => x, StringComparer.Ordinal));
+        // FW2: the SHARED rows, by the loader's owner (the held file adds w. rows of the sharpness axis, WE1's to type);
+        // a shared row added, dropped or filed as a track's is still red here.
+        Assert.Equal(tiers.Select(t => t.Id).OrderBy(x => x, StringComparer.Ordinal), SharedIds(c.Tiers.Values.Select(t => (t.Id, t.Owner))));
         foreach (var t in tiers)
         {
             var row = c.Tiers[t.Id];
@@ -238,14 +320,17 @@ public class GearDetailsConfigTests
              "rootIn", "rootIn beadR silLod1Min", [101, 47, 47, 12], "body"),
             ("setting", "point", "relief relief relief none none", "elaboration", "bezel cabochon", "", "rMin", [52, 0, 0, 4], "trim"),
         };
-        Assert.Equal(modules.Select(m => m.Id).OrderBy(x => x, StringComparer.Ordinal), c.Modules.Keys.OrderBy(x => x, StringComparer.Ordinal));
+        // FW2: the ten SHARED modules by the loader's owner (the a. and w. modules are AR1a's and WE1's to type), and each
+        // one's OWN variant words: an extension appends only prefixed words to a shared module (D182, the
+        // moduleVariantsUnprefixed lint), and TheShippedLibraryLoadsWithZeroNotices holds those to their files.
+        Assert.Equal(modules.Select(m => m.Id).OrderBy(x => x, StringComparer.Ordinal), SharedIds(c.Modules.Values.Select(m => (m.Id, m.Owner))));
         foreach (var m in modules)
         {
             var row = c.Modules[m.Id];
             Assert.Equal(m.Bind, string.Join(' ', row.Bind.Select(GearGrammar.Word)));
             Assert.Equal(m.Ladder, string.Join(' ', new[] { row.Depth.V, row.Depth.LodH, row.Depth.Lod0, row.Depth.Lod1, row.Depth.Lod2 }.Select(x => string.Join('+', x))));
             Assert.Equal(m.Axes, string.Join(' ', row.Axes));
-            Assert.Equal(m.Variants, string.Join(' ', row.VariantWords));
+            Assert.Equal(m.Variants, string.Join(' ', row.VariantWords.Where(w => OwnerOfId(w) == GearGrammar.ModuleOwner.Shared)));
             Assert.Equal(m.Worn, string.Join(' ', row.Worn!.Select(kv => kv.Key)));
             Assert.Equal(m.Held, string.Join(' ', row.Held!.Select(kv => kv.Key)));
             Assert.Equal(new ModuleBudget(m.Budget[0], m.Budget[1], m.Budget[2], m.Budget[3]) { Held = HeldBudgets[m.Id] }, row.Budget);
@@ -275,7 +360,8 @@ public class GearDetailsConfigTests
             ["edge.leather"] = ("leather", "roll:flat@2 stitch:row@2 rivet:3=flat/4=rosette@3 engrave:border@4"),
             ["fitting.end"] = ("metal", "roll:2=round/3=round/4=roped@2 engrave:band@3 engrave:band@4"),
         };
-        Assert.Equal(kits.Keys.OrderBy(k => k, StringComparer.Ordinal), c.TrimKits.Keys.OrderBy(k => k, StringComparer.Ordinal));
+        // FW2: the four SHARED kits by the loader's owner (the armor file's a.edge.* kits are AR1a's to type).
+        Assert.Equal(kits.Keys.OrderBy(k => k, StringComparer.Ordinal), SharedIds(c.TrimKits.Values.Select(k => (k.Id, k.Owner))));
         foreach (var (id, (material, calls)) in kits)
             Assert.Equal((material, calls), (c.TrimKits[id].Material, string.Join(' ', c.TrimKits[id].Calls.Select(CallText))));
 
