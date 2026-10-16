@@ -315,9 +315,11 @@ public class GearDetailsConfigTests
             ("strap", "seam ring point path", "relief relief relief ink none", "elaboration",
              "strap buckle.square buckle.D buckle.double buckle.oval chape keeper", "width thick holePitch", "width thick", [51, 0, 0, 8], "leather"),
             ("stitch", "edge seam path", "ink ink ink none none", "sharpness precision", "row quilt", "dash inset", "dash inset", [0, 0, 0, 0], "ink.dark"),
-            ("crest", "point edge path", "sil sil sil sil sil", "sharpness",
+            // FW3a: the crest reads precision too (its repeated copies jitter by the precision row at T1, exact at T4, as
+            // a rivet row does), and both size blocks carry the copies' spacing in copy footprints.
+            ("crest", "point edge path", "sil sil sil sil sil", "sharpness precision",
              "comb point finial.bead finial.scroll finial.acorn haute plume horn gadling spur cheekplate nasal liripipe wing",
-             "rootIn", "rootIn beadR silLod1Min", [101, 47, 47, 12], "body"),
+             "rootIn repeatPitch1", "rootIn beadR silLod1Min repeatPitch1", [101, 47, 47, 12], "body"),
             ("setting", "point", "relief relief relief none none", "elaboration", "bezel cabochon", "", "rMin", [52, 0, 0, 4], "trim"),
         };
         // FW2: the ten SHARED modules by the loader's owner (the a. and w. modules are AR1a's and WE1's to type), and each
@@ -333,7 +335,7 @@ public class GearDetailsConfigTests
             Assert.Equal(m.Variants, string.Join(' ', row.VariantWords.Where(w => OwnerOfId(w) == GearGrammar.ModuleOwner.Shared)));
             Assert.Equal(m.Worn, string.Join(' ', row.Worn!.Select(kv => kv.Key)));
             Assert.Equal(m.Held, string.Join(' ', row.Held!.Select(kv => kv.Key)));
-            Assert.Equal(new ModuleBudget(m.Budget[0], m.Budget[1], m.Budget[2], m.Budget[3]) { Held = HeldBudgets[m.Id] }, row.Budget);
+            Assert.Equal(new ModuleBudget(m.Budget[0], m.Budget[1], m.Budget[2], m.Budget[3]) { Held = HeldBudgets[m.Id], RepeatCap = RepeatCaps.GetValueOrDefault(m.Id) }, row.Budget);
             Assert.Equal(m.Role, row.Role);
             Assert.Equal(GearGrammar.ModuleOwner.Shared, row.Owner);
             Assert.DoesNotContain(row.VariantWords, w => w.StartsWith('_'));
@@ -348,6 +350,13 @@ public class GearDetailsConfigTests
         Assert.Equal(0.20, c.Modules["rivet"].Held!["pitch1"]!.GetValue<double>());
         Assert.Equal("[[0,1],[0.5,0],[1,1]]", c.Modules["edgeProfile"].Variants["vandyke"]["profile"]!.ToJsonString());
         Assert.Equal("tipRatio.crest", c.Modules["crest"].Variants["point"]["lengthBy"]!.GetValue<string>());
+        // FW3a (the owner's answer "crest-ring-or-repeat"): the point forms repeat round a closed edge, the edge forms
+        // and tabs never; their spacing at T1 is 3 copy footprints in both blocks, read through the one density law.
+        Assert.Equal("point finial.bead finial.scroll finial.acorn plume horn gadling spur liripipe",
+                     string.Join(' ', c.Modules["crest"].VariantWords.Where(w => c.Modules["crest"].Variants[w]["along"]?.GetValue<string>() == "repeat")));
+        Assert.Equal(new[] { "crest" }, c.Modules.Values.Where(m => m.VariantWords.Any(w => m.Variants[w]["along"] is not null)).Select(m => m.Id));
+        Assert.Equal(3.0, c.Modules["crest"].Worn!["repeatPitch1"]!.GetValue<double>());
+        Assert.Equal(3.0, c.Modules["crest"].Held!["repeatPitch1"]!.GetValue<double>());
 
         // The four shared trim kits (D173): their material and calls, each "module:variant-or-rung@from[at]".
         static string CallText(ModuleCall k)
@@ -384,6 +393,10 @@ public class GearDetailsConfigTests
         ["edgeProfile"] = new(420, 252, 132, 132), ["engrave"] = new(0, 0, 0, 0), ["inlay"] = new(51, 0, 0, 0),
         ["strap"] = new(51, 51, 0, 0), ["stitch"] = new(0, 0, 0, 0), ["crest"] = new(401, 401, 185, 117), ["setting"] = new(52, 52, 0, 0),
     };
+
+    /// <summary>FW3a: the allowance of repeated copies per look (budget.repeatCap), on the one module whose variants
+    /// repeat; reported against, never a cap that drops a copy (the owner's rule 1, 2026-10-16).</summary>
+    private static readonly Dictionary<string, int?> RepeatCaps = new(StringComparer.Ordinal) { ["crest"] = 96 };
 
     // ---- the tier law, typed -------------------------------------------------------------------------------------
 
@@ -692,6 +705,7 @@ public class GearDetailsConfigTests
         "atlasFlag", "patternNotClosed", "extensionPattern", "finishClassMissing", "kindNotOneOfTwenty",
         "sharedBlockInExtension", "idiomInWeapons", "idiomKitMissing", "idiomEdgeInner", "duplicateId",
         "finishFamilyNotAFamily", "finishFamilyOutOfRange", "sharpDegOutOfRange", "heldBudgetMissing", "heldBudgetWithoutHeldBlock",
+        "alongNotAWord", "repeatWithoutPitch", "repeatWithoutCap", "repeatCapWithoutRepeat",
     };
 
     private static readonly IReadOnlyDictionary<string, (string File, Func<(GearDetailsConfig?, string?, IReadOnlyList<string>)> Run, string Says)> Lints =
@@ -797,6 +811,12 @@ public class GearDetailsConfigTests
             ["sharpDegOutOfRange"] = ("gear-details.json", () => With(shared: f => f["levels"]!["sharpDeg"] = 180), "the sharp-rim angle lies strictly between 0 and 180 degrees"),
             ["heldBudgetMissing"] = ("gear-details.json", () => With(shared: f => Module(f, "roll")["budget"]!.AsObject().Remove("held")), "carries budget.held"),
             ["heldBudgetWithoutHeldBlock"] = ("gear-details.json", () => With(shared: f => Module(f, "inlay")["params"]!.AsObject().Remove("held")), "a held budget on a module with no params.held"),
+            // FW3a: how a form goes along a line is one closed word; a repeating module carries its spacing in every size
+            // block and its allowance of copies, and an allowance with nothing repeating is a number nothing reads.
+            ["alongNotAWord"] = ("gear-details.json", () => With(shared: f => Module(f, "crest")["variants"]!["horn"]!["along"] = "ring"), "'ring' is not how a form goes along a line"),
+            ["repeatWithoutPitch"] = ("gear-details.json", () => With(shared: f => Module(f, "crest")["params"]!["held"]!.AsObject().Remove("repeatPitch1")), "params.held carries repeatPitch1"),
+            ["repeatWithoutCap"] = ("gear-details.json", () => With(shared: f => Module(f, "crest")["budget"]!.AsObject().Remove("repeatCap")), "the budget carries repeatCap"),
+            ["repeatCapWithoutRepeat"] = ("gear-details.json", () => With(shared: f => Module(f, "roll")["budget"]!["repeatCap"] = 8), "a repeat allowance on a module with no variant that repeats"),
         };
 
     private static void RenameVariant(JsonObject module, string from, string to)

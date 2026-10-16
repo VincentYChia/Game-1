@@ -278,6 +278,10 @@ public static partial class DetailBuilder
 
         /// <summary>The run's inset from its edge in host units (F2b), already applied to <see cref="Anchor"/>.</summary>
         public double Inset { get; init; }
+
+        /// <summary>FW3a: whether the run is a point form's copies repeated round a closed line (<see cref="RepeatsAlong"/>):
+        /// each placed instance is one copy at its own slot, drawn rigidly as at a point, never spanning the line.</summary>
+        public bool Repeated { get; init; }
     }
 
     /// <summary>
@@ -625,6 +629,32 @@ public static partial class DetailBuilder
                 && anchor.Kind != GearGrammar.AnchorKind.Point && row.Worn?["pitch1"] is not null && block["pitch1"] is null)
                 Notice($"[details] {host.Id}: {row.Id}@{full} has no held pitch law (params.held carries no pitch1) and its call gives no n; one instance is placed where an even-step echo is meant (spec 3.7.3 items 1 and 10)");
 
+            // FW3a (the owner's answer "crest-ring-or-repeat", 2026-10-16): a POINT form of a line kind (a crest variant
+            // whose row says "along": "repeat" - a finial, a point, a horn, a plume) bound along a whole CLOSED line
+            // repeats at a spacing round it, like rivets, instead of one instance swept into a generic ring (FW1's
+            // flag 1). Each copy is a point instance at its own slot, so it keeps its own template exactly; the spacing
+            // is the rivets' density law, pitch1 / d(t) (TierQuality.Pitch), with pitch1 the block's repeatPitch1 copy
+            // footprints (the copy's own extent along the line, CopyFoot): a higher tier sets the copies closer, never
+            // bigger, and the run takes the degrade ladder's coarser density tier like any pitched run. A call's n is
+            // the caller's exact even echo and wins, as it does for a rivet row. An open line, or a closed one windowed
+            // or cut open, keeps the form running along it as before.
+            if (traits.Form == InstanceForm.Line && anchor.Kind is not (GearGrammar.AnchorKind.Point or GearGrammar.AnchorKind.Face)
+                && line.Closed && RepeatsAlong(variantRow))
+            {
+                var copySize = SizeOf(traits, p, scale, 0, variantRow, host.Tier);
+                var foot = CopyFoot(variantRow, p, scale, copySize);
+                var perFoot = p.Num(RepeatPitchKey) ?? 0;
+                if (foot > 0 && (perFoot > 0 || even > 0))
+                {
+                    var repeatPitch = even > 0 ? 0 : TierQuality.Pitch(perFoot * foot, tier, _cfg);
+                    EmitRun(call, row, variantRow, block, traits, emitter, anchor, full, line, p, runKey, depth, parentIndex,
+                            LineRun(line, repeatPitch, even, 0, 0), even > 0 ? "even" : "pitch", repeatPitch, inset, tier, parentLods,
+                            repeated: true);
+                    return;
+                }
+                Notice($"[details] {host.Id}: {row.Id}/{call.Variant}@{full} repeats along a closed line but {(foot > 0 ? $"its params.{GearGrammar.SizeBlockWords[(int)host.Block]} block gives no {RepeatPitchKey}" : "its template has no extent along the line")}; it runs along the line instead (FW3a)");
+            }
+
             // Line-form kinds over a face with a pitch or a count law echo as parallel lines along the face's v (flutes,
             // ribs, gores): each line is its own run of one instance, so the emitter draws along exactly that line.
             if (traits.Form == InstanceForm.Line && anchor.Kind == GearGrammar.AnchorKind.Face && rule != "single")
@@ -689,7 +719,8 @@ public static partial class DetailBuilder
                              ModuleEmitter emitter, FieldAnchor bound, string full, FieldAnchor line, ParamView p, string runKey,
                              int depth, int parentIndex, List<(AnchorSample At, int Index, float Spacing)> slots,
                              string rule, double pitch, double inset, int densityTier, string? parentLods,
-                             Func<int, double, AnchorSample>? shift = null, IReadOnlyList<string>? cutBy = null)
+                             Func<int, double, AnchorSample>? shift = null, IReadOnlyList<string>? cutBy = null,
+                             bool repeated = false)
         {
             var host = _host;
             var scale = host.Block == GearGrammar.SizeBlock.Worn ? host.Scale : 1f;
@@ -741,7 +772,9 @@ public static partial class DetailBuilder
                 // region over a face is never skipped whole for a reserve inside it - its records are clipped round the
                 // reserve instead (ClipInk), so a T4 field keeps its ornament everywhere but the glyph's own rectangle.
                 var regionOverFace = traits.Form == InstanceForm.Region && line.Kind == GearGrammar.AnchorKind.Face;
-                var hit = regionOverFace ? null : KeepOutHit(host, traits.Form == InstanceForm.Point ? [s] : line.Samples,
+                // FW3a: a repeated copy of a point form is a point instance, tested at its own seat like a rivet head
+                // (a glyph reserve on a rim skips the copies inside it, the rest of the ring stays).
+                var hit = regionOverFace ? null : KeepOutHit(host, traits.Form == InstanceForm.Point || repeated ? [s] : line.Samples,
                                                              Footprint(traits, size));
                 if (hit is not null)
                 {
@@ -775,7 +808,7 @@ public static partial class DetailBuilder
 
             var input = new EmitInput(host, call, row, variantRow, p.Block, line, depth, _cfg, placed)
             {
-                At = at, Pitch = pitch, Inset = inset,
+                At = at, Pitch = pitch, Inset = inset, Repeated = repeated,
             };
             var emitted = emitter(input);
             if (emitted.Count != placed.Count)
@@ -3137,13 +3170,26 @@ public static partial class DetailBuilder
     /// <summary>The ink role of a stitch row's holes (spec 3.7.4: <c>ink.dark</c>, "engraving lines, stitch holes").</summary>
     private const string StitchHoleRole = "ink.dark";
 
+    /// <summary>FW3a: the variant key that says how a form goes along a line, and its one word (<c>"along":
+    /// "repeat"</c>: a POINT form - a finial, a point, a horn - repeats at a spacing round a closed edge, like rivets;
+    /// absent, the form RUNS along the line, a comb's fin). The vocabulary is closed by the library's loader.</summary>
+    public const string AlongKey = "along";
+
+    /// <inheritdoc cref="AlongKey"/>
+    public const string AlongRepeat = "repeat";
+
+    /// <summary>FW3a: whether a variant row is a point form that repeats along a closed edge (<see cref="AlongKey"/>).</summary>
+    public static bool RepeatsAlong(JsonObject variantRow)
+        => variantRow[AlongKey] is JsonValue v && v.TryGetValue<string>(out var w) && w == AlongRepeat;
+
     // ---- crest: a CBS template at a point, or spanning an edge or path -----------------------------------------
 
     /// <summary>
     /// A crest (spec 3.7.5): the variant's CBS template in the crest box - x along the anchor's outward normal (the call's
     /// height L, times the variant's <c>lengthBy</c> tier row: a sharper point is longer), y across (W, the call's
-    /// <c>width</c>, else L), z along the edge or path (the run's length when it spans one, else the call's
-    /// <c>length</c>, else L) - rooted the block's <c>rootIn</c> of L inside its host (C-4: a free child roots at least
+    /// <c>width</c>, else L0, the call's height before the sharpness law), z along the edge or path (the run's length
+    /// when it spans one, else - at a point, or for one copy of a repeated point form - the call's <c>length</c>, else
+    /// L0) - rooted the block's <c>rootIn</c> of L inside its host (C-4: a free child roots at least
     /// 25%), and scaled by spec 3.9.12.3's one rule.
     ///
     /// FW1 (JF's flag 4): ON A LINE THE BOX BENDS WITH THE LINE. The box's z is the run's ARC, so every station of a part
@@ -3157,17 +3203,27 @@ public static partial class DetailBuilder
     /// template shape, taper and bevel, and the bytes they always had.
     /// Before FW1 every part took the middle sample's frame and the run's whole length along its tangent: a comb on a
     /// curved rim was a straight plank standing off the curve at both ends.
+    ///
+    /// FW3a: A POINT FORM ROUND A CLOSED LINE IS COPIES (<see cref="EmitInput.Repeated"/>): each copy is placed rigidly at
+    /// its own slot exactly as at a point - its own template, in its own box, never swept - so the ring reads as a crown
+    /// of points, a row of acorns, a ring of horns. AND SHARPER MEANS LONGER, NOT BIGGER (spec 3.7.5's crest row: "tip
+    /// ratio ... by sharpness", T1 1.0 -> T4 2.0): <c>lengthBy</c> lengthens the height L only, and the box's W and its
+    /// length along z default to the call's height BEFORE it (L0), so a T4 point is twice as tall on the same base. Before
+    /// FW3a both defaulted to the lengthened L and the whole point scaled up: a tip ratio of 1 at every tier and twice the
+    /// bulk at T4 (a call that gives its own width and length was never affected).
     /// </summary>
     private static IReadOnlyList<ModuleInstance> EmitCrest(EmitInput input) => EachInstance(input, (c, i, k) =>
     {
         var parts = new List<JsonObject>();
         var v = input.VariantRow;
         if (v["parts"] is not JsonArray template || i.Lods.Length == 0 || i.Size <= 0) return (parts, [], []);
-        var L = (double)i.Size;
+        var L0 = (double)i.Size;
+        var L = L0;
         if (v["lengthBy"] is { } by) L *= c.Num(by);
-        var W = c.P.Num("width") is { } w ? w * c.Scale : L;
-        var onPoint = input.Anchor.Kind == GearGrammar.AnchorKind.Point;
-        var T = onPoint ? (c.P.Num("length") is { } l ? l * c.Scale : L) : TotalArc(input.Anchor);
+        var W = c.P.Num("width") is { } w ? w * c.Scale : L0;
+        // A copy stands as a point does: its own length along the line, never the run's arc.
+        var single = input.Anchor.Kind == GearGrammar.AnchorKind.Point || input.Repeated;
+        var T = single ? (c.P.Num("length") is { } l ? l * c.Scale : L0) : TotalArc(input.Anchor);
         var rootIn = c.P.Num("rootIn") ?? 0;
         var at = input.At[k];
         var across = at.T.Cross(at.N);   // x (out) cross y (across) = z (along): a right-handed crest box
@@ -3175,12 +3231,51 @@ public static partial class DetailBuilder
         foreach (var part in template.OfType<JsonObject>())
         {
             var one = new JsonArray(part.DeepClone());
-            if (!onPoint && input.Anchor.Samples.Count > 1 && SweepPart(parts, c, i, k, part, input.Anchor, at.Arc, rootIn * L, box))
+            if (!single && input.Anchor.Samples.Count > 1 && SweepPart(parts, c, i, k, part, input.Anchor, at.Arc, rootIn * L, box))
                 continue;
             PlaceTemplate(parts, c, i, k, one, at.P - at.N * (float)(rootIn * L), at.N, across, at.T, box);
         }
         return (parts, [], []);
     });
+
+    /// <summary>FW3a: the size-block key of a repeating point form's spacing at T1, in COPY FOOTPRINTS (<see cref="CopyFoot"/>):
+    /// pitch(t) = repeatPitch1 x foot / d(t), the rivets' density law read in the copy's own size, so a bracer's small
+    /// finials and a helmet's large ones set alike, and the gap between copies stays a fraction of the copies themselves
+    /// (3.0 in the shipped rows: two footprints of gap at T1, a fifth of one at T4, where d = 2.5).</summary>
+    public const string RepeatPitchKey = "repeatPitch1";
+
+    /// <summary>
+    /// FW3a: a copy's footprint along its line (host units): the extent of its template's parts along the crest box's
+    /// z (<see cref="ZSpan"/>; a facet - a gadling - by its radius, which <see cref="PlaceTemplate"/> scales by the smaller
+    /// of the box's y and z), in the box a copy is placed in (EmitCrest: z the call's <c>length</c>, else its height
+    /// before the sharpness law, y its <c>width</c>, else the same). 0 for a template with no extent along z.
+    /// </summary>
+    private static double CopyFoot(JsonObject variantRow, ParamView p, float scale, float size)
+    {
+        if (variantRow["parts"] is not JsonArray template) return 0;
+        var lz = p.Num("length") is { } l ? l * scale : size;
+        var wy = p.Num("width") is { } w ? w * scale : size;
+        double lo = double.MaxValue, hi = double.MinValue;
+        foreach (var part in template.OfType<JsonObject>())
+        {
+            double z0, z1;
+            if (part["kind"]?.GetValue<string>() == "facet")
+            {
+                var cz = part["center"] is JsonArray ca && ca.Count > 2 ? NumOf(ca[2], 1) ?? 0 : 0;
+                var r = Math.Abs(NumOf(part["radius"], 1) ?? 0) * Math.Min(wy, lz);
+                (z0, z1) = (cz * lz - r, cz * lz + r);
+            }
+            else
+            {
+                var (a, b) = ZSpan(part);
+                (z0, z1) = (a * lz, b * lz);
+            }
+            if (!(z1 > z0)) continue;
+            lo = Math.Min(lo, z0);
+            hi = Math.Max(hi, z1);
+        }
+        return hi > lo ? hi - lo : 0;
+    }
 
     /// <summary>
     /// A crest part bends with its line once its rigid placement would open a gap wider than this between its root and

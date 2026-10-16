@@ -1408,6 +1408,110 @@ public class DetailBuilderTests
     }
 
     /// <summary>
+    /// FW3a (the owner's answer "crest-ring-or-repeat", 2026-10-16): a POINT ornament called along a whole CLOSED edge
+    /// repeats at a spacing round the rim, like rivets - "each copy keeps its own shape (a crown of points, a row of
+    /// acorns, a ring of horns). The spacing comes from the same tier rule the rivets use, so a higher tier sets copies
+    /// closer and sharper, not bigger." On a worn band's closed cuff and a held shield's rim, every variant whose row
+    /// says <c>"along": "repeat"</c> places at least three copies at T1 and more at T4, its pitch exactly the density law
+    /// on 3 copy footprints (the bead's and the point's footprint is their height: independent arithmetic here), the count
+    /// round(arc / pitch); every copy is its own rigid template (never one swept ring: the bead stays a blob), the same
+    /// size at T4 as its call's height says (not bigger), and the point is sharper by the tip ratio on the SAME base
+    /// (height = tipRatio x size, base half = 0.5 x size, at a point anchor too). The comb (an edge form) still runs as
+    /// one instance, and a point form on an OPEN line still runs along it. Mutations (FW3a's records): the repeat branch
+    /// off (one ring again), the pitch read without the density law (T1 and T4 equal), the copies swept, and the base
+    /// read from the lengthened height each turn this red.
+    /// </summary>
+    [Fact]
+    [Trait(PeopleTestGates.Trait, PeopleTestGates.Gate)]
+    public void APointFormRepeatsRoundAClosedRim()
+    {
+        var crest = Lib.Modules["crest"];
+        var repeating = crest.VariantWords.Where(w => DetailBuilder.RepeatsAlong(crest.Variants[w])).ToList();
+        Assert.Equal(["point", "finial.bead", "finial.scroll", "finial.acorn", "plume", "horn", "gadling", "spur", "liripipe"], repeating);
+        foreach (var (id, edge) in new[] { ("fix.band.R", "edge.cuff.0"), ("fix.shield", "edge.rim") })
+        {
+            var held = DetailFixture.Host(id, 1).Block == GearGrammar.SizeBlock.Held;
+            var call = held ? new JsonObject() : new JsonObject { ["height"] = 0.02 };
+            foreach (var variant in repeating)
+            {
+                var counts = new int[5];
+                for (var tier = 1; tier <= 4; tier++)
+                {
+                    var host = DetailFixture.Host(id, tier);
+                    var line = host.Anchors.Anchors.Single(a => DetailBuilder.FullName(a) == edge);
+                    Assert.True(line.Closed, $"{id} {edge} is not closed");
+                    var o = DetailBuilder.Build(host, [DetailFixture.Call(id, "crest", variant, edge, (JsonObject)call.DeepClone())], Lib, null);
+                    var where = $"{id} T{tier} crest/{variant}@{edge}";
+                    Assert.True(o.Notices.Count == 0, $"{where}: {string.Join("; ", o.Notices)}");
+                    var run = Assert.Single(o.Runs);
+                    Assert.Equal("pitch", run.Rule);
+                    counts[tier] = o.Instances.Count;
+                    var size = held ? 2 * 0.006 : 0.02 * host.Scale;
+                    if (variant is "point" or "finial.bead")
+                    {
+                        // Their footprint along the rim is their height (template z from -0.5 to 0.5): the density law
+                        // on 3 footprints, and the closed loop's count round(arc / pitch).
+                        var pitch = TierQuality.Pitch(3.0 * size, tier, Lib);
+                        Assert.Equal(pitch, run.Pitch, 6);
+                        Assert.Equal(Math.Max(1, (int)Math.Round(DetailBuilder.TotalArc(line) / pitch)), o.Instances.Count);
+                    }
+                    var kinds = o.Instances.Select(i => string.Join(",", i.Parts.Select(p => p["kind"]?.GetValue<string>()))).Distinct().ToList();
+                    Assert.True(kinds.Count == 1, $"{where}: copies draw different templates ({string.Join(" | ", kinds)})");
+                    var template = crest.Variants[variant]["parts"]!.AsArray().Select(p => p!["kind"]!.GetValue<string>());
+                    Assert.Equal(string.Join(",", template), kinds[0]);
+                    foreach (var inst in o.Instances.Where(_ => variant == "finial.bead"))
+                    {
+                        var r = inst.Parts[0]["radii"]!.AsArray().Select(x => x!.GetValue<double>()).ToArray();
+                        // The part's numbers are written to 6 decimals (R6), so they are held to 2e-6.
+                        Assert.True(Math.Abs(0.5 * inst.Size - r[0]) < 2e-6, $"{where}: a bead {r[0]} tall for its size {inst.Size}");
+                        Assert.True(Math.Abs(0.5 * inst.Size - r[2]) < 2e-6, $"{where}: a bead {r[2]} along the rim for its size {inst.Size}: its own size, never the run's arc");
+                        if (tier == 4) Assert.True(Math.Abs(size - inst.Size) < 2e-6, $"{where}: a T4 copy of size {inst.Size}, the call's {size}: T4 is exact (no jitter) and never bigger");
+                    }
+                    foreach (var inst in o.Instances.Where(_ => variant == "point"))
+                        AssertSharperNotBigger(inst, tier, where);
+                }
+                Assert.True(counts[1] >= 3 && counts[4] > counts[1] && counts.Skip(2).Zip(counts.Skip(1)).All(z => z.First >= z.Second),
+                            $"{id} crest/{variant}@{edge}: {string.Join("/", counts.Skip(1))} copies at T1-T4");
+                _out.WriteLine($"{id} crest/{variant}@{edge}: {string.Join("/", counts.Skip(1))} copies at T1-T4");
+            }
+
+            // The comb is an EDGE form: it keeps running round the rim as one instance.
+            var comb = DetailBuilder.Build(DetailFixture.Host(id, 4), [DetailFixture.Call(id, "crest", "comb", edge, (JsonObject)call.DeepClone())], Lib, null);
+            Assert.Equal("span", Assert.Single(comb.Runs).Rule);
+            Assert.Single(comb.Instances);
+        }
+
+        // An OPEN line keeps a point form running along it (the owner's rule is for a whole closed edge).
+        var plate = DetailFixture.Host("fix.plate.slab", 4);
+        var open = plate.Anchors.Anchors.First(a => a.Kind == GearGrammar.AnchorKind.Edge && !a.Closed && GearGrammar.EdgeTakesModules(DetailBuilder.EdgeClassOf(a)));
+        var one = DetailBuilder.Build(plate, [DetailFixture.Call(plate.Id, "crest", "horn", DetailBuilder.FullName(open), new JsonObject { ["height"] = 0.02 })], Lib, null);
+        Assert.Equal("span", Assert.Single(one.Runs).Rule);
+        Assert.Single(one.Instances);
+
+        // At a POINT the same law: the tip ratio lengthens the point on its own base.
+        for (var tier = 1; tier <= 4; tier++)
+        {
+            var at = DetailBuilder.Build(DetailFixture.Host("fix.plate.slab", tier), [DetailFixture.Call("fix.plate.slab", "crest", "point", "point.apex", new JsonObject { ["height"] = 0.05 })], Lib, null);
+            AssertSharperNotBigger(Assert.Single(at.Instances), tier, $"fix.plate.slab T{tier} crest/point@point.apex");
+        }
+    }
+
+    /// <summary>A crest point's loft (FW3a): its height is the tip ratio times its size, its base half 0.5 x its size on
+    /// both axes - sharper by tier on the same base, never a bigger point.</summary>
+    private static void AssertSharperNotBigger(DetailBuilder.ModuleInstance inst, int tier, string where)
+    {
+        var pt = Assert.Single(inst.Parts);
+        Assert.Equal("loft", pt["kind"]?.GetValue<string>());
+        var ctrl = pt["ctrl"]!.AsArray().Select(DetailFixture.V).ToList();
+        var height = (ctrl[^1] - ctrl[0]).Length();
+        var ratio = TierQuality.Number("tipRatio.crest", tier, Lib);
+        Assert.True(Math.Abs(height - ratio * inst.Size) < 1e-4, $"{where}: the point is {height:0.#####} tall, the tip ratio {ratio:0.###} x its size {inst.Size:0.#####} says {ratio * inst.Size:0.#####}");
+        var baseRow = pt["prof"]!.AsArray()[0]!.AsArray();
+        Assert.True(Math.Abs(baseRow[1]!.GetValue<double>() - 0.5 * inst.Size) < 1e-5 && Math.Abs(baseRow[2]!.GetValue<double>() - 0.5 * inst.Size) < 1e-5,
+                    $"{where}: the point's base half is {baseRow[1]} x {baseRow[2]}, not 0.5 x its size {inst.Size:0.#####} (a bigger point, not a sharper one)");
+    }
+
+    /// <summary>
     /// Mirrored copies stay mirrored (spec 3.7.3 items 4 and 8; the F2b review's mirror finding). A .R plate and a .R
     /// band (open edges, closed cuffs, a stud grid over each face) are built at T1, where the precision law moves every
     /// rivet up to 0.12 of its spacing, and their .L twins are built ON THEIR OWN from the reflected grid (z to -z, the

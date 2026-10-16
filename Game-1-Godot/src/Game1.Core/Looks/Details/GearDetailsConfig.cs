@@ -105,6 +105,18 @@ public sealed record ModuleBudget(int Lod0, int Lod1, int Lod2, int LookCap)
     /// unchanged.
     /// </summary>
     public HeldModuleBudget? Held { get; init; }
+
+    /// <summary>
+    /// FW3a (the owner's answer "crest-ring-or-repeat", 2026-10-16; spec 3.7.10 <c>budget.repeatCap</c>): the ALLOWANCE
+    /// of repeated copies per look for a module whose point forms repeat round a closed edge (a crown of points, a row of
+    /// acorns: <c>"along": "repeat"</c>), counted apart from <see cref="LookCap"/> (the 12-crest cap of single crests) -
+    /// each copy costs a whole instance (101 vertices close, 47 far), so a crowned helm and two cuffed bracers would blow
+    /// a cap sized for single ornaments. A MEASUREMENT TO REPORT, never a gate that drops copies (the owner's rule 1,
+    /// 2026-10-16: "the absolute highest fidelity possible ... we can always downgrade later"); the details sheet prints
+    /// each rim's copies against it. Null for a module with no repeating variant. An init member, so every positional
+    /// record is unchanged.
+    /// </summary>
+    public int? RepeatCap { get; init; }
 }
 
 /// <summary>FW1: a module's per-unit vertex estimate on a held host, at V, LOD0, LOD1 and LOD2 (<see cref="ModuleBudget.Held"/>).</summary>
@@ -1170,7 +1182,7 @@ internal sealed class DetailFile
 
         var bu = Obj(Required(o, "budget", path), path + ".budget");
         foreach (var (k, _) in Entries(bu))
-            if (k is not ("perInstance" or "lookCap" or "held")) throw new RowError(Join(path + ".budget", k), "a budget is { perInstance: [lod0, lod1, lod2], held: [v, lod0, lod1, lod2], lookCap }");
+            if (k is not ("perInstance" or "lookCap" or "held" or "repeatCap")) throw new RowError(Join(path + ".budget", k), "a budget is { perInstance: [lod0, lod1, lod2], held: [v, lod0, lod1, lod2], lookCap, repeatCap }");
         var per = Nums(Required(bu, "perInstance", path + ".budget"), path + ".budget.perInstance", 3);
         if (per.Any(x => x < 0 || x != Math.Floor(x))) throw new RowError(path + ".budget.perInstance", "vertex estimates are whole numbers, 0 or more");
         var cap = Int(Required(bu, "lookCap", path + ".budget"), path + ".budget.lookCap");
@@ -1188,10 +1200,32 @@ internal sealed class DetailFile
         else if (held is not null && Owner == GearGrammar.ModuleOwner.Shared)
             throw new RowError(path + ".budget", "a shared module with params.held carries budget.held [v, lod0, lod1, lod2], measured on a held host (FW1: a held instance is not a worn one's count)");
 
+        // FW3a: a module whose own variants repeat along a closed edge ("along": "repeat") spaces them by its size blocks'
+        // repeatPitch1 (copy footprints at T1, read through the density law) and reports them against its own allowance,
+        // so both are required exactly there: a repeating form with no spacing would fall back to running along the
+        // edge (a notice at build time), and an allowance on a module that never repeats is a number nothing reads.
+        int? repeatCap = null;
+        if (bu["repeatCap"] is { } rc)
+        {
+            repeatCap = Int(rc, path + ".budget.repeatCap");
+            if (repeatCap < 0) throw new RowError(path + ".budget.repeatCap", "a repeat allowance is 0 or more");
+        }
+        var repeating = words.Where(w => variants[w]["along"] is not null).ToList();
+        if (repeating.Count > 0)
+        {
+            if (repeatCap is null)
+                throw new RowError(path + ".budget", $"variants {string.Join(", ", repeating)} repeat along a closed edge: the budget carries repeatCap, their allowance of copies per look (FW3a)");
+            foreach (var (block, word) in new[] { (worn, "worn"), (held, "held") })
+                if (block is not null && !(block["repeatPitch1"] is JsonValue pv && pv.TryGetValue<double>(out var pitch) && pitch > 0))
+                    throw new RowError($"{path}.params.{word}", $"variants {string.Join(", ", repeating)} repeat along a closed edge: params.{word} carries repeatPitch1, their spacing at T1 in copy footprints, above 0 (FW3a)");
+        }
+        else if (repeatCap is not null)
+            throw new RowError(path + ".budget.repeatCap", "a repeat allowance on a module with no variant that repeats (\"along\": \"repeat\")");
+
         var role = Str(Required(o, "role", path), path + ".role");
         o.TryGetPropertyValue("firstPerson", out var fp);
         return new ModuleRow(id, Owner, bind, ladder, axes, words, variants, worn, held,
-                             new ModuleBudget((int)per[0], (int)per[1], (int)per[2], cap) { Held = heldBudget }, role, fp);
+                             new ModuleBudget((int)per[0], (int)per[1], (int)per[2], cap) { Held = heldBudget, RepeatCap = repeatCap }, role, fp);
     }
 
     private void ReadKits(JsonObject o)
@@ -1653,6 +1687,11 @@ internal sealed class DetailFile
                         break;
                     case "lengthBy":
                         throw new RowError(p, "lengthBy names a tier row");
+                    case "along":
+                        // FW3a: how a form goes along a line. One word, "repeat" (a point form repeats round a closed
+                        // edge, like rivets); a form that RUNS along its line (a comb's fin) writes no key at all.
+                        if (Str(v, p) != "repeat") throw new RowError(p, $"'{Str(v, p)}' is not how a form goes along a line (the one word is 'repeat'; a form that runs along the line writes no key)");
+                        break;
                     default:
                         ValidateValue(p, k, v, view);
                         break;

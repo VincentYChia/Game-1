@@ -1061,6 +1061,7 @@ public partial class PeopleLab
             r.Line($"real sheet: {name}: rows {string.Join(", ", variants)}; columns LOD-H, LOD0, LOD1, LOD2 at {SheetCloseTiles * 0.7f:0.##} tiles, T4, on {host.Id}, turned to the call's anchor");
         }
         await SeamStraddle(r, dir, details, assembler, builder, lattice, unit, cells);
+        await CrestRims(r, dir, details, assembler, builder, lattice, unit, cells);
         sheet["cells"] = cells;
         r.Json["realSheet"] = sheet;
         _cam.Fov = VerticalFov(EyeFovH);
@@ -1117,6 +1118,107 @@ public partial class PeopleLab
         }
         img.SavePng(Path.Combine(dir, "real_seam_band.png"));
         r.Json["seamBand"] = check;
+    }
+
+    // ---- FW3a: point ornaments round a closed rim ------------------------------------------------------------------
+    //
+    // WHY THIS SHEET. The owner's answer "crest-ring-or-repeat" (2026-10-16): a point ornament called along a whole
+    // CLOSED edge repeats at a spacing round the rim, like rivets - each copy keeps its own shape (a crown of points, a
+    // row of acorns, a ring of horns), the spacing by the rivets' density law, so a higher tier sets copies closer and
+    // sharper, not bigger - "then re-shoot this sheet on a helmet rim and a bracer cuff". The module sheet above shows
+    // each crest at T4 on the bracer only; this one shows every point form on the two rims the owner named, at every
+    // tier, the whole rim from below, and the far level at its read distance, beside the comb (the edge form, which
+    // keeps running along the edge) as the control row. The sheet's own check is the rule itself: on a closed rim a
+    // point form places at least three copies at T1 and more at T4 than at T1, every copy of one run drawing the same
+    // template - a lone instance, or a T4 no denser than T1, is an error on the sheet (it is what JF and FW1 drew).
+
+    /// <summary>A helmet-sized steel shell (a head's girth: radius 0.105 plan) whose lower edge is the helmet's rim.</summary>
+    private static readonly SheetHost HelmRimHost = new("fw3a.helm", "shell", "rigid", "steel", 0.105f, 0.12f,
+                                                        [("back", 180f)], [("mid", 0.5f)], []);
+
+    /// <summary>The rows: the comb (the edge form, the control) and the point forms the owner's rule names - the bead,
+    /// scroll and acorn finials, the plume, the horn, the point, the spur, the liripipe - and the gadling, the catalogue's
+    /// other point form. A variant the library marks as repeating that is missing here is a sheet error, so the list
+    /// cannot fall behind the rows.</summary>
+    private static readonly string[] CrestRimRows =
+        ["comb", "point", "finial.bead", "finial.scroll", "finial.acorn", "plume", "horn", "gadling", "spur", "liripipe"];
+
+    /// <summary>Each rim: its host, the closed edge, and the call's height (a crest's height is the caller's, spec
+    /// 3.7.5: a helmet's rim ornaments a little larger than a bracer's cuff).</summary>
+    private static readonly (SheetHost Host, string Edge, double Height, string Name)[] CrestRimHosts =
+    {
+        (HelmRimHost, "edge.lower", 0.035, "helmet rim"),
+        (SheetHosts[0], "edge.lower", 0.025, "bracer cuff"),
+    };
+
+    private async Task CrestRims(DetailRecord r, string dir, GearDetailsConfig details, LookAssembler assembler, PieceBuilder builder,
+                                 BuildLattice lattice, float unit, JsonArray cells)
+    {
+        var row = details.Modules["crest"];
+        foreach (var w in row.VariantWords.Where(w => DetailBuilder.RepeatsAlong(row.Variants[w])))
+            if (!CrestRimRows.Contains(w))
+                r.Errors.Add($"[details] crest rims: '{w}' repeats along a closed edge but is not a row of this sheet");
+        var check = new JsonArray();
+        foreach (var (host, edge, height, name) in CrestRimHosts)
+        {
+            // Columns: T1-T4 at LOD0, close; the whole rim at T4 (LOD-H, from below); LOD1 at 8 tiles (the far level of
+            // the same design, read at the distance it is drawn at).
+            const int cols = 6;
+            var img = Image.CreateEmpty(SheetCellPx * cols, SheetCellPx * CrestRimRows.Length, false, Image.Format.Rgba8);
+            img.Fill(new Color(0.08f, 0.08f, 0.08f));
+            for (var vi = 0; vi < CrestRimRows.Length; vi++)
+            {
+                var variant = CrestRimRows[vi];
+                if (!row.Variants.ContainsKey(variant)) { r.Errors.Add($"[details] crest rims: the library has no crest '{variant}'"); continue; }
+                var copiesByTier = new int[5];
+                for (var tier = 1; tier <= 4; tier++)
+                {
+                    var b = BuildSheetHost(host, tier, details, assembler, builder, lattice, unit,
+                        _ => [new DetailCall("crest", variant, host.Id, edge, 1, new JsonObject { ["height"] = height })], r);
+                    var drawn = b.Out.Instances.Where(i => i.Lods.Length > 0).ToList();
+                    copiesByTier[tier] = drawn.Count;
+                    var run = b.Out.Runs.FirstOrDefault();
+                    var partsPer = drawn.Select(i => i.Parts.Count).Distinct().ToList();
+                    var line = b.Form.Anchors.Anchors.First(a => DetailBuilder.FullName(a) == edge);
+                    var rim = DetailBuilder.TotalArc(line);
+                    check.Add(new JsonObject
+                    {
+                        ["host"] = host.Id, ["variant"] = variant, ["tier"] = tier, ["copies"] = drawn.Count,
+                        ["rule"] = run?.Rule, ["pitch"] = run?.Pitch, ["rimArc"] = rim, ["vertLod0"] = b.Out.Vertices.Lod0,
+                        ["vertLod1"] = b.Out.Vertices.Lod1, ["vertLodH"] = b.Out.Vertices.LodH,
+                    });
+                    r.Line($"crest rims: {variant} on the {name} ({host.Id} {edge}, rim {rim:0.###} plan) T{tier}: {drawn.Count} cop{(drawn.Count == 1 ? "y" : "ies")}, rule {run?.Rule}, pitch {run?.Pitch:0.####}; estimated vertices LOD-H {b.Out.Vertices.LodH} / LOD0 {b.Out.Vertices.Lod0} / LOD1 {b.Out.Vertices.Lod1} / LOD2 {b.Out.Vertices.Lod2}; parts per copy {string.Join("/", partsPer)}");
+                    if (partsPer.Count > 1) r.Errors.Add($"[details] crest rims: {variant} T{tier} on the {name}: its copies draw {string.Join(" and ", partsPer)} parts, not one template each");
+                    var front = FrontSample(line);
+                    var cell = await SheetCell(b, "0", front, SheetCloseTiles, 15f, cells, $"crest/{variant}@{edge} on {host.Id} T{tier} level 0");
+                    img.BlitRect(cell, new Rect2I(0, 0, SheetCellPx, SheetCellPx), new Vector2I((tier - 1) * SheetCellPx, vi * SheetCellPx));
+                    if (tier < 4) continue;
+                    // The whole rim: aimed at the rim's centre (its samples' mean) from 55 degrees BELOW (the rim is the
+                    // host's lower edge, so from above the host's own wall hides all but its front), so the ring of
+                    // copies reads all the way round its cap.
+                    var centre = line.Samples.Aggregate(Vector3.Zero, (acc, s) => acc + s.P) / line.Samples.Count;
+                    var whole = new DetailBuilder.AnchorSample(centre, new Vector3(0f, 0f, 1f), new Vector3(1f, 0f, 0f), "host", 0f, 0f, 0f);
+                    // Framed so the rim and its T4 copies fill the cell as the bracer's do at the close distance (its
+                    // radius plus two heights, a T4 point's length), the whole frame kept (no centre crop).
+                    var frameD = SheetCloseTiles * (host.Radius + 2f * (float)height) / (SheetHosts[0].Radius + 2f * 0.025f);
+                    cell = await SheetCell(b, "h", whole, frameD, -55f, cells, $"crest/{variant}@{edge} on {host.Id} T4 level h, the whole rim from below", wholeFrame: true);
+                    img.BlitRect(cell, new Rect2I(0, 0, SheetCellPx, SheetCellPx), new Vector2I(4 * SheetCellPx, vi * SheetCellPx));
+                    cell = await SheetCell(b, "1", front, 8f, 15f, cells, $"crest/{variant}@{edge} on {host.Id} T4 level 1 at 8 tiles");
+                    img.BlitRect(cell, new Rect2I(0, 0, SheetCellPx, SheetCellPx), new Vector2I(5 * SheetCellPx, vi * SheetCellPx));
+                }
+                if (variant == "comb")
+                {
+                    // The control: the comb is an EDGE form and keeps running along the edge as one instance.
+                    if (copiesByTier.Skip(1).Any(n => n != 1)) r.Errors.Add($"[details] crest rims: the comb on the {name} places {string.Join("/", copiesByTier.Skip(1))} instances at T1-T4; an edge form runs as one");
+                }
+                else if (copiesByTier[1] < 3 || copiesByTier[4] <= copiesByTier[1])
+                    r.Errors.Add($"[details] crest rims: {variant} on the {name} places {string.Join("/", copiesByTier.Skip(1))} copies at T1-T4; a point form on a closed rim repeats (at least 3 at T1) and sets closer at T4 than at T1");
+            }
+            var file = $"real_crest_rim_{host.Id}.png";
+            img.SavePng(Path.Combine(dir, file));
+            r.Line($"crest rims: {file}: rows {string.Join(", ", CrestRimRows)}; columns T1-T4 at LOD0 ({SheetCloseTiles} tiles, 15 degrees), the whole rim at T4 (LOD-H, from 55 degrees below), LOD1 at 8 tiles (T4); the {name}, height {height} plan");
+        }
+        r.Json["crestRims"] = check;
     }
 
     /// <summary>The shared trim kit's calls at one tier, placed on one anchor (a call that names its own anchor keeps it),
@@ -1309,7 +1411,7 @@ public partial class PeopleLab
     /// nearest-neighbour, as the atlas grid shows its far columns.
     /// </summary>
     private async Task<Image> SheetCell(SheetBuild b, string level, DetailBuilder.AnchorSample focus, float d, float elevationDeg,
-                                        JsonArray cells, string label)
+                                        JsonArray cells, string label, bool wholeFrame = false)
     {
         var assembled = b.Assembler.AssembleLoose(b.Mesh, level, out var notes);
         var detailLevel = level is "h" or "0";
@@ -1327,7 +1429,9 @@ public partial class PeopleLab
         await Frames(2);
         var img = await Shot(null);
         img.Convert(Image.Format.Rgba8);
-        var crop = Math.Clamp((int)MathF.Round(Px * SheetCloseTiles / d), 8, Px);
+        // FW3a: a whole-frame cell (the crest rims' whole-rim view) keeps the full frame at its distance instead of the
+        // close window every other cell crops to.
+        var crop = wholeFrame ? Px : Math.Clamp((int)MathF.Round(Px * SheetCloseTiles / d), 8, Px);
         var c = _cam.UnprojectPosition(target);
         var rect = new Rect2I(Math.Clamp((int)c.X - crop / 2, 0, Px - crop), Math.Clamp((int)c.Y - crop / 2, 0, Px - crop), crop, crop);
         var cell = img.GetRegion(rect);
@@ -1370,6 +1474,9 @@ public partial class PeopleLab
         sb.AppendLine("  - `real_module_<module>.png`: one row per variant at T4; columns LOD-H, LOD0, LOD1, LOD2, turned to the anchor.");
         sb.AppendLine("  - `real_seam_band.png`: a T4 engrave band on the front closure (top) and on the chart's own theta 0 (bottom),");
         sb.AppendLine("    LOD-H left, LOD0 right; the seam band lines measure its vertices on each side of the seam.");
+        sb.AppendLine("  - `real_crest_rim_<host>.png` (FW3a): every point form repeated round a closed rim (a helmet's, a bracer's cuff),");
+        sb.AppendLine("    the comb first as the edge-form control; columns T1-T4 at LOD0 (0.3 tiles), the whole rim at T4 from below");
+        sb.AppendLine("    (LOD-H) and LOD1 at 8 tiles; the crest rims lines give each run's copies, pitch and estimated vertices.");
         sb.AppendLine();
         sb.AppendLine("## Measurements");
         foreach (var l in r.Lines) sb.AppendLine("- " + l);
