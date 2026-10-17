@@ -2693,8 +2693,11 @@ internal sealed class KitParser
                 var s = LookColor.FromHex(sw.Hex).ToHsv().S;
                 if (s > 0.43 + 1e-9) Notice($"{p}.palette.{name}: {sw.Hex} has saturation {s:0.000}, above 0.43 (D103)");
             }
-            if (sw.Emit is > 0)
-                Notice($"{p}.palette.{name}: emit {F(sw.Emit.Value)}: no race glow is drawn in v1; glow is flair, the players' layer (D96)");
+            // D96 as D196 amends it (the owner's Solteria answer, 2026-10-16): the one race swatch that may emit is the
+            // energy membrane's ("membrane" on the shading class flame, drawn by FW3b's film). The rule lives once, in
+            // ChannelLint.RaceGlowRefusal, which the channel table's lint reads too, so the kit and the table cannot drift.
+            if (ChannelLint.RaceGlowRefusal(name, sw.Mat, sw.Emit) is { } why)
+                Notice($"{p}.palette.{name}: {why}");
         }
         if (race.Tones is { } tones)
         {
