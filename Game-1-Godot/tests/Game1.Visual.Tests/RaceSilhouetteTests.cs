@@ -28,10 +28,21 @@ namespace Game1.Visual.Tests;
 ///       the height T39 stores, so a crest or an arch does not move the crop), 2.4 tiles wide;
 ///   (C) height-normalised: each figure drawn at a scale that brings its body's crown to 1.70 tiles, feet aligned (the
 ///       shape without the size).
-/// Every cross-race pair: A &lt; 0.85, B &lt; 0.85, C &lt; 0.89; every pair of builds or layer combinations within one race:
-/// C &gt;= 0.89. The figures are every combination of each race's layers that reads at play distance (T36's list, typed in
-/// <see cref="RaceSilhouette.Rungs"/>: spec 3.1.11's "first reads at" column holds no data key) on every build, bare;
-/// the resident preset's rows are printed, never gated. Each race's figure most like another race's is named.
+/// Every cross-race pair: A &lt; 0.85, B &lt; 0.85, C &lt; 0.89; every pair of figures of one race AND ONE BUILD (its heads,
+/// hair and layer combinations): C &gt;= 0.89. The figures are every combination of each race's layers that reads at play
+/// distance (T36's list, typed in <see cref="RaceSilhouette.Rungs"/>: spec 3.1.11's "first reads at" column holds no data
+/// key) on every build, bare; the resident preset's rows are printed, never gated. Each race's figure most like another
+/// race's is named.
+///
+/// The same-build rule (LC8, the owner's CP1 answer "planoman-builds", 2026-10-16: "Builds are a distance read, keep the
+/// bodies as they are. The 'look alike' check then compares only figures of the same build"). A build (slim, standard,
+/// broad) is the size-and-weight read the ladder puts at distance (spec 2.4), so a broad figure is MEANT to change the far
+/// outline against a slim one of its own people; asking the two to stay within C's floor would ask the build to say
+/// nothing. So two figures of one race and two builds are not held to the within-race floor; they are still held, each,
+/// against every other people's figures on every build (the cross-race rows are unchanged), which is the half that keeps
+/// a build from turning its people into another. Heads, hair and layers still vary inside one build and stay gated, and
+/// the cross-build within-race pairs are still MEASURED and printed (their least C per race), only not gated. The rule is
+/// generic, for every people and every future build, never a Planoman case (<see cref="RaceSilhouette.Gated"/>).
 ///
 /// Gates (spec 11): the shipped five-race case carries RaceTuningSkip (W2e). Unskipped, on S1a's toy-race kit, each red
 /// as T37 designs it: Planoman against itself fails A and C; Planoman against a copy whose shoulders are 10% broader fails
@@ -42,7 +53,10 @@ namespace Game1.Visual.Tests;
 ///
 /// Mutations that turn this file red (each run once, seen red and restored byte-identical; scratchpad/w13/appendixA/S8b.md):
 /// measure only the front and three-quarter views (RD's first set) - AnEdgeOnCrestFailsItsSideViewRow goes red (the pair
-/// would pass on its front row); skip C's normalisation - AScaledCopyIsTheSameShape goes red (C reads as A).
+/// would pass on its front row); skip C's normalisation - AScaledCopyIsTheSameShape goes red (C reads as A). LC8's
+/// (scratchpad/w13/appendixA/LC8.md): <see cref="RaceSilhouette.Gated"/> holding every within-race pair again (the old
+/// rule) - TheFiveRacesAreApartBySilhouette goes red on the three slim-against-broad Planoman rows and
+/// OnlyOneBuildIsHeldToItsPeoplesFloor goes red; holding no within-race pair - OnlyOneBuildIsHeldToItsPeoplesFloor goes red.
 /// </summary>
 internal static class RaceSilhouette
 {
@@ -177,8 +191,9 @@ internal static class RaceSilhouette
     /// <summary>B's crop frame, tiles: 2.4 wide; the window inside it is each figure's own [0.35 H above, 0.45 H below].</summary>
     private const float CropHalfWidth = 1.2f, CropUp = 1.1f, CropDown = 1.3f;
 
-    /// <summary>One figure's masks: per view, A (native), B (head and shoulders, crown-aligned) and C (normalised).</summary>
-    internal sealed record Shape(string Label, string Race, Bits[] A, Bits[] B, Bits[] C, double Crown);
+    /// <summary>One figure's masks: per view, A (native), B (head and shoulders, crown-aligned) and C (normalised). Its
+    /// race and build are the look's own (never parsed from the label), so the same-build rule reads what was drawn.</summary>
+    internal sealed record Shape(string Label, string Race, string Build, Bits[] A, Bits[] B, Bits[] C, double Crown);
 
     /// <summary>Opening by a 2x2 square (StepVisibilityTests.Mask.Open2x2's rule) on a plain pixel array.</summary>
     private static bool[] Open(bool[] px, int w, int h)
@@ -302,7 +317,7 @@ internal static class RaceSilhouette
             var norm = Raster(uv, tris, view.Scale, (float)(NormalHeight / crown), out var nw, out var nh);
             c[i] = Pack(norm, nw, nh);
         }
-        return new Shape(label, look.Race, a, bb, c, crown);
+        return new Shape(label, look.Race, look.Build, a, bb, c, crown);
     }
 
     /// <summary>A pair's per-view IoUs and its value per metric: the worst (largest) view.</summary>
@@ -334,9 +349,18 @@ internal static class RaceSilhouette
                Enumerable.Range(0, Views.Length).Select(i => Bits.Iou(x.C[i], y.C[i])).ToArray());
 
     /// <summary>
+    /// Whether a within-race pair is held to C's floor: only when both figures are of one build (the same-build rule, the
+    /// owner's CP1 answer "planoman-builds"; this file's header). Every cross-race pair is gated whatever its builds, and
+    /// this is never asked of one. The one place the rule lives, so <see cref="Gate"/>, its printout and the fixture that
+    /// proves the rule cannot drift apart.
+    /// </summary>
+    public static bool Gated(Shape x, Shape y) => x.Race != y.Race || string.Equals(x.Build, y.Build, StringComparison.Ordinal);
+
+    /// <summary>
     /// T37's gated rows over a set of figures (spec 11.2): every cross-race pair against A, B and C's ceilings, every
-    /// within-race pair against C's floor. Prints, per race pair, the most similar pair in each metric with its view, per
-    /// race the least similar within-race pair, and each race's figure most like another race's (its "minimal
+    /// within-race pair OF ONE BUILD against C's floor (<see cref="Gated"/>). Prints, per race pair, the most similar pair in
+    /// each metric with its view, per race the least similar same-build pair (gated) and the least similar cross-build pair
+    /// (measured, printed, not gated) with the count of each, and each race's figure most like another race's (its "minimal
     /// combination", the one most likely to drift toward a neighbour). Returns the failing lines.
     /// </summary>
     public static List<string> Gate(IReadOnlyList<Shape> shapes, ITestOutputHelper output)
@@ -345,6 +369,8 @@ internal static class RaceSilhouette
         var worstCross = new Dictionary<string, (double V, Pair P, string M)>(StringComparer.Ordinal);
         var minimal = new Dictionary<string, (double V, string Label, string Against, string M)>(StringComparer.Ordinal);
         var worstWithin = new Dictionary<string, (double V, Pair P)>(StringComparer.Ordinal);
+        var worstAcross = new Dictionary<string, (double V, Pair P)>(StringComparer.Ordinal);
+        var counted = new Dictionary<string, (int Gated, int Printed)>(StringComparer.Ordinal);
         var pairs = new List<(int, int)>();
         for (var i = 0; i < shapes.Count; i++) for (var j = i + 1; j < shapes.Count; j++) pairs.Add((i, j));
         var results = new Pair[pairs.Count];
@@ -354,8 +380,12 @@ internal static class RaceSilhouette
             if (p.X.Race == p.Y.Race)
             {
                 var (c, cv) = p.Worst(p.C);
-                if (!worstWithin.TryGetValue(p.X.Race, out var cur) || c < cur.V) worstWithin[p.X.Race] = (c, p);
-                if (!(c >= WithinC)) fails.Add(WithinRow(p.X.Race, p.X.Label, p.Y.Label) + FormattableString.Invariant($"{c:0.000} ({cv}) under {WithinC}: a build or layer turns the race into another"));
+                var gated = Gated(p.X, p.Y);
+                counted.TryGetValue(p.X.Race, out var n);
+                counted[p.X.Race] = gated ? (n.Gated + 1, n.Printed) : (n.Gated, n.Printed + 1);
+                var into = gated ? worstWithin : worstAcross;
+                if (!into.TryGetValue(p.X.Race, out var cur) || c < cur.V) into[p.X.Race] = (c, p);
+                if (gated && !(c >= WithinC)) fails.Add(WithinRow(p.X.Race, p.X.Label, p.Y.Label) + FormattableString.Invariant($"{c:0.000} ({cv}) under {WithinC}: a head, hair or layer turns the race into another"));
                 continue;
             }
             var key = string.Join("/", new[] { p.X.Race, p.Y.Race }.OrderBy(r => r, StringComparer.Ordinal));
@@ -374,8 +404,15 @@ internal static class RaceSilhouette
         }
         foreach (var (k, (v, p, view)) in worstCross.OrderByDescending(kv => kv.Value.V))
             output.WriteLine(FormattableString.Invariant($"cross {k,-22} {v:0.000} ({view})  {p.X.Label} / {p.Y.Label}"));
-        foreach (var (race, (v, p)) in worstWithin)
-            output.WriteLine(FormattableString.Invariant($"within {race,-10} least C {v:0.000}  {p.X.Label} / {p.Y.Label}"));
+        foreach (var race in counted.Keys.OrderBy(r => r, StringComparer.Ordinal))
+        {
+            var (g, pr) = counted[race];
+            output.WriteLine(FormattableString.Invariant($"within {race,-10} {g} same-build pairs gated at C >= {WithinC}, {pr} cross-build pairs measured, not gated (builds are a distance read)"));
+            if (worstWithin.TryGetValue(race, out var w))
+                output.WriteLine(FormattableString.Invariant($"within {race,-10} least C {w.V:0.000}  {w.P.X.Label} / {w.P.Y.Label}"));
+            if (worstAcross.TryGetValue(race, out var a))
+                output.WriteLine(FormattableString.Invariant($"across {race,-10} least C {a.V:0.000}  {a.P.X.Label} / {a.P.Y.Label} (printed, not gated)"));
+        }
         foreach (var (k, (v, label, against, view)) in minimal.OrderBy(kv => kv.Key, StringComparer.Ordinal))
             output.WriteLine(FormattableString.Invariant($"minimal {k,-12} {v:0.000} ({view})  {label}  (against {against})"));
         return fails;
@@ -409,47 +446,26 @@ public class RaceSilhouetteTests
     private static PeopleWorld Shipped => PeopleWorld.Shipped.Value;
 
     /// <summary>
-    /// Parks THREE of T37's within-Planoman rows, by pair (LC1-fix's erratum 1; applied by LC6, narrowed by LC6-fix, spec
-    /// 14.1.6). With RaceTuningSkip cleared by LC1, every cross-race row and every within-race row of the four tuned races
-    /// is green, and exactly three within-Planoman C rows are red: the slim build with the long head and no hair against
-    /// the broad build with long or knot hair (<see cref="PlanomanParkedPairs"/>; 0.875-0.890 under 0.89). They were red
-    /// at frozen F1 too, hidden by RaceTuningSkip, and depend only on Planoman's root builds and hair, which lane C may
-    /// not touch (D163, T87).
-    /// WHY by pair and not by the "within planoman:" prefix: the shipped Planoman has 36 figures, so 630 within-Planoman
-    /// pairs, and 627 of them pass. A prefix filter would un-gate all 630, so a later change to Planoman's builds, heads or
-    /// hair that merged two OTHER Planoman figures would only be printed, never fail. Naming the three pairs keeps every
-    /// other row gated at the same 0.89 by <see cref="TheFiveRacesAreApartBySilhouette"/>.
-    /// WHY a skip and not a lowered threshold: whether two Planoman builds with different hair must read apart at
-    /// distance is a design question, not a measurement error, so its reason names who answers it - the owner, at CP1 -
-    /// and the 0.89 line stays exactly where T37 put it. The answer's owner sets this to null as its one edit here (a
-    /// Planoman lever makes the rows green), or replaces the rows with a T37 rule for build- or hair-only pairs.
+    /// The three within-Planoman pairs T37 once PARKED, retired (LC8, 2026-10-16), and why, written down so the history of
+    /// the rule is read where the rule lives. LC1-fix found exactly three within-Planoman C rows red on the shipped kit (the
+    /// slim build with the long head and no hair against the broad build with round or square head and long or knot hair:
+    /// 0.887, 0.875 and 0.890 rounded, under 0.89), red at frozen F1 too, and depending only on Planoman's root builds and
+    /// hair, which lane C may not touch (D163, T87). LC6 parked them one by one on a skip, PlanomanWithinSkip, whose reason
+    /// put the question to the owner at CP1: "should Planoman builds read apart at distance?". The owner answered
+    /// ("planoman-builds", 2026-10-16): "Builds are a distance read, keep the bodies as they are. The 'look alike' check then
+    /// compares only figures of the same build ... The three parked pairs are retired with that reason written down." So the
+    /// skip, its pair list and its row filter are gone: each of the three is a slim figure against a broad one, which the
+    /// same-build rule (<see cref="RaceSilhouette.Gated"/>) no longer holds to the within-race floor, and every row T37 still
+    /// gates is gated whole, with no exemption. The bodies are untouched. The main case pins this list: each pair must
+    /// still name two shipped Planoman figures of two DIFFERENT builds (so the reason it was retired for still holds) and
+    /// is printed with its measured C, so the retired rows stay visible.
     /// </summary>
-    public const string? PlanomanWithinSkip = "owner question at CP1: should Planoman builds read apart at distance?";
-
-    /// <summary>
-    /// The three parked pairs, as <see cref="RaceSilhouette.Figures"/> labels them (race, build, head, hair). Pinned two
-    /// ways by the main case: it fails if a key stops naming two shipped Planoman figures (a renamed build, head or hair
-    /// would leave a key that matches nothing, and a re-labelled kit could quietly move it onto another pair), and it
-    /// prints any parked row that has gone green (the 0.890 row sits on the line, so a change elsewhere may flip it; that
-    /// is good news to read, not a failure, and the key should then be dropped here).
-    /// </summary>
-    private static readonly (string X, string Y)[] PlanomanParkedPairs =
+    private static readonly (string X, string Y)[] RetiredPlanomanPairs =
     {
         ("planoman slim long hair=none", "planoman broad round hair=long"),
         ("planoman slim long hair=none", "planoman broad square hair=long"),
         ("planoman slim long hair=none", "planoman broad square hair=knot"),
     };
-
-    /// <summary>Whether a failing T37 line is the row of one parked pair (in either order: Gate's order is the figures'
-    /// order, which a re-ordered rung list could swap).</summary>
-    private static bool IsRowOf(string line, string x, string y)
-        => line.StartsWith(RaceSilhouette.WithinRow(KitCatalog.Planoman, x, y), StringComparison.Ordinal)
-        || line.StartsWith(RaceSilhouette.WithinRow(KitCatalog.Planoman, y, x), StringComparison.Ordinal);
-
-    /// <summary>Whether a skip constant parks its rows. Read through a method, not as <c>PlanomanWithinSkip is null</c>,
-    /// because the compiler folds a constant pattern on a const and warns that one branch can never run (CS8519); the
-    /// branch it calls dead is exactly the one the owner's answer turns on.</summary>
-    private static bool Parked(string? skip) => skip is not null;
 
     /// <summary>The toy kit's rungs: Planoman's heads and hair (as shipped), the toy's heads, crest and trailers.</summary>
     private static readonly IReadOnlyDictionary<string, (string[] Layers, bool Hair, string[] States)> ToyRungs =
@@ -491,23 +507,29 @@ public class RaceSilhouetteTests
                 _out.WriteLine("    " + RaceSilhouette.Compare(residents[i], residents[j]));
 
         foreach (var f in fails) _out.WriteLine("FAIL " + f);
-        // The three parked pairs' rows are judged by PlanomanBuildsAndHairStayOneRace (parked on PlanomanWithinSkip);
-        // every other row - the other 627 within-Planoman pairs included - is gated here. A parked row is still printed
-        // above, so it cannot go unseen.
-        var planoman = shapes.Where(f => f.Race == KitCatalog.Planoman).Select(f => f.Label).ToHashSet(StringComparer.Ordinal);
-        foreach (var (x, y) in PlanomanParkedPairs)
+        // Every row T37 gates is gated here, whole: no pair is exempt (the three once parked are cross-build pairs, which
+        // the same-build rule does not hold to the within-race floor; RetiredPlanomanPairs). Each retired pair must still
+        // name two shipped Planoman figures of two different builds, else the reason it was retired for no longer holds
+        // and the list must be re-read; its C is printed so the retired rows stay in view.
+        var byLabel = shapes.Where(f => f.Race == KitCatalog.Planoman).ToDictionary(f => f.Label, StringComparer.Ordinal);
+        foreach (var (x, y) in RetiredPlanomanPairs)
         {
-            Assert.True(planoman.Contains(x) && planoman.Contains(y), $"parked pair {x} / {y} no longer names two shipped Planoman figures: re-pin PlanomanParkedPairs");
-            if (!fails.Any(l => IsRowOf(l, x, y))) _out.WriteLine($"parked pair {x} / {y} is green now: drop it from PlanomanParkedPairs");
+            var named = byLabel.TryGetValue(x, out var sx) & byLabel.TryGetValue(y, out var sy);
+            Assert.True(named, $"retired pair {x} / {y} no longer names two shipped Planoman figures: re-read RetiredPlanomanPairs");
+            var (a, b) = (sx!, sy!);
+            Assert.False(RaceSilhouette.Gated(a, b), $"retired pair {x} / {y} is of one build ({a.Build}): the same-build rule would gate it, so its retirement no longer holds");
+            var p = RaceSilhouette.Compare(a, b);
+            var (c, cv) = p.Worst(p.C);
+            _out.WriteLine(FormattableString.Invariant($"retired pair {x} / {y}: builds {a.Build} / {b.Build}, C {c:0.000} ({cv}), measured, not gated (builds are a distance read)"));
         }
-        var gated = Parked(PlanomanWithinSkip) ? fails.Where(l => !PlanomanParkedPairs.Any(p => IsRowOf(l, p.X, p.Y))).ToList() : fails;
-        Assert.True(gated.Count == 0, $"{gated.Count} T37 rows fail:\n" + string.Join("\n", gated.Take(40)));
+        Assert.True(fails.Count == 0, $"{fails.Count} T37 rows fail:\n" + string.Join("\n", fails.Take(40)));
     }
 
-    /// <summary>T37's within-Planoman rows on the shipped kit (every Planoman build x head x hair, C at least 0.89),
-    /// parked on <see cref="PlanomanWithinSkip"/>. It judges all 630, not only the three parked pairs, so the owner's
-    /// answer is checked whole the day the skip clears; until then the main case gates every row but those three.</summary>
-    [Fact(Skip = PlanomanWithinSkip)]
+    /// <summary>T37 over Planoman alone on the shipped kit (the player's people; LC8 unparked it with the same-build rule):
+    /// every pair of one build, across its heads and hair (3 builds x 66 pairs = 198), held to C's floor, and the 432
+    /// cross-build pairs printed, not gated. The main case gates the same rows among all five peoples; this one reads
+    /// Planoman's on their own, so a change to Planoman's heads or hair is named here without the other peoples' rows.</summary>
+    [Fact]
     public void PlanomanBuildsAndHairStayOneRace()
     {
         var w = Shipped;
@@ -515,6 +537,45 @@ public class RaceSilhouetteTests
         var fails = RaceSilhouette.Gate(RaceSilhouette.Figures(w, rungs, _out), _out);
         foreach (var f in fails) _out.WriteLine("FAIL " + f);
         Assert.True(fails.Count == 0, $"{fails.Count} within-Planoman T37 rows fail:\n" + string.Join("\n", fails));
+    }
+
+    /// <summary>
+    /// The same-build rule on typed masks (no kit), so the rule is proven apart from any figure it happens to measure.
+    /// Two figures of one people on two builds with DISJOINT masks (C 0: as unlike as two figures can be) are not held to
+    /// the within-race floor (no row); the same two with the second moved onto the first's build are (one row, under
+    /// 0.89); and a figure of ANOTHER people on another build with the first's exact masks fails A, B and C, because the
+    /// cross-race rows still compare every build. Red if the rule holds every within-race pair again (the first
+    /// assertion), holds none (the second), or spares cross-race pairs of two builds (the third).
+    /// </summary>
+    [Fact]
+    public void OnlyOneBuildIsHeldToItsPeoplesFloor()
+    {
+        static RaceSilhouette.Bits Block(int x0)
+        {
+            var b = new RaceSilhouette.Bits(40, 40);
+            for (var y = 4; y < 36; y++) for (var x = x0; x < x0 + 12; x++) b.Set(x, y);
+            return b;
+        }
+        static RaceSilhouette.Shape Figure(string label, string race, string build, int x0)
+        {
+            var m = Enumerable.Range(0, RaceSilhouette.Views.Length).Select(_ => Block(x0)).ToArray();
+            return new RaceSilhouette.Shape(label, race, build, m, m, m, 1.7);
+        }
+        var slim = Figure("p slim", "p", "slim", 2);
+        var broad = Figure("p broad", "p", "broad", 24);
+        var fails = RaceSilhouette.Gate(new[] { slim, broad }, _out);
+        Assert.True(fails.Count == 0, "a cross-build pair of one people was held to the within-race floor:\n" + string.Join("\n", fails));
+
+        var alsoSlim = broad with { Label = "p slim, other head", Build = "slim" };
+        fails = RaceSilhouette.Gate(new[] { slim, alsoSlim }, _out);
+        Assert.Single(fails);
+        Assert.StartsWith(RaceSilhouette.WithinRow("p", slim.Label, alsoSlim.Label), fails[0], StringComparison.Ordinal);
+
+        var twin = slim with { Label = "q broad, the same outline", Race = "q", Build = "broad" };
+        fails = RaceSilhouette.Gate(new[] { slim, twin }, _out);
+        foreach (var m in new[] { " A ", " B ", " C " })
+            Assert.True(fails.Any(l => l.Contains("q broad, the same outline:" + m, StringComparison.Ordinal)),
+                        $"two peoples on two builds with one outline passed{m.TrimEnd()}: the cross-race rows must compare every build");
     }
 
     // ==================================================================================================================

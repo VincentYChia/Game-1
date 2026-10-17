@@ -24,6 +24,16 @@ namespace Game1.Visual.Tests;
 /// people-wide ones. Sandboxes run --filter "People!=Gate&amp;Armor!=Gate&amp;Held!=Gate"; each step's close runs the trait
 /// cases. Ownership by step (spec 14.1.2.4): F1a writes this file; LC1 may set RaceTuningSkip to null (its one edit);
 /// AR8 deletes LegacyKitSkip with the legacy gear half; I2 clears ViewmodelTuningSkip.
+///
+/// LC8 (2026-10-16, the owner's CP1 answers). Two people-wide parkings that lived beside these switches are gone, and no
+/// new switch replaces them here. (1) RaceSilhouetteTests' PlanomanWithinSkip is retired: the owner answered its question ("Builds are a distance
+/// read"), T37's within-race floor now holds only figures of one build, and every row T37 gates is gated whole
+/// (RaceSilhouetteTests.RetiredPlanomanPairs writes the reason down). (2) RaceBudgetTests' shipped case no longer carries
+/// the gate trait and no longer fails on a count: the owner's rule "for now I want the absolute highest fidelity
+/// possible ... we can always downgrade later" makes every vertex and LOD budget a MEASUREMENT TO REPORT, never a gate that
+/// a tuner would turn green by cutting visual detail. So a later people-and-gear case over a vertex count prints it beside
+/// its reference (and names any overage the owner accepted) instead of parking on a skip or a trait here; the LOD
+/// machinery stays, so a downgrade remains a data edit when the owner asks for one.
 /// </summary>
 public static class PeopleTestGates
 {

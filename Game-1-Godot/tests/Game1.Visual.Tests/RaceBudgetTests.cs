@@ -8,60 +8,90 @@ using Xunit.Abstractions;
 namespace Game1.Visual.Tests;
 
 /// <summary>
-/// THE BARE-RACE LOD2 BODY SHARE (PEOPLE_AND_GEAR_BUILD_SPEC revision 4, review 2: D129, 13.1's "Look vertices, total" row,
-/// RV4R2-35; task LC1).
+/// THE BARE-RACE VERTEX COUNTS, MEASURED AND REPORTED (PEOPLE_AND_GEAR_BUILD_SPEC revision 4, review 2: D129, 13.1's "Look
+/// vertices, total" row, RV4R2-35; task LC1; made report-only by LC8 on the owner's rule of 2026-10-16).
 ///
-/// Why a share at all. A look's LOD2 budget is 1,400 vertices (humanoid-kit.json budgets.lookVerts[2]). Revision 4 lets the
-/// layered gear spend detail with its own LOD policy (D129), but that policy can only thin the GEAR: the bare race bodies
-/// are already over LOD2 before any gear (fact 176 gives the bare Versyn as 1,997-2,153, which is its DEFAULT look; the
-/// heaviest combination, plumes with the frilled crest, measured 3,225 at LC1), because D109 keeps every name-feature
-/// part at LOD2 and a feature loft costs its ring floor there whatever its size. So 13.1 splits a race look's LOD2 budget
-/// in two: a BODY share of 1,000 (the bare race with every name-feature part) and a GEAR share of 400 (AR6c and AR7a gate
-/// the gear share as at most 400 over the people's bare count). This file types the body share PER RACE and measures it.
+/// Why a share at all. A look's LOD2 budget is 1,400 vertices (humanoid-kit.json budgets.lookVerts[2]) and its LOD1 budget
+/// 4,000 (lookVerts[1]). Revision 4 lets the layered gear spend detail with its own LOD policy (D129), but that policy can
+/// only thin the GEAR: a bare race body spends its own count before any gear, because D109 keeps every name-feature part at
+/// every level. So 13.1 splits a race look's LOD2 budget in two: a BODY share of 1,000 (the bare race with every
+/// name-feature part) and a GEAR share of 400. This file types the body share PER RACE, so every people has a number to be
+/// read against, and measures every bare figure at every level.
+///
+/// Why it no longer FAILS on a count (LC8). The owner, 2026-10-16: "for now I want the absolute highest fidelity possible.
+/// Atleast for visual, we can always downgrade later or partially downgrade different aspects later." A vertex budget that
+/// fails a build pushes the next tuner to cut visual detail to turn it green, which is exactly what that rule forbids. So
+/// the shares and the look budgets are REFERENCES the report reads against, never gates: every count is printed at LOD0,
+/// LOD1 and LOD2, each figure over its reference is printed with its overage, and the LOD machinery (the level switches,
+/// the per-part level masks, LC6b's baked outlines) stays in place, so a downgrade stays one data edit away when the owner
+/// asks for one. An overage the owner has looked at and accepted is a NAMED EXCEPTION (<see cref="Exceptions"/>): the
+/// report prints its reason beside it, so an accepted overage and a new one read differently in the same printout. What
+/// still fails is bookkeeping only: a named exception that no longer names any measured figure (a renamed option, a
+/// removed layer) is a stale record that must be re-read, never silently kept.
 ///
 /// What is measured. For each of the four races, every build x every head x EVERY combination of every detail layer's
 /// options (not only the play-distance layers T37 varies: a villager can draw any of them, D102), plus each look state
 /// (the Nerrus visor), bare (no gear, PeopleWorld.WearRace with no outfit, the probe's one door for a race look), is
-/// assembled at LOD2 exactly as the game assembles it (LookAssembler through PeopleWorld.Assemble), and its vertex count
-/// is read off the assembled arrays. The race's figure is its WORST combination, because the budget must hold for every
-/// villager the race can draw. A race is over when that worst count exceeds its typed share.
+/// assembled at the level exactly as the game assembles it (LookAssembler through PeopleWorld.Assemble), and its vertex
+/// count is read off the assembled arrays. The race's figure is its WORST combination, because the count must be read for
+/// every villager the race can draw.
 ///
-/// Who gates it. The shipped case carries the People=Gate trait: the share is JC1's gate (spec 14.1.6), run after JC1
-/// has refreshed c1 from frozen JF, so the race numbers meet F2's mesher (the level switches, RingMax and the per-part
-/// level masks) before the count is judged. Where the measured worst stays over 1,000, JC1 re-sets that race's share to a
-/// typed number no higher than the measured count rounded up to the next 100 and records the reason in Appendix A.3,
-/// never by dropping a name feature (D129, review 2); the re-set is an edit of <see cref="BodyShare"/> alone. At LC1 the
-/// measured worst was over the whole 1,400 look budget for the Versyn (3,225), so a re-set that large is not a
-/// bookkeeping step: it is put to the owner before JC1 with the alternatives (a LOD2 proxy for multi-spike features,
-/// per-part level masks that keep the outline), recorded in LC1's records. This file checks only the comparison. The
-/// fixture cases run unskipped in every sandbox, so the measure and the comparison are proven before the data is judged.
-///
-/// Mutations that turn this file red (each run once, seen red and restored byte-identical; scratchpad/w13/appendixA/LC1.md):
-/// the comparison made strict the wrong way (<c>count >= share</c> passing) - ABareRaceAtTwentyOneHundredFails goes red;
-/// the measure taking LOD0 instead of LOD2 - TheToyBareRaceIsMeasuredAtLod2 goes red (its typed count); the worst taken as
-/// the default combination only - TheToyWorstIsItsHeaviestCombination goes red.
+/// Mutations that turn this file red (each run once, seen red and restored byte-identical; scratchpad/w13/appendixA/LC1.md
+/// and LC8.md): the comparison made strict the wrong way (<c>count >= share</c> passing) - ABareRaceAtTwentyOneHundredFails
+/// goes red; the measure taking LOD0 instead of LOD2 - TheToyBareRaceIsMeasuredAtLod2 goes red (its typed count); the worst
+/// taken as the default combination only - TheToyWorstIsItsHeaviestCombination goes red; (LC8) an exception matched by
+/// race alone, at every level or by a label substring - AnOverageIsReportedAndOnlyItsNamedCombinationIsExcepted goes red;
+/// the Versyn exception's option renamed - EveryBareRaceIsMeasuredAtEveryLod goes red on the stale record.
 /// </summary>
 public class RaceBudgetTests
 {
     /// <summary>13.1's split of a race look's LOD2 budget (review 2, RV4R2-35): the body share every race starts at, and
-    /// the gear share AR6c and AR7a gate. Their sum is the look budget.</summary>
+    /// the gear share AR6c and AR7a read. Their sum is the look budget.</summary>
     public const int BodyShareDefault = 1000, GearShare = 400;
 
     /// <summary>
-    /// The body share PER RACE, typed (RV4R2-35). Each starts at 13.1's 1,000. JC1 may re-set one race's entry, and only
-    /// that way: to a typed number no higher than its measured worst rounded up to the next 100, with the reason in
-    /// Appendix A.3 (D129). A race missing here is a failure of its own, so a new people cannot ship unbudgeted.
+    /// The body share PER RACE, typed (RV4R2-35): the LOD2 number each race's bare figures are READ against (LC8: a
+    /// reference, not a gate). Each is 13.1's 1,000. A race missing here fails <see cref="TheSharesSplitTheLookBudget"/>, so a
+    /// new people cannot ship without a number its report is read against.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, int> BodyShare = new Dictionary<string, int>(StringComparer.Ordinal)
     {
         ["versyn"] = BodyShareDefault, ["arval"] = BodyShareDefault, ["nerrus"] = BodyShareDefault, ["solteria"] = BodyShareDefault,
     };
 
+    /// <summary>
+    /// One overage the owner has looked at and accepted: the race, the level, the detail-layer options a figure must draw
+    /// ALL of to be covered (matched as whole <c>layer=option</c> tokens of the figure's label, so "trailers=plumes" never
+    /// covers a "trailers=plumes2"), and the owner's words with their date. It covers that combination on every build and
+    /// head (the count is the same on each), at that one level only, never the race's other combinations.
+    /// </summary>
+    internal sealed record NamedException(string Race, int Lod, string[] Options, string Reason)
+    {
+        public bool Covers(string race, int lod, Count c)
+            => string.Equals(race, Race, StringComparison.Ordinal) && lod == Lod
+               && c.Label.StartsWith(race + " ", StringComparison.Ordinal)
+               && Options.All(o => c.Label.Split(' ').Contains(o, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// The named exceptions (LC8). One today: the Versyn with plumed trailers and the frilled crest at LOD1 measured 5,029
+    /// vertices bare at JC1 and JC2 against the look's 4,000 (Appendix D JC1-4; the default Versyn 3,957), because its crest
+    /// spines and trailers are its name features and D109 keeps every one at LOD1. Put to the owner at CP1
+    /// ("versyn-mid-budget"), who chose "Accept the overage for the heaviest combination only (plumes + frilled crest),
+    /// recorded as a named exception" and added the fidelity-first rule. Any OTHER figure over a reference is still
+    /// printed as an unaccepted overage, so a new one is seen for what it is.
+    /// </summary>
+    internal static readonly NamedException[] Exceptions =
+    {
+        new("versyn", 1, new[] { "trailers=plumes", "crest=frilled" },
+            "owner, CP1 'versyn-mid-budget', 2026-10-16: accept the overage for the heaviest combination only (plumes + frilled crest); fidelity first"),
+    };
+
     /// <summary>The look states a race can wear besides its layers (T37's list: the Nerrus visor, D105).</summary>
     private static IReadOnlyList<string> StatesOf(string race)
         => RaceSilhouette.Rungs.TryGetValue(race, out var r) ? r.States : Array.Empty<string>();
 
-    /// <summary>One measured bare figure: its label and its LOD2 vertex count.</summary>
+    /// <summary>One measured bare figure: its label and its vertex count at the measured level.</summary>
     internal sealed record Count(string Label, int Verts);
 
     private readonly ITestOutputHelper _out;
@@ -69,7 +99,7 @@ public class RaceBudgetTests
     public RaceBudgetTests(ITestOutputHelper output) => _out = output;
 
     /// <summary>
-    /// Every bare figure of a race at LOD2: every build x head x the full product of its detail layers' options, plus
+    /// Every bare figure of a race at a level: every build x head x the full product of its detail layers' options, plus
     /// one figure per look state (every layer at its default, the state's pieces added). Counted in parallel; the list
     /// is in a fixed order (builds, heads, then the product in the kit's layer and option order), so the printout and
     /// the worst figure's label are deterministic.
@@ -111,63 +141,96 @@ public class RaceBudgetTests
     internal static Count Worst(IReadOnlyList<Count> counts)
         => counts.Aggregate((a, b) => b.Verts > a.Verts ? b : a);
 
-    /// <summary>The gate on one race: its worst bare LOD2 count against its share. Null when it holds; the failing line
-    /// otherwise. The share is inclusive: a body that spends exactly its share fits.</summary>
+    /// <summary>The comparison of one figure with its reference: null when it is within it; the over line otherwise. The
+    /// reference is inclusive: a body that spends exactly its share is within it. Since LC8 this is what the report
+    /// prints, never what fails a build.</summary>
     internal static string? Verdict(string race, Count worst, int share)
         => worst.Verts <= share ? null
             : FormattableString.Invariant($"{race}: the bare race at LOD2 is {worst.Verts} vertices ({worst.Label}), over its body share {share} (spec 13.1, D129)");
+
+    /// <summary>The number a level's bare figures are read against: the race's body share at LOD2 (13.1's split), and the
+    /// whole look's budget at LOD0 and LOD1 (no split is typed there: a bare body over the whole look's budget is over
+    /// before any gear).</summary>
+    internal static int ReferenceOf(PeopleWorld w, string race, int lod)
+        => lod == 2 ? (BodyShare.TryGetValue(race, out var s) ? s : 0) : w.Kit.Budgets.LookVerts[lod];
+
+    /// <summary>One figure's reading against its reference: "within", or "OVER by n (p%)" followed by either the named
+    /// exception's reason or "not accepted" (fidelity first: printed, never failed).</summary>
+    internal static string Status(string race, int lod, Count c, int reference)
+    {
+        if (c.Verts <= reference) return "within";
+        var over = FormattableString.Invariant($"OVER by {c.Verts - reference} ({100.0 * (c.Verts - reference) / reference:0}%)");
+        var ex = Exceptions.FirstOrDefault(e => e.Covers(race, lod, c));
+        return ex is null ? over + ", not accepted (reported: fidelity first, a measurement, never a gate)" : over + ", named exception: " + ex.Reason;
+    }
 
     // ==================================================================================================================
     // The typed shares
     // ==================================================================================================================
 
     /// <summary>13.1's split adds up to the kit's own LOD2 look budget, every shipped race other than Planoman has a typed
-    /// share, and every share is positive. The share's upper bound is not checked here on purpose: JC1's re-set is bounded
-    /// by its own MEASURED count rounded up to the next 100 (review 2), which only the gated case below can see, and it may
-    /// exceed 1,000 (the bare Versyn is about 3,200 at LOD2 on frozen F1's mesher, LC1's records).</summary>
+    /// share, and every share is positive: the report needs a number to read every people against.</summary>
     [Fact]
     public void TheSharesSplitTheLookBudget()
     {
         var w = PeopleWorld.Shipped.Value;
         Assert.Equal(BodyShareDefault + GearShare, w.Kit.Budgets.LookVerts[2]);
         foreach (var race in w.Races.Where(r => r != KitCatalog.Planoman))
-            Assert.True(BodyShare.ContainsKey(race), $"race '{race}' has no typed body share (spec 13.1): a people cannot ship unbudgeted");
+            Assert.True(BodyShare.ContainsKey(race), $"race '{race}' has no typed body share (spec 13.1): a people cannot ship without a reference");
         foreach (var (race, share) in BodyShare)
             Assert.True(share > 0, $"{race}: a body share must be positive, not {share}");
     }
 
     // ==================================================================================================================
-    // Shipped kit (JC1's gate: People=Gate; spec 14.1.6)
+    // Shipped kit: the report (every number, every level; fails only on a stale named exception)
     // ==================================================================================================================
 
-    /// <summary>Each shipped race's worst bare figure at LOD2 within its body share. Every race and every combination is
-    /// printed, so a re-set reads its measured count here.</summary>
+    /// <summary>
+    /// Each shipped race's bare figures at LOD0, LOD1 and LOD2, every one printed with its count and, where it is over its
+    /// reference, its overage and whether a named exception accepts it; per race and level a summary line (worst, lightest,
+    /// reference, how many over and how many of those accepted). Never fails on a count (the owner's fidelity-first rule).
+    /// Fails only when a named exception names no measured figure of its race at its level: a stale record (a renamed
+    /// option or a removed layer) must be re-read, not left to cover nothing or, after a rename, the wrong figure. A named
+    /// exception whose figures are all within their reference again is printed as one that may be dropped.
+    /// </summary>
     [Fact]
-    [Trait(PeopleTestGates.Trait, PeopleTestGates.Gate)]
-    public void EveryBareRaceFitsItsBodyShareAtLod2()
+    public void EveryBareRaceIsMeasuredAtEveryLod()
     {
         var w = PeopleWorld.Shipped.Value;
-        var fails = new List<string>();
+        var used = new HashSet<NamedException>();
+        var covered = new HashSet<NamedException>();
         foreach (var race in w.Races.Where(r => r != KitCatalog.Planoman))
-        {
-            var counts = Measure(w, race);
-            var worst = Worst(counts);
-            var best = counts.Aggregate((a, b) => b.Verts < a.Verts ? b : a);
-            var share = BodyShare.TryGetValue(race, out var s) ? s : 0;
-            _out.WriteLine(FormattableString.Invariant(
-                $"{race,-9} {counts.Count,3} bare figures at LOD2: worst {worst.Verts} ({worst.Label}), lightest {best.Verts} ({best.Label}), share {share}, rounded-up re-set bound {(worst.Verts + 99) / 100 * 100}"));
-            foreach (var c in counts) _out.WriteLine(FormattableString.Invariant($"    {c.Verts,5}  {c.Label}"));
-            if (Verdict(race, worst, share) is { } line) fails.Add(line);
-        }
-        Assert.True(fails.Count == 0, string.Join("\n", fails));
+            for (var lod = 0; lod < 3; lod++)
+            {
+                var counts = Measure(w, race, lod);
+                Assert.True(counts.Count > 0 && counts.All(c => c.Verts > 0), $"{race} LOD{lod}: an empty measure");
+                var worst = Worst(counts);
+                var best = counts.Aggregate((a, b) => b.Verts < a.Verts ? b : a);
+                var reference = ReferenceOf(w, race, lod);
+                var over = counts.Where(c => c.Verts > reference).ToArray();
+                var accepted = over.Count(c => Exceptions.Any(e => e.Covers(race, lod, c)));
+                _out.WriteLine(FormattableString.Invariant(
+                    $"{race,-9} LOD{lod} {counts.Count,3} bare figures: worst {worst.Verts} ({worst.Label}), lightest {best.Verts} ({best.Label}), reference {reference} ({(lod == 2 ? "body share" : "look budget")}), {over.Length} over ({accepted} accepted)"));
+                foreach (var c in counts) _out.WriteLine(FormattableString.Invariant($"    {c.Verts,5}  {c.Label}  {Status(race, lod, c, reference)}"));
+                foreach (var e in Exceptions.Where(e => e.Race == race && e.Lod == lod))
+                {
+                    if (counts.Any(c => e.Covers(race, lod, c))) used.Add(e);
+                    if (over.Any(c => e.Covers(race, lod, c))) covered.Add(e);
+                }
+            }
+        foreach (var e in Exceptions.Where(e => used.Contains(e) && !covered.Contains(e)))
+            _out.WriteLine($"named exception {e.Race} LOD{e.Lod} {string.Join(" ", e.Options)}: every figure it names is within its reference now; it may be dropped");
+        var stale = Exceptions.Where(e => !used.Contains(e)).ToArray();
+        Assert.True(stale.Length == 0, "named exceptions that name no measured figure (re-read them):\n"
+            + string.Join("\n", stale.Select(e => $"{e.Race} LOD{e.Lod} {string.Join(" ", e.Options)}")));
     }
 
     // ==================================================================================================================
     // The machinery, unskipped everywhere (S1a's toy-race kit and typed rows)
     // ==================================================================================================================
 
-    /// <summary>RV4R2-35's fixture: a bare race at 2,100 vertices fails its 1,000 share, and the line names the count,
-    /// the figure and the share; the same race at exactly its share, and one under it, holds.</summary>
+    /// <summary>RV4R2-35's fixture: a bare race at 2,100 vertices reads as over its 1,000 share, and the line names the
+    /// count, the figure and the share; the same race at exactly its share, and one under it, is within.</summary>
     [Fact]
     public void ABareRaceAtTwentyOneHundredFails()
     {
@@ -182,8 +245,29 @@ public class RaceBudgetTests
     }
 
     /// <summary>
+    /// The report's reading of one figure (LC8), on typed counts against the shipped exception: the accepted Versyn
+    /// combination over LOD1's 4,000 reads as a named exception with the owner's words, on any build and head; the same
+    /// Versyn with ANOTHER crest over the line is an overage not accepted; the accepted combination at LOD2 (another
+    /// level) is not accepted; a label whose option only begins with an accepted token is not accepted; another race with
+    /// the same options is not accepted; and a figure at or under its reference is within.
+    /// </summary>
+    [Fact]
+    public void AnOverageIsReportedAndOnlyItsNamedCombinationIsExcepted()
+    {
+        const int lod1 = 4000;
+        Assert.StartsWith("OVER by 1029 (26%), named exception: owner, CP1 'versyn-mid-budget'",
+                          Status("versyn", 1, new Count("versyn standard blunt trailers=plumes crest=frilled", 5029), lod1), StringComparison.Ordinal);
+        Assert.Contains("named exception", Status("versyn", 1, new Count("versyn broad long trailers=plumes crest=frilled", 4400), lod1), StringComparison.Ordinal);
+        Assert.Contains("not accepted", Status("versyn", 1, new Count("versyn standard blunt trailers=plumes crest=spined", 4100), lod1), StringComparison.Ordinal);
+        Assert.Contains("not accepted", Status("versyn", 2, new Count("versyn standard blunt trailers=plumes crest=frilled", 1100), BodyShareDefault), StringComparison.Ordinal);
+        Assert.Contains("not accepted", Status("versyn", 1, new Count("versyn standard blunt trailers=plumes2 crest=frilled", 5029), lod1), StringComparison.Ordinal);
+        Assert.Contains("not accepted", Status("solteria", 1, new Count("solteria standard dome trailers=plumes crest=frilled", 5029), lod1), StringComparison.Ordinal);
+        Assert.Equal("within", Status("versyn", 1, new Count("versyn standard blunt trailers=flat crest=ridged", 4000), lod1));
+    }
+
+    /// <summary>
     /// The measure runs at LOD2 on real assembled looks: the toy race's worst bare figure is TYPED here, it is fewer
-    /// vertices than the same figure at LOD0, and a share one vertex under it fails while a share equal to it holds.
+    /// vertices than the same figure at LOD0, and a share one vertex under it reads as over while a share equal to it holds.
     /// The typed values are NOT independent of the measure: they were measured once by this method on S1a's toy-race
     /// kit, and the label was corrected once after a red run to the measure's own deterministic tie order (the first
     /// typed label named a head the toy does not have; at LOD2 every broad spined-crest figure ties at 617 whatever its

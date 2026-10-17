@@ -297,7 +297,7 @@
         "broad": { "fit": 1.997, "armZ": 1.03, "legZ": 1.03, "limb": 1.07, "weight": 0.25, "hit": { "radius": 0.64, "height": 2.27, "featureApex": 2.48 },
           "restLeg": { "hip": [10.15, 4.24], "knee": [-20.37, -8.94] } } },
       "heads": { "stone": {} }, "hair": { "none": [] }, "beards": { "none": [] },
-      "tones": { "skin": ["#8F8C85", "#67727E", "#605E5C", "#464A50", "#2E333F"], "accent": ["#A4A199", "#768391", "#6E6C6A", "#50555C", "#353B48"], "accentFrom": "skin" },
+      "tones": { "skin": ["#8F8C85", "#67727E", "#605E5C", "#464A50", "#2E333F"], "accent": ["#616970", "#606B77", "#6C6A68", "#50555C", "#353B48"], "accentFrom": "skin" },
       "features": { "crown": { "options": { "circlet": ["nerrus.crown.circlet"], "spire": ["nerrus.crown.spire"] }, "weights": { "circlet": 0.6, "spire": 0.4 }, "default": "circlet" } },
       "motion": { "strideScale": 1, "armSwingScale": 0.7, "runLeanAddDeg": 0 },
       "fit": { "family": { "helmet.robes": "helmet.nerrus.hooddown", "helmet.light": "helmet.nerrus.circlet", "helmet.medium": "helmet.nerrus.guards",
