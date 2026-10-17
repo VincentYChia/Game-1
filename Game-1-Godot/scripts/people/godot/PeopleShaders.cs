@@ -84,6 +84,39 @@ float glint_band(float y, float clock, float phase, float echo) {
     float trail = (1.0 - smoothstep(0.0, 0.5 * w, abs(y - ce))) * step(0.5, echo);
     return max(band, trail);
 }
+uniform vec3 ground_light = vec3(0.0);
+uniform float ground_strength = 0.0;
+uniform vec2 ground_soft = vec2(0.15, 0.6);
+vec4 people_ground(vec3 n, vec3 view, float rough, float metal, mat4 inv_view) {
+    vec3 r = normalize(mix(reflect(-view, n), n, rough * rough));
+    float y = (inv_view * vec4(r, 0.0)).y;
+    float w = max(ground_soft.x + ground_soft.y * rough, 1e-3);
+    float down = 1.0 - smoothstep(-w, w, y);
+    return vec4(ground_light, clamp(ground_strength * down * metal, 0.0, 1.0));
+}
+";
+
+    // FW3b (the owner's CP1 answer "polished-metal-sky", 2026-10-16: real metal plus a ground reflection for gear only).
+    // THE GROUND A METAL SEES. The game has no reflection probe and no screen-space reflection, and the lower half of its
+    // sky (WorldLook: ground horizon 0.68, bottom 0.30 grey) is all a mirror below the horizon ever showed, so polished
+    // plate read as a dark navy mirror and FW1 had to LOWER metalness as metal polished. With metalness rising again
+    // (gear-details.json finish), every lit people variant's LAST fragment line replaces the environment RADIANCE that the
+    // surface reflects below the horizon with the sunlit ground's radiance (people_ground, in PeopleUniforms above):
+    //   - the reflected direction is bent toward the normal by roughness squared, as Godot bends its own radiance lookup,
+    //     and its WORLD y (through INV_VIEW_MATRIX) says how far below the horizon it points;
+    //   - the blend is a smoothstep over +-(ground_soft.x + ground_soft.y x roughness): a mirror's horizon is crisp but
+    //     never a hard line (no aliasing on a curved plate), a rough metal sees a wide patch and blends softly;
+    //   - it is weighted by METALLIC, so skin, cloth and leather (metallic 0) keep the sky exactly, and mail (0.85) and
+    //     polished plate (up to 1.0) see the ground in proportion to how much of a mirror they are;
+    //   - ground_light is the ground's radiance (WorldLook's grass albedo under the world's own sun and ambient, written
+    //     every frame by FollowWorldLight), so it follows the time of day, and at night (the sun hidden, the ambient dark)
+    //     it is near zero: a reflection of a dark ground, never a glow. It is RADIANCE, not EMISSION: Godot's own specular
+    //     pipeline takes it (the metal's F0 from its albedo, the environment BRDF by roughness, the specular occlusion of
+    //     the AO), so it is reflected light, shadowed and tinted as the sky's would be, and nothing here emits.
+    // Composed LAST (after the overrides in the lite variants; after the detail block, and the sign stamp on held items, in
+    // the detail variants), so it reads the final normal, roughness and metallic of the pixel.
+    internal const string GroundFragment = @"
+    RADIANCE = people_ground(NORMAL, VIEW, ROUGHNESS, METALLIC, INV_VIEW_MATRIX);
 ";
 
     // Every people vertex() is composed (spec 5.11): "void vertex() {" + [the people line] + VertexBody + "}". PeopleSolid
@@ -147,20 +180,20 @@ void vertex() {
 
     // PeopleSolid (spec 5.11): opaque, lit, shadow-casting surface 0 of every assembled look.
     internal const string PeopleSolidCode = LitHeader + Common + PeopleUniforms + PeopleVertex + @"
-void fragment() {" + LitFragmentBody + PeopleBodyOverrides + @"}
+void fragment() {" + LitFragmentBody + PeopleBodyOverrides + GroundFragment + @"}
 ";
 
     // PeopleDither (spec 5.11): PeopleSolid plus BodyDither's discard, swapped onto surface 0 only while the view switch
     // dithers the body in (D43: state.w from PersonFrame.Dither01). Because the discard reads instance uniforms in
     // fragment(), Godot runs this fragment in the shadow pass too, as it does for the enemies' dither.
     internal const string PeopleDitherCode = LitHeader + Common + PeopleUniforms + PeopleDitherVertex + @"
-void fragment() {" + PeopleDitherDiscard + LitFragmentBody + PeopleBodyOverrides + @"}
+void fragment() {" + PeopleDitherDiscard + LitFragmentBody + PeopleBodyOverrides + GroundFragment + @"}
 ";
 
     // PeopleHeld (spec 5.11): the same lit model for the unskinned held items (weapons, shields, tools, props, the arrow).
     // Skinning is a property of the mesh, not of the shader: a held mesh simply carries no bone arrays.
     internal const string PeopleHeldCode = LitHeader + Common + PeopleUniforms + PeopleVertex + @"
-void fragment() {" + LitFragmentBody + PeopleHeldOverrides + @"}
+void fragment() {" + LitFragmentBody + PeopleHeldOverrides + GroundFragment + @"}
 ";
 
     // Glyph (spec 5.6, 5.11): unshaded and emissive, depth-tested (the default) so a glyph on the far flat of a blade is
@@ -227,7 +260,19 @@ void fragment() {
     //                     (FW1's first thread capture: the swatch on the leather's own gloss read blue).
     //   family_resp       FW1: one vec4 per sub-class beside family_pbr: x the family's cavity light share (material-palette.json
     //                     pbr cavityLight, AO_LIGHT_AFFECT: 0.3 for a closed surface, more for mail, whose ring holes take
-    //                     the sun too); yzw reserved 0.
+    //                     the sun too); FW3b: y the row grain's period in tiles (pbr grainPeriod; 0 none), z its depth
+    //                     (grainContrast), w the cavity colour's share of a full cavity (cavityMix).
+    //   family_tint       FW3b (the owner's rule 2: colour and coloured texture for readability): per sub-class, rgb the linear
+    //                     tint the family's albedo is multiplied by (pbr tint), w 1 where the family has a LOOK (PbrRow.HasLook;
+    //                     0: no tint, so a material made before the rows arrive draws the albedo untouched, never black, and
+    //                     a family without a look - skin, every race's identity colours - is never capped by look_sat_cap).
+    //                     A villager's material holds the MUTED table (PbrRow.LookHexes: each tint through RoleTints.Mute).
+    //   family_cavity     FW3b: per sub-class, rgb the linear colour seen in the family's pattern cavities and its row grain
+    //                     (pbr cavity: mail's ring holes show the warm coat beneath), w 1 where the family has one (0: the
+    //                     cavity and the grain darken the tinted albedo instead). A villager's material holds it muted.
+    //   look_sat_cap      FW3b's second pass: the HSV saturation (sRGB) the family's look is capped at: 1 (none) for a player's
+    //                     look, the muted rule's maxSaturation (0.45) for a villager's, so D20's transform applies AFTER the
+    //                     tint (D188, R6) and T9's cap holds on every drawn pixel (LookAssembler.CapSaturation is the bake's).
     //   family_pbr        one vec4 per CUSTOM3.g sub-class (SurfaceChart.SubClasses order; 16 slots): sheen, clearcoat,
     //                     anisotropy, and 1 where the family has a row (0: the marked family, drawn as the miss, D21).
     //   pattern_rows      one vec4 per pattern code (InkRegions.PatternCode: the 17 field patterns, then the 12 motifs):
@@ -261,6 +306,9 @@ uniform vec4 ink_surface[3];
 uniform vec4 ink_surface_finish[3];
 uniform vec4 family_pbr[16];
 uniform vec4 family_resp[16];
+uniform vec4 family_tint[16];
+uniform vec4 family_cavity[16];
+uniform float look_sat_cap = 1.0;
 uniform vec4 pattern_rows[29];
 uniform float pattern_scale[29];
 uniform vec4 ink_roles[7];
@@ -389,6 +437,17 @@ void vertex() {
     //    edges, so a trim line stays pixel-exact along a cut where no vertex lies on the edge (T98).
     // 5. THE EDGE HIGHLIGHT (ink.edge, Q2) along the signed edge distance z, on tiered pieces from the gated tier, and the
     //    convexity fake bevel (the byte plus the screen curvature: a Surface-Nets hem reads finished, 5.12.2).
+    // 5b. THE FAMILY'S LOOK (FW3b; the owner's CP1 answer on mail, "you can color and you can texture and you can texture
+    //    with color", rule 2, which supersedes "never recolour mail"): the family's tint (a value and hue step for the
+    //    whole coat), then the colour seen in its pattern's cavities (pd_hole, the atlas height's depth, or the analytic
+    //    profile's) mixed in by the family's cavity share, and its row grain along the chart's v drawn in that same colour.
+    //    The cavity term rides the atlas sample, so at distance it filters to exactly its mean (the coat's average of ring
+    //    and hole); the grain is band-limited and fades to its MEAN (35/128 of its depth, the mean of the trough profile
+    //    cos^8), never to zero, so neither jumps with distance, and LookAssembler bakes the same mean into LOD1 and LOD2
+    //    (FamilyLookMean), so the swap does not pop either. A family with no row is untouched (w 0 in each array). This is
+    //    the FAMILY's colour, set once per surface family; INK stays a value factor of its role (C1). On a VILLAGER's
+    //    material (DetailInstance muted) the tint and cavity tables are muted and the composed colour is capped at
+    //    look_sat_cap: D20 after the tint (D188, R6), the same arithmetic LookAssembler bakes at LOD1 and LOD2.
     // 6. THE WRITES: the value onto ALBEDO (bright roles capped at the luma cap, C3), the gradient onto NORMAL, the
     //    Toksvig roughness, the family sheen as RIM (never below the body's own rim fx.w, which LOD1 and LOD2 draw, so the
     //    swap does not pop), clearcoat ramped in over tiers 3-4 (a garnish, B6), anisotropy along the TANGENT (whose w is
@@ -412,6 +471,7 @@ void vertex() {
     vec2 pd_grad = vec2(0.0);
     float pd_aniso = pd_fam.z;
     float pd_cav = 1.0;
+    float pd_hole = 0.0;
     int pd_fr = int(v_field + 0.5);
     bool pd_miss = pd_fr == PD_INK_MISS || v_border < -1.5;
     vec3 pd_surf = vec3(0.0);
@@ -448,6 +508,7 @@ void vertex() {
             pd_mask = pd_t.a;
             pd_occ = 1.0 - pd_c * (1.0 - pd_t.b);
             if (pd_pc < 17) {
+                pd_hole = (1.0 - pd_t.b) * pd_in;
                 pd_grad += pd_tg * pd_c;
                 float pd_al = clamp(length(pd_tg) / max(pd_pr.y, 1e-4), 0.0, 1.0);
                 pd_var += pd_c * pd_c * pd_pr.y * pd_pr.y * pd_slope_variance(pd_al) * detail_fade_on;
@@ -460,6 +521,7 @@ void vertex() {
             pd_mask = 0.5 + 0.5 * pd_h;
             pd_occ = 1.0 - pd_c * 0.25 * (1.0 - pd_h);
             if (pd_pc < 17) {
+                pd_hole = 0.5 * (1.0 - pd_h) * pd_in;
                 pd_grad += pd_a.xy / 6.2831853 * pd_c * pd_fade;
                 pd_var += pd_c * pd_c * pd_pr.y * pd_pr.y * pd_slope_variance(pd_fade);
             }
@@ -523,6 +585,27 @@ void vertex() {
     float pd_cavity = smoothstep(bevel_c0, bevel_c1, 1.0 - v_c3ba.x) * pd_amp;
     pd_bright *= mix(1.0, bevel_value, pd_bevel);
     AO = min(AO, min(1.0 - 0.5 * pd_cavity, pd_cav));
+    vec4 pd_resp = family_resp[pd_sub];
+    vec4 pd_ft = family_tint[pd_sub];
+    vec4 pd_fc = family_cavity[pd_sub];
+    float pd_grain = 0.0;
+    if (pd_resp.y > 0.0) {
+        float pd_gp = pd_uv.y / pd_resp.y;
+        float pd_gfade = mix(1.0, 1.0 - smoothstep(0.5, 1.0, fwidth(pd_gp)), detail_fade_on);
+        float pd_gc = 0.5 + 0.5 * cos(6.2831853 * pd_gp);
+        pd_grain = mix(0.2734375, pd_gc * pd_gc * pd_gc * pd_gc, pd_gfade) * pd_resp.z;
+    }
+    float pd_into = clamp(pd_resp.w * pd_hole + pd_grain, 0.0, 1.0) * pd_amp;
+    vec3 pd_tinted = ALBEDO * mix(vec3(1.0), pd_ft.rgb, pd_ft.w * pd_amp);
+    vec3 pd_seen = pd_fc.w > 0.5 ? mix(mix(pd_fc.rgb, vec3(dot(pd_fc.rgb, vec3(0.2126, 0.7152, 0.0722))), state.x), lean.rgb, lean.a)
+                                 : pd_tinted * 0.35;
+    ALBEDO = mix(pd_tinted, pd_seen, pd_into);
+    if (look_sat_cap < 1.0 && pd_ft.w * pd_amp > 0.0) {
+        vec3 pd_ms = mix(1.055 * pow(max(ALBEDO, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, 12.92 * ALBEDO, lessThan(ALBEDO, vec3(0.0031308)));
+        float pd_mx = max(pd_ms.r, max(pd_ms.g, pd_ms.b));
+        float pd_msat = pd_mx > 0.0 ? (pd_mx - min(pd_ms.r, min(pd_ms.g, pd_ms.b))) / pd_mx : 0.0;
+        if (pd_msat > look_sat_cap) ALBEDO = srgb2lin(vec3(pd_mx) - (vec3(pd_mx) - pd_ms) * (look_sat_cap / pd_msat));
+    }
     if (pd_surf_w > 0.0) {
         float pd_sl = dot(pd_surf, vec3(0.2126, 0.7152, 0.0722));
         ALBEDO = mix(ALBEDO, mix(mix(pd_surf, vec3(pd_sl), state.x), lean.rgb, lean.a), pd_surf_w);
@@ -604,16 +687,118 @@ float pd_stamp_r(int s, float a) {
     // PeopleHeldDetail: PeopleHeld's lit model and overrides, the detail block and the sign stamp, on a held item's V and
     // LOD0. edge_held selects the held width of the edge highlight (tiles) over the worn one (plan units).
     internal const string PeopleDetailCode = LitHeader + Common + PeopleUniforms + DetailUniforms + PeopleDetailVertex + @"
-void fragment() {" + LitFragmentBody + PeopleBodyOverrides + DetailFragment + @"}
+void fragment() {" + LitFragmentBody + PeopleBodyOverrides + DetailFragment + GroundFragment + @"}
 ";
 
     internal const string PeopleDetailDitherCode = LitHeader + Common + PeopleUniforms + DetailUniforms + PeopleDetailDitherVertex + @"
-void fragment() {" + PeopleDitherDiscard + LitFragmentBody + PeopleBodyOverrides + DetailFragment + @"}
+void fragment() {" + PeopleDitherDiscard + LitFragmentBody + PeopleBodyOverrides + DetailFragment + GroundFragment + @"}
 ";
 
     internal const string PeopleHeldDetailCode = LitHeader + Common + PeopleUniforms + DetailUniforms + HeldSignUniforms + PeopleDetailVertex + @"
-void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + HeldSignFragment + @"}
+void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + HeldSignFragment + GroundFragment + @"}
 ";
+
+    // =================================================================================================================
+    // FW3b: THE ENERGY MEMBRANE (the owner's Solteria answer, 2026-10-16: "the soltera wings should gain energy membrane so
+    // they actually become wings not arches"; material-palette.json membranes)
+    // =================================================================================================================
+    //
+    // WHAT IT IS. A generic, data-driven FILM: translucent, emissive, with a soft edge glow and a faint inner pattern, that
+    // any people feature or gear piece can use. It is drawn on a look's FILM SURFACE, surface 1: every part whose swatch
+    // has the shading class flame, which the body mesher already routes to its own non-solid, always-DETAIL index list
+    // (D37) and LookAssembler carries through masking unchanged, so no new routing exists anywhere - a part becomes film
+    // by its swatch, as data (the swatch word "membrane" also gives its vertices the membrane surface family,
+    // LookAssembler.AnatomyFamilies). Its colour is the part's own swatch (COLOR) times the row's tint, so one row serves
+    // every people's colour; its numbers are the row's (alpha face-on and at grazing view, the fresnel exponent between
+    // them, the glow face-on and at the edge, the pattern, its cell size and depth).
+    //
+    // WHY THESE CHOICES. blend_mix and depth_draw_never: a film is seen OVER the body and the sky behind it and must not
+    // hide later transparent passes (BodyShell's reasoning). cull_disabled: a wing membrane is seen from both sides, and
+    // abs(N.V) makes its edge glow the same on either. shadows_disabled: an energy film casts no hard shadow. EMISSION is
+    // the film's own light, so it glows at night BY DESIGN (it is a light, not a reflection, unlike the ground term above).
+    // Its albedo is a fifth of its colour: what little it reflects of the sun is its colour, but its look is its glow.
+    // The flash and the status rim are added as on every people surface, and the dissolve and ghost (state.z, state.w)
+    // fade it out with the body. The instance uniforms are Common's and PeopleUniforms' in their order, so the one
+    // GeometryInstance carrying both surfaces finds every name at one index (spec 5.8).
+    //
+    // THE PATTERN rides the part's own surface chart (CUSTOM2.xy, the part-surface coordinates F2d writes on the detail
+    // levels), so it never swims as a wing unfurls: cells (a hexagonal lattice of thin lines) or veins (ribs along the
+    // chart's v, a fainter cross-rib every third cell). It is band-limited by footprint and fades to its MEAN line cover
+    // (membrane_line_mean), never to zero, so the film's brightness does not jump with distance; the lite variant (LOD1,
+    // LOD2, which carry no chart) draws that mean, which is exactly what the detail variant has faded to there.
+    internal const string MembraneHeader = @"
+shader_type spatial;
+render_mode blend_mix, depth_draw_never, cull_disabled, shadows_disabled, diffuse_burley, specular_schlick_ggx;
+";
+
+    internal const string MembraneUniforms = @"
+uniform vec3 membrane_tint = vec3(1.0);
+uniform float membrane_alpha = 0.3;
+uniform float membrane_edge_alpha = 0.85;
+uniform float membrane_edge_power = 2.5;
+uniform float membrane_emit = 0.5;
+uniform float membrane_edge_emit = 2.0;
+uniform int membrane_pattern = 0;
+uniform float membrane_period = 0.05;
+uniform float membrane_contrast = 0.0;
+uniform float membrane_line_mean = 0.0;
+varying vec2 v_mchart;
+float pm_line(float d, float width, float fw) {
+    return 1.0 - smoothstep(width, width + max(fw, 1e-4), d);
+}
+float pm_pattern(int kind, vec2 p) {
+    float fw = length(fwidth(p));
+    float line = 0.0;
+    if (kind == 1) {
+        vec2 s = vec2(1.0, 1.7320508);
+        vec4 hc = floor(vec4(p, p - vec2(0.5, 1.0)) / s.xyxy) + 0.5;
+        vec4 h = vec4(p - hc.xy * s, p - (hc.zw + 0.5) * s);
+        vec2 q = dot(h.xy, h.xy) < dot(h.zw, h.zw) ? h.xy : h.zw;
+        q = abs(q);
+        line = pm_line(0.5 - max(dot(q, s * 0.5), q.x), 0.04, fw);
+    } else if (kind == 2) {
+        float rib = pm_line(0.5 - abs(fract(p.x) - 0.5), 0.04, fw);
+        float cross = pm_line(3.0 * (0.5 - abs(fract(p.y / 3.0) - 0.5)), 0.04, fw);
+        line = max(rib, 0.5 * cross);
+    }
+    return mix(membrane_line_mean, line, 1.0 - smoothstep(0.35, 0.7, fw));
+}
+";
+
+    // The membrane fragment: one body for both variants, the line term passed in as MEMBRANE_LINE's text (the detail
+    // variant reads the chart, the lite one the mean), so the two can never drift apart.
+    internal const string MembraneFragmentHead = @"
+void fragment() {
+    vec3 base = srgb2lin(COLOR.rgb) * membrane_tint;
+    float l = dot(base, vec3(0.2126, 0.7152, 0.0722));
+    base = mix(mix(base, vec3(l), state.x), lean.rgb, lean.a);
+    float nv = clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0);
+    float edge = pow(1.0 - nv, max(membrane_edge_power, 1e-3));";
+
+    internal const string MembraneFragmentTail = @"
+    float glow = mix(membrane_emit, membrane_edge_emit, edge) * (1.0 + 2.0 * membrane_contrast * line);
+    ALBEDO = base * 0.2;
+    ROUGHNESS = 0.3;
+    SPECULAR = 0.5;
+    METALLIC = 0.0;
+    BACKLIGHT = vec3(0.0);
+    EMISSION = base * glow + flash.rgb * flash.a + rim.rgb * rim.a * edge;
+    ALPHA = clamp(mix(membrane_alpha, membrane_edge_alpha, edge) + membrane_contrast * line * (1.0 - membrane_alpha), 0.0, 1.0)
+          * (1.0 - clamp(max(state.z, state.w), 0.0, 1.0));
+}
+";
+
+    internal const string MembraneCode = MembraneHeader + Common + PeopleUniforms + MembraneUniforms + @"
+void vertex() {" + VertexBody + @"}
+" + MembraneFragmentHead + @"
+    float line = membrane_line_mean;" + MembraneFragmentTail;
+
+    internal const string MembraneDetailCode = MembraneHeader + Common + PeopleUniforms + MembraneUniforms + @"
+void vertex() {" + VertexBody + @"
+    v_mchart = CUSTOM2.xy;
+}
+" + MembraneFragmentHead + @"
+    float line = pm_pattern(membrane_pattern, v_mchart / max(membrane_period, 1e-4));" + MembraneFragmentTail;
 
     private static readonly StringName PEmitMax = "emit_max";
     private static readonly StringName PAoStrength = "ao_strength";
@@ -702,16 +887,310 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
             m.SetShaderParameter(PGlintBandWidth, (float)t.GlintBandWidth);
             m.SetShaderParameter(PGlintPeriod, (float)t.GlintPeriodS);
             m.SetShaderParameter(PGlintEchoLag, (float)t.GlintEchoLagS);
+            // FW3b: the ground the metal sees (material-palette.json groundReflection), and the ground light last measured.
+            m.SetShaderParameter(PGroundStrength, _groundAvailable ? _groundHold ?? _groundStrength : 0f);
+            m.SetShaderParameter(PGroundSoft, _groundSoft);
+            m.SetShaderParameter(PGroundLight, _groundLight);
         }
         lock (Gate)
         {
+            var g = palette.GroundReflection;
+            _groundStrength = (float)g.Strength;
+            _groundSoft = new Vector2((float)g.HorizonSoft, (float)g.RoughWiden);
+            _groundSaturation = (float)g.Saturation;
+            _membranePalette = palette;
             _configured = Apply;
             foreach (var m in new[] { _solid, _dither, _held, _glyph })
                 if (m is not null) Apply(m);
             _ = Solid; _ = Dither; _ = Held; _ = Glyph;
+            // FW3b: the film surface's two membrane materials, made here on the main thread like the four above, and any
+            // row a caller already asked for re-read from this palette.
+            foreach (var (key, m) in _membranes) ApplyMembrane(m, key.Row);
+            _ = Membrane(MaterialPaletteConfig.FilmRow, detail: false);
+            _ = Membrane(MaterialPaletteConfig.FilmRow, detail: true);
         }
         // Only now, after the registration above, the detail variants (skipped together with it in headless and dummy runs).
         BuildDetailShaders(palette);
+        FollowWorldLight();
+    }
+
+    // =================================================================================================================
+    // FW3b: the world's light, followed (the ground a metal sees) and the membrane materials
+    // =================================================================================================================
+
+    private static readonly StringName PGroundLight = "ground_light";
+    private static readonly StringName PGroundStrength = "ground_strength";
+    private static readonly StringName PGroundSoft = "ground_soft";
+    private static Vector3 _groundLight;
+    private static float _groundStrength;
+    private static Vector2 _groundSoft = new(0.15f, 0.6f);
+    private static float _groundSaturation = 1f;
+    private static float? _groundHold;
+    private static bool _following;
+    private static ulong _sunId;
+    private static int _sunRescanIn;
+
+    /// <summary>The ground radiance the people materials last took (linear rgb), for the sheets' records.</summary>
+    public static Vector3 GroundLight
+    {
+        get { lock (Gate) return _groundLight; }
+    }
+
+    /// <summary>
+    /// FW3b: the radiance of the sunlit ground as a metal would see it reflected (linear rgb, Godot's light units): the
+    /// ground's albedo times the light falling on it from above - the sun's colour times its energy times the sine of
+    /// its elevation (0 while it is below the horizon or hidden), plus the ambient irradiance - Lambert, as the terrain
+    /// is drawn (diffuse_burley's flat-ground value). Pure, so a test can type it and a sheet can print it.
+    /// </summary>
+    public static Vector3 GroundRadiance(Color groundAlbedoLinear, Color sunLinear, float sunEnergy, float sunElevationSin,
+                                         bool sunOn, Color ambientLinear, float ambientEnergy, float saturation, Vector3 skyFloor)
+    {
+        var k = sunOn ? sunEnergy * Math.Max(0f, sunElevationSin) : 0f;
+        var e = new Vector3(sunLinear.R * k + ambientLinear.R * ambientEnergy, sunLinear.G * k + ambientLinear.G * ambientEnergy,
+                            sunLinear.B * k + ambientLinear.B * ambientEnergy);
+        var g = new Vector3(groundAlbedoLinear.R * e.X, groundAlbedoLinear.G * e.Y, groundAlbedoLinear.B * e.Z);
+        // The far, hazed ground keeps its brightness and only `saturation` of its colour (groundReflection.saturation: the
+        // metal's hue is its albedo's, D18), and it is floored at the sky's lower half as SkyLowerHalf estimates it (the mean
+        // of the procedural sky's ground horizon and bottom colours). That estimate is NOT the radiance Godot's own lookup
+        // reflects there (its filtered radiance map blends in the brighter upper sky with roughness), so the floor does not
+        // hold the sky exactly: FW3b measured metal 1.7 to 8.1 luma DARKER at night with the ground on than with it held
+        // off (w19/FW3b/cap/a4/gear/sheet.md), reading near cloth. It never reads brighter at night and nothing here emits,
+        // which is the owner's rule ("never glowing at night"); the floor only keeps the ground from going black.
+        var l = 0.2126f * g.X + 0.7152f * g.Y + 0.0722f * g.Z;
+        var s = Math.Clamp(saturation, 0f, 1f);
+        g = new Vector3(l + (g.X - l) * s, l + (g.Y - l) * s, l + (g.Z - l) * s);
+        return new Vector3(Math.Max(g.X, skyFloor.X), Math.Max(g.Y, skyFloor.Y), Math.Max(g.Z, skyFloor.Z));
+    }
+
+    /// <summary>
+    /// FW3b: writes the ground radiance onto every lit people material (the three shared ones and every look's detail
+    /// instance), skipping a write that would change no channel by more than 0.001 (a day/night cycle moves it a little
+    /// every frame; under that it is below a luma step). Main thread.
+    /// </summary>
+    public static void SetGroundLight(Vector3 linear)
+    {
+        lock (Gate)
+        {
+            if (!float.IsFinite(linear.X) || !float.IsFinite(linear.Y) || !float.IsFinite(linear.Z)) return;
+            var d = linear - _groundLight;
+            if (Math.Max(Math.Abs(d.X), Math.Max(Math.Abs(d.Y), Math.Abs(d.Z))) < 1e-3f) return;
+            _groundLight = linear;
+            foreach (var m in new[] { _solid, _dither, _held })
+                m?.SetShaderParameter(PGroundLight, linear);
+            _detailInstances.RemoveAll(w => !w.TryGetTarget(out var dm) || !GodotObject.IsInstanceValid(dm));
+            foreach (var w in _detailInstances)
+                if (w.TryGetTarget(out var dm)) dm.SetShaderParameter(PGroundLight, linear);
+        }
+    }
+
+    private static bool _familyLookOff;
+
+    /// <summary>
+    /// FW3b, for the gear sheet's before-pictures only: turns every family's look (tint, cavity colour, row grain) off on
+    /// every detail material, or back on. No game path calls it.
+    /// </summary>
+    internal static void HoldFamilyLookOff(bool off)
+    {
+        lock (Gate)
+        {
+            _familyLookOff = off;
+            _detailInstances.RemoveAll(w => !w.TryGetTarget(out var dm) || !GodotObject.IsInstanceValid(dm));
+            foreach (var w in _detailInstances)
+                if (w.TryGetTarget(out var dm)) ApplyDetail(dm);
+        }
+    }
+
+    /// <summary>
+    /// FW3b, for the gear sheet's A/B captures only: holds the ground blend at <paramref name="strength"/> (0: the sky as
+    /// before FW3b) on every lit people material, or releases it to the palette's (null). No game path calls it.
+    /// </summary>
+    internal static void HoldGroundStrength(float? strength)
+    {
+        lock (Gate)
+        {
+            _groundHold = strength;
+            var s = _groundAvailable ? strength ?? _groundStrength : 0f;
+            foreach (var m in new[] { _solid, _dither, _held })
+                m?.SetShaderParameter(PGroundStrength, s);
+            _detailInstances.RemoveAll(w => !w.TryGetTarget(out var dm) || !GodotObject.IsInstanceValid(dm));
+            foreach (var w in _detailInstances)
+                if (w.TryGetTarget(out var dm)) dm.SetShaderParameter(PGroundStrength, s);
+        }
+    }
+
+    /// <summary>
+    /// FW3b: FOLLOWS THE WORLD'S LIGHT. Installs, once, a hook on the rendering server's frame-pre-draw signal that reads
+    /// the main viewport's own light every frame - its brightest directional light (the sun: colour, energy, elevation,
+    /// and whether it is shown at all; DayNightCycle hides it at night) and its environment's ambient (the camera's, else
+    /// the world's) - and writes the sunlit ground's radiance through <see cref="SetGroundLight"/>. WHY HERE AND NOT IN THE
+    /// WORLD: the owner's answer keeps the world, the terrain and the creatures untouched, and the people materials are
+    /// the only readers, so the people side reads the world's light as it is rather than asking the world to publish it;
+    /// any scene that builds WorldLook's sun and sky (the game, PeopleLab, BodyLab) is followed with no edit. The ground
+    /// albedo is the world's own (WorldLook.GrassAlbedo, the paint the terrain uses before biome blending), read by
+    /// reference, never copied. Skipped in headless runs (nothing is drawn). Main thread.
+    /// </summary>
+    public static void FollowWorldLight()
+    {
+        lock (Gate)
+        {
+            if (_following || DisplayServer.GetName() == "headless") return;
+            _following = true;
+        }
+        RenderingServer.Singleton.Connect(RenderingServer.SignalName.FramePreDraw, Callable.From(UpdateGroundLight));
+    }
+
+    private static void UpdateGroundLight()
+    {
+        if (Engine.GetMainLoop() is not SceneTree tree || tree.Root is not { } root) return;
+        // The sun is looked for in the WHOLE tree, not only the root viewport's world: a lab or a preview draws its people
+        // in a SubViewport with its own world (PeopleLab's capture viewport, OwnWorld3D), and the light those people stand
+        // in is that world's. The environment is the one the sun's own viewport draws with (its camera's, else its world's).
+        var sun = WorldSun(root);
+        var vp = sun?.GetViewport();
+        var world = sun?.GetWorld3D() ?? root.FindWorld3D();
+        var env = vp?.GetCamera3D()?.Environment ?? world?.Environment ?? world?.FallbackEnvironment;
+        if (sun is null && env is null)
+        {
+            // No light to read at all (a bare test scene): the ground reflection steps aside and the sky is reflected as
+            // before FW3b, rather than a black ground mirrored in every polished plate.
+            SetGroundAvailable(false);
+            return;
+        }
+        SetGroundAvailable(true);
+        var sunOn = sun is not null && sun.IsVisibleInTree();
+        var toSun = sun?.GlobalTransform.Basis.Z.Normalized() ?? Vector3.Zero;
+        var (amb, ambE) = AmbientOf(env);
+        var g = GroundRadiance(WorldLook.GrassAlbedo, sun is null ? Colors.Black : sun.LightColor.SrgbToLinear(), sun?.LightEnergy ?? 0f,
+                               toSun.Y, sunOn, amb, ambE, _groundSaturation, SkyLowerHalf(env));
+        SetGroundLight(g);
+    }
+
+    /// <summary>The radiance the sky shows below its horizon (a procedural sky's ground horizon and bottom colours, their
+    /// mean, linear, times its energy multiplier): what a metal reflected there before FW3b, the floor of the ground term.
+    /// Zero for any other sky.</summary>
+    private static Vector3 SkyLowerHalf(global::Godot.Environment? env)
+    {
+        if (env?.Sky?.SkyMaterial is not ProceduralSkyMaterial sky) return Vector3.Zero;
+        var h = sky.GroundHorizonColor.SrgbToLinear();
+        var b = sky.GroundBottomColor.SrgbToLinear();
+        var m = sky.SkyEnergyMultiplier;
+        return new Vector3(0.5f * (h.R + b.R) * m, 0.5f * (h.G + b.G) * m, 0.5f * (h.B + b.B) * m);
+    }
+
+    // Whether a world light was found (UpdateGroundLight): without one the ground blend is held at 0.
+    private static bool _groundAvailable = true;
+
+    private static void SetGroundAvailable(bool on)
+    {
+        lock (Gate)
+        {
+            if (_groundAvailable == on) return;
+            _groundAvailable = on;
+        }
+        // The held strength (or the palette's), now with or without the world's light behind it.
+        HoldGroundStrength(_groundHold);
+    }
+
+    /// <summary>The world's sun: the brightest directional light anywhere under the root that lights its scene (not a
+    /// sky-only light), cached by instance id and looked for again only when the cached one is gone, at most once every
+    /// 30 frames while there is none.</summary>
+    private static DirectionalLight3D? WorldSun(Node root)
+    {
+        if (_sunId != 0 && GodotObject.InstanceFromId(_sunId) is DirectionalLight3D cached && GodotObject.IsInstanceValid(cached)
+            && cached.IsInsideTree())
+            return cached;
+        _sunId = 0;
+        if (_sunRescanIn-- > 0) return null;
+        _sunRescanIn = 30;
+        DirectionalLight3D? best = null;
+        foreach (var n in root.FindChildren("*", "DirectionalLight3D", true, false))
+            if (n is DirectionalLight3D l && l.SkyMode != DirectionalLight3D.SkyModeEnum.SkyOnly
+                && (best is null || l.LightEnergy > best.LightEnergy))
+                best = l;
+        if (best is not null) _sunId = best.GetInstanceId();
+        return best;
+    }
+
+    /// <summary>The ambient irradiance an upward ground takes from <paramref name="env"/> (linear rgb, and the energy it is
+    /// scaled by): its ambient colour, or for a sky source the procedural sky's upper hemisphere (the mean of its top and
+    /// horizon colours, times its energy multiplier) blended with the colour by the sky contribution, as Godot blends them;
+    /// none when ambient light is disabled or there is no environment.</summary>
+    private static (Color Linear, float Energy) AmbientOf(global::Godot.Environment? env)
+    {
+        if (env is null || env.AmbientLightSource == global::Godot.Environment.AmbientSource.Disabled) return (Colors.Black, 0f);
+        var colour = env.AmbientLightColor.SrgbToLinear();
+        if (env.AmbientLightSource == global::Godot.Environment.AmbientSource.Color) return (colour, env.AmbientLightEnergy);
+        if (env.Sky?.SkyMaterial is ProceduralSkyMaterial sky)
+        {
+            var top = sky.SkyTopColor.SrgbToLinear();
+            var hor = sky.SkyHorizonColor.SrgbToLinear();
+            var m = sky.SkyEnergyMultiplier;
+            var s = new Color(0.5f * (top.R + hor.R) * m, 0.5f * (top.G + hor.G) * m, 0.5f * (top.B + hor.B) * m);
+            return (colour.Lerp(s, env.AmbientLightSkyContribution), env.AmbientLightEnergy);
+        }
+        return (colour, env.AmbientLightEnergy);
+    }
+
+    private static MaterialPaletteConfig? _membranePalette;
+    private static readonly Dictionary<(string Row, bool Detail), ShaderMaterial> _membranes = new();
+    private static readonly HashSet<string> _membraneMissSaid = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// FW3b: the energy membrane material of a row of material-palette.json <c>membranes</c> (one cached material per
+    /// row and variant, shared by every look, D1): <paramref name="detail"/> the variant for the detail levels (its
+    /// pattern on the part's surface chart), else the lite one (LOD1, LOD2: the pattern's mean). A row the palette does
+    /// not hold draws the marked colour, said once (D21). The film surface's materials (the <c>energy</c> row) are made by
+    /// <see cref="Configure"/> on the main thread; a later caller asking for another row does so on the main thread too.
+    /// </summary>
+    public static ShaderMaterial Membrane(string row, bool detail)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        lock (Gate)
+        {
+            if (_membranes.TryGetValue((row, detail), out var m)) return m;
+            var name = detail ? "PeopleMembraneDetail" : "PeopleMembrane";
+            m = new ShaderMaterial { Shader = new Shader { Code = detail ? MembraneDetailCode : MembraneCode, ResourceName = name }, ResourceName = name + ":" + row };
+            _membranes[(row, detail)] = m;
+            ApplyMembrane(m, row);
+            return m;
+        }
+    }
+
+    /// <summary>The line cover a pattern fades to (its mean over a cell at the shader's 0.04 line half-width): what the
+    /// detail variant draws past the distance its lines can be drawn and the lite variant draws everywhere, so the film's
+    /// brightness never jumps with distance or at the LOD swap. cells: the area within 0.04 of a hexagon's edges, apothem
+    /// 0.5, 1 - (0.46 / 0.5)^2; veins: the ribs (2 x 0.04) and the half-strength cross-rib every third cell.</summary>
+    internal static float MembraneLineMean(string pattern) => pattern switch
+    {
+        "cells" => 1f - 0.92f * 0.92f,
+        "veins" => 0.08f + 0.5f * 0.08f / 3f,
+        _ => 0f,
+    };
+
+    private static void ApplyMembrane(ShaderMaterial m, string row)
+    {
+        _configured?.Invoke(m);
+        if (_membranePalette is not { } palette) return;
+        if (!palette.Membranes.TryGetValue(row, out var r))
+        {
+            if (_membraneMissSaid.Add(row))
+                GD.PushWarning($"[people] material-palette.json membranes has no row '{row}': its film draws the marked colour (D21)");
+            var miss = Linear(palette.Flair.Miss);
+            m.SetShaderParameter("membrane_tint", new Vector3(miss.R, miss.G, miss.B) * 4f);
+            m.SetShaderParameter("membrane_pattern", 0);
+            return;
+        }
+        var tint = Linear(r.Tint);
+        m.SetShaderParameter("membrane_tint", new Vector3(tint.R, tint.G, tint.B));
+        m.SetShaderParameter("membrane_alpha", (float)r.Alpha);
+        m.SetShaderParameter("membrane_edge_alpha", (float)r.EdgeAlpha);
+        m.SetShaderParameter("membrane_edge_power", (float)r.EdgePower);
+        m.SetShaderParameter("membrane_emit", (float)r.Emit);
+        m.SetShaderParameter("membrane_edge_emit", (float)r.EdgeEmit);
+        m.SetShaderParameter("membrane_pattern", Math.Max(0, GearGrammar.IndexOf(MaterialPaletteConfig.MembranePatterns, r.Pattern)));
+        m.SetShaderParameter("membrane_period", (float)r.PatternPeriod);
+        m.SetShaderParameter("membrane_contrast", (float)r.PatternContrast);
+        m.SetShaderParameter("membrane_line_mean", MembraneLineMean(r.Pattern));
     }
 
     /// <summary>
@@ -769,6 +1248,13 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
     private static readonly StringName PInkSurfaceFinish = "ink_surface_finish";
     private static readonly StringName PFamilyPbr = "family_pbr";
     private static readonly StringName PFamilyResp = "family_resp";
+    private static readonly StringName PFamilyTint = "family_tint";
+    private static readonly StringName PFamilyCavity = "family_cavity";
+    private static readonly StringName PLookSatCap = "look_sat_cap";
+
+    // FW3b's second pass: the muted rule of every villager detail material (DetailInstance muted), read by every re-apply of
+    // the family tables; weak, so a freed material leaves no entry behind.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ShaderMaterial, MutedRule> _mutedOf = new();
     private static readonly StringName PPatternRows = "pattern_rows";
     private static readonly StringName PPatternScale = "pattern_scale";
     private static readonly StringName PInkRoles = "ink_roles";
@@ -899,6 +1385,14 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
             _heldDetailShader ??= new Shader { Code = InkRegions.ComposeShader(PeopleHeldDetailCode, words), ResourceName = "PeopleHeldDetail" };
             var pbr = FamilyRows(palette);
             var resp = FamilyResponses(palette);
+            var tints = FamilyTints(palette);
+            var cavities = FamilyCavities(palette);
+            // FW3b's second pass: a villager's material takes the muted twins, made once per muted rule (one in the game).
+            var mutedTables = new Dictionary<MutedRule, (Vector4[] Tints, Vector4[] Cavities)>();
+            // FW3b: the same three tables with every family's look off (the gear sheet's before-pictures only).
+            var respOff = resp.Select(v => new Vector4(v.X, 0f, 0f, 0f)).ToArray();
+            var tintsOff = tints.Select(_ => new Vector4(1f, 1f, 1f, 0f)).ToArray();
+            var cavitiesOff = new Vector4[cavities.Length];
             _paletteForDetails = palette;
             var miss = Linear(palette.Flair.Miss);
             // F2b-3: the fixed surface roles' albedo (linear, D17), in MaterialPaletteConfig.FixedRoles order: the colour a
@@ -912,7 +1406,17 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
             _detailApply = m =>
             {
                 m.SetShaderParameter(PFamilyPbr, pbr);
-                m.SetShaderParameter(PFamilyResp, resp);
+                m.SetShaderParameter(PFamilyResp, _familyLookOff ? respOff : resp);
+                var (t, c) = (tints, cavities);
+                if (_mutedOf.TryGetValue(m, out var rule))
+                {
+                    if (!mutedTables.TryGetValue(rule, out var mt))
+                        mutedTables[rule] = mt = (FamilyTints(palette, rule), FamilyCavities(palette, rule));
+                    (t, c) = mt;
+                }
+                m.SetShaderParameter(PFamilyTint, _familyLookOff ? tintsOff : t);
+                m.SetShaderParameter(PFamilyCavity, _familyLookOff ? cavitiesOff : c);
+                m.SetShaderParameter(PLookSatCap, rule is null ? 1f : (float)rule.MaxSaturation);
                 m.SetShaderParameter(PDetailMiss, new Vector3(miss.R, miss.G, miss.B));
                 m.SetShaderParameter(PInkSurface, surfaces);
             };
@@ -931,11 +1435,50 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
     {
         // FW1: the cavity light share per family, in the same slots as FamilyRows; a slot with no row keeps F2e's 0.3 (its
         // vertices draw the miss anyway, FamilyRows' fourth component).
+        // FW3b: y the row grain's period (tiles), z its depth, w the cavity colour's share (the family's look; all 0 on a
+        // row that sets none, which the block reads as no grain and no cavity colour).
         var rows = new Vector4[16];
         for (var i = 0; i < rows.Length; i++) rows[i] = new Vector4((float)PbrRow.DefaultCavityLight, 0f, 0f, 0f);
         for (var i = 0; i < SurfaceChart.SubClasses.Count; i++)
             if (palette.Pbr.TryGetValue(SurfaceChart.SubClasses[i], out var r))
-                rows[i] = new Vector4((float)r.CavityLight, 0f, 0f, 0f);
+                rows[i] = new Vector4((float)r.CavityLight, (float)r.GrainPeriod, (float)r.GrainContrast, (float)r.CavityMix);
+        return rows;
+    }
+
+    /// <summary>
+    /// FW3b (the owner's rule 2): per sub-class, the family's TINT in linear light (material-palette.json pbr tint, an sRGB
+    /// hex converted once, D17) with w 1, so the detail block multiplies the family's albedo by it: mail's raw ring iron
+    /// greyer and darker than plate of the same metal. A slot with no row, or a row without a look (PbrRow.HasLook), is
+    /// (1, 1, 1, 0): untinted, and never capped by a villager's look_sat_cap. <paramref name="muted"/>: a villager's table.
+    /// </summary>
+    internal static Vector4[] FamilyTints(MaterialPaletteConfig palette, MutedRule? muted = null)
+    {
+        var rows = new Vector4[16];
+        for (var i = 0; i < rows.Length; i++) rows[i] = new Vector4(1f, 1f, 1f, 0f);
+        for (var i = 0; i < SurfaceChart.SubClasses.Count; i++)
+            if (palette.Pbr.TryGetValue(SurfaceChart.SubClasses[i], out var r) && r.HasLook)
+            {
+                // A villager's tint is muted (D20 on every colour the look brings in; the second pass of FW3b).
+                var c = Linear(r.LookHexes(muted).Tint);
+                rows[i] = new Vector4(c.R, c.G, c.B, 1f);
+            }
+        return rows;
+    }
+
+    /// <summary>
+    /// FW3b: per sub-class, the colour seen in the family's pattern cavities and its row grain (material-palette.json pbr
+    /// cavity, linear) with w 1; (0, 0, 0, 0) where the family has none, which the block draws as a darker tinted albedo.
+    /// </summary>
+    internal static Vector4[] FamilyCavities(MaterialPaletteConfig palette, MutedRule? muted = null)
+    {
+        var rows = new Vector4[16];
+        for (var i = 0; i < SurfaceChart.SubClasses.Count; i++)
+            if (palette.Pbr.TryGetValue(SurfaceChart.SubClasses[i], out var r) && r.LookHexes(muted).Cavity is { } hex)
+            {
+                // A villager's ring holes show the quiet coat colour, never the player's (D20 after the tint).
+                var c = Linear(hex);
+                rows[i] = new Vector4(c.R, c.G, c.B, 1f);
+            }
         return rows;
     }
 
@@ -1210,7 +1753,7 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
     // made without them, never per material).
     private static bool _tablesWarned;
 
-    private static ShaderMaterial NewDetailLocked(Shader shader, string name, float[] inkTable, bool brightInk)
+    private static ShaderMaterial NewDetailLocked(Shader shader, string name, float[] inkTable, bool brightInk, MutedRule? muted = null)
     {
         // Misses loud (D21; the tenet's item 8): a detail material made before ConfigureDetails (or with no library at all)
         // draws every INK region at factor 1 and no tier edge highlight - a look that silently lost its engraving and its
@@ -1224,6 +1767,8 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
                            + "on every detail material until the library's tables are set (spec 3.7.4, 3.7.8)");
         }
         var m = new ShaderMaterial { Shader = shader, ResourceName = name };
+        // A villager's material is registered as muted BEFORE its first apply, so it never draws the player's tables.
+        if (muted is not null) _mutedOf.AddOrUpdate(m, muted);
         ApplyDetail(m);
         m.SetShaderParameter(PInkRegions, RegionUniform(inkTable));
         m.SetShaderParameter(PInkBrightOn, brightInk ? 1f : 0f);
@@ -1237,16 +1782,19 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
     /// PeopleDetail, or PeopleDetailDither for the dither override, with the look's packed INK region table
     /// (<paramref name="inkTable"/>, InkRegions.Pack, or empty), ink.bright on for a player's look
     /// (<paramref name="brightInk"/>; villagers never draw it, C6) and the tiles per worn plan unit (the base recipe's Unit
-    /// times the race's gearScale), so the edge highlight's worn width meets z in tiles. Null while the detail path is off
-    /// (<see cref="DetailAvailable"/>): the caller keeps the mesh's lite material. Main thread.
+    /// times the race's gearScale), so the edge highlight's worn width meets z in tiles. <paramref name="muted"/> (FW3b's
+    /// second pass): a villager's muted rule, or null for a player's or a preview's look: the family look then draws with
+    /// the muted tint and cavity tables and is capped at the rule's maxSaturation, D20 after the tint (D188, R6), as the
+    /// LOD1/LOD2 bake does. Null while the detail path is off (<see cref="DetailAvailable"/>): the caller keeps the mesh's
+    /// lite material. Main thread.
     /// </summary>
-    public static ShaderMaterial? DetailInstance(float[] inkTable, bool dither, bool brightInk, float wornUnitTiles)
+    public static ShaderMaterial? DetailInstance(float[] inkTable, bool dither, bool brightInk, float wornUnitTiles, MutedRule? muted = null)
     {
         ArgumentNullException.ThrowIfNull(inkTable);
         lock (Gate)
         {
             if (!_detailRegistered || _detailShader is null || !EnsureAtlasLocked()) return null;
-            var m = NewDetailLocked(dither ? _detailDitherShader! : _detailShader, dither ? "PeopleDetailDither" : "PeopleDetail", inkTable, brightInk);
+            var m = NewDetailLocked(dither ? _detailDitherShader! : _detailShader, dither ? "PeopleDetailDither" : "PeopleDetail", inkTable, brightInk, muted);
             m.SetShaderParameter(PWornUnitTiles, wornUnitTiles);
             m.SetShaderParameter(PEdgeHeld, 0f);
             return m;
@@ -1256,15 +1804,16 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
     /// <summary>
     /// A held item's detail material (spec 3.9.14 item 7): PeopleHeldDetail with the item's packed region table, its sign
     /// (<paramref name="signShape"/> from <see cref="ShapeIndex"/>, -1 none) and its cartouche (the field region index of
-    /// the cartouche's part, s0, s1, R; chart tiles). Null while the detail path is off. Main thread.
+    /// the cartouche's part, s0, s1, R; chart tiles); <paramref name="muted"/> a villager's muted rule, as on
+    /// <see cref="DetailInstance"/>. Null while the detail path is off. Main thread.
     /// </summary>
-    public static ShaderMaterial? HeldDetailInstance(float[] inkTable, int signShape, Vector4 cartouche, bool brightInk)
+    public static ShaderMaterial? HeldDetailInstance(float[] inkTable, int signShape, Vector4 cartouche, bool brightInk, MutedRule? muted = null)
     {
         ArgumentNullException.ThrowIfNull(inkTable);
         lock (Gate)
         {
             if (!_detailRegistered || _heldDetailShader is null || !EnsureAtlasLocked()) return null;
-            var m = NewDetailLocked(_heldDetailShader, "PeopleHeldDetail", inkTable, brightInk);
+            var m = NewDetailLocked(_heldDetailShader, "PeopleHeldDetail", inkTable, brightInk, muted);
             m.SetShaderParameter(PEdgeHeld, 1f);
             m.SetShaderParameter(PSignShape, signShape);
             m.SetShaderParameter(PSignCartouche, cartouche);
@@ -1281,8 +1830,8 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
     /// a small off-screen SubViewport that shares <paramref name="host"/>'s world (the same environment, lights and
     /// shadows: pipeline specialisation depends on them), during a loading phase, so the first gameplay frame compiles no
     /// pipeline (FP measured an ~800 ms hitch without it and ~0.5 ms with it). The pairs are the three variants on the two
-    /// look formats (the detail levels: CUSTOM2 RGBA_FLOAT with the bind channels; LOD0: RGBA_HALF without) - six; I1 adds
-    /// its viewmodel variants. The viewport frees itself after three drawn frames. Returns the pairs scheduled (0 when
+    /// look formats (the detail levels: CUSTOM2 RGBA_FLOAT with the bind channels; LOD0: RGBA_HALF without) - six - and,
+    /// FW3b, the energy membrane's detail variant on the same two (the film surface), eight; I1 adds its viewmodel variants. The viewport frees itself after three drawn frames. Returns the pairs scheduled (0 when
     /// the detail path is off). Main thread.
     /// </summary>
     public static int PrewarmDetail(Node host)
@@ -1322,6 +1871,15 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
                 node.MaterialOverride = mat;
                 pairs++;
             }
+        // FW3b: the film surface's detail variant on both look formats (a skinned limb, as a look's surface 1 is): its
+        // pipeline is keyed by its own transparent render pass, so a Solteria's first wing frame would compile it.
+        foreach (var half in new[] { false, true })
+        {
+            var at = origin + new Vector3(-1.5f + pairs * 0.6f, 0f, 0f);
+            var node = PeopleAssets.PrewarmLimb(vp, at, half, skinned: true);
+            node.MaterialOverride = Membrane(MaterialPaletteConfig.FilmRow, detail: true);
+            pairs++;
+        }
         cam.LookAt(origin, Vector3.Up);
         var frames = 0;
         Callable? tick = null;

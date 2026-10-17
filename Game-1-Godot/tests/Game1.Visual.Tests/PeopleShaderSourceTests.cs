@@ -252,13 +252,18 @@ public class PeopleShaderSourceTests
     // Revision 4: the detail variants (spec 5.12.7; API.md B5-B10; task F2e)
     // =================================================================================================================
 
-    /// <summary>The lite variants' resolved text at frozen F1 (W2b's, untouched since), by SHA-256: the detail work is three
-    /// NEW variants and must leave these byte-identical (spec 5.12.7, F2e's done-when).</summary>
+    /// <summary>The lite variants' resolved text by SHA-256: the detail work is three NEW variants and must leave these
+    /// byte-identical (spec 5.12.7, F2e's done-when). FW3b re-pinned the three lit ones ONCE, on purpose (W2b's pins were
+    /// a7445996..., 8ed528d0..., e092777b...): the owner's CP1 answer "polished-metal-sky" puts the ground a metal sees into
+    /// the shared armour-and-weapon shader, and LOD1 and LOD2 draw the lite variants with the same per-vertex metalness the
+    /// finish rewrite writes at every level (LookAssembler), so a reflection on the detail levels only would pop polished
+    /// plate darker at the 20-tile swap. The one addition is the ground uniforms and people_ground in PeopleUniforms and the
+    /// GroundFragment line at the end of each fragment (GroundIsLastAndMetalOnly holds them); Glyph is unchanged.</summary>
     private static readonly (string Code, string Sha)[] LiteShas =
     {
-        ("PeopleSolidCode", "a7445996654f2fece8f5b76d61d8e499a1d1ef19df7c145f0e93bb0f01e64351"),
-        ("PeopleDitherCode", "8ed528d0abdecac90e59a5e4434b6d212991dc03c24be94ae9cb1754bbcc370c"),
-        ("PeopleHeldCode", "e092777b64586800670d901b9dfb3b76cea7f90b5b50af3c0da302e6ec10ae6c"),
+        ("PeopleSolidCode", "7f4b14e51ca3839ce0dbda97cda6db1e46083537509298076eda225fdc85f053"),
+        ("PeopleDitherCode", "9acc8150e8c79251f24b549b26f74b070468850ab2d534f6f8736283ecad397d"),
+        ("PeopleHeldCode", "4808bcc1dbb3a4efadf046b8339dc3be7915c831035df80af153edc6cf2e640a"),
         ("GlyphCode", "54cc7078980b6154ce6ea110aa8cd54d4a81370626f2fba3e6d2b9d7a3c45573"),
     };
 
@@ -581,5 +586,189 @@ public class PeopleShaderSourceTests
         const string wrapLine = "        if (wrap > 0.0) inu = max(inu, max(pd_inu(b, uv.x + wrap, fw.x), pd_inu(b, uv.x - wrap, fw.x)));\n";
         Assert.Equal(1, Count(lf, wrapLine));
         Assert.NotEmpty(WrapProblems(Resolve(body, lf.Replace(wrapLine, "", StringComparison.Ordinal))));
+    }
+
+    // =================================================================================================================
+    // FW3b: the ground a metal sees, and the energy membrane (the owner's CP1 answers, 2026-10-16)
+    // =================================================================================================================
+
+    private static readonly string[] MembraneCodes = { "MembraneCode", "MembraneDetailCode" };
+
+    /// <summary>The ground reflection's source rules: every lit people fragment ENDS with GroundFragment (so it reads the
+    /// pixel's final normal, roughness and metallic: after the overrides, the detail block and the sign stamp), it sets
+    /// RADIANCE through people_ground, whose blend is weighted by METALLIC (skin, cloth and leather keep the sky: "only
+    /// people's gear and held weapons change"), and it writes no EMISSION (it is reflected light, never a glow).</summary>
+    private static List<string> GroundProblems(IReadOnlyDictionary<string, string> all)
+    {
+        var problems = new List<string>();
+        var ground = all["GroundFragment"];
+        if (!ground.Contains("RADIANCE = people_ground(NORMAL, VIEW, ROUGHNESS, METALLIC, INV_VIEW_MATRIX);", StringComparison.Ordinal))
+            problems.Add("GroundFragment does not set RADIANCE from people_ground with the pixel's final METALLIC");
+        if (ground.Contains("EMISSION", StringComparison.Ordinal)) problems.Add("GroundFragment writes EMISSION (a reflection never glows)");
+        if (!all["PeopleUniforms"].Contains("clamp(ground_strength * down * metal, 0.0, 1.0)", StringComparison.Ordinal))
+            problems.Add("people_ground's blend is not weighted by the surface's metalness");
+        foreach (var code in AllLitCodes)
+            if (!all[code].EndsWith(ground + "}\n", StringComparison.Ordinal))
+                problems.Add($"{code}: GroundFragment is not the last statement of its fragment");
+        foreach (var code in new[] { "GlyphCode", "MembraneCode", "MembraneDetailCode" })
+            if (all[code].Contains("RADIANCE", StringComparison.Ordinal)) problems.Add($"{code}: sets RADIANCE (only the lit gear variants see the ground)");
+        return problems;
+    }
+
+    /// <summary>The energy membrane's source rules: a transparent, two-sided, shadowless film (blend_mix, depth_draw_never,
+    /// cull_disabled, shadows_disabled), with the lit variants' instance uniforms in their order (the film is surface 1 of
+    /// the same GeometryInstance), no clock, the detail variant reading the part's chart (CUSTOM2.xy) and the lite one the
+    /// pattern's mean, both drawing one fragment tail.</summary>
+    private static List<string> MembraneProblems(IReadOnlyDictionary<string, string> all)
+    {
+        var problems = new List<string>();
+        static string[] Instances(string code)
+            => code.Split('\n').Select(l => l.Trim()).Where(l => l.StartsWith("instance uniform", StringComparison.Ordinal)).ToArray();
+        var solid = Instances(all["PeopleSolidCode"]);
+        var time = new System.Text.RegularExpressions.Regex(@"\bTIME\b");
+        foreach (var code in MembraneCodes)
+        {
+            var text = all[code];
+            if (!text.Contains("render_mode blend_mix, depth_draw_never, cull_disabled, shadows_disabled", StringComparison.Ordinal))
+                problems.Add($"{code}: not a transparent, two-sided, shadowless film");
+            if (!Instances(text).SequenceEqual(solid)) problems.Add($"{code}: its instance uniforms are not the lit variants' in their order");
+            if (time.IsMatch(text)) problems.Add($"{code}: reads TIME (D53)");
+            if (!text.Contains(all["MembraneFragmentTail"], StringComparison.Ordinal)) problems.Add($"{code}: does not draw the shared membrane tail");
+        }
+        if (!all["MembraneDetailCode"].Contains("v_mchart = CUSTOM2.xy;", StringComparison.Ordinal)
+            || !all["MembraneDetailCode"].Contains("float line = pm_pattern(membrane_pattern, v_mchart", StringComparison.Ordinal))
+            problems.Add("MembraneDetailCode: its pattern does not ride the part's chart (CUSTOM2.xy)");
+        if (all["MembraneCode"].Contains("CUSTOM2", StringComparison.Ordinal) || !all["MembraneCode"].Contains("float line = membrane_line_mean;", StringComparison.Ordinal))
+            problems.Add("MembraneCode: the lite film reads a channel LOD1 and LOD2 do not carry, or draws something other than the pattern's mean");
+        return problems;
+    }
+
+    /// <summary>The family look's two halves agree (FW3b): the detail block's row grain fades to 0.2734375 of its depth and
+    /// LookAssembler's LOD1/LOD2 bake uses 35/128 (the mean of the trough profile cos^8, 35/128 = 0.2734375), and the block
+    /// mixes the family's cavity colour by its share times the pattern's hole depth, as the bake's mean does. A drifted
+    /// constant would make the coat change value at the 20-tile swap.
+    ///
+    /// FW3b's second pass (D188, R6: the villager muted transform after every tint): the block caps the composed look at
+    /// look_sat_cap AFTER the tint and cavity mix, only where the family has a look and the piece is tiered
+    /// (pd_ft.w * pd_amp), with the bake's arithmetic (ApplyLook through CapSaturation); and both halves take a villager's
+    /// muted tint and cavity from the one place, PbrRow.LookHexes, so the drawn LOD0 and the baked LOD1 mute alike.</summary>
+    private static List<string> FamilyLookProblems(IReadOnlyDictionary<string, string> all, string assembler)
+    {
+        var problems = new List<string>();
+        var detail = all["DetailFragment"];
+        if (!detail.Contains("pd_grain = mix(0.2734375, pd_gc * pd_gc * pd_gc * pd_gc, pd_gfade) * pd_resp.z;", StringComparison.Ordinal))
+            problems.Add("DetailFragment: the row grain does not fade to its mean (0.2734375 of its depth, cos^8's)");
+        if (!detail.Contains("float pd_into = clamp(pd_resp.w * pd_hole + pd_grain, 0.0, 1.0) * pd_amp;", StringComparison.Ordinal))
+            problems.Add("DetailFragment: the cavity colour's share is not cavityMix x the hole depth plus the grain");
+        if (!assembler.Contains("(float)row.GrainContrast * 35f / 128f", StringComparison.Ordinal))
+            problems.Add("LookAssembler.FamilyLookMean: the bake's grain mean is not 35/128");
+        const string Mix = "ALBEDO = mix(pd_tinted, pd_seen, pd_into);";
+        const string Gate = "if (look_sat_cap < 1.0 && pd_ft.w * pd_amp > 0.0) {";
+        const string Cap = "if (pd_msat > look_sat_cap) ALBEDO = srgb2lin(vec3(pd_mx) - (vec3(pd_mx) - pd_ms) * (look_sat_cap / pd_msat));";
+        if (!all["DetailUniforms"].Contains("uniform float look_sat_cap = 1.0;", StringComparison.Ordinal))
+            problems.Add("DetailUniforms: no look_sat_cap (1, no cap, unless a villager's material sets it)");
+        var mixAt = detail.IndexOf(Mix, StringComparison.Ordinal);
+        var gateAt = detail.IndexOf(Gate, StringComparison.Ordinal);
+        var capAt = detail.IndexOf(Cap, StringComparison.Ordinal);
+        if (gateAt < 0 || capAt < 0)
+            problems.Add("DetailFragment: a villager's family look is not capped at look_sat_cap where the family has a look (D20 after the tint, D188)");
+        else if (mixAt < 0 || gateAt < mixAt || capAt < gateAt)
+            problems.Add("DetailFragment: the villager's cap runs before the family look's tint and cavity mix (it must run after, D188, R6)");
+        if (!assembler.Contains("row.LookHexes(muted ? Muted : null)", StringComparison.Ordinal))
+            problems.Add("LookAssembler.FamilyLookMean: a muted look's tint and cavity do not come from PbrRow.LookHexes with the muted rule");
+        if (!assembler.Contains("CapSaturation(One(c.R, l.TintR, l.CavR), One(c.G, l.TintG, l.CavG), One(c.B, l.TintB, l.CavB), l.SatCap)", StringComparison.Ordinal))
+            problems.Add("LookAssembler.ApplyLook: the bake does not cap the composed look at its SatCap");
+        return problems;
+    }
+
+    /// <summary>FW3b's second pass: the detail shader's family tables for a villager's material (FamilyTints and
+    /// FamilyCavities with its muted rule) take the tint and cavity from PbrRow.LookHexes, the bake's source, and a muted
+    /// material is registered before its first apply (so it never draws a frame with the player's tables).</summary>
+    private static List<string> MutedTableProblems(string people)
+    {
+        var problems = new List<string>();
+        if (!people.Contains("Linear(r.LookHexes(muted).Tint)", StringComparison.Ordinal) || !people.Contains("r.LookHexes(muted).Cavity is { } hex", StringComparison.Ordinal))
+            problems.Add("PeopleShaders.FamilyTints/FamilyCavities: a villager's tables do not come from PbrRow.LookHexes with the muted rule");
+        var reg = people.IndexOf("if (muted is not null) _mutedOf.AddOrUpdate(m, muted);", StringComparison.Ordinal);
+        var first = reg < 0 ? -1 : people.IndexOf("ApplyDetail(m);", reg, StringComparison.Ordinal);
+        if (reg < 0 || first < 0 || people.LastIndexOf("var m = new ShaderMaterial { Shader = shader, ResourceName = name };", reg, StringComparison.Ordinal) < 0)
+            problems.Add("PeopleShaders.NewDetailLocked: a muted material is not registered before its first apply");
+        return problems;
+    }
+
+    private static string AssemblerText()
+    {
+        var path = Path.Combine(BodyTestGates.GodotRoot, "scripts", "people", "LookAssembler.cs");
+        Assert.True(File.Exists(path), $"no LookAssembler.cs at {path}");
+        return File.ReadAllText(path);
+    }
+
+    [Fact]
+    public void TheFamilyLookAgreesWithItsBake()
+    {
+        var (body, people) = Texts();
+        var asm = AssemblerText();
+        var problems = FamilyLookProblems(Resolve(body, people), asm);
+        Assert.True(problems.Count == 0, string.Join("\n", problems));
+        // Its mutations: the shader's mean drifts, and the bake's.
+        Assert.NotEmpty(FamilyLookProblems(Resolve(body, people.Replace("mix(0.2734375, pd_gc", "mix(0.25, pd_gc", StringComparison.Ordinal)), asm));
+        Assert.NotEmpty(FamilyLookProblems(Resolve(body, people), asm.Replace("35f / 128f", "0.25f", StringComparison.Ordinal)));
+        // FW3b's second pass: the villager's cap dropped from the shader or from the bake; the muted tables or the muted bake
+        // colours taken unmuted. Each is red.
+        var lf = people.Replace("\r\n", "\n", StringComparison.Ordinal);
+        Assert.NotEmpty(FamilyLookProblems(Resolve(body, lf.Replace("if (pd_msat > look_sat_cap) ALBEDO", "if (pd_msat > 9.0) ALBEDO", StringComparison.Ordinal)), asm));
+        Assert.NotEmpty(FamilyLookProblems(Resolve(body, people), asm.Replace(", l.SatCap)", ", 1f)", StringComparison.Ordinal)));
+        Assert.Empty(MutedTableProblems(lf));
+        Assert.NotEmpty(MutedTableProblems(lf.Replace("Linear(r.LookHexes(muted).Tint)", "Linear(r.Tint)", StringComparison.Ordinal)));
+        Assert.NotEmpty(MutedTableProblems(lf.Replace("if (muted is not null) _mutedOf.AddOrUpdate(m, muted);", "", StringComparison.Ordinal)));
+        Assert.NotEmpty(FamilyLookProblems(Resolve(body, people), asm.Replace("row.LookHexes(muted ? Muted : null)", "row.LookHexes(null)", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void GroundIsLastAndMetalOnly()
+    {
+        var (body, people) = Texts();
+        var problems = GroundProblems(Resolve(body, people));
+        Assert.True(problems.Count == 0, string.Join("\n", problems));
+    }
+
+    [Fact]
+    public void TheMembraneIsAFilmOnTheChart()
+    {
+        var (body, people) = Texts();
+        var problems = MembraneProblems(Resolve(body, people));
+        Assert.True(problems.Count == 0, string.Join("\n", problems));
+    }
+
+    [Fact]
+    public void TheFw3bChecksSeeTheirMutations()
+    {
+        var (body, people) = Texts();
+        var lf = people.Replace("\r\n", "\n", StringComparison.Ordinal);
+        Assert.Empty(GroundProblems(Resolve(body, lf)));
+        Assert.Empty(MembraneProblems(Resolve(body, lf)));
+        string One(string what)
+        {
+            Assert.Equal(1, Count(lf, what));
+            return what;
+        }
+        // 1. The blend loses its metal weight (skin and cloth would mirror the ground).
+        var weight = One("clamp(ground_strength * down * metal, 0.0, 1.0)");
+        Assert.NotEmpty(GroundProblems(Resolve(body, lf.Replace(weight, "clamp(ground_strength * down, 0.0, 1.0)", StringComparison.Ordinal))));
+        // 2. The ground line moves ahead of the detail block (it would read the pre-detail roughness).
+        var order = One("{\" + LitFragmentBody + PeopleBodyOverrides + DetailFragment + GroundFragment + @\"}");
+        Assert.NotEmpty(GroundProblems(Resolve(body, lf.Replace(order, "{\" + LitFragmentBody + PeopleBodyOverrides + GroundFragment + DetailFragment + @\"}", StringComparison.Ordinal))));
+        // 3. The ground line glows.
+        var line = One("    RADIANCE = people_ground(NORMAL, VIEW, ROUGHNESS, METALLIC, INV_VIEW_MATRIX);\n");
+        Assert.NotEmpty(GroundProblems(Resolve(body, lf.Replace(line, line + "    EMISSION += ground_light * METALLIC;\n", StringComparison.Ordinal))));
+        // 4. The film's pattern stops riding the chart.
+        var chart = One("    v_mchart = CUSTOM2.xy;\n");
+        Assert.NotEmpty(MembraneProblems(Resolve(body, lf.Replace(chart, "", StringComparison.Ordinal))));
+        // 5. The film reads a clock.
+        var head = One("    float edge = pow(1.0 - nv, max(membrane_edge_power, 1e-3));");
+        Assert.NotEmpty(MembraneProblems(Resolve(body, lf.Replace(head, head + "\n    float pm_t = TIME;", StringComparison.Ordinal))));
+        // 6. The film casts a shadow (shadows_disabled dropped).
+        var mode = One("render_mode blend_mix, depth_draw_never, cull_disabled, shadows_disabled,");
+        Assert.NotEmpty(MembraneProblems(Resolve(body, lf.Replace(mode, "render_mode blend_mix, depth_draw_never, cull_disabled,", StringComparison.Ordinal))));
     }
 }

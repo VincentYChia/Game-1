@@ -1,3 +1,4 @@
+using Game1.Core.Looks;
 using Godot;
 
 namespace Game1.Godot;
@@ -77,13 +78,17 @@ public static class PeopleAssets
 
     /// <summary>
     /// An assembled look's mesh: BodyAssets.ToArrayMesh (which validates the layout and throws on a broken one) with
-    /// surface 0 on PeopleSolid. A people look has no Flame part (no kit form bakes a flame swatch), but a surface 1, if
-    /// one ever arrives, keeps the body flame material rather than being drawn as solid people skin.
+    /// surface 0 on PeopleSolid. FW3b: surface 1 is the look's FILM SURFACE - every part whose swatch has the shading class
+    /// flame, which the body mesher routes to its own non-solid index list (D37) - drawn by the energy membrane material
+    /// (material-palette.json membranes' film row, PeopleShaders.Membrane), the lite variant here (LOD1, LOD2). Before FW3b
+    /// no people look had one and it kept the enemies' flame material; a look without film parts has no surface 1 at all,
+    /// so nothing changes for it.
     /// </summary>
     public static ArrayMesh ToLookMesh(BodyArrays arrays)
     {
         var mesh = BodyAssets.ToArrayMesh(arrays);
         mesh.SurfaceSetMaterial(0, PeopleShaders.Solid);
+        if (mesh.GetSurfaceCount() > 1) mesh.SurfaceSetMaterial(1, PeopleShaders.Membrane(MaterialPaletteConfig.FilmRow, detail: false));
         return mesh;
     }
 
@@ -237,18 +242,18 @@ public static class PeopleAssets
     }
 
     /// <summary>The surface arrays of a channel upload, skinned or not, compacted and rewound; CUSTOM2 as floats on the
-    /// detail levels (Godot reads RGBA_FLOAT from a float array) and as its half bytes on LOD0.</summary>
-    private static global::Godot.Collections.Array ChannelArrays(PeopleArrays p, bool floats, bool skinned, out int[] cw)
+    /// detail levels (Godot reads RGBA_FLOAT from a float array) and as its half bytes on LOD0. <paramref name="indicesCcw"/>
+    /// is the surface's own triangle list: the solid one (surface 0), or FW3b's film list (surface 1, the flame-class
+    /// parts), each compacted over the vertices it references, because an ArrayMesh surface owns its vertex arrays.</summary>
+    private static global::Godot.Collections.Array ChannelArrays(PeopleArrays p, bool floats, bool skinned, int[] indicesCcw, out int[] cw)
     {
         var a = p.Core;
         var n = a.Positions.Length;
         if (a.Normals.Length != n || a.Colors.Length != n || a.Custom0.Length != 4 * n || a.Custom1.Length != 4 * n)
             throw new ArgumentException("BodyArrays channel lengths disagree with the vertex count (spec 3.8)", nameof(p));
-        if (a.FlameIndicesCcw.Length != 0)
-            throw new ArgumentException("a people look carries no flame surface (no kit form bakes a flame swatch)", nameof(p));
         if (skinned && (a.Bones.Length != 4 * n || a.Weights.Length != 4 * n))
             throw new ArgumentException("a skinned look needs 4 bones and 4 weights per vertex (spec 3.8)", nameof(p));
-        var (keep, rewound) = Compact(a.IndicesCcw, n);
+        var (keep, rewound) = Compact(indicesCcw, n);
         cw = rewound;
         var arrays = new global::Godot.Collections.Array();
         arrays.Resize((int)Mesh.ArrayType.Max);
@@ -292,11 +297,26 @@ public static class PeopleAssets
         var (floats, _) = ValidateChannels(p);
         if (p.Core.Version != BodyMesher.LayoutVersion)
             throw new ArgumentException($"BodyArrays layout version {p.Core.Version}, this conversion reads {BodyMesher.LayoutVersion} (spec 3.8)", nameof(p));
-        var arrays = ChannelArrays(p, floats, skinned: true, out _);
+        var arrays = ChannelArrays(p, floats, skinned: true, p.Core.IndicesCcw, out _);
         var mesh = new ArrayMesh();
         mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays, null, null, DetailFormats(floats));
         mesh.SurfaceSetMaterial(0, PeopleShaders.Solid);
+        AddFilmSurface(mesh, p, floats, skinned: true);
         return mesh;
+    }
+
+    /// <summary>
+    /// FW3b: the FILM SURFACE of a detail level (surface 1): the carrier's flame-class triangles (the body mesher's own
+    /// non-solid list, D37) in the same channel format as surface 0, drawn by the energy membrane's detail variant, whose
+    /// faint pattern rides the part's surface chart (CUSTOM2.xy). Before FW3b a flame list here threw ("no kit form bakes
+    /// a flame swatch"); now a part becomes film by its swatch, as data. No film parts, no surface 1.
+    /// </summary>
+    private static void AddFilmSurface(ArrayMesh mesh, PeopleArrays p, bool floats, bool skinned)
+    {
+        if (p.Core.FlameIndicesCcw.Length == 0) return;
+        var film = ChannelArrays(p, floats, skinned, p.Core.FlameIndicesCcw, out _);
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, film, null, null, DetailFormats(floats));
+        mesh.SurfaceSetMaterial(1, PeopleShaders.Membrane(MaterialPaletteConfig.FilmRow, detail: true));
     }
 
     /// <summary>
@@ -309,10 +329,12 @@ public static class PeopleAssets
         var (floats, _) = ValidateChannels(p);
         if (p.Core.Version != BodyMesher.LayoutVersion)
             throw new ArgumentException($"BodyArrays layout version {p.Core.Version}, this conversion reads {BodyMesher.LayoutVersion} (spec 3.8)", nameof(p));
-        var arrays = ChannelArrays(p, floats, skinned: false, out _);
+        var arrays = ChannelArrays(p, floats, skinned: false, p.Core.IndicesCcw, out _);
         var mesh = new ArrayMesh();
         mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays, null, null, DetailFormats(floats));
         mesh.SurfaceSetMaterial(0, PeopleShaders.Held);
+        // FW3b: a held item's film parts (an energy blade, a ward's face) are its surface 1, as on a look.
+        AddFilmSurface(mesh, p, floats, skinned: false);
         return mesh;
     }
 
@@ -366,7 +388,7 @@ public static class PeopleAssets
             Uv = half ? [] : new float[2 * n], Uv2 = half ? [] : new float[2 * n],
         };
         var floats = !half;
-        var arrays = ChannelArrays(p, floats, skinned, out _);
+        var arrays = ChannelArrays(p, floats, skinned, core.IndicesCcw, out _);
         var mesh = new ArrayMesh();
         mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays, null, null, DetailFormats(floats));
         var mi = new MeshInstance3D { Mesh = mesh, Position = at, CastShadow = GeometryInstance3D.ShadowCastingSetting.On };

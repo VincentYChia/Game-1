@@ -760,7 +760,7 @@ public sealed class LookAssembler
         var finishOf = new FinishBytes?[parts.Count];
         if (finish)
             for (var m = 1; m < parts.Count; m++)
-                if (parts[m].Piece is { Piece.Tier: > 0 } tiered) finishOf[m] = FinishOf(tiered.Piece, lod, notices);
+                if (parts[m].Piece is { Piece.Tier: > 0 } tiered) finishOf[m] = FinishOf(tiered.Piece, lod, notices, look.Muted);
 
         for (var m = 0; m < parts.Count; m++)
         {
@@ -800,6 +800,8 @@ public sealed class LookAssembler
                     c0[o * 4 + 2] = fin.Spec;
                     c1[o * 4 + 3] = fin.Metal;
                     if (fin.Ao < c.A) col[o] = new Color(c.R, c.G, c.B, fin.Ao);
+                    // FW3b: the family's look as a mean at LOD1 and LOD2 (FamilyLookMean), so the swap does not pop.
+                    if (fin.Look is { } famLook) col[o] = ApplyLook(col[o], famLook);
                 }
             }
             foreach (var i in kept[m].Solid) solidOut.Add(map[i]);
@@ -956,7 +958,19 @@ public sealed class LookAssembler
 
     /// <summary>One tiered piece's finish bytes at one level (CUSTOM0.g, CUSTOM0.b, CUSTOM1.a) and the ambient floor its
     /// field pattern's tail bakes into COLOR.a at LOD1 and LOD2 (1 elsewhere: no bake).</summary>
-    private readonly record struct FinishBytes(byte Rough, byte Spec, byte Metal, float Ao);
+    private readonly record struct FinishBytes(byte Rough, byte Spec, byte Metal, float Ao)
+    {
+        /// <summary>FW3b: the family's look baked at LOD1 and LOD2 (see <see cref="FamilyLookMean"/>), or null (LOD0 and
+        /// the detail levels, where the detail shader draws it, and every family without a look row).</summary>
+        public FamilyLook? Look { get; init; }
+    }
+
+    /// <summary>FW3b: a family's look as a mean, in linear light: the tint the albedo is multiplied by, the colour seen in
+    /// the cavities and the grain, and the share of the surface that shows it (cavity share times the pattern's mean hole
+    /// depth, plus the grain's mean). <c>SatCap</c> is the HSV saturation the result is capped at, in sRGB: 1 (no cap)
+    /// for a player's look, the muted rule's maxSaturation (0.45) for a villager's (D20 applied after the tint, D188).</summary>
+    internal readonly record struct FamilyLook(float TintR, float TintG, float TintB, float CavR, float CavG, float CavB, float Share,
+                                               float SatCap = 1f);
 
     /// <summary>The detail atlas (a tiered piece at LOD1 or LOD2 reads its tail): the process's one copy,
     /// DetailAtlas.Current, which the cache key and the GPU texture read too (JF), so every assembler shares it.</summary>
@@ -971,7 +985,7 @@ public sealed class LookAssembler
     /// occlusion): the LOD0 to LOD1 swap at 20 tiles then changes nothing visible. A piece with no library, an unknown
     /// material or an unmapped pattern is a notice and keeps its meshed bytes: a finish is never guessed.
     /// </summary>
-    private FinishBytes? FinishOf(LookPiece piece, int li, List<string> notices)
+    private FinishBytes? FinishOf(LookPiece piece, int li, List<string> notices, bool muted = false)
     {
         if (Details is null)
         {
@@ -994,8 +1008,97 @@ public sealed class LookAssembler
             var k = Config.Mesher.Ao.Strength;
             ao = k > 0f ? Math.Clamp(1f - (1f - tail.Occlusion) / k, 0f, 1f) : 1f;
         }
-        return new FinishBytes(BodyMesher.Unorm8(rough), BodyMesher.Unorm8(spec), BodyMesher.Unorm8(metal), ao);
+        return new FinishBytes(BodyMesher.Unorm8(rough), BodyMesher.Unorm8(spec), BodyMesher.Unorm8(metal), ao)
+        {
+            Look = li is 1 or 2 ? FamilyLookMean(PieceFamily(piece), FieldPatternOf(piece, new List<string>()), muted) : null,
+        };
     }
+
+    /// <summary>
+    /// FW3b (the owner's rule 2; material-palette.json pbr tint, cavity, cavityMix, grainPeriod, grainContrast): the MEAN of
+    /// what the detail shader draws for a family's look, for the lite levels. At LOD-H and LOD0 the detail block tints the
+    /// albedo, mixes the cavity colour into the pattern's cavities by the family's cavity share and draws the row grain in
+    /// that colour, each band-limited so it filters (the atlas) or fades (the grain) to its mean; LOD1 and LOD2 carry no
+    /// chart, so the same mean is baked into the vertex colour here (as F2d bakes the pattern's tail into roughness and
+    /// AO), and the swap at 20 tiles changes nothing visible. The mean share is cavityMix x the pattern's mean hole depth
+    /// (an atlas layer's 1 - B at its 1x1 mip, recovered from the tail's occlusion 1 - c (1 - B); an analytic profile's
+    /// 1/2) plus grainContrast x 35/128 (the trough profile's mean, the shader's constant). Null for a family without a
+    /// look (tint #FFFFFF, no cavity, no grain), which keeps its bytes exactly.
+    ///
+    /// <paramref name="muted"/> (a villager's look; the second pass of FW3b, after the review): D20's muted transform is
+    /// applied AFTER the tint, as D188 keeps it (R6: "the villager muted transform is applied after every tint, and T9's
+    /// saturation caps hold"). The piece's own colours were muted when it was baked, so muting the vertex colour again would
+    /// mute the material twice; instead every colour the LOOK brings in - its tint and its cavity colour - takes the muted
+    /// transform (RoleTints.Mute, saturation x 0.55 capped at 0.45, value and hue kept), and the composed result is then
+    /// capped at the muted rule's maxSaturation in sRGB HSV, keeping value and hue (<c>SatCap</c>), because the product of
+    /// two quiet colours of one hue is more saturated than either (a 0.45 coat under a 0.0625 tint is 0.48). So no tint or
+    /// cavity row, however strong its hue, can lift a villager over 0.45: T9's cap holds by construction, and a villager's
+    /// ring holes show the quiet coat colour, never the player's. The detail shader draws the same for a muted look's own
+    /// material (PeopleShaders.DetailInstance muted: the muted tables and look_sat_cap), so the swap does not pop.
+    /// </summary>
+    internal FamilyLook? FamilyLookMean(string? family, PatternRow? pattern, bool muted = false)
+    {
+        if (family is null || !Palette.Pbr.TryGetValue(family, out var row)) return null;
+        if (!row.HasLook) return null;
+        var hole = 0f;
+        if (pattern is { } pr && pr.Id != "plain" && pr.Contrast > 0)
+            hole = pr.Atlas ? Math.Clamp((1f - DetailAtlas.TailOf(pr, AtlasLayers.Value).Occlusion) / (float)pr.Contrast, 0f, 1f) : 0.5f;
+        var share = Math.Clamp((float)row.CavityMix * hole + (row.GrainPeriod > 0 ? (float)row.GrainContrast * 35f / 128f : 0f), 0f, 1f);
+        var (tintHex, cavityHex) = row.LookHexes(muted ? Muted : null);
+        var t = LookColor.FromHex(tintHex);
+        var (tr, tg, tb) = (SrgbToLinear((float)t.R), SrgbToLinear((float)t.G), SrgbToLinear((float)t.B));
+        float cr, cg, cb;
+        if (cavityHex is { } hex)
+        {
+            var c = LookColor.FromHex(hex);
+            (cr, cg, cb) = (SrgbToLinear((float)c.R), SrgbToLinear((float)c.G), SrgbToLinear((float)c.B));
+        }
+        else
+        {
+            // The shader's fallback with no cavity colour: the tinted albedo at 0.35, written as a negative marker so the
+            // bake multiplies instead of mixing toward a colour (see ApplyLook).
+            (cr, cg, cb) = (-0.35f, -0.35f, -0.35f);
+        }
+        return new FamilyLook(tr, tg, tb, cr, cg, cb, share, muted ? (float)Muted.MaxSaturation : 1f);
+    }
+
+    /// <summary>FW3b: a vertex colour (sRGB, as the mesher bakes it) through a family's mean look, in linear light: the
+    /// tint multiplied in, then the cavity colour mixed in by the share (or, with no cavity colour, the tinted colour
+    /// darkened to 0.35 by the share), then, for a muted look, capped at its <c>SatCap</c> (<see cref="CapSaturation"/>).
+    /// Alpha (the AO) is kept.</summary>
+    internal static Color ApplyLook(Color c, FamilyLook l)
+    {
+        float One(float srgb, float tint, float cav)
+        {
+            var lin = SrgbToLinear(srgb) * tint;
+            var seen = cav < 0f ? lin * -cav : cav;
+            return LinearToSrgb(lin + (seen - lin) * l.Share);
+        }
+        var (r, g, b) = CapSaturation(One(c.R, l.TintR, l.CavR), One(c.G, l.TintG, l.CavG), One(c.B, l.TintB, l.CavB), l.SatCap);
+        return new Color(r, g, b, c.A);
+    }
+
+    /// <summary>
+    /// FW3b: an sRGB colour's HSV saturation capped at <paramref name="cap"/>, keeping its value (the largest channel) and
+    /// its hue: each channel is pulled toward the value by cap / saturation, so (max - min) / max becomes exactly the cap.
+    /// The detail shader's look_sat_cap line is the same arithmetic (PeopleShaders.DetailFragment), so the bake and the
+    /// drawn LOD0 agree. A cap of 1 or more, or a colour already under it, is returned unchanged.
+    /// </summary>
+    internal static (float R, float G, float B) CapSaturation(float r, float g, float b, float cap)
+    {
+        if (cap >= 1f) return (r, g, b);
+        var mx = Math.Max(r, Math.Max(g, b));
+        var mn = Math.Min(r, Math.Min(g, b));
+        if (mx <= 0f) return (r, g, b);
+        var s = (mx - mn) / mx;
+        if (s <= cap) return (r, g, b);
+        var k = cap / s;
+        return (mx - (mx - r) * k, mx - (mx - g) * k, mx - (mx - b) * k);
+    }
+
+    // The exact piecewise sRGB curve (the shader's srgb2lin and its inverse), so the bake and the detail shader agree.
+    private static float SrgbToLinear(float c) => c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
+    private static float LinearToSrgb(float l) => Math.Clamp(l <= 0.0031308f ? 12.92f * l : 1.055f * MathF.Pow(l, 1f / 2.4f) - 0.055f, 0f, 1f);
 
     /// <summary>The finish bytes a tiered piece's body, trim and hum vertices take at LOD0 (the class and tier row through
     /// FinishRow; no tail): what the finish rewrite writes, for the typed class x tier test and the sheets.</summary>
@@ -1033,6 +1136,10 @@ public sealed class LookAssembler
     public static readonly IReadOnlyDictionary<string, string> AnatomyFamilies = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["claw"] = "horn", ["nail"] = "horn", ["armature"] = "metal", ["gilt"] = "metal", ["veil"] = "cloth",
+        // FW3b: the energy membrane's surface role (SurfaceChart.SubClasses' membrane). A race feature or a kit piece whose
+        // part is on the swatch word "membrane" reads it; with that swatch's shading class flame, the body mesher puts the
+        // part on the film surface, which PeopleAssets draws with the membrane material (material-palette.json membranes).
+        ["membrane"] = "membrane",
     };
 
     /// <summary>The field pattern row of a tiered piece: its family's surface ladder at its tier (Q3's one substitutive

@@ -72,6 +72,61 @@ public static class ChannelLint
     /// <summary>The partner every non-shape row carrying the tier names: tier is primary in shape (D120).</summary>
     public const string TierPartner = "geometry.shape";
 
+    // ---- FW3b (D196, amending D96): the one race role that may emit ----
+    //
+    // D96 drew no race glow in v1: every glow in the art is flair, the players' layer. The owner's Solteria answer of
+    // 2026-10-16 ("the soltera wings should gain energy membrane so they actually become wings not arches") makes ONE glow
+    // anatomy: the energy membrane, a surface role drawn by its own material (material-palette.json membranes; FW3b's film
+    // surface), on villagers too, muted. So the rule becomes "a race surface emits only as the membrane", and it lives
+    // here, beside "ink never emits", because both say which surface may carry the emissive channel. Two halves share the
+    // constants below: the table half (Check: no emissive row on an identity surface) and the swatch half
+    // (RaceGlowRefusal: the predicate KitCatalog's D96 palette lint calls, so the kit and the channel table can never
+    // disagree about which swatch may glow).
+
+    /// <summary>D196: the energy membrane's surface role and swatch word (SurfaceChart.SubClasses' membrane;
+    /// LookAssembler.AnatomyFamilies). The one race surface that may emit.</summary>
+    public const string MembraneRole = "membrane";
+
+    /// <summary>D196: the shading class a membrane swatch must have. The body mesher routes a flame-class part to the
+    /// look's film surface (D37), which the membrane material draws; on any other class an emitting swatch would glow as
+    /// a lit solid surface, which is exactly the race glow D96 still refuses.</summary>
+    public const string MembraneShading = "flame";
+
+    /// <summary>The channels that emit light: the hum's element glow, the glyph's silhouette and the glint's band.</summary>
+    public static readonly IReadOnlySet<string> EmissiveChannels = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "emissive", "emissiveShape", "emissiveBand",
+    };
+
+    /// <summary>The identity surfaces a race brings to a body (section 2.3: skin, hair, accent, fixed, eye). None of them
+    /// may emit: a race's glow is flair (D96) unless it is the membrane (D196), which is its own surface.</summary>
+    public static readonly IReadOnlySet<string> RaceSurfaces = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "skin", "hair", "accent", "fixed", "eye",
+    };
+
+    /// <summary>
+    /// D96 as D196 amends it, for one race palette swatch (<paramref name="swatch"/>, its shading class
+    /// <paramref name="mat"/>, its optional <paramref name="emit"/>): null when the swatch may stand (it does not emit, or
+    /// it is the membrane role on the flame class), else the reason, without a path prefix (the caller adds
+    /// "races.&lt;id&gt;.palette.&lt;name&gt;: "). Emission on a swatch named anything else, or on a membrane swatch of another
+    /// class, is the race glow D96 keeps for flair.
+    /// </summary>
+    public static string? RaceGlowRefusal(string swatch, string mat, double? emit)
+    {
+        ArgumentNullException.ThrowIfNull(swatch);
+        ArgumentNullException.ThrowIfNull(mat);
+        if (emit is not > 0) return null;
+        var e = emit.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+        if (swatch != MembraneRole)
+            return $"emit {e}: no race glow is drawn in v1; glow is flair, the players' layer (D96); only the energy " +
+                   $"membrane's swatch '{MembraneRole}' on the shading class {MembraneShading} may emit (D196)";
+        if (mat != MembraneShading)
+            return $"emit {e} on the shading class '{mat}': the energy membrane emits only as the film (shading class " +
+                   $"{MembraneShading}, drawn by the membrane material); on '{mat}' it would glow as a solid surface (D96, D196)";
+        return null;
+    }
+
     /// <summary>
     /// One line per broken rule; empty when the table holds:
     /// <list type="number">
@@ -86,7 +141,9 @@ public static class ChannelLint
     ///   darkens; T-D10);</item>
     /// <item>revision 4: a <see cref="FinishChannel"/> row carries exactly the fact tier, and a <see cref="GlintSurface"/>
     ///   row exactly the fact grade (C4: the glint is grade, the finish is tier, neither reads the other);</item>
-    /// <item>revision 4: a non-shape row carrying tier names <see cref="TierPartner"/> as its partner (D120).</item>
+    /// <item>revision 4: a non-shape row carrying tier names <see cref="TierPartner"/> as its partner (D120);</item>
+    /// <item>FW3b: no <see cref="EmissiveChannels"/> row on a <see cref="RaceSurfaces"/> surface (D96): a race emits only on
+    ///   its own <see cref="MembraneRole"/> surface (D196).</item>
     /// </list>
     /// </summary>
     public static IReadOnlyList<string> Check(IReadOnlyList<ChannelRow> rows)
@@ -134,6 +191,10 @@ public static class ChannelLint
             if (r.Channel != "shape" && r.Facts.Contains("tier") && r.Partner != TierPartner)
                 errors.Add($"[looks] channels: ({r.Surface}, {r.Channel}) carries tier with partner " +
                            $"'{r.Partner ?? "null"}'; tier is primary in shape, so its partner is {TierPartner} (D120)");
+            if (EmissiveChannels.Contains(r.Channel) && RaceSurfaces.Contains(r.Surface))
+                errors.Add($"[looks] channels: ({r.Surface}, {r.Channel}) puts emission on a race's identity surface; a race " +
+                           $"glow is flair (D96), and the one race role that emits is the energy membrane, its own surface " +
+                           $"'{MembraneRole}' (D196)");
         }
         return errors;
     }

@@ -31,6 +31,8 @@ public partial class PeopleLab
         {
             Name = "details", Owner = "PeopleLab.Details.cs (F2e)", UsesLibrary = true, InAll = false, Stage = DetailsStage,
         });
+        // FW3b: the gear sheet (the ground a metal sees, mail on dressed figures, the energy membrane), PeopleLab.Gear.cs.
+        RegisterGearSets(sets);
     }
 
     // The sheet's distances (spec 14.1.3.1, F2e's done-when): the close read, eye8, the mid range and the LOD1 swap, after a
@@ -357,7 +359,7 @@ public partial class PeopleLab
         r.Json["prewarmPairs"] = pairs;
         r.Json["prewarmPipelineCompiles"] = duringPrewarm;
         r.Line($"B9 prewarm: {pairs} (variant, format) pairs drawn off-screen; {duringPrewarm} pipeline compilations during it");
-        if (pairs != 6) r.Errors.Add($"[details] B9: the prewarm drew {pairs} pairs, not the 6 F2e's variants make");
+        if (pairs != 8) r.Errors.Add($"[details] B9: the prewarm drew {pairs} pairs, not the 8 the detail variants make (F2e's six and FW3b's two film pairs)");
 
         // The lineup: the three variants on the two look formats, then the control on the plain people material.
         var mail = swatches.First(s => s.Pattern == "mail.riveted");
@@ -1159,6 +1161,10 @@ public partial class PeopleLab
             if (!CrestRimRows.Contains(w))
                 r.Errors.Add($"[details] crest rims: '{w}' repeats along a closed edge but is not a row of this sheet");
         var check = new JsonArray();
+        // FW3 (the review of FW3a): the repeat allowance is a MEASUREMENT TO REPORT (the owner's rule 1, 2026-10-16), so
+        // the sheet is its reader - each rim's T4 copies, and the densest look a form makes, printed against it.
+        var cap = row.Budget.RepeatCap;
+        var t4Copies = new Dictionary<(string Host, string Variant), int>();
         foreach (var (host, edge, height, name) in CrestRimHosts)
         {
             // Columns: T1-T4 at LOD0, close; the whole rim at T4 (LOD-H, from below); LOD1 at 8 tiles (the far level of
@@ -1211,14 +1217,33 @@ public partial class PeopleLab
                     // The control: the comb is an EDGE form and keeps running along the edge as one instance.
                     if (copiesByTier.Skip(1).Any(n => n != 1)) r.Errors.Add($"[details] crest rims: the comb on the {name} places {string.Join("/", copiesByTier.Skip(1))} instances at T1-T4; an edge form runs as one");
                 }
-                else if (copiesByTier[1] < 3 || copiesByTier[4] <= copiesByTier[1])
-                    r.Errors.Add($"[details] crest rims: {variant} on the {name} places {string.Join("/", copiesByTier.Skip(1))} copies at T1-T4; a point form on a closed rim repeats (at least 3 at T1) and sets closer at T4 than at T1");
+                else
+                {
+                    if (copiesByTier[1] < 3 || copiesByTier[4] <= copiesByTier[1])
+                        r.Errors.Add($"[details] crest rims: {variant} on the {name} places {string.Join("/", copiesByTier.Skip(1))} copies at T1-T4; a point form on a closed rim repeats (at least 3 at T1) and sets closer at T4 than at T1");
+                    t4Copies[(host.Id, variant)] = copiesByTier[4];
+                    r.Line($"crest rims: repeat allowance: {variant} on the {name} at T4 places {copiesByTier[4]} of the look's budget.repeatCap {cap?.ToString() ?? "(none)"}");
+                }
             }
             var file = $"real_crest_rim_{host.Id}.png";
             img.SavePng(Path.Combine(dir, file));
             r.Line($"crest rims: {file}: rows {string.Join(", ", CrestRimRows)}; columns T1-T4 at LOD0 ({SheetCloseTiles} tiles, 15 degrees), the whole rim at T4 (LOD-H, from 55 degrees below), LOD1 at 8 tiles (T4); the {name}, height {height} plan");
         }
         r.Json["crestRims"] = check;
+        // The densest look a form makes on the two rims the owner named: one helmet rim and a bracer cuff on each arm, all
+        // at T4 (FW3a's own worst case). Over the allowance is printed as OVER - a downgrade the owner can choose later
+        // (rule 1: "we can always downgrade later") - and is never a sheet error, so no copy is ever cut to pass it.
+        var looks = new JsonArray();
+        var helm = CrestRimHosts[0].Host.Id;
+        var cuff = CrestRimHosts[1].Host.Id;
+        foreach (var variant in CrestRimRows.Where(v => t4Copies.ContainsKey((helm, v)) && t4Copies.ContainsKey((cuff, v))))
+        {
+            var n = t4Copies[(helm, variant)] + 2 * t4Copies[(cuff, variant)];
+            var over = cap is { } c && n > c;
+            looks.Add(new JsonObject { ["variant"] = variant, ["copies"] = n, ["repeatCap"] = cap, ["over"] = over });
+            r.Line($"crest rims: repeat allowance: the densest {variant} look (a helmet rim and two bracer cuffs at T4) places {n} copies against budget.repeatCap {cap?.ToString() ?? "(none)"}{(over ? " - OVER (reported, not cut: rule 1 of 2026-10-16)" : "")}");
+        }
+        r.Json["crestRepeatLooks"] = looks;
     }
 
     /// <summary>The shared trim kit's calls at one tier, placed on one anchor (a call that names its own anchor keeps it),

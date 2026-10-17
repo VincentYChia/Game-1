@@ -635,9 +635,12 @@ public static partial class DetailBuilder
             // flag 1). Each copy is a point instance at its own slot, so it keeps its own template exactly; the spacing
             // is the rivets' density law, pitch1 / d(t) (TierQuality.Pitch), with pitch1 the block's repeatPitch1 copy
             // footprints (the copy's own extent along the line, CopyFoot): a higher tier sets the copies closer, never
-            // bigger, and the run takes the degrade ladder's coarser density tier like any pitched run. A call's n is
-            // the caller's exact even echo and wins, as it does for a rivet row. An open line, or a closed one windowed
-            // or cut open, keeps the form running along it as before.
+            // bigger. The worn degrade ladder never thins a repeated run - its coarser-pitch step takes rivet rows only
+            // (DegradeSteps, spec 3.7.7) - which is what the owner's rule 1 of 2026-10-16 asks of a silhouette ornament:
+            // the copies are reported against budget.repeatCap, never dropped. A call's n is the caller's exact even echo
+            // and wins, as it does for a rivet row; on a held host the held ladder halves that echo symmetrically like
+            // any other (8 -> 4 -> 2). An open line, or a closed one windowed or cut open, keeps the form running along
+            // it as before.
             if (traits.Form == InstanceForm.Line && anchor.Kind is not (GearGrammar.AnchorKind.Point or GearGrammar.AnchorKind.Face)
                 && line.Closed && RepeatsAlong(variantRow))
             {

@@ -1331,7 +1331,8 @@ public class LookAssemblerTests
     /// from the rows as FinishRow lerps them and BodyMesher.Unorm8 rounds them, and confirmed by the run.</summary>
     private static readonly Dictionary<string, (string Material, (byte R, byte S, byte M)[] Tiers)> TypedFinish = new(StringComparer.Ordinal)
     {
-        ["metal"] = ("iron", [(148, 102, 204), (119, 122, 187), (90, 143, 170), (61, 163, 153)]),
+        // FW3b: metal rises 0.85 to 1.00 with polish (the ground reflection gives a polished metal the lit ground to mirror).
+        ["metal"] = ("iron", [(148, 102, 217), (119, 122, 230), (90, 143, 242), (61, 163, 255)]),
         ["vinyl"] = ("leather", [(184, 71, 0), (169, 90, 0), (155, 109, 0), (140, 128, 0)]),
         ["matte"] = ("cloth", [(235, 38, 0), (235, 48, 0), (235, 57, 0), (235, 66, 0)]),
         ["gloss"] = ("chitin", [(102, 128, 0), (94, 145, 0), (85, 162, 0), (77, 179, 0)]),
@@ -1425,5 +1426,175 @@ public class LookAssemblerTests
             }
         }
         Assert.True(tieredVerts > 0);
+    }
+
+    /// <summary>
+    /// FW3b (the owner's rule 2): a family's LOOK (material-palette.json pbr tint, cavity, cavityMix, grainPeriod,
+    /// grainContrast) is drawn by the detail shader at LOD-H and LOD0 and baked as its MEAN into the vertex colour at LOD1
+    /// and LOD2, so the swap at 20 tiles does not pop. Typed here: the mail family's mean is its tint, mixed toward its
+    /// cavity colour by cavityMix x the mail pattern's mean hole depth (an atlas layer's, from its tail: 1 - (1 - occlusion)
+    /// / contrast) plus grainContrast x 35/128 (the trough profile's mean, the shader's 0.2734375); a family without a look
+    /// (metal) has none. Then on an assembly: the legacy mail coat worn as tiered mail (T2) keeps every colour byte at LOD0
+    /// and takes exactly that mean, in linear light, on its body, trim and hum vertices at LOD1, while the base body and an
+    /// untiered look are untouched. And the energy membrane's surface role is an anatomy family (the swatch word membrane).
+    /// </summary>
+    [Fact]
+    [Trait(PeopleTestGates.Trait, PeopleTestGates.Gate)]
+    public void TheFamilyLookIsAMeanAtTheLiteLevelsOnly()
+    {
+        var lib = ShippedLibrary();
+        var asm = PeopleAssembler(lib);
+        var palette = PeopleShipped.Palette.Value;
+        var row = palette.Pbr["mail"];
+        var pattern = lib.Patterns[lib.Surfaces["mail"][1]];
+        Assert.True(pattern.Atlas, "the mail surface at T2 is an atlas pattern");
+        var hole = (1f - DetailAtlas.TailOf(pattern, DetailAtlas.Current).Occlusion) / (float)pattern.Contrast;
+        var share = (float)row.CavityMix * hole + (float)row.GrainContrast * 35f / 128f;
+        var look = asm.FamilyLookMean("mail", pattern);
+        Assert.NotNull(look);
+        static float Lin(double c) => c <= 0.04045 ? (float)(c / 12.92) : MathF.Pow((float)((c + 0.055) / 1.055), 2.4f);
+        var tint = LookColor.FromHex(row.Tint);
+        var cav = LookColor.FromHex(row.Cavity!);
+        Assert.Equal(share, look!.Value.Share, 5);
+        foreach (var (want, got) in new[] { (Lin(tint.R), look.Value.TintR), (Lin(tint.G), look.Value.TintG), (Lin(tint.B), look.Value.TintB),
+                                            (Lin(cav.R), look.Value.CavR), (Lin(cav.G), look.Value.CavG), (Lin(cav.B), look.Value.CavB) })
+            Assert.Equal(want, got, 5);
+        Assert.InRange(share, 0.05f, 0.95f);
+        Assert.Null(asm.FamilyLookMean("metal", lib.Patterns[lib.Surfaces["metal"][1]]));
+        Assert.Equal("membrane", LookAssembler.AnatomyFamilies["membrane"]);
+
+        var plain = Dress(("chestplate", "mail", 1));
+        var tiered = plain.Select(p => p with { Tier = 2, Stratum = "mail" }).ToArray();
+        var bm = BaseOf("standard", "round");
+        var plainLook = PlayerLookOf(plain);
+        var tieredLook = PlayerLookOf(tiered);
+        var plainMeshes = MeshesOf(plainLook);
+        var tieredMeshes = tiered.Select(p => asm.MeshPiece(PeopleShipped.Builder.Value, "standard", "round", p, false)).ToArray();
+        float Srgb(float l) => Math.Clamp(l <= 0.0031308f ? 12.92f * l : 1.055f * MathF.Pow(l, 1f / 2.4f) - 0.055f, 0f, 1f);
+        float Mean(float srgb, float t, float c) { var l = Lin(srgb) * t; return Srgb(l + (c - l) * look.Value.Share); }
+        for (var lod = 0; lod <= 1; lod++)
+        {
+            var a = asm.Assemble(plainLook, bm, plainMeshes, lod, out _, out _);
+            var b = asm.Assemble(tieredLook, bm, tieredMeshes, lod, out _, out var srcB);
+            var baked = 0;
+            for (var o = 0; o < a.Positions.Length; o++)
+            {
+                var m = srcB.Mesh[o];
+                var kind = m < 0 ? PeopleVertexKind.Other : (PeopleVertexKind)tieredMeshes[m].Kinds[lod]![srcB.Vertex[o]];
+                var piece = m >= 0 && kind is PeopleVertexKind.Body or PeopleVertexKind.Trim or PeopleVertexKind.Hum;
+                if (lod == 0 || !piece)
+                {
+                    Assert.Equal((a.Colors[o].R, a.Colors[o].G, a.Colors[o].B), (b.Colors[o].R, b.Colors[o].G, b.Colors[o].B));
+                    continue;
+                }
+                var c = a.Colors[o];
+                Assert.Equal(Mean(c.R, look.Value.TintR, look.Value.CavR), b.Colors[o].R, 4);
+                Assert.Equal(Mean(c.G, look.Value.TintG, look.Value.CavG), b.Colors[o].G, 4);
+                Assert.Equal(Mean(c.B, look.Value.TintB, look.Value.CavB), b.Colors[o].B, 4);
+                baked++;
+            }
+            if (lod == 1) Assert.True(baked > 0, "the coat's vertices took the mean at LOD1");
+        }
+    }
+
+    /// <summary>
+    /// T9 for a villager in TIERED mail (FW3b's second pass, the review's finding: D188 and R6 keep "the villager muted
+    /// transform is applied after every tint, and T9's saturation caps hold"). The family look (mail's tint, its ring-hole
+    /// cavity colour and its row grain) is applied after the piece was baked muted, so it must be muted itself: its tint and
+    /// cavity go through RoleTints.Mute and the composed colour is capped at the rule's maxSaturation (0.45), in the LOD1
+    /// bake (FamilyLookMean muted, ApplyLook's cap) and in the detail shader's tables for a muted material (FamilyTints and
+    /// FamilyCavities with the rule; look_sat_cap). Checked on the legacy mail coat worn as T2 mail by a villager:
+    ///   - at LOD0 and LOD1 every assembled vertex is at or under 0.45;
+    ///   - the look a villager's coat takes is the muted one (its cavity colour is Mute(#3E3630), saturation about 0.12, not
+    ///     the player's 0.23), and the shader's muted tables take the same colours (PbrRow.LookHexes); a family without a look
+    ///     (skin, metal) has none, so a race's identity colour is never capped;
+    ///   - at LOD0, where the shader draws the look, the shader's arithmetic (ApplyLook at a cavity share of 0, 0.5 and 1,
+    ///     the extremes a pixel can take) keeps every coat vertex at or under 0.45.
+    /// The fixture that must turn it red: a palette whose mail row is LOUD (tint #FF7A3A, cavity #FF0000). Through the
+    /// muted path a villager still stays at or under 0.45 at LOD0 and LOD1; the same look UNMUTED goes over (so the fixture is
+    /// strong enough), which is what a skipped mute does (the mutation run: FinishOf handed muted false, PROGRESS.md).
+    /// </summary>
+    [Fact]
+    [Trait(PeopleTestGates.Trait, PeopleTestGates.Gate)]
+    public void AVillagersTieredMailIsMutedAfterItsLook()
+    {
+        var lib = ShippedLibrary();
+        var rule = PeopleShipped.Npc.Value.Muted;
+        var pattern = lib.Patterns[lib.Surfaces["mail"][1]];
+        var plain = Dress(("chestplate", "mail", 1));
+        var tiered = plain.Select(p => p with { Tier = 2, Stratum = "mail" }).ToArray();
+        var villager = new LookRecipe
+        {
+            KitVersion = Kit.KitVersion, Build = "standard", Head = "round", SkinTone = Kit.Player.Skin, HairTone = Kit.Player.HairTone,
+            UnderlayerTint = RoleTints.Mute(Kit.Player.Underlayer, rule), Muted = true, ArmSplayDeg = 6f, Pieces = tiered,
+            Held = Array.Empty<HeldLook>(), Flair = Array.Empty<FlairItem>(), Mark = false, DevMarker = false,
+            Notices = Array.Empty<string>(),
+        };
+        var bm = BaseOf("standard", "round");
+        static double Sat(float r, float g, float b)
+        {
+            var mx = Math.Max(r, Math.Max(g, b));
+            return mx <= 0 ? 0 : (mx - Math.Min(r, Math.Min(g, b))) / mx;
+        }
+        static float Lin(double c) => c <= 0.04045 ? (float)(c / 12.92) : MathF.Pow((float)((c + 0.055) / 1.055), 2.4f);
+
+        void Check(MaterialPaletteConfig palette, string name)
+        {
+            var asm = new LookAssembler(Kit, Cfg, palette, rule, Ctx.Gear.SlotCodes, Par) { Details = lib };
+            var meshes = tiered.Select(p => asm.MeshPiece(PeopleShipped.Builder.Value, "standard", "round", p, true)).ToArray();
+            var row = palette.Pbr["mail"];
+            var muted = asm.FamilyLookMean("mail", pattern, muted: true)!.Value;
+            var player = asm.FamilyLookMean("mail", pattern, muted: false)!.Value;
+            // The muted look's colours are the muted rule's, and its cap is the rule's maxSaturation.
+            var mc = LookColor.FromHex(RoleTints.Mute(row.Cavity!, rule));
+            var mt = LookColor.FromHex(RoleTints.Mute(row.Tint, rule));
+            foreach (var (want, got) in new[] { (Lin(mc.R), muted.CavR), (Lin(mc.G), muted.CavG), (Lin(mc.B), muted.CavB),
+                                                (Lin(mt.R), muted.TintR), (Lin(mt.G), muted.TintG), (Lin(mt.B), muted.TintB) })
+                Assert.Equal(want, got, 5);
+            Assert.Equal((float)rule.MaxSaturation, muted.SatCap);
+            Assert.Equal(1f, player.SatCap);
+            Assert.True(mc.ToHsv().S <= rule.MaxSaturation + 1e-9 && mc.ToHsv().S < LookColor.FromHex(row.Cavity!).ToHsv().S + 1e-9,
+                        $"{name}: the villager's cavity colour is muted");
+            // The shader's tables for a muted material take the same colours from the same place (PbrRow.LookHexes; the
+            // source test FamilyLookProblems holds PeopleShaders to it), and a family with no look is untinted and uncapped.
+            Assert.Equal((RoleTints.Mute(row.Tint, rule), RoleTints.Mute(row.Cavity!, rule)), row.LookHexes(rule));
+            Assert.Equal((row.Tint, row.Cavity), row.LookHexes(null));
+            Assert.True(row.HasLook);
+            foreach (var plainFamily in new[] { "skin", "metal" })
+                Assert.False(palette.Pbr[plainFamily].HasLook, $"{plainFamily} has no look, so a race's identity colour is never capped");
+
+            for (var lod = 0; lod <= 1; lod++)
+            {
+                var arrays = asm.Assemble(villager, bm, meshes, lod, out _, out var src);
+                var (max, over) = WorstSaturation(arrays);
+                _out.WriteLine($"{name}, villager in T2 mail, LOD{lod}: max saturation {max:F3}, {over} vertices over 0.45");
+                Assert.True(over == 0, $"{name} LOD{lod}: {over} assembled vertices above saturation 0.45 (max {max:F3})");
+                if (lod != 0) continue;
+                // LOD0: the shader's look at the extremes of its cavity share, muted (must hold) and unmuted (the red twin).
+                var worstMuted = 0.0;
+                var worstPlayer = 0.0;
+                for (var o = 0; o < arrays.Positions.Length; o++)
+                {
+                    var m = src.Mesh[o];
+                    if (m < 0 || (PeopleVertexKind)meshes[m].Kinds[0]![src.Vertex[o]] is not (PeopleVertexKind.Body or PeopleVertexKind.Trim or PeopleVertexKind.Hum)) continue;
+                    foreach (var share in new[] { 0f, 0.5f, 1f })
+                    {
+                        var a = LookAssembler.ApplyLook(arrays.Colors[o], muted with { Share = share });
+                        var b = LookAssembler.ApplyLook(arrays.Colors[o], player with { Share = share });
+                        worstMuted = Math.Max(worstMuted, Sat(a.R, a.G, a.B));
+                        worstPlayer = Math.Max(worstPlayer, Sat(b.R, b.G, b.B));
+                    }
+                }
+                _out.WriteLine($"{name}, LOD0 drawn look: muted max {worstMuted:F3}, the same look unmuted {worstPlayer:F3}");
+                Assert.True(worstMuted <= rule.MaxSaturation + 1e-5, $"{name}: the villager's drawn look reaches {worstMuted:F3}");
+                if (name == "loud") Assert.True(worstPlayer > rule.MaxSaturation + 0.05, "the loud fixture unmuted must break the cap");
+            }
+        }
+
+        Check(PeopleShipped.Palette.Value, "shipped");
+        var json = (JsonObject)JsonNode.Parse(File.ReadAllText(Path.Combine(Env.Root, "Definitions.JSON", "material-palette.json")))!;
+        json["pbr"]!["mail"]!["tint"] = "#FF7A3A";
+        json["pbr"]!["mail"]!["cavity"] = "#FF0000";
+        Check(MaterialPaletteConfig.Parse(json.ToJsonString()), "loud");
     }
 }

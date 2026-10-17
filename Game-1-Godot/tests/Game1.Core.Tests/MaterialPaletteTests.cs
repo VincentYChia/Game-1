@@ -213,9 +213,14 @@ public class MaterialPaletteTests
     /// holes swallow the sun as well as the sky (B2 through the mail response, never a recolour).</summary>
     private static readonly Dictionary<string, PbrRow> SpecPbr = new(StringComparer.Ordinal)
     {
-        ["metal"] = new(0, 0, 0), ["mail"] = new(0, 0, 0) { CavityLight = 0.7 }, ["leather"] = new(0, 0.4, 0), ["cloth"] = new(0.25, 0, 0),
+        // FW3b (the owner's rule 2, "you can color and you can texture and you can texture with color"): mail also carries
+        // its LOOK - a value and hue step (tint), the coat's warm dark seen through the rings (cavity, cavityMix) and its
+        // row grain (grainPeriod, grainContrast) - and the energy membrane's surface family has the no-response row.
+        ["metal"] = new(0, 0, 0),
+        ["mail"] = new(0, 0, 0) { CavityLight = 0.7, Tint = "#C0BCB4", Cavity = "#3E3630", CavityMix = 0.55, GrainPeriod = 0.07, GrainContrast = 0.3 },
+        ["leather"] = new(0, 0.4, 0), ["cloth"] = new(0.25, 0, 0),
         ["quilted"] = new(0.20, 0, 0.15), ["wool"] = new(0.40, 0, 0), ["fur"] = new(0, 0, 0.40), ["wood"] = new(0, 0, 0),
-        ["horn"] = new(0, 0, 0), ["crystal"] = new(0, 0, 0), ["bare"] = new(0, 0, 0), ["skin"] = new(0.10, 0, 0),
+        ["horn"] = new(0, 0, 0), ["crystal"] = new(0, 0, 0), ["bare"] = new(0, 0, 0), ["skin"] = new(0.10, 0, 0), ["membrane"] = new(0, 0, 0),
     };
 
     [Fact]
@@ -282,5 +287,70 @@ public class MaterialPaletteTests
         var cavityHigh = LookConfigTests.ShippedJson(MaterialPaletteConfig.FileName);
         cavityHigh["pbr"]!["mail"]!["cavityLight"] = 1.3;
         Assert.Contains(MaterialPaletteConfig.Parse(cavityHigh.ToJsonString()).Notices, n => n.StartsWith("pbr.mail.cavityLight", StringComparison.Ordinal));
+    }
+
+    // ---- FW3b: the ground a metal sees, the family looks and the energy membrane (the owner's CP1 answers, 2026-10-16) ----
+
+    /// <summary>FW3b's rows, typed: the ground reflection (strength 0.85, horizon half width 0.30 widening 0.6 with roughness,
+    /// the ground at 0.35 of its own saturation so steel keeps its hue) and the energy membrane row the film surface draws,
+    /// every number as the shipped file and the built-in hold it. The film row's name is the constant the runtime reads.</summary>
+    [Fact]
+    public void TheGroundAndMembraneRowsAreTyped()
+    {
+        foreach (var cfg in new[] { Shipped, MaterialPaletteConfig.BuiltIn })
+        {
+            Assert.Equal(new GroundReflectionRow(0.85, 0.30, 0.6, 0.35), cfg.GroundReflection);
+            Assert.Equal(new[] { "energy" }, cfg.Membranes.Keys.ToArray());
+            Assert.Equal(new MembraneRow("#FFFFFF", 0.30, 0.85, 2.5, 0.45, 2.0, "cells", 0.05, 0.2), cfg.Membranes[MaterialPaletteConfig.FilmRow]);
+        }
+        Assert.Equal("energy", MaterialPaletteConfig.FilmRow);
+        Assert.Equal(new[] { "none", "cells", "veins" }, MaterialPaletteConfig.MembranePatterns);
+        // A row written before FW3b (no look fields) reads as FW1 left it: no tint, no cavity, no grain.
+        var plain = new PbrRow(0, 0, 0);
+        Assert.Equal((PbrRow.NoTint, (string?)null, 0.0, 0.0, 0.0), (plain.Tint, plain.Cavity, plain.CavityMix, plain.GrainPeriod, plain.GrainContrast));
+    }
+
+    /// <summary>FW3b's loader rules, each turned red by its own fixture (and the shipped file clean): a look fraction outside
+    /// [0, 1]; a cavity colour without its share and a share without its colour; a grain period without its depth and a
+    /// negative period; a malformed tint (a type error); the ground's strength, width and saturation out of range; the film
+    /// row missing; a membrane fraction, glow, exponent or period out of range; an unknown membrane pattern word.</summary>
+    [Fact]
+    public void TheFw3bRulesSeeTheirFixtures()
+    {
+        static IReadOnlyList<string> NoticesOf(Action<System.Text.Json.Nodes.JsonObject> mutate)
+        {
+            var j = LookConfigTests.ShippedJson(MaterialPaletteConfig.FileName);
+            mutate(j);
+            return MaterialPaletteConfig.Parse(j.ToJsonString()).Notices;
+        }
+        void Red(string prefix, Action<System.Text.Json.Nodes.JsonObject> mutate)
+            => Assert.Contains(NoticesOf(mutate), n => n.StartsWith(prefix, StringComparison.Ordinal));
+        Assert.Empty(NoticesOf(_ => { }));
+        Red("pbr.mail.cavityMix", j => j["pbr"]!["mail"]!["cavityMix"] = 1.2);
+        Red("pbr.mail.grainContrast", j => j["pbr"]!["mail"]!["grainContrast"] = -0.1);
+        Red("pbr.mail: cavity and cavityMix", j => j["pbr"]!["mail"]!.AsObject().Remove("cavity"));
+        Red("pbr.wool: cavity and cavityMix", j => j["pbr"]!["wool"]!["cavityMix"] = 0.4);
+        Red("pbr.mail: grainPeriod and grainContrast", j => j["pbr"]!["mail"]!.AsObject().Remove("grainContrast"));
+        Red("pbr.mail.grainPeriod", j => j["pbr"]!["mail"]!["grainPeriod"] = -0.05);
+        Red("groundReflection.strength", j => j["groundReflection"]!["strength"] = 1.5);
+        Red("groundReflection.horizonSoft", j => j["groundReflection"]!["horizonSoft"] = 0.0);
+        Red("groundReflection.roughWiden", j => j["groundReflection"]!["roughWiden"] = -1.0);
+        Red("groundReflection.saturation", j => j["groundReflection"]!["saturation"] = 2.0);
+        Red("membranes.energy: missing", j => j["membranes"] = new System.Text.Json.Nodes.JsonObject());
+        Red("membranes.energy.alpha", j => j["membranes"]!["energy"]!["alpha"] = 1.4);
+        Red("membranes.energy.edgeEmit", j => j["membranes"]!["energy"]!["edgeEmit"] = -1.0);
+        Red("membranes.energy.edgePower", j => j["membranes"]!["energy"]!["edgePower"] = 0.0);
+        Red("membranes.energy.patternPeriod", j => j["membranes"]!["energy"]!["patternPeriod"] = 0.0);
+        Red("membranes.energy.pattern", j => j["membranes"]!["energy"]!["pattern"] = "stripes");
+        var badTint = LookConfigTests.ShippedJson(MaterialPaletteConfig.FileName);
+        badTint["pbr"]!["mail"]!["tint"] = "grey";
+        Assert.ThrowsAny<Exception>(() => MaterialPaletteConfig.Parse(badTint.ToJsonString()));
+        // Absent blocks read the built-in's (the file's posture), with no notice: a palette written before FW3b still loads.
+        var old = LookConfigTests.ShippedJson(MaterialPaletteConfig.FileName);
+        old.Remove("groundReflection");
+        old.Remove("membranes");
+        var parsed = MaterialPaletteConfig.Parse(old.ToJsonString());
+        Assert.Equal(MaterialPaletteConfig.BuiltIn.GroundReflection, parsed.GroundReflection);
+        Assert.Equal(MaterialPaletteConfig.BuiltIn.Membranes[MaterialPaletteConfig.FilmRow], parsed.Membranes[MaterialPaletteConfig.FilmRow]);
     }
 }

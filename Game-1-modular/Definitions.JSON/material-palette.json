@@ -33,10 +33,10 @@
   "flair": { "glyph": "#FFE6B0", "glyphEmit": 1.2, "glint": "#FFFFFF", "glintEmit": 1.6, "humEmit": 1.1, "miss": "#FF00FF" },
   "tabard": ["#5A3A3A", "#3A4A5A", "#4A5A3A", "#5A5236", "#4A3A5A", "#3A5A56", "#5A4636", "#46464E"],
   "emblemValue": 0.72,
-  "_pbr": "Revision 4 (people spec 5.12.7; RF's fix 1): the response each SURFACE FAMILY shows beyond its per-vertex finish, keyed by family (SurfaceChart.SubClasses), never by material: sheen is the per-vertex cloth sheen (RIM), clearcoat the polish lobe a tier 3-4 piece gains (ramped in by the shader, 0 below tier 3; a garnish, never the tier read), anisotropy the highlight's stretch along the grain (TANGENT). Fractions in [0, 1]. Starting values from spec 5.12.7, calibrated on the details sheet and CP1 with T5 and T33 as the gates.",
+  "_pbr": "Revision 4 (people spec 5.12.7; RF's fix 1): the response each SURFACE FAMILY shows beyond its per-vertex finish, keyed by family (SurfaceChart.SubClasses), never by material: sheen is the per-vertex cloth sheen (RIM), clearcoat the polish lobe a tier 3-4 piece gains (ramped in by the shader, 0 below tier 3; a garnish, never the tier read), anisotropy the highlight's stretch along the grain (TANGENT). Fractions in [0, 1]. Starting values from spec 5.12.7, calibrated on the details sheet and CP1 with T5 and T33 as the gates. FW3b (the owner's CP1 answer on mail, 2026-10-16: \"The mail is not really visible ... you can color and you can texture and you can texture with color\"; rule 2 supersedes \"never recolour mail\"): a family may also carry its LOOK in colour and texture, every field optional: tint (#RRGGBB, sRGB, multiplied into the family's albedo in linear light; #FFFFFF leaves it), cavity and cavityMix (the colour seen in the surface pattern's cavities and how much of a full cavity takes it: mail's ring holes show the warm dark coat beneath), grainPeriod and grainContrast (a band-limited row grain along the chart's v in tiles, drawn in the cavity colour: mail's rows of rings, a few pixels apart at 8 and 14 tiles where single rings are under a pixel). The detail shader reads them at LOD-H and LOD0; LookAssembler bakes their mean into LOD1 and LOD2 so the swap does not pop. membrane is the energy membrane's family (its look is the membranes row).",
   "pbr": {
     "metal":   { "sheen": 0.0,  "clearcoat": 0.0, "anisotropy": 0.0 },
-    "mail":    { "sheen": 0.0,  "clearcoat": 0.0, "anisotropy": 0.0, "cavityLight": 0.7 },
+    "mail":    { "sheen": 0.0,  "clearcoat": 0.0, "anisotropy": 0.0, "cavityLight": 0.7, "tint": "#C0BCB4", "cavity": "#3E3630", "cavityMix": 0.55, "grainPeriod": 0.07, "grainContrast": 0.3 },
     "leather": { "sheen": 0.0,  "clearcoat": 0.4, "anisotropy": 0.0 },
     "cloth":   { "sheen": 0.25, "clearcoat": 0.0, "anisotropy": 0.0 },
     "quilted": { "sheen": 0.2,  "clearcoat": 0.0, "anisotropy": 0.15 },
@@ -46,12 +46,19 @@
     "horn":    { "sheen": 0.0,  "clearcoat": 0.0, "anisotropy": 0.0 },
     "crystal": { "sheen": 0.0,  "clearcoat": 0.0, "anisotropy": 0.0 },
     "bare":    { "sheen": 0.0,  "clearcoat": 0.0, "anisotropy": 0.0 },
-    "skin":    { "sheen": 0.1,  "clearcoat": 0.0, "anisotropy": 0.0 }
+    "skin":    { "sheen": 0.1,  "clearcoat": 0.0, "anisotropy": 0.0 },
+    "membrane": { "sheen": 0.0, "clearcoat": 0.0, "anisotropy": 0.0 }
   },
   "_fixed": "Revision 4 (people spec 3.7.4, 3.8.19.4): the identity colours of the detail library's fixed surface roles (contrast stitching, fur trims and feathers), outside 'materials' so T33's read-apart rule does not apply to them.",
   "fixed": {
     "thread":    { "hex": "#5A5048", "mat": "matte" },
     "fur_dark":  { "hex": "#3A2E26", "mat": "matte" },
     "fur_light": { "hex": "#6E6052", "mat": "matte" }
+  },
+  "_groundReflection": "FW3b (the owner's CP1 answer \"polished-metal-sky\", 2026-10-16: real metal plus a ground reflection for gear only). The game has no reflection probes and the lower half of its sky is flat grey, so a polished metal mirrored grey and never the grass. The people shaders (and no other) replace the environment radiance a METAL surface reflects below the horizon with the sunlit ground's radiance, computed every frame from the world's own sun and ambient light (it follows the time of day and is near zero at night), weighted by METALLIC so skin, cloth and leather keep the sky. strength: the blend toward the ground where a full metal reflects straight down, [0, 1]. horizonSoft: half the horizon blend's width on a mirror, in reflected-direction world y. roughWiden: how much roughness widens it. saturation: the reflected ground's colour saturation, a fraction of the grass's own (FW3b's first capture reflected the full green and every steel read as green jade; the far, hazed, blurred ground a metal mirrors carries its brightness and little of its hue, so the metal keeps its own). The reflected radiance is floored at an estimate of the sky's lower half (the mean of the procedural sky's ground horizon and bottom colours), which keeps a dim ground from mirroring black; the estimate is below what Godot's own radiance lookup reflects there, so at night a metal reads slightly darker with the ground on than without it (FW3b measured 1.7 to 8.1 luma darker, near cloth), never brighter: it never glows.",
+  "groundReflection": { "strength": 0.85, "horizonSoft": 0.30, "roughWiden": 0.6, "saturation": 0.35 },
+  "_membranes": "FW3b (the owner's Solteria answer, 2026-10-16: \"the soltera wings should gain energy membrane so they actually become wings not arches\"). One ENERGY MEMBRANE material per row: a generic film any people feature or gear piece can use, translucent and emissive with a soft edge glow and a faint inner pattern. A look's FILM SURFACE (every part on a swatch of shading class flame, which the body mesher routes to its own non-solid, always-DETAIL surface) draws the row named energy, its colour the part's own swatch times tint. alpha/edgeAlpha: opacity face-on and at grazing view; edgePower: the fresnel exponent between them (and between emit and edgeEmit); emit/edgeEmit: the glow as a multiple of the colour (it glows at night: it is a light); pattern: none, cells (a hexagonal lattice of thin lines) or veins (ribs along the chart's v, a cross-rib every third cell); patternPeriod: the cell size in tiles on the part's own surface chart (it rides the skin; no pattern at LOD1 and LOD2, where a cell is under a pixel); patternContrast: the lines' brightening of glow and opacity, [0, 1]. API: scratchpad/w19/F1c/API.md section 15.",
+  "membranes": {
+    "energy": { "tint": "#FFFFFF", "alpha": 0.30, "edgeAlpha": 0.85, "edgePower": 2.5, "emit": 0.45, "edgeEmit": 2.0, "pattern": "cells", "patternPeriod": 0.05, "patternContrast": 0.2 }
   }
 }

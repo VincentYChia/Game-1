@@ -757,9 +757,11 @@ public class SurfaceChartTests
         Assert.Equal(80, made.Count);
         for (var b = 0; b < 256; b++)
             if (!made.Contains((byte)b)) Assert.Throws<ArgumentOutOfRangeException>(() => SurfaceChart.UnpackSubClassTier((byte)b));
-        Assert.Equal(12, SurfaceChart.SubClasses.Count);
+        Assert.Equal(13, SurfaceChart.SubClasses.Count);
         Assert.Equal(1, SurfaceChart.SubClassOf("mail"));
         Assert.Equal(11, SurfaceChart.SubClassOf("skin"));
+        // FW3b: the energy membrane's role took the first spare code, appended, so every earlier family keeps its byte.
+        Assert.Equal(12, SurfaceChart.SubClassOf("membrane"));
         Assert.Equal(SurfaceChart.MarkedSubClass, SurfaceChart.SubClassOf("silk"));
         Assert.Equal(SurfaceChart.MarkedSubClass, SurfaceChart.SubClassOf(""));
         Assert.Throws<ArgumentOutOfRangeException>(() => SurfaceChart.PackSubClassTier(16, 1));

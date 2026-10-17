@@ -222,12 +222,15 @@ public class GearDetailsConfigTests
         Assert.Equal(new[] { 1.10, 1.30 }, eh["value"]);
 
         // Q3: the finish rows (D121), as FW1 re-typed them (the joint window's item 3: polish holds or lifts value with
-        // tier, measured one cylinder at a time from four views; FinishRow's doc and FW1's records hold the numbers): metal
-        // falls in metalness as it polishes (0.80 to 0.60), and the dielectrics gain specular without a roughness that
-        // would darken them (matte keeps 0.92: cloth does not polish).
+        // tier, measured one cylinder at a time from four views; FinishRow's doc and FW1's records hold the numbers), the
+        // dielectrics gaining specular without a roughness that would darken them (matte keeps 0.92: cloth does not
+        // polish). FW3b (the owner's CP1 answer "polished-metal-sky": real metal plus a ground reflection): metal is real
+        // metal again and RISES with polish, 0.85 to 1.00, since the people shaders now give a metal the sunlit ground to
+        // mirror below the horizon (material-palette.json groundReflection), so a polished plate no longer turns into a
+        // dark mirror of the grey lower sky (PeopleLab's gear sheet measures it rising in all four views).
         var finish = new (string Class, float[] Raw, float[] Polished)[]
         {
-            ("metal", [0.58f, 0.40f, 0.80f], [0.24f, 0.64f, 0.60f]),
+            ("metal", [0.58f, 0.40f, 0.85f], [0.24f, 0.64f, 1.00f]),
             ("vinyl", [0.72f, 0.28f, 0.00f], [0.55f, 0.50f, 0.00f]),
             ("matte", [0.92f, 0.15f, 0.00f], [0.92f, 0.26f, 0.00f]),
             ("gloss", [0.40f, 0.50f, 0.00f], [0.30f, 0.70f, 0.00f]),
@@ -487,7 +490,7 @@ public class GearDetailsConfigTests
         var c = Cfg.Value;
         var table = new (string Class, float[][] AtTier)[]
         {
-            ("metal", [[0.58f, 0.40f, 0.80f], [0.4667f, 0.48f, 0.7333f], [0.3533f, 0.56f, 0.6667f], [0.24f, 0.64f, 0.60f]]),
+            ("metal", [[0.58f, 0.40f, 0.85f], [0.4667f, 0.48f, 0.90f], [0.3533f, 0.56f, 0.95f], [0.24f, 0.64f, 1.00f]]),
             ("vinyl", [[0.72f, 0.28f, 0f], [0.6633f, 0.3533f, 0f], [0.6067f, 0.4267f, 0f], [0.55f, 0.50f, 0f]]),
             ("matte", [[0.92f, 0.15f, 0f], [0.92f, 0.1867f, 0f], [0.92f, 0.2233f, 0f], [0.92f, 0.26f, 0f]]),
             ("gloss", [[0.40f, 0.50f, 0f], [0.3667f, 0.5667f, 0f], [0.3333f, 0.6333f, 0f], [0.30f, 0.70f, 0f]]),
@@ -501,12 +504,13 @@ public class GearDetailsConfigTests
                 Assert.InRange(s, at[t - 1][1] - 1e-4f, at[t - 1][1] + 1e-4f);
                 Assert.InRange(m, at[t - 1][2] - 1e-4f, at[t - 1][2] + 1e-4f);
             }
-        Assert.Equal((0.58f, 0.40f, 0.80f), FinishRow.For("metal", 1, c));
-        Assert.Equal((0.24f, 0.64f, 0.60f), FinishRow.For("metal", 4, c));
-        // Spec 3.9.5's printed steel_longsword (T2), as FW1 re-types it: roughness 0.47 / 0.48 / 0.73, two decimals (T97
-        // holds the sentence; FW1 folds the spec's line and flags WE1's fixture, spec 14.1.2.8's re-measure).
+        Assert.Equal((0.58f, 0.40f, 0.85f), FinishRow.For("metal", 1, c));
+        Assert.Equal((0.24f, 0.64f, 1.00f), FinishRow.For("metal", 4, c));
+        // Spec 3.9.5's printed steel_longsword (T2), as FW3b re-types it (FW1's 0.47 / 0.48 / 0.73): roughness 0.47 / 0.48 /
+        // 0.90, two decimals (T97 holds the sentence; spec 14.1.2.8's re-measure: WE1's steel_longsword sentence fixture and
+        // HeldGrammarTests' line move with it, flagged in FW3b's records).
         var (r2, s2, m2) = FinishRow.For("metal", 2, c);
-        Assert.Equal((0.47, 0.48, 0.73), (Math.Round(r2, 2), Math.Round(s2, 2), Math.Round(m2, 2)));
+        Assert.Equal((0.47, 0.48, 0.90), (Math.Round(r2, 2), Math.Round(s2, 2), Math.Round(m2, 2)));
         // Polish rises with tier for every class (T49's finish row): specular rises and roughness never rises. FW1: cloth
         // (matte) keeps its roughness - a smoother matte read darker from above and at eye8 (FW1's sweep 3), and cloth
         // does not polish; its tier is its weave and its ornament - so "falls" became "never rises". Whether the value a

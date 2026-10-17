@@ -676,8 +676,11 @@ public partial class PersonBody : Node3D, IBodySocketSource
         if (existing is not null) return existing;
         var kit = PeopleLibrary.Context?.Kit;
         var gearScale = kit is not null && kit.Races.TryGetValue(asset.Race, out var race) ? race.GearScale : 1.0;
+        // FW3b's second pass: a villager's material is told its muted rule, so the family look (mail's tint, ring-hole colour
+        // and grain) is muted after the tint and capped at 0.45 on the drawn pixel too (D20, D188, R6), as the bake does.
+        var muted = look.Muted ? (PeopleLibrary.Context?.Npc ?? NpcLooksConfig.BuiltIn).Muted : null;
         var made = PeopleShaders.DetailInstance(asset.InkTable, dither, brightInk: !look.Muted,
-                                                wornUnitTiles: (float)(asset.BaseRecipe.Unit * gearScale));
+                                                wornUnitTiles: (float)(asset.BaseRecipe.Unit * gearScale), muted: muted);
         if (dither) asset.DetailDitherMaterial = made;
         else asset.DetailMaterial = made;
         return made;

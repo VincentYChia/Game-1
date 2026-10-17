@@ -62,9 +62,15 @@ public static class SurfaceChart
     /// <c>surfaces</c> and in the pbr table, never a re-layout), 15 marked. F2a's lint holds every key of
     /// <c>surfaces</c> and every value of <c>byMaterial</c> to this list, as it holds the atlas flags to
     /// DetailAtlas.LayerIds; F2e keys material-palette.json's <c>pbr</c> rows by these words.
+    ///
+    /// FW3b: <c>membrane</c> (code 12, the first spare), the energy membrane's surface ROLE (the owner's Solteria answer,
+    /// 2026-10-16). A part on the anatomy swatch word <c>membrane</c> (LookAssembler.AnatomyFamilies) reads this family;
+    /// its film is drawn on the look's film surface by the membrane material (material-palette.json <c>membranes</c>),
+    /// so it needs no <c>surfaces</c> ladder, and its pbr row is the no-response one. Appended, never inserted: every
+    /// earlier code keeps its number, so no packed byte of a shipped look moves.
     /// </summary>
     public static readonly IReadOnlyList<string> SubClasses =
-        ["metal", "mail", "leather", "cloth", "quilted", "wool", "fur", "wood", "horn", "crystal", "bare", "skin"];
+        ["metal", "mail", "leather", "cloth", "quilted", "wool", "fur", "wood", "horn", "crystal", "bare", "skin", "membrane"];
 
     /// <summary>The marked sub-class: a surface family that is not in <see cref="SubClasses"/>, drawn as the miss.</summary>
     public const int MarkedSubClass = 15;

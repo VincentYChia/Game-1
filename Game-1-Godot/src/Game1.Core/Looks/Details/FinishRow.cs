@@ -15,6 +15,15 @@ namespace Game1.Core.Looks;
 /// (LookAssembler, F2d) and HeldBuilder writes the same bytes on held items (WE), so a tier change costs no meshing,
 /// and the shared row is READ by both tracks, never copied (spec 3.9.11.3).
 ///
+/// FW3b (the owner's CP1 answer "polished-metal-sky", 2026-10-16: "Real metal plus a ground reflection for gear only"):
+/// FW1's falling metalness was a fix for the LIGHT, not for the metal - a mirror shows its surroundings and the game's
+/// lower sky is flat grey. The people shaders now give a metal the sunlit ground to reflect below the horizon
+/// (material-palette.json groundReflection; PeopleShaders' GroundFragment), so metal is real metal again and RISES with
+/// polish: 0.58 / 0.40 / 0.85 at T1 to 0.24 / 0.64 / 1.00 at T4 (steel_longsword T2 0.47 / 0.48 / 0.90). Measured on the
+/// gear sheet one cylinder at a time, 22 degrees above: 87.7, 90.3, 93.9, 98.4 luma (FW1's row: 69.4 to 71.5), rising in
+/// all four views; with the reflection held off the same row falls to 44.6 at T4 (the dark mirror, 13 errors), which is
+/// why the two ship together. Mail keeps its own family row (metal 0.85).
+///
 /// Finish is tier; the glint is grade; neither reads the other (C4). Finish never touches albedo, so the material
 /// read and T33's albedo gates stand (C8, C9). Foundation-owned: F1c froze the signature (spec 4.8), F2a fills it.
 /// </summary>

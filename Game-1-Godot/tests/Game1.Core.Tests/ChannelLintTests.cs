@@ -195,6 +195,63 @@ public class ChannelLintTests
         Assert.Contains(emblem, e => e.Contains("(ink, albedoValue)") && e.Contains("its partner is geometry.shape"));
     }
 
+    // ---- FW3b (D196, amending D96): the energy membrane is the one race role that emits ------------------------------
+
+    /// <summary>
+    /// D96 as D196 amends it, the table half: no emissive channel (the hum's glow, the glyph's silhouette, the glint's
+    /// band) may sit on a race's identity surface (skin, hair, accent, fixed, eye), while the membrane, its own surface,
+    /// may. Each fixture adds one row to section 2.3 and must turn the lint red; the membrane's row must not.
+    /// </summary>
+    [Fact]
+    public void ARaceSurfaceEmitsOnlyAsTheMembrane()
+    {
+        foreach (var surface in new[] { "skin", "hair", "accent", "fixed", "eye" })
+            foreach (var channel in new[] { "emissive", "emissiveShape", "emissiveBand" })
+            {
+                var errors = With(rows => { rows.Add(R(surface, channel, Array.Empty<string>(), null, "racePalette")); return rows; });
+                Assert.Contains(errors, e => e.Contains($"({surface}, {channel})") && e.Contains("D196"));
+            }
+        Assert.Empty(With(rows => { rows.Add(R(ChannelLint.MembraneRole, "emissive", Array.Empty<string>(), null, "membranes")); return rows; }));
+    }
+
+    /// <summary>
+    /// D96 as D196 amends it, the swatch half: RaceGlowRefusal, the predicate KitCatalog's race palette lint calls. A
+    /// swatch that does not emit always stands; the swatch word "membrane" on the shading class flame (the film surface,
+    /// drawn by the membrane material) may emit; an emitting claw, eye, skin key or armature is refused, and so is an
+    /// emitting "membrane" on any other class (it would glow as a lit solid surface). Every swatch of every race in the
+    /// shipped humanoid-kit.json stands, so the predicate refuses nothing the kit ships.
+    /// </summary>
+    [Fact]
+    public void OnlyTheMembraneSwatchMayEmit()
+    {
+        Assert.Null(ChannelLint.RaceGlowRefusal("claw", "chitin", null));
+        Assert.Null(ChannelLint.RaceGlowRefusal("claw", "chitin", 0));
+        Assert.Null(ChannelLint.RaceGlowRefusal("membrane", "flame", 0.5));
+        Assert.Null(ChannelLint.RaceGlowRefusal("membrane", "cloth", null));
+        foreach (var (name, mat) in new[] { ("claw", "chitin"), ("eye", "skin"), ("skin", "skin"), ("armature", "metal"), ("veil", "flame") })
+        {
+            var why = ChannelLint.RaceGlowRefusal(name, mat, 0.5);
+            Assert.NotNull(why);
+            Assert.Contains("D96", why);
+            Assert.Contains("D196", why);
+        }
+        var solid = ChannelLint.RaceGlowRefusal("membrane", "cloth", 0.5);
+        Assert.NotNull(solid);
+        Assert.Contains("solid surface", solid);
+
+        var kit = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(LookConfigTests.ShippedPath("humanoid-kit.json")))!;
+        var swatches = 0;
+        foreach (var (race, node) in kit["races"]!.AsObject())
+            if (node?["palette"] is System.Text.Json.Nodes.JsonObject palette)
+                foreach (var (name, sw) in palette)
+                {
+                    double? emit = sw!["emit"] is { } e ? e.GetValue<double>() : null;
+                    Assert.True(ChannelLint.RaceGlowRefusal(name, sw["mat"]!.GetValue<string>(), emit) is null, $"races.{race}.palette.{name}");
+                    swatches++;
+                }
+        Assert.True(swatches > 0, "the shipped kit's race palettes were read");
+    }
+
     /// <summary>
     /// The amended T14's value half: two materials of one shading class at one tier differ in roughness only by their
     /// class baselines, i.e. not at all within a class, because the finish is read by (class, tier) and nothing else;
