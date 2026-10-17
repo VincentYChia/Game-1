@@ -1597,4 +1597,69 @@ public class LookAssemblerTests
         json["pbr"]!["mail"]!["cavity"] = "#FF0000";
         Check(MaterialPaletteConfig.Parse(json.ToJsonString()), "loud");
     }
+
+    /// <summary>
+    /// FW4w (JC3-7; D196, R6; T9's exception typed, SCANS-2): a muted (villager) Solteria's FILM is muted like the rest of
+    /// her look. On every Solteria head, the standard build, LOD0 and LOD2: a player's assembled film vertices keep the
+    /// race's membrane swatch (#7868B4, its bytes), a villager's take the film row's MuteFilm of it (D20's saturation, its
+    /// light held at the player's), every one at most 0.45 saturated (T9's cap), and the film is STILL the film surface
+    /// (its triangles are the flame list, so the membrane material still draws its glow: anatomy, not flair; R6's one
+    /// exception). No non-film base vertex takes the film's muted colour (the mute touches the film alone). Red when the
+    /// muting is skipped (the villager's film stays #7868B4, 0.42) or applied to the player.
+    /// </summary>
+    [Fact]
+    public void AMutedSolteriasFilmIsMuted()
+    {
+        var a = Shipped.Value;
+        var kit = PeopleShipped.Kit.Value;
+        var swatch = Kit.Races["solteria"].Palette!["membrane"].Hex;
+        Assert.Equal("#7868B4", swatch);
+        var mutedHex = PeopleShipped.Palette.Value.Membranes[MaterialPaletteConfig.FilmRow].MuteFilm(swatch, PeopleShipped.Npc.Value.Muted);
+        static string HexOf(Color c) => $"#{(int)MathF.Round(c.R * 255f):X2}{(int)MathF.Round(c.G * 255f):X2}{(int)MathF.Round(c.B * 255f):X2}";
+        foreach (var head in kit.HeadsOf("solteria"))
+        {
+            var bm = a.MeshBase(kit, "solteria", "standard", head, new[] { 0, 2 });
+            foreach (var lod in new[] { 0, 2 })
+            {
+                var baseFilm = bm.LevelArrays(lod).FlameIndicesCcw.ToHashSet();
+                Assert.True(baseFilm.Count > 0, $"solteria.{head} LOD{lod}: the base has no film");
+                LookRecipe LookOf(bool muted) => new()
+                {
+                    KitVersion = Kit.KitVersion, Race = "solteria", Build = "standard", Head = head, SkinTone = 0, AccentTone = -1,
+                    HairTone = Kit.Player.HairTone, UnderlayerTint = Kit.Player.Underlayer, Muted = muted, ArmSplayDeg = 6f,
+                    Pieces = Array.Empty<LookPiece>(), Held = Array.Empty<HeldLook>(), Flair = Array.Empty<FlairItem>(), Mark = false,
+                    DevMarker = false, Notices = Array.Empty<string>(),
+                };
+                var player = a.Assemble(LookOf(false), bm, Array.Empty<PieceMesh>(), lod, out _, out var ps);
+                var villager = a.Assemble(LookOf(true), bm, Array.Empty<PieceMesh>(), lod, out _, out var vs);
+                Assert.Equal(ps.Vertex, vs.Vertex);
+                Assert.Equal(player.FlameIndicesCcw, villager.FlameIndicesCcw);
+                Assert.NotEmpty(villager.FlameIndicesCcw);
+                int film = 0, other = 0;
+                for (var o = 0; o < player.Colors.Length; o++)
+                {
+                    if (ps.Mesh[o] != -1) continue;
+                    var p = player.Colors[o];
+                    var v = villager.Colors[o];
+                    if (baseFilm.Contains(ps.Vertex[o]))
+                    {
+                        film++;
+                        Assert.Equal(swatch, HexOf(p));
+                        Assert.Equal(mutedHex, HexOf(v));
+                        Assert.True(LookColor.FromHex(HexOf(v)).ToHsv().S <= 0.45 + 1e-9, $"{head} LOD{lod}: a villager film vertex is over T9's 0.45");
+                        Assert.Equal(p.A, v.A);
+                    }
+                    else
+                    {
+                        // A non-film base vertex keeps the substitution's own villager rule (the shoe key's weight is muted,
+                        // D20), so it is not compared byte for byte; it must never take the film's muted colour.
+                        other++;
+                        Assert.NotEqual(mutedHex, HexOf(v));
+                    }
+                }
+                Assert.True(film > 0 && other > 0, $"solteria.{head} LOD{lod}: {film} film and {other} other base vertices");
+                _out.WriteLine($"solteria.{head} LOD{lod}: {film} film vertices {swatch} -> villager {mutedHex}; {other} other base vertices unchanged");
+            }
+        }
+    }
 }

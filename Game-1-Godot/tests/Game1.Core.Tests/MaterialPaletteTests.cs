@@ -293,21 +293,75 @@ public class MaterialPaletteTests
 
     /// <summary>FW3b's rows, typed: the ground reflection (strength 0.85, horizon half width 0.30 widening 0.6 with roughness,
     /// the ground at 0.35 of its own saturation so steel keeps its hue) and the energy membrane row the film surface draws,
-    /// every number as the shipped file and the built-in hold it. The film row's name is the constant the runtime reads.</summary>
+    /// every number as the shipped file and the built-in hold it. The film row's name is the constant the runtime reads.
+    /// FW4w: the same rows with the edge sheen (spec 16 #77) and the bold film's style levers (rule 4), and a row written
+    /// before FW4w reading neutral (FW3b's film and metal exactly).</summary>
     [Fact]
     public void TheGroundAndMembraneRowsAreTyped()
     {
         foreach (var cfg in new[] { Shipped, MaterialPaletteConfig.BuiltIn })
         {
-            Assert.Equal(new GroundReflectionRow(0.85, 0.30, 0.6, 0.35), cfg.GroundReflection);
+            // FW4w: the edge sheen (spec 16 #77) on the same row, and the bold energy film (rule 4; JC3-6).
+            Assert.Equal(new GroundReflectionRow(0.85, 0.30, 0.6, 0.35) { EdgeSheen = 1.0, EdgeSheenPower = 2.0, EdgeSheenFloor = "#7890C0" }, cfg.GroundReflection);
             Assert.Equal(new[] { "energy" }, cfg.Membranes.Keys.ToArray());
-            Assert.Equal(new MembraneRow("#FFFFFF", 0.30, 0.85, 2.5, 0.45, 2.0, "cells", 0.05, 0.2), cfg.Membranes[MaterialPaletteConfig.FilmRow]);
+            Assert.Equal(new MembraneRow("#FFFFFF", 0.8, 0.95, 2.0, 1.2, 2.6, "filaments", 0.06, 0.35) { Saturate = 1.9, VeinEmit = 1.2, EdgeWhite = 0.45 },
+                         cfg.Membranes[MaterialPaletteConfig.FilmRow]);
         }
         Assert.Equal("energy", MaterialPaletteConfig.FilmRow);
-        Assert.Equal(new[] { "none", "cells", "veins" }, MaterialPaletteConfig.MembranePatterns);
+        // FW4w appends filaments: a pattern word's index is the shader's code, so the old three keep theirs.
+        Assert.Equal(new[] { "none", "cells", "veins", "filaments" }, MaterialPaletteConfig.MembranePatterns);
+        // FW4w: rows written before FW4w (no style levers, no sheen) read neutral: FW3b's film and FW3b's metal exactly.
+        var fw3b = new MembraneRow("#FFFFFF", 0.30, 0.85, 2.5, 0.45, 2.0, "cells", 0.05, 0.2);
+        Assert.Equal((1.0, 0.0, 0.0), (fw3b.Saturate, fw3b.VeinEmit, fw3b.EdgeWhite));
+        var ground = new GroundReflectionRow(0.85, 0.30, 0.6, 0.35);
+        Assert.Equal((0.0, 3.0, "#000000"), (ground.EdgeSheen, ground.EdgeSheenPower, ground.EdgeSheenFloor));
+        var old = LookConfigTests.ShippedJson(MaterialPaletteConfig.FileName);
+        foreach (var k in new[] { "edgeSheen", "edgeSheenPower", "edgeSheenFloor" }) old["groundReflection"]!.AsObject().Remove(k);
+        foreach (var k in new[] { "saturate", "veinEmit", "edgeWhite" }) old["membranes"]!["energy"]!.AsObject().Remove(k);
+        var parsedOld = MaterialPaletteConfig.Parse(old.ToJsonString());
+        Assert.Empty(parsedOld.Notices);
+        Assert.Equal(0.0, parsedOld.GroundReflection.EdgeSheen);
+        Assert.Equal((1.0, 0.0, 0.0), (parsedOld.Membranes["energy"].Saturate, parsedOld.Membranes["energy"].VeinEmit, parsedOld.Membranes["energy"].EdgeWhite));
         // A row written before FW3b (no look fields) reads as FW1 left it: no tint, no cavity, no grain.
         var plain = new PbrRow(0, 0, 0);
         Assert.Equal((PbrRow.NoTint, (string?)null, 0.0, 0.0, 0.0), (plain.Tint, plain.Cavity, plain.CavityMix, plain.GrainPeriod, plain.GrainContrast));
+    }
+
+    /// <summary>
+    /// FW4w (JC3-7; D196, R6, D20): a villager's film is MUTED - D20's saturation (x 0.55, at most 0.45) and hue - and,
+    /// being a light, never gives off more light than the player's film of the same swatch after the film's own
+    /// saturation gain (the shipped row's). The Solteria's #7868B4: D20 alone gives #938AB4, whose drawn light is about
+    /// twice the player's; MuteFilm keeps D20's saturation and hue and lowers its value until the light is the player's
+    /// or less. A grey is untouched (D20 moves nothing and nothing is brighter). Red when MuteFilm returns D20's colour
+    /// as is (the brighter villager), when it drops the saturation step, or when it lets the rounding lift the light.
+    /// </summary>
+    [Fact]
+    public void AVillagersFilmIsMutedAndNoBrighter()
+    {
+        var film = Shipped.Membranes[MaterialPaletteConfig.FilmRow];
+        var rule = NpcLooksConfig.BuiltIn.Muted;
+        const string solteria = "#7868B4";
+        var d20 = RoleTints.Mute(solteria, rule);
+        Assert.Equal("#938AB4", d20);
+        Assert.True(film.DrawnLuminance(LookColor.FromHex(d20)) > 1.5 * film.DrawnLuminance(LookColor.FromHex(solteria)),
+                    "D20 alone makes the villager's film the brighter light (the case MuteFilm exists for)");
+        var muted = film.MuteFilm(solteria, rule);
+        var (h0, s0, _) = LookColor.FromHex(solteria).ToHsv();
+        var (h1, s1, v1) = LookColor.FromHex(muted).ToHsv();
+        var (_, sD20, vD20) = LookColor.FromHex(d20).ToHsv();
+        _out.WriteLine($"film {solteria} (s {s0:0.000}) -> D20 {d20} (s {sD20:0.000}, v {vD20:0.000}) -> MuteFilm {muted} (s {s1:0.000}, v {v1:0.000}); " +
+                       $"drawn light player {film.DrawnLuminance(LookColor.FromHex(solteria)):0.0000}, villager {film.DrawnLuminance(LookColor.FromHex(muted)):0.0000}");
+        Assert.InRange(s1, sD20 - 0.02, Math.Min(sD20 + 0.02, rule.MaxSaturation));
+        Assert.InRange(h1, h0 - 4, h0 + 4);
+        Assert.True(v1 < vD20, "the value is lowered, never raised");
+        Assert.True(film.DrawnLuminance(LookColor.FromHex(muted)) <= film.DrawnLuminance(LookColor.FromHex(solteria)));
+        Assert.True(film.DrawnLuminance(LookColor.FromHex(muted)) > 0.8 * film.DrawnLuminance(LookColor.FromHex(solteria)),
+                    "held at the player's light, not darkened past it");
+        Assert.Equal("#808080", film.MuteFilm("#808080", rule));
+        // The drawn colour is the shader head's arithmetic: a gain of 1 is the swatch, decoded.
+        var plain = film with { Saturate = 1.0 };
+        var (r, g, b) = plain.DrawnLinear(LookColor.FromHex("#FF8000"));
+        Assert.Equal((1.0, 0.2158605, 0.0), (Math.Round(r, 7), Math.Round(g, 7), Math.Round(b, 7)));
     }
 
     /// <summary>FW3b's loader rules, each turned red by its own fixture (and the shipped file clean): a look fraction outside
@@ -342,6 +396,15 @@ public class MaterialPaletteTests
         Red("membranes.energy.edgePower", j => j["membranes"]!["energy"]!["edgePower"] = 0.0);
         Red("membranes.energy.patternPeriod", j => j["membranes"]!["energy"]!["patternPeriod"] = 0.0);
         Red("membranes.energy.pattern", j => j["membranes"]!["energy"]!["pattern"] = "stripes");
+        // FW4w: the edge sheen's blend and exponent, the film's style levers.
+        Red("groundReflection.edgeSheen", j => j["groundReflection"]!["edgeSheen"] = 1.5);
+        Red("groundReflection.edgeSheenPower", j => j["groundReflection"]!["edgeSheenPower"] = 0.5);
+        Red("membranes.energy.saturate", j => j["membranes"]!["energy"]!["saturate"] = -0.5);
+        Red("membranes.energy.veinEmit", j => j["membranes"]!["energy"]!["veinEmit"] = -1.0);
+        Red("membranes.energy.edgeWhite", j => j["membranes"]!["energy"]!["edgeWhite"] = 1.2);
+        var badFloor = LookConfigTests.ShippedJson(MaterialPaletteConfig.FileName);
+        badFloor["groundReflection"]!["edgeSheenFloor"] = "moonlight";
+        Assert.ThrowsAny<Exception>(() => MaterialPaletteConfig.Parse(badFloor.ToJsonString()));
         var badTint = LookConfigTests.ShippedJson(MaterialPaletteConfig.FileName);
         badTint["pbr"]!["mail"]!["tint"] = "grey";
         Assert.ThrowsAny<Exception>(() => MaterialPaletteConfig.Parse(badTint.ToJsonString()));

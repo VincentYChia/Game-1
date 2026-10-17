@@ -762,6 +762,20 @@ public sealed class LookAssembler
             for (var m = 1; m < parts.Count; m++)
                 if (parts[m].Piece is { Piece.Tier: > 0 } tiered) finishOf[m] = FinishOf(tiered.Piece, lod, notices, look.Muted);
 
+        // FW4w (JC3-7; D196, R6, T9): a muted (villager) look's FILM is muted like the rest of the look. The base body's
+        // film vertices (a race anatomy part on a flame-class swatch: the Solteria's wing membranes) are in no key swatch,
+        // so the substitution leaves them as baked (kind Other), and the race palette's anatomy swatches are identity in
+        // the base recipe (the base is shared by every look of its race, build and head, muted or not, so it can never be
+        // baked muted). The film is the one base colour that is neither identity nor a key and yet must follow the
+        // villager rule, like the shoe above: it is muted here, per look, at assembly (MutedFilm: D20's transform, #7868B4
+        // at saturation 0.42 to 0.23, its value then held so its light is no more than a player's film). Its GLOW is
+        // kept (anatomy, not flair; R6's one exception, D196): the membrane material draws the muted colour, so the
+        // villager's wings glow with less colour and never more light. A piece's
+        // film needs nothing: a piece is baked muted (PieceBuilder.SurfaceSwatch). An unmuted look skips the set entirely.
+        HashSet<int>? baseFilm = null;
+        if (look.Muted && baseArrays.FlameIndicesCcw.Length > 0) baseFilm = [.. baseArrays.FlameIndicesCcw];
+        var mutedFilm = new Dictionary<Color, Color>();
+
         for (var m = 0; m < parts.Count; m++)
         {
             var (mesh, piece, _) = parts[m];
@@ -779,7 +793,11 @@ public sealed class LookAssembler
                 nor[o] = a.Normals[v];
                 var c = a.Colors[v];
                 var kind = (PeopleVertexKind)kinds[v];
-                if (piece is null) c = sub.Base(kind, bandIx[v], c);
+                if (piece is null)
+                {
+                    c = sub.Base(kind, bandIx[v], c);
+                    if (baseFilm is not null && baseFilm.Contains(v)) c = MutedFilm(mutedFilm, c);
+                }
                 else if (kind == PeopleVertexKind.Hair) c = sub.HairAt(c.A);
                 else if (kind is PeopleVertexKind.Skin or PeopleVertexKind.Accent) c = sub.Feature(bandIx[v], c);
                 col[o] = c;
@@ -927,6 +945,27 @@ public sealed class LookAssembler
         for (var i = 0; i < order.Count; i++)
             if (order[i].StartsWith("arm.", StringComparison.Ordinal)) set.Add(i);
         return set;
+    }
+
+    /// <summary>FW4w (JC3-7): a base film vertex's colour as a villager's look shows it: the 8-bit colour the mesher baked
+    /// (byte / 255, so the transform reads exactly the swatch's bytes) through the film row's MuteFilm - D20's muted
+    /// transform (saturation x 0.55, capped at 0.45, hue kept), its value then lowered until the light the film gives off
+    /// is no more than a player's (a paler colour of one value is a brighter light; MembraneRow.MuteFilm says why) - its
+    /// alpha (the baked AO) untouched. Without a film row (a palette that lost it, D21) D20 alone. A film has one or two
+    /// colours, so each is muted once per assembly (<paramref name="cache"/>, keyed by the opaque colour).</summary>
+    private Color MutedFilm(Dictionary<Color, Color> cache, Color c)
+    {
+        var key = new Color(c.R, c.G, c.B, 1f);
+        if (!cache.TryGetValue(key, out var muted))
+        {
+            static int B(float x) => Math.Clamp((int)MathF.Round(x * 255f), 0, 255);
+            var hex = string.Create(CultureInfo.InvariantCulture, $"#{B(c.R):X2}{B(c.G):X2}{B(c.B):X2}");
+            var mutedHex = Palette.Membranes.TryGetValue(MaterialPaletteConfig.FilmRow, out var film) ? film.MuteFilm(hex, Muted) : RoleTints.Mute(hex, Muted);
+            var lc = LookColor.FromHex(mutedHex);
+            muted = new Color((float)lc.R, (float)lc.G, (float)lc.B, 1f);
+            cache[key] = muted;
+        }
+        return new Color(muted.R, muted.G, muted.B, c.A);
     }
 
     private static int TriangleCount(BodyArrays a) => (a.IndicesCcw.Length + a.FlameIndicesCcw.Length) / 3;

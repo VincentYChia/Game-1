@@ -25,6 +25,13 @@ namespace Game1.Godot;
 //      flame, so the mesher routes it to the film surface) assembled through LookAssembler and uploaded through
 //      PeopleAssets exactly as a look's would be, beside a Solteria, close and at 8 tiles, at noon and at night, at LOD0
 //      (the detail variant, its pattern on the part's chart) and LOD1 (the lite variant, the pattern's mean).
+// FW4w (the joint-window fix of 2026-10-16: the owner's rule 4, "draw for style not realism"; spec 16 #77; JC3-6, JC3-7):
+//   1 also takes each time with the EDGE SHEEN held off (FW3b's metal) and reads every cylinder's body against its edge,
+//      so "metal reads as metal at night" (its edge stands off its body, cloth's does not) and "never by glowing" (the
+//      sheen moves a metal body by at most 2 luma) are sheet errors when they fail; 3 adds the dressed Planoman at night
+//      with the sheen on and held off; 4b draws the Solteria's OWN wings (LC9's membranes, the bold energy row) as a
+//      player, folded and spread, and as a villager (muted), at noon, dusk and night, close, at 8 tiles and from the game
+//      camera at 14 and 28, measuring the film's own pixels.
 // `gear-before` draws sections 1-3 with FW3b's response held off (the ground blend 0, every family's look off): run it
 // with FW1's metal finish row in the sandbox's gear-details.json and it is the FW1 baseline, picture for picture.
 public partial class PeopleLab
@@ -73,7 +80,10 @@ public partial class PeopleLab
         r.Line($"mode: {r.Json["mode"]}");
         r.Line($"metal finish row loaded: {r.Json["metalRow"]}");
         var g = _palette.GroundReflection;
-        r.Line($"groundReflection: strength {g.Strength}, horizonSoft {g.HorizonSoft}, roughWiden {g.RoughWiden}");
+        r.Line($"groundReflection: strength {g.Strength}, horizonSoft {g.HorizonSoft}, roughWiden {g.RoughWiden}; edge sheen {g.EdgeSheen}, power {g.EdgeSheenPower}, floor {g.EdgeSheenFloor} (FW4w)");
+        var film = _palette.Membranes.TryGetValue(MaterialPaletteConfig.FilmRow, out var fr) ? fr : null;
+        if (film is not null)
+            r.Line($"membranes.{MaterialPaletteConfig.FilmRow}: alpha {film.Alpha}/{film.EdgeAlpha}, glow {film.Emit}/{film.EdgeEmit}, pattern {film.Pattern} {film.PatternPeriod} x {film.PatternContrast}, saturate {film.Saturate}, veinEmit {film.VeinEmit}, edgeWhite {film.EdgeWhite} (FW4w)");
         _cam.Fov = VerticalFov(EyeFovH);
         _ground.Visible = true;
         PeopleShaders.SetMarkLight(1f);
@@ -88,10 +98,12 @@ public partial class PeopleLab
             await MailAgainstPlate(r, dir, Swatches(details));
             await DressedMail(r, dir);
             if (!before) await MembraneDemo(r, dir, details);
+            if (!before) await SolteriaFilm(r, dir);
         }
         finally
         {
             PeopleShaders.HoldGroundStrength(null);
+            PeopleShaders.HoldEdgeSheen(null);
             PeopleShaders.HoldFamilyLookOff(false);
             _day?.SetFraction(NoonFraction);
         }
@@ -127,8 +139,11 @@ public partial class PeopleLab
         var pitch = Mathf.DegToRad(-22f);
         _cam.Position = target + new Vector3(0f, -MathF.Sin(pitch), MathF.Cos(pitch)) * 3.2f;
         _cam.LookAt(target, Vector3.Up);
+        // FW4w: each cylinder's own pixels (the whole cylinder, its silhouette edges included, which InnerBox's middle 60%
+        // leaves out on purpose), from one mask pass: the geometry and the camera do not move between the times.
+        var own = before ? null : await CylinderPixels(spawned);
         var table = new JsonArray();
-        var strip = Image.CreateEmpty(Px / 2 * GearTimes.Length, Px / 2 * (before ? 1 : 2), false, Image.Format.Rgba8);
+        var strip = Image.CreateEmpty(Px / 2 * GearTimes.Length, Px / 2 * (before ? 1 : 3), false, Image.Format.Rgba8);
         for (var ti = 0; ti < GearTimes.Length; ti++)
         {
             var (name, frac) = GearTimes[ti];
@@ -159,6 +174,35 @@ public partial class PeopleLab
                     r.Errors.Add($"[gear] {name}: the ground reflection moved matte cloth by {lift[^1]:F2} luma (it must touch metal only)");
                 if (name == "night" && lift.Take(5).Max() > NightGlowLuma)
                     r.Errors.Add($"[gear] night: the ground reflection lifts metal by {lift.Take(5).Max():F2} luma (more than {NightGlowLuma}: it glows at night)");
+                // FW4w: the edge sheen, A/B. The same frame with the sheen held at 0 (FW3b's response) is the third row of
+                // the strip; each cylinder's body (its median) and its edge (its 95th percentile) are read from its own
+                // pixels in both, so the sheet says whether metal now reads as metal (the edge stands off the body by more
+                // than cloth's does) and whether it does so by GLOWING (the body brightened) - which it must never.
+                PeopleShaders.HoldEdgeSheen(0f);
+                var plain = await Shot(Path.Combine(dir, $"tod_{name}_sheenoff.png"));
+                PeopleShaders.HoldEdgeSheen(null);
+                Blit(strip, plain, ti, 2);
+                var sOn = own!.Select(px => EdgeStats(on, px)).ToArray();
+                var sOff = own!.Select(px => EdgeStats(plain, px)).ToArray();
+                row["bodyEdge"] = new JsonArray(sOn.Select(s => (JsonNode)new JsonArray(Math.Round(s.Body, 2), Math.Round(s.Edge, 2))).ToArray());
+                row["bodyEdgeSheenOff"] = new JsonArray(sOff.Select(s => (JsonNode)new JsonArray(Math.Round(s.Body, 2), Math.Round(s.Edge, 2))).ToArray());
+                var sheen = PeopleShaders.SheenLight;
+                row["sheenLight"] = new JsonArray(Math.Round(sheen.X, 4), Math.Round(sheen.Y, 4), Math.Round(sheen.Z, 4));
+                string Pairs(IEnumerable<(double Body, double Edge)> xs) => string.Join(", ", xs.Select(s => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{s.Body:F1}/{s.Edge:F1}")));
+                var metalRead = sOn.Take(5).Select(s => s.Edge - s.Body).Min();
+                var metalReadOff = sOff.Take(5).Select(s => s.Edge - s.Body).Min();
+                var clothRead = sOn[^1].Edge - sOn[^1].Body;
+                var bodyLift = sOn.Zip(sOff, (a, b) => a.Body - b.Body).Take(5).Max();
+                row["metalEdgeRead"] = Math.Round(metalRead, 2);
+                row["metalEdgeReadSheenOff"] = Math.Round(metalReadOff, 2);
+                row["clothEdgeRead"] = Math.Round(clothRead, 2);
+                r.Line($"time {name}: edge sheen light {sheen.X:0.000} {sheen.Y:0.000} {sheen.Z:0.000}; body/edge luma (metal T1-T4, mail T2, cloth T2) {Pairs(sOn)}; sheen held off {Pairs(sOff)}; the least metal edge-over-body {metalRead:F1} (held off {metalReadOff:F1}) against cloth's {clothRead:F1}; the sheen moves a metal body by at most {bodyLift:F2}");
+                if (name == "night" && bodyLift > NightGlowLuma)
+                    r.Errors.Add($"[gear] night: the edge sheen lifts a metal body by {bodyLift:F2} luma (more than {NightGlowLuma}: metal must read by its edge, never glow)");
+                if (name == "night" && metalRead < clothRead + NightEdgeRead)
+                    r.Errors.Add($"[gear] night: a metal's edge stands {metalRead:F1} luma over its body against cloth's {clothRead:F1} (want {NightEdgeRead} more): at night metal reads like cloth (spec 16 #77)");
+                if (Math.Abs(sOn[^1].Body - sOff[^1].Body) > 0.5 || Math.Abs(sOn[^1].Edge - sOff[^1].Edge) > 0.5)
+                    r.Errors.Add($"[gear] {name}: the edge sheen moved matte cloth (it must touch metal only)");
             }
             else
             {
@@ -167,10 +211,75 @@ public partial class PeopleLab
             table.Add(row);
         }
         strip.SavePng(Path.Combine(dir, "tod_strip.png"));
-        r.Line("time-of-day strip -> tod_strip.png: columns noon, dawn, dusk, last light, night; " + (before ? "one row (the ground reflection held off)" : "top row with the ground reflection, bottom row held off") + "; in each picture metal T1-T4, mail T2 and cloth T2 left to right, 3.2 tiles from 22 degrees above");
+        r.Line("time-of-day strip -> tod_strip.png: columns noon, dawn, dusk, last light, night; " + (before ? "one row (the ground reflection held off)" : "top row everything on (FW4w), middle row the ground reflection held off, bottom row the edge sheen held off (FW3b's metal)") + "; in each picture metal T1-T4, mail T2 and cloth T2 left to right, 3.2 tiles from 22 degrees above");
         r.Json["timeOfDay"] = table;
         foreach (var mi in spawned) Despawn(mi);
         await Frames(2);
+    }
+
+    /// <summary>FW4w: how far, in luma, a metal's edge must stand over its body beyond what cloth's does at night, for the
+    /// metal to read as metal (spec 16 #77). FW3b's response measured below it (the sheen held off: 5.4 against cloth's
+    /// 0.6, w19/FW4w/cap/b1); FW4w's measured 18.2. The bar is a read a viewer sees at a glance.</summary>
+    private const double NightEdgeRead = 6.0;
+
+    /// <summary>FW4w: every spawned cylinder's own pixels, from one mask pass (the body mask shader on each cylinder, the
+    /// mask environment, the ground hidden): a pixel is a cylinder's when the mask covers it and it lies in that cylinder's
+    /// projected box (the cylinders stand 0.3 tiles apart, so the boxes never share a covered pixel).</summary>
+    private async Task<List<Vector2I>[]> CylinderPixels(IReadOnlyList<MeshInstance3D> spawned)
+    {
+        var keep = spawned.Select(mi => mi.MaterialOverride).ToArray();
+        SetMaskMode(true, null);
+        foreach (var mi in spawned) mi.MaterialOverride = BodyShaders.Mask;
+        await Frames(2);
+        var mask = await Shot(null);
+        SetMaskMode(false, null);
+        for (var i = 0; i < spawned.Count; i++) spawned[i].MaterialOverride = keep[i];
+        await Frames(2);
+        mask.Convert(Image.Format.Rgba8);
+        var result = new List<Vector2I>[spawned.Count];
+        for (var i = 0; i < spawned.Count; i++)
+        {
+            var at = spawned[i].GlobalPosition;
+            var a = _cam.UnprojectPosition(at + new Vector3(-0.14f, CylMidY - 0.5f * CylLen - 0.05f, -0.14f));
+            var b = _cam.UnprojectPosition(at + new Vector3(0.14f, CylMidY + 0.5f * CylLen + 0.05f, 0.14f));
+            var c = _cam.UnprojectPosition(at + new Vector3(-0.14f, CylMidY + 0.5f * CylLen + 0.05f, 0.14f));
+            var d = _cam.UnprojectPosition(at + new Vector3(0.14f, CylMidY - 0.5f * CylLen - 0.05f, -0.14f));
+            int x0 = (int)MathF.Max(0, MathF.Min(MathF.Min(a.X, b.X), MathF.Min(c.X, d.X))), x1 = (int)MathF.Min(Px - 1, MathF.Max(MathF.Max(a.X, b.X), MathF.Max(c.X, d.X)));
+            int y0 = (int)MathF.Max(0, MathF.Min(MathF.Min(a.Y, b.Y), MathF.Min(c.Y, d.Y))), y1 = (int)MathF.Min(Px - 1, MathF.Max(MathF.Max(a.Y, b.Y), MathF.Max(c.Y, d.Y)));
+            var list = new List<Vector2I>();
+            for (var y = y0; y <= y1; y++)
+                for (var x = x0; x <= x1; x++)
+                    if (mask.GetPixel(x, y).R > 0.5f) list.Add(new Vector2I(x, y));
+            result[i] = list;
+        }
+        return result;
+    }
+
+    /// <summary>FW4w: a standing cylinder's BODY and EDGE values over its own pixels, in luma (0-255), row by row of its
+    /// side (the top and bottom eighths left out, where the caps and their rims are): the body is the middle 40% of each
+    /// row's width, the edge the outer 15% on each side - the silhouette that turns away from the eye, where a painter
+    /// puts metal's rim. Cloth's edge falls off (Lambert); metal's must stand off its body.</summary>
+    private static (double Body, double Edge) EdgeStats(Image img, List<Vector2I> pixels)
+    {
+        if (pixels.Count == 0) return (0, 0);
+        int y0 = pixels.Min(p => p.Y), y1 = pixels.Max(p => p.Y);
+        var cut = (y1 - y0) / 8;
+        double body = 0, edge = 0;
+        int nb = 0, ne = 0;
+        foreach (var row in pixels.Where(p => p.Y >= y0 + cut && p.Y <= y1 - cut).GroupBy(p => p.Y))
+        {
+            int x0 = row.Min(p => p.X), x1 = row.Max(p => p.X);
+            var w = x1 - x0 + 1;
+            if (w < 8) continue;
+            foreach (var p in row)
+            {
+                var f = (p.X - x0 + 0.5) / w;
+                var l = Luma(img.GetPixelv(p));
+                if (f is > 0.3 and < 0.7) { body += l; nb++; }
+                else if (f < 0.15 || f > 0.85) { edge += l; ne++; }
+            }
+        }
+        return (nb == 0 ? 0 : body / nb, ne == 0 ? 0 : edge / ne);
     }
 
     private static string Fmt(IEnumerable<double> xs) => string.Join(", ", xs.Select(x => x.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)));
@@ -275,6 +384,30 @@ public partial class PeopleLab
                     row[name] = m;
                     r.Line($"dressed {id} {name}: mail {m["mailPx"]} px luma {m["mailLuma"]} vs plate {m["platePx"]} px luma {m["plateLuma"]}: gap {m["lumaGap"]} luma, CIELAB dE {m["dE"]}");
                     SaveFigureCrop(imgs[0], _cam.UnprojectPosition(new Vector3(0f, 0.55f * top, 0f)), dist, Path.Combine(sub, name + "_crop.png"));
+                }
+                // FW4w (spec 16 #77): the same dressed figure AT NIGHT, with the edge sheen on and held off (FW3b's metal), so
+                // plate, mail and cloth are seen apart in the dark on a body, not only on the sheet's cylinders.
+                if (id == "planoman.t2")
+                {
+                    for (var j = 0; j < 3; j++) bodies[j].Root.Visible = j == 0;
+                    _day?.SetFraction(0.00f);
+                    await Frames(3);
+                    foreach (var (name, yaw, pitchDeg, fov, dist, eye) in DressedViews.Where(x => x.Name is "eye8_tq" or "game14"))
+                    {
+                        var v = new View(name, yaw, pitchDeg, fov > 0f ? fov : eyeFov, dist, eye);
+                        Aim(new Vector3(0f, eye ? EyeHeight : 0.62f * top, 0f), v);
+                        await Frames(2);
+                        var lit = await Shot(Path.Combine(sub, $"night_{name}.png"));
+                        PeopleShaders.HoldEdgeSheen(0f);
+                        var plain = await Shot(Path.Combine(sub, $"night_{name}_sheenoff.png"));
+                        PeopleShaders.HoldEdgeSheen(null);
+                        var centre = _cam.UnprojectPosition(new Vector3(0f, 0.55f * top, 0f));
+                        SaveFigureCrop(lit, centre, dist, Path.Combine(sub, $"night_{name}_crop.png"));
+                        SaveFigureCrop(plain, centre, dist, Path.Combine(sub, $"night_{name}_sheenoff_crop.png"));
+                    }
+                    _day?.SetFraction(NoonFraction);
+                    await Frames(3);
+                    r.Line($"dressed {id} at night -> dressed/{id}/night_<view>.png and _sheenoff.png (the edge sheen held off, FW3b's metal), eye8_tq and game14, with _crop.png");
                 }
                 table.Add(row);
             }
@@ -511,6 +644,151 @@ public partial class PeopleLab
             _day?.SetFraction(NoonFraction);
             await Frames(2);
         }
+    }
+
+    // =================================================================================================================
+    // 4b. FW4w: the Solteria's own film (the bold membrane, rule 4; JC3-6 and JC3-7)
+    // =================================================================================================================
+
+    /// <summary>The Solteria's views: the back three-quarter (the wings face the camera) and the front, close, at 8 tiles
+    /// from the eye, and at 14 and 28 tiles from the game camera (JC3-6's "game distance" and "28-56 tiles").</summary>
+    private static readonly (string Name, float Yaw, float Pitch, float Fov, float Dist, bool Eye)[] FilmViews =
+    {
+        ("close_back", 200f, -8f, 0f, 3.2f, false), ("eye8_back", 160f, 0f, 0f, 8f, true), ("eye8_front", 20f, 0f, 0f, 8f, true),
+        ("game14_back", 160f, -18.3f, 72f, 14f, false), ("game14", 20f, -18.3f, 72f, 14f, false), ("game28_back", 160f, -18.3f, 72f, 28f, false),
+    };
+
+    /// <summary>
+    /// FW4w: the Solteria's own wings - LC9's membranes on JC3's film surface, drawn by the energy row - as a player with
+    /// the wings folded and spread and as a VILLAGER with them spread (muted: JC3-7), at noon, dusk and night, from the
+    /// views above. Each picture is taken twice, the second with the film surface drawn in a flat marked colour, so the
+    /// film's own pixels are known exactly (the pixels that change); the sheet prints their count, mean colour, HSV
+    /// saturation and luma, so "the film reads bold at game distance" and "a villager's film is quieter" are numbers
+    /// beside the pictures. It is the first user the owner sees, and the read the energy row is tuned on.
+    /// </summary>
+    private async Task SolteriaFilm(DetailRecord r, string dir)
+    {
+        if (BlockOf(_ctx!.Kit, "solteria") is null)
+        {
+            r.Line("solteria film: the kit has no Solteria block; nothing to draw");
+            return;
+        }
+        var figs = new (string Id, float Spread, bool Muted)[] { ("player.folded", 0f, false), ("player.spread", 1f, false), ("villager.spread", 1f, true) };
+        var marker = new StandardMaterial3D { ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, AlbedoColor = new Color(1f, 0f, 1f), ResourceName = "FilmMarker" };
+        var bodies = new List<RaceBody>();
+        var table = new JsonArray();
+        var sat = new Dictionary<string, List<double>>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var (id, spread, muted) in figs)
+            {
+                var f = Fig($"gear.film.{id}", "film", "solteria", spread: spread) with { Set = "gear" };
+                var look = ComposeLook(f);
+                bodies.Add(SpawnRace(f, muted ? AsVillager(look) : look, Vector3.Zero));
+            }
+            foreach (var b in bodies) b.Root.Visible = false;
+            if (!await WaitReady(bodies)) { r.Errors.Add("[gear] solteria film: a look never became Ready (see the [people] warnings)"); return; }
+            for (var t = 0; t < RestTicks; t++) foreach (var b in bodies) TickRace(b, LodPoseDistance[0]);
+            foreach (var b in bodies) b.Body.NameplateText = "";
+            var eyeFov = VerticalFov(EyeFovH);
+            foreach (var (time, frac) in new[] { ("noon", 0.50f), ("dusk", 0.77f), ("night", 0.00f) })
+            {
+                _day?.SetFraction(frac);
+                await Frames(3);
+                for (var k = 0; k < bodies.Count; k++)
+                {
+                    var b = bodies[k];
+                    var (id, spread, _) = figs[k];
+                    var sub = Path.Combine(dir, "solteria", id);
+                    Directory.CreateDirectory(sub);
+                    for (var j = 0; j < bodies.Count; j++) bodies[j].Root.Visible = j == k;
+                    var top = b.Body.Asset!.Rest.Bounds.End.Y - b.Body.Asset!.Rig.Crouch;
+                    foreach (var (name, yaw, pitchDeg, fov, dist, eye) in FilmViews)
+                    {
+                        // The body is ticked at this view's distance, so it draws the level of detail the game would there.
+                        for (var t = 0; t < 3; t++) TickRace(b, dist);
+                        var v = new View(name, yaw, pitchDeg, fov > 0f ? fov : eyeFov, dist, eye);
+                        var target = new Vector3(0f, eye ? EyeHeight : 0.62f * top, 0f);
+                        Aim(target, v);
+                        await Frames(2);
+                        var img = await Shot(Path.Combine(sub, $"{time}_{name}.png"));
+                        img.Convert(Image.Format.Rgba8);
+                        var mesh = b.Body.MeshInstance;
+                        var hasFilm = mesh?.Mesh is { } m && m.GetSurfaceCount() > 1;
+                        Image? marked = null;
+                        if (hasFilm)
+                        {
+                            mesh!.SetSurfaceOverrideMaterial(1, marker);
+                            marked = await Shot(null);
+                            mesh.SetSurfaceOverrideMaterial(1, null);
+                            marked.Convert(Image.Format.Rgba8);
+                        }
+                        var row = FilmRead(img, marked);
+                        row["figure"] = id; row["time"] = time; row["view"] = name; row["lod"] = (int)b.Body.Lod;
+                        table.Add(row);
+                        r.Line($"solteria film {id} {time} {name}: {row["filmPx"]} film px, mean {row["hex"]} (saturation {row["sat"]}, luma {row["luma"]}), LOD{row["lod"]}");
+                        if ((int)row["filmPx"]! == 0 && spread > 0f)
+                            r.Errors.Add($"[gear] solteria film {id} {time} {name}: no film pixel was drawn");
+                        if ((int)row["filmPx"]! > 0)
+                        {
+                            if (!sat.TryGetValue(id, out var list)) sat[id] = list = new List<double>();
+                            list.Add((double)row["sat"]!);
+                        }
+                        SaveFilmCrop(img, _cam.UnprojectPosition(new Vector3(0f, 0.55f * top, 0f)), dist, v.Fov, Path.Combine(sub, $"{time}_{name}_crop.png"));
+                    }
+                }
+            }
+            // JC3-7: the villager's film is drawn quieter than the player's (its colour muted before the film's gain).
+            if (sat.TryGetValue("player.spread", out var ps) && sat.TryGetValue("villager.spread", out var vs) && ps.Count > 0 && vs.Count > 0)
+            {
+                r.Line($"solteria film: mean drawn saturation player {ps.Average():0.000} vs villager {vs.Average():0.000}");
+                if (vs.Average() >= ps.Average())
+                    r.Errors.Add($"[gear] solteria film: the villager's film is drawn as saturated as the player's ({vs.Average():0.000} vs {ps.Average():0.000}; JC3-7)");
+            }
+            r.Json["solteriaFilm"] = table;
+            r.Line("solteria film -> solteria/<figure>/<time>_<view>.png and _crop.png: the Solteria's own wings (LC9's membranes, the energy row) as a player folded and spread and as a villager spread; close back three-quarter at 3.2 tiles, eye8 back and front, game14 back and front, game28 back; noon, dusk, night");
+        }
+        finally
+        {
+            foreach (var b in bodies) b.Root.QueueFree();
+            _day?.SetFraction(NoonFraction);
+            await Frames(2);
+        }
+    }
+
+    /// <summary>FW4w: the film's own pixels (where the marked picture differs from the drawn one by more than 0.06 in any
+    /// channel) and their mean colour, HSV saturation (sRGB) and luma, as drawn.</summary>
+    private static JsonObject FilmRead(Image drawn, Image? marked)
+    {
+        double sr = 0, sg = 0, sb = 0;
+        var n = 0;
+        if (marked is not null)
+            for (var y = 0; y < drawn.GetHeight(); y++)
+                for (var x = 0; x < drawn.GetWidth(); x++)
+                {
+                    var c = drawn.GetPixel(x, y);
+                    var o = marked.GetPixel(x, y);
+                    if (Math.Max(Math.Abs(o.R - c.R), Math.Max(Math.Abs(o.G - c.G), Math.Abs(o.B - c.B))) <= 0.06f) continue;
+                    sr += c.R; sg += c.G; sb += c.B;
+                    n++;
+                }
+        var mean = n == 0 ? Colors.Black : new Color((float)(sr / n), (float)(sg / n), (float)(sb / n));
+        var mx = Math.Max(mean.R, Math.Max(mean.G, mean.B));
+        var s = mx > 0 ? (mx - Math.Min(mean.R, Math.Min(mean.G, mean.B))) / mx : 0;
+        return new JsonObject { ["filmPx"] = n, ["hex"] = Hex(mean), ["sat"] = Math.Round(s, 3), ["luma"] = Math.Round(Luma(mean), 2) };
+    }
+
+    /// <summary>FW4w: the figure's middle at one displayed size, 2.6 tiles' worth of pixels at that distance and field of view
+    /// (the spread wings span about 1.5 tiles), enlarged nearest-neighbour to 540 px so far views show their real pixels.</summary>
+    private static void SaveFilmCrop(Image img, Vector2 centre, float dist, float fovDeg, string path)
+    {
+        const int cell = 540;
+        var tilesPx = Px / (2f * dist * MathF.Tan(Mathf.DegToRad(fovDeg) * 0.5f));
+        var crop = Math.Clamp((int)MathF.Round(2.6f * tilesPx), 16, Px);
+        var rect = new Rect2I(Math.Clamp((int)centre.X - crop / 2, 0, Px - crop), Math.Clamp((int)centre.Y - crop / 2, 0, Px - crop), crop, crop);
+        var c = img.GetRegion(rect);
+        c.Resize(cell, cell, crop >= cell ? Image.Interpolation.Lanczos : Image.Interpolation.Nearest);
+        c.SavePng(path);
     }
 
     /// <summary>The demo film's colour, a warm light gold (a stand-in for the Solteria's, which LC9 picks). FW3b's second

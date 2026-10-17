@@ -710,6 +710,7 @@ public class GearDetailsConfigTests
         "sharedBlockInExtension", "idiomInWeapons", "idiomKitMissing", "idiomEdgeInner", "duplicateId",
         "finishFamilyNotAFamily", "finishFamilyOutOfRange", "sharpDegOutOfRange", "heldBudgetMissing", "heldBudgetWithoutHeldBlock",
         "alongNotAWord", "repeatWithoutPitch", "repeatWithoutCap", "repeatCapWithoutRepeat",
+        "budgetsModeNotAWord",
     };
 
     private static readonly IReadOnlyDictionary<string, (string File, Func<(GearDetailsConfig?, string?, IReadOnlyList<string>)> Run, string Says)> Lints =
@@ -821,7 +822,47 @@ public class GearDetailsConfigTests
             ["repeatWithoutPitch"] = ("gear-details.json", () => With(shared: f => Module(f, "crest")["params"]!["held"]!.AsObject().Remove("repeatPitch1")), "params.held carries repeatPitch1"),
             ["repeatWithoutCap"] = ("gear-details.json", () => With(shared: f => Module(f, "crest")["budget"]!.AsObject().Remove("repeatCap")), "the budget carries repeatCap"),
             ["repeatCapWithoutRepeat"] = ("gear-details.json", () => With(shared: f => Module(f, "roll")["budget"]!["repeatCap"] = 8), "a repeat allowance on a module with no variant that repeats"),
+            // FW4w (D187): the budgets mode is one closed word; a misspelt "enforce" must never read as either mode.
+            ["budgetsModeNotAWord"] = ("gear-details.json", () => With(shared: f => f["budgets"]!["mode"] = "enforced"), "'enforced' is not a budgets mode"),
         };
+
+    /// <summary>
+    /// FW4w (the owner's rule 1 of 2026-10-16, D187; spec 13.2; SCANS-5 / ANS-14): <c>budgets.mode</c>'s parse, its
+    /// default and its fixtures. The shipped file says report; a file with no mode is report (so every library written
+    /// before the row is report-only by construction); enforce parses and arms; the tests' override (PEOPLE_BUDGETS)
+    /// wins over the file when it names a mode and is ignored, and said, when it does not. Red when the default is
+    /// flipped to enforce, when the shipped row is changed, or when the resolver accepts a word outside the closed set.
+    /// </summary>
+    [Fact]
+    public void BudgetsAreReportOnlyByDefault()
+    {
+        var shipped = Cfg.Value.Budgets;
+        Assert.Equal(DetailBudgets.Report, shipped.Mode);
+        Assert.False(shipped.Enforced);
+        Assert.Equal("report", Shipped(GearDetailsConfig.FileName)["budgets"]!["mode"]!.GetValue<string>());
+
+        var (absent, w0, n0) = With(shared: f => f["budgets"]!.AsObject().Remove("mode"));
+        Assert.Null(w0);
+        Assert.Empty(n0);
+        Assert.Equal(DetailBudgets.Report, absent!.Budgets.Mode);
+        Assert.Equal(new DetailBudgets(2, 64), absent.Budgets);
+
+        var (enforced, w1, n1) = With(shared: f => f["budgets"]!["mode"] = "enforce");
+        Assert.Null(w1);
+        Assert.Empty(n1);
+        Assert.True(enforced!.Budgets.Enforced);
+        Assert.NotEqual(shipped, enforced.Budgets);
+
+        // A record built positionally (a fake, the built-in rows) is report-only by construction.
+        Assert.False(new DetailBudgets(2, 64).Enforced);
+
+        Assert.Equal(("report", (string?)null), DetailBudgets.ResolveMode("report", null));
+        Assert.Equal(("enforce", (string?)null), DetailBudgets.ResolveMode("report", "enforce"));
+        Assert.Equal(("enforce", (string?)null), DetailBudgets.ResolveMode("report", " Enforce "));
+        Assert.Equal(("report", (string?)null), DetailBudgets.ResolveMode("enforce", "report"));
+        Assert.Equal(("report", "enforced"), DetailBudgets.ResolveMode("report", "enforced"));
+        Assert.Equal(("report", (string?)null), DetailBudgets.ResolveMode("bogus", ""));
+    }
 
     private static void RenameVariant(JsonObject module, string from, string to)
     {

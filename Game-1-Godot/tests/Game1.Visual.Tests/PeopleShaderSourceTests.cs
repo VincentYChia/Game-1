@@ -258,12 +258,17 @@ public class PeopleShaderSourceTests
     /// the shared armour-and-weapon shader, and LOD1 and LOD2 draw the lite variants with the same per-vertex metalness the
     /// finish rewrite writes at every level (LookAssembler), so a reflection on the detail levels only would pop polished
     /// plate darker at the 20-tile swap. The one addition is the ground uniforms and people_ground in PeopleUniforms and the
-    /// GroundFragment line at the end of each fragment (GroundIsLastAndMetalOnly holds them); Glyph is unchanged.</summary>
+    /// GroundFragment line at the end of each fragment (GroundIsLastAndMetalOnly holds them); Glyph is unchanged.
+    /// FW4w re-pinned the same three ONCE more, on purpose (FW3b's pins were 7f4b14e5..., 9acc8150..., 4808bcc1...): the
+    /// edge sheen (spec 16 #77, metal at night) lives in people_ground, the one function every lit variant ends with, so
+    /// LOD1 and LOD2 keep the moonlit edge the detail levels draw and polished plate does not go flat at the swap. The
+    /// addition is sheen_light, sheen_shape and the sheen lines of people_ground (GroundProblems holds them); Glyph is
+    /// unchanged.</summary>
     private static readonly (string Code, string Sha)[] LiteShas =
     {
-        ("PeopleSolidCode", "7f4b14e51ca3839ce0dbda97cda6db1e46083537509298076eda225fdc85f053"),
-        ("PeopleDitherCode", "9acc8150e8c79251f24b549b26f74b070468850ab2d534f6f8736283ecad397d"),
-        ("PeopleHeldCode", "4808bcc1dbb3a4efadf046b8339dc3be7915c831035df80af153edc6cf2e640a"),
+        ("PeopleSolidCode", "0b0b265ae739245ac866ecec5e0c4e80e8e803ec5de16c48cc1aedfcaf8125b5"),
+        ("PeopleDitherCode", "c58a3ea9267580503ca4e5f9d2b335da930cdb11ac37df3d42f383f8dc8bdcbf"),
+        ("PeopleHeldCode", "27f52fbdefb95c34a4ae26ede2b99d0138c7de7b6b93b8f959ec751d0c3a8890"),
         ("GlyphCode", "54cc7078980b6154ce6ea110aa8cd54d4a81370626f2fba3e6d2b9d7a3c45573"),
     };
 
@@ -607,6 +612,12 @@ public class PeopleShaderSourceTests
         if (ground.Contains("EMISSION", StringComparison.Ordinal)) problems.Add("GroundFragment writes EMISSION (a reflection never glows)");
         if (!all["PeopleUniforms"].Contains("clamp(ground_strength * down * metal, 0.0, 1.0)", StringComparison.Ordinal))
             problems.Add("people_ground's blend is not weighted by the surface's metalness");
+        // FW4w: the edge sheen is weighted by metalness and the fresnel edge, and with its blend at 0 the function returns
+        // FW3b's vec4 exactly (so a palette without the row draws FW3b's metal).
+        if (!all["PeopleUniforms"].Contains("float ws = clamp(sheen_shape.x * metal * pow(1.0 - clamp(abs(dot(n, view)), 0.0, 1.0), max(sheen_shape.y, 1.0)), 0.0, 1.0);", StringComparison.Ordinal))
+            problems.Add("people_ground's edge sheen is not weighted by the surface's metalness and its fresnel edge");
+        if (!all["PeopleUniforms"].Contains("if (ws <= 0.0) return vec4(ground_light, wg);", StringComparison.Ordinal))
+            problems.Add("people_ground does not return FW3b's ground term exactly when the edge sheen is off");
         foreach (var code in AllLitCodes)
             if (!all[code].EndsWith(ground + "}\n", StringComparison.Ordinal))
                 problems.Add($"{code}: GroundFragment is not the last statement of its fragment");
@@ -640,6 +651,13 @@ public class PeopleShaderSourceTests
             problems.Add("MembraneDetailCode: its pattern does not ride the part's chart (CUSTOM2.xy)");
         if (all["MembraneCode"].Contains("CUSTOM2", StringComparison.Ordinal) || !all["MembraneCode"].Contains("float line = membrane_line_mean;", StringComparison.Ordinal))
             problems.Add("MembraneCode: the lite film reads a channel LOD1 and LOD2 do not carry, or draws something other than the pattern's mean");
+        // FW4w: the saturation gain never passes full saturation (pm_gain capped at 1 / s, so no channel goes negative), the
+        // glow is drawn from the white-hot edge colour, and the veins' own glow rides the (faded) line.
+        if (!all["MembraneFragmentHead"].Contains("float pm_gain = pm_s > 0.0 ? min(membrane_saturate, 1.0 / pm_s) : 1.0;", StringComparison.Ordinal))
+            problems.Add("MembraneFragmentHead: the film's saturation gain is not capped at full saturation");
+        var tail = all["MembraneFragmentTail"];
+        if (!tail.Contains("EMISSION = hot * glow", StringComparison.Ordinal) || !tail.Contains("+ membrane_vein_emit * line;", StringComparison.Ordinal))
+            problems.Add("MembraneFragmentTail: the glow is not the edge-whitened colour with the veins' own glow");
         return problems;
     }
 
@@ -770,5 +788,33 @@ public class PeopleShaderSourceTests
         // 6. The film casts a shadow (shadows_disabled dropped).
         var mode = One("render_mode blend_mix, depth_draw_never, cull_disabled, shadows_disabled,");
         Assert.NotEmpty(MembraneProblems(Resolve(body, lf.Replace(mode, "render_mode blend_mix, depth_draw_never, cull_disabled,", StringComparison.Ordinal))));
+    }
+
+    /// <summary>FW4w's source rules, each red on its mutation: the edge sheen loses its metal weight (cloth would get a
+    /// rim); the sheen-off early return goes (a palette without the row would no longer draw FW3b's metal); the sheen
+    /// writes EMISSION (a glow, which the owner forbids at night); the film's saturation gain loses its cap; the motes'
+    /// hash reads the clock.</summary>
+    [Fact]
+    public void TheFw4wChecksSeeTheirMutations()
+    {
+        var (body, people) = Texts();
+        var lf = people.Replace("\r\n", "\n", StringComparison.Ordinal);
+        Assert.Empty(GroundProblems(Resolve(body, lf)));
+        Assert.Empty(MembraneProblems(Resolve(body, lf)));
+        string One(string what)
+        {
+            Assert.Equal(1, Count(lf, what));
+            return what;
+        }
+        var sheen = One("float ws = clamp(sheen_shape.x * metal * pow(");
+        Assert.NotEmpty(GroundProblems(Resolve(body, lf.Replace(sheen, "float ws = clamp(sheen_shape.x * pow(", StringComparison.Ordinal))));
+        var early = One("    if (ws <= 0.0) return vec4(ground_light, wg);\n");
+        Assert.NotEmpty(GroundProblems(Resolve(body, lf.Replace(early, "", StringComparison.Ordinal))));
+        var line = One("    RADIANCE = people_ground(NORMAL, VIEW, ROUGHNESS, METALLIC, INV_VIEW_MATRIX);\n");
+        Assert.NotEmpty(GroundProblems(Resolve(body, lf.Replace(line, line + "    EMISSION += sheen_light * METALLIC;\n", StringComparison.Ordinal))));
+        var cap = One("min(membrane_saturate, 1.0 / pm_s)");
+        Assert.NotEmpty(MembraneProblems(Resolve(body, lf.Replace(cap, "membrane_saturate", StringComparison.Ordinal))));
+        var mote = One("float mh = fract(sin(mc.x * 127.1 + mc.y * 311.7) * 43758.5453);");
+        Assert.NotEmpty(MembraneProblems(Resolve(body, lf.Replace(mote, "float mh = fract(sin(mc.x * 127.1 + mc.y * 311.7 + TIME) * 43758.5453);", StringComparison.Ordinal))));
     }
 }

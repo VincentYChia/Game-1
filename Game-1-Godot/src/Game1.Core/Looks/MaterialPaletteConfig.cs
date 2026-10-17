@@ -125,7 +125,37 @@ public sealed record PbrRow(double Sheen, double Clearcoat, double Anisotropy)
 /// alone. The ground a metal mirrors is far, hazed and blurred by the metal's roughness, so it carries its brightness
 /// (the point: polished steel is a bright mirror) and only a little of its colour; the metal keeps its own hue through its
 /// F0, and steel still reads as steel.</param>
-public sealed record GroundReflectionRow(double Strength, double HorizonSoft, double RoughWiden, double Saturation);
+public sealed record GroundReflectionRow(double Strength, double HorizonSoft, double RoughWiden, double Saturation)
+{
+    /// <summary>
+    /// FW4w (spec section 16 #77, "at night, metal reads near cloth"; the owner's rule 4 of 2026-10-16: "if you are having
+    /// difficulty with readability, you can embellish more and draw for style not realism. Think about how animators
+    /// stylize their art"): THE EDGE SHEEN, metal's night read. WHY. With the sun hidden the only light is a dim ambient
+    /// and a navy sky, so cloth (diffuse) and steel (a mirror of that dark sky over the darker ground) came out the same
+    /// flat dark value, and nothing said "metal" (FW3's gear sheet: night luma 8.3-10.8 for steel T1-T4 against 10.5 for
+    /// cloth). A painter keeps metal metal at night by VALUE GROUPING and a bright EDGE: the body stays dark, and a thin,
+    /// cool line of reflected sky runs along every silhouette edge that turns away from the viewer - moonlight on a blade.
+    /// So the people shaders lay, where a metal surface is seen at a grazing angle (its silhouette edge, whichever way its
+    /// reflection points: the cameras look down, so a physical edge reflection would show the dark ground), the sky's
+    /// horizon light lifted to at least <see cref="EdgeSheenFloor"/> over the reflection: a stylised rim, like an
+    /// animator's. By day the horizon is far brighter than the floor, so the rim is a thin bright line of sky on the turning
+    /// edge; at night the floor wins and a moonlit edge appears. It is RADIANCE, never EMISSION: Godot's own
+    /// specular pipeline takes it (the metal's F0, the BRDF by roughness, the specular occlusion), weighted by METALLIC,
+    /// so cloth, skin and leather never get it and a metal's mean value barely moves - the edge reads, the body does not
+    /// glow (the gear sheet's night rows measure both). 0 = off (FW3b's response exactly).
+    /// </summary>
+    public double EdgeSheen { get; init; }
+
+    /// <summary>FW4w: the fresnel exponent of the edge sheen (1 - |N.V|)^power: higher keeps it a thinner line at the
+    /// very silhouette. The shipped row's 2 lifts the sheen past a tenth of its strength over about the outer quarter of
+    /// each side of a cylinder (|x| over 0.73 of its radius); 3, the default when the key is absent, over about the outer
+    /// sixth (|x| over 0.84).</summary>
+    public double EdgeSheenPower { get; init; } = 3.0;
+
+    /// <summary>FW4w: "#RRGGBB" (sRGB), the least light the edge sheen reflects: the night sky's horizon, lifted to a
+    /// moonlit value and kept cool (a stylised key light, rule 4). "#000000" leaves the sky's own horizon.</summary>
+    public string EdgeSheenFloor { get; init; } = "#000000";
+}
 
 /// <summary>
 /// FW3b (the owner's Solteria answer, 2026-10-16: "the soltera wings should gain energy membrane so they actually become
@@ -150,7 +180,88 @@ public sealed record GroundReflectionRow(double Strength, double HorizonSoft, do
 /// <param name="PatternContrast">The pattern's depth in [0, 1]: its lines brighten the glow and the opacity by this
 /// fraction (faint: 0.2-0.4).</param>
 public sealed record MembraneRow(string Tint, double Alpha, double EdgeAlpha, double EdgePower, double Emit, double EdgeEmit,
-                                 string Pattern, double PatternPeriod, double PatternContrast);
+                                 string Pattern, double PatternPeriod, double PatternContrast)
+{
+    // FW4w (the owner's rule 4 of 2026-10-16, "embellish more and draw for style not realism"; JC3-6 / LC9-1: the film
+    // read PALER than the interim violet at 28-56 tiles, and the wings still read as arches with a light inner edge; the
+    // owner's art, w15/ref/Solteria 2.png: a bright violet, veined, glowing sheet). Three STYLE levers, each optional and
+    // each neutral at its default, so FW3b's row draws exactly as before: how an animator paints an energy wing -
+    // saturated colour, glowing filaments, and a white-hot rim.
+
+    /// <summary>FW4w: the film colour's HSV saturation gain (sRGB; value and hue kept, capped at full saturation): 1 keeps
+    /// the swatch, the shipped 1.9 pushes the Solteria's lavender (#7868B4, 0.42) to a vivid violet (near 0.8). A GAIN,
+    /// not a target, so a muted (villager) film, whose vertex colour was muted first (JC3-7), stays proportionally
+    /// quieter.</summary>
+    public double Saturate { get; init; } = 1.0;
+
+    /// <summary>FW4w: extra glow on the pattern's lines, as a multiple of the colour (the veins burn brighter than the
+    /// sheet between them). 0 keeps FW3b's (1 + 2 x contrast) brightening only. Faded with the lines to their mean, so the
+    /// far film is evenly brighter, never banded.</summary>
+    public double VeinEmit { get; init; }
+
+    /// <summary>FW4w: how far the edge glow runs toward white-hot, in [0, 1]: the stylised energy rim (a thin, brighter,
+    /// paler line where the film turns edge-on), mixed toward the colour's own brightest channel, so it whitens without
+    /// changing its hue family.</summary>
+    public double EdgeWhite { get; init; }
+
+    /// <summary>
+    /// FW4w: the film colour as the membrane material draws it before light and glow, in LINEAR rgb - the swatch's HSV
+    /// saturation multiplied by <see cref="Saturate"/> (value and hue kept, capped at full saturation), then the sRGB
+    /// decode - the shader head's arithmetic exactly (PeopleShaders.MembraneFragmentHead), so the assembly can reason
+    /// about what a film will look like.
+    /// </summary>
+    public (double R, double G, double B) DrawnLinear(LookColor c)
+    {
+        var mx = Math.Max(c.R, Math.Max(c.G, c.B));
+        var s = mx > 0 ? (mx - Math.Min(c.R, Math.Min(c.G, c.B))) / mx : 0;
+        var gain = s > 0 ? Math.Min(Saturate, 1.0 / s) : 1.0;
+        static double Lin(double x) => x < 0.04045 ? x / 12.92 : Math.Pow((x + 0.055) / 1.055, 2.4);
+        return (Lin(mx - (mx - c.R) * gain), Lin(mx - (mx - c.G) * gain), Lin(mx - (mx - c.B) * gain));
+    }
+
+    /// <summary>FW4w: the linear luminance of <see cref="DrawnLinear"/>: how much light the film gives off per unit of glow
+    /// (its emission is this colour times the glow).</summary>
+    public double DrawnLuminance(LookColor c)
+    {
+        var (r, g, b) = DrawnLinear(c);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+
+    /// <summary>
+    /// FW4w (JC3-7; D196, R6, D20): a film colour as a VILLAGER's look shows it. First D20's muted transform exactly
+    /// (RoleTints.Mute: saturation x 0.55, capped at 0.45, hue and value kept), as every other colour of a muted look.
+    /// Then, because a film is a LIGHT and not a reflecting surface, its value is lowered (hue and the muted saturation
+    /// kept) until the light it gives off is no more than the player's film of the same swatch: D20 keeps value, and a
+    /// paler colour of the same value is a BRIGHTER light (the Solteria's #7868B4 muted to #938AB4 gives 1.6 times the
+    /// luminance, and after the film's saturation gain about twice), so a villager's wings would have glowed louder,
+    /// whiter than a player's - the opposite of muted. Holding the drawn luminance makes the villager's film the same
+    /// light with less colour: quieter, as the rest of a villager's look is. A colour whose muted form is already no
+    /// brighter is returned as D20 gives it. The printed hex is checked after rounding and stepped down one 8-bit level
+    /// at a time, so the promise holds on the bytes the mesher bakes.
+    /// </summary>
+    public string MuteFilm(string hex, MutedRule rule)
+    {
+        var mutedHex = RoleTints.Mute(hex, rule);
+        var target = DrawnLuminance(LookColor.FromHex(hex));
+        var muted = LookColor.FromHex(mutedHex);
+        if (DrawnLuminance(muted) <= target) return mutedHex;
+        var (h, s, v) = muted.ToHsv();
+        double lo = 0, hi = 1;
+        for (var i = 0; i < 40; i++)
+        {
+            var mid = 0.5 * (lo + hi);
+            if (DrawnLuminance(LookColor.FromHsv(h, s, v * mid)) <= target) lo = mid; else hi = mid;
+        }
+        var k = lo;
+        var outHex = LookColor.FromHsv(h, s, v * k).ToHex();
+        for (var i = 0; i < 8 && DrawnLuminance(LookColor.FromHex(outHex)) > target && k > 0; i++)
+        {
+            k = Math.Max(0, k - 1.0 / 255.0);
+            outHex = LookColor.FromHsv(h, s, v * k).ToHex();
+        }
+        return outHex;
+    }
+}
 
 /// <summary>
 /// material-palette.json: the ONE material table for people gear (people spec 3.4, D18), keyed by material and
@@ -223,8 +334,11 @@ public sealed class MaterialPaletteConfig
 
     /// <summary>FW3b: the closed set of the membrane's inner patterns, each a formula in PeopleShaders' membrane block:
     /// <c>none</c>; <c>cells</c>, a hexagonal lattice of thin bright lines (a woven energy field); <c>veins</c>, ribs
-    /// along the chart's v with a fainter cross-rib every third cell (a wing's veins).</summary>
-    public static readonly IReadOnlyList<string> MembranePatterns = new[] { "none", "cells", "veins" };
+    /// along the chart's v with a fainter cross-rib every third cell (a wing's veins); FW4w's <c>filaments</c>, the
+    /// owner's art's energy veins: wandering primary veins along the chart's v (root to tip), a finer slanted family of
+    /// branches between them, and a scatter of bright motes, every line warped by a smooth wave so no two cells repeat.
+    /// Its index is the shader's pattern code, so a new word is appended, never inserted.</summary>
+    public static readonly IReadOnlyList<string> MembranePatterns = new[] { "none", "cells", "veins", "filaments" };
 
     /// <summary>Unknown keys, missing settings and broken rules, one line each, in file order. Empty for the
     /// shipped file.</summary>
@@ -301,11 +415,27 @@ public sealed class MaterialPaletteConfig
             ["fur_dark"] = new("#3A2E26", "matte"),
             ["fur_light"] = new("#6E6052", "matte"),
         },
-        GroundReflection = new GroundReflectionRow(0.85, 0.30, 0.6, 0.35),
+        // FW4w: the edge sheen and the bold membrane, as the shipped file holds them (the built-in is the file's twin).
+        GroundReflection = new GroundReflectionRow(0.85, 0.30, 0.6, 0.35) { EdgeSheen = BuiltInSheen, EdgeSheenPower = BuiltInSheenPower, EdgeSheenFloor = BuiltInSheenFloor },
         Membranes = new Dictionary<string, MembraneRow>(StringComparer.Ordinal)
         {
-            ["energy"] = new("#FFFFFF", 0.30, 0.85, 2.5, 0.45, 2.0, "cells", 0.05, 0.2),
+            ["energy"] = BuiltInFilm,
         },
+    };
+
+    /// <summary>FW4w: the shipped edge sheen (material-palette.json groundReflection.edgeSheen, edgeSheenPower, edgeSheenFloor),
+    /// named once so the built-in and its test read one value.</summary>
+    internal const double BuiltInSheen = 1.0, BuiltInSheenPower = 2.0;
+
+    /// <summary>FW4w: the shipped edge sheen's floor, a cool moonlit horizon.</summary>
+    internal const string BuiltInSheenFloor = "#7890C0";
+
+    /// <summary>FW4w: the shipped energy film (material-palette.json membranes.energy): FW3b's numbers raised for a bold,
+    /// stylised read (opacity, glow, saturation, filaments and a white-hot rim; rule 4). A property, not a field: the
+    /// built-in instance above is initialised first (static fields run in text order), so it must not read a later field.</summary>
+    internal static MembraneRow BuiltInFilm => new("#FFFFFF", 0.8, 0.95, 2.0, 1.2, 2.6, "filaments", 0.06, 0.35)
+    {
+        Saturate = 1.9, VeinEmit = 1.2, EdgeWhite = 0.45,
     };
 
     /// <summary>The fixed roles the detail library draws (spec 3.7.4's surface-role table): a palette without one of them
@@ -370,20 +500,34 @@ public sealed class MaterialPaletteConfig
         var ground = r.Field(root, "groundReflection", "", d.GroundReflection, (n, p) =>
         {
             var o = r.Obj(n, p);
-            r.OnlyKnown(o, p, "strength", "horizonSoft", "roughWiden", "saturation");
+            r.OnlyKnown(o, p, "strength", "horizonSoft", "roughWiden", "saturation", "edgeSheen", "edgeSheenPower", "edgeSheenFloor");
             var g = d.GroundReflection;
+            // FW4w: the edge sheen's three keys are optional; a block written before them has no sheen (FW3b's response),
+            // not the built-in's, so an older palette draws exactly what it drew.
             return new GroundReflectionRow(r.Field(o, "strength", p, g.Strength, r.Num), r.Field(o, "horizonSoft", p, g.HorizonSoft, r.Num),
-                                           r.Field(o, "roughWiden", p, g.RoughWiden, r.Num), r.Field(o, "saturation", p, g.Saturation, r.Num));
+                                           r.Field(o, "roughWiden", p, g.RoughWiden, r.Num), r.Field(o, "saturation", p, g.Saturation, r.Num))
+            {
+                EdgeSheen = o["edgeSheen"] is { } es ? r.Num(es, p + ".edgeSheen") : 0.0,
+                EdgeSheenPower = o["edgeSheenPower"] is { } ep ? r.Num(ep, p + ".edgeSheenPower") : 3.0,
+                EdgeSheenFloor = o["edgeSheenFloor"] is { } ef ? r.Hex(ef, p + ".edgeSheenFloor") : "#000000",
+            };
         });
         var membranes = r.Field(root, "membranes", "", d.Membranes, (n, p) => r.Map(n, p, (e, ep) =>
         {
             var o = r.Obj(e, ep);
-            r.OnlyKnown(o, ep, "tint", "alpha", "edgeAlpha", "edgePower", "emit", "edgeEmit", "pattern", "patternPeriod", "patternContrast");
+            r.OnlyKnown(o, ep, "tint", "alpha", "edgeAlpha", "edgePower", "emit", "edgeEmit", "pattern", "patternPeriod", "patternContrast",
+                        "saturate", "veinEmit", "edgeWhite");
             return new MembraneRow(r.Hex(r.Required(o, "tint", ep), ep + ".tint"), r.Num(r.Required(o, "alpha", ep), ep + ".alpha"),
                                    r.Num(r.Required(o, "edgeAlpha", ep), ep + ".edgeAlpha"), r.Num(r.Required(o, "edgePower", ep), ep + ".edgePower"),
                                    r.Num(r.Required(o, "emit", ep), ep + ".emit"), r.Num(r.Required(o, "edgeEmit", ep), ep + ".edgeEmit"),
                                    r.Str(r.Required(o, "pattern", ep), ep + ".pattern"), r.Num(r.Required(o, "patternPeriod", ep), ep + ".patternPeriod"),
-                                   r.Num(r.Required(o, "patternContrast", ep), ep + ".patternContrast"));
+                                   r.Num(r.Required(o, "patternContrast", ep), ep + ".patternContrast"))
+            {
+                // FW4w: the three style levers, each optional and neutral when absent (FW3b's film exactly).
+                Saturate = o["saturate"] is { } sa ? r.Num(sa, ep + ".saturate") : 1.0,
+                VeinEmit = o["veinEmit"] is { } ve ? r.Num(ve, ep + ".veinEmit") : 0.0,
+                EdgeWhite = o["edgeWhite"] is { } ew ? r.Num(ew, ep + ".edgeWhite") : 0.0,
+            };
         }));
         var fixedRoles = r.Field(root, "fixed", "", d.Fixed, (n, p) => r.Map(n, p, (e, ep) =>
         {
@@ -436,16 +580,22 @@ public sealed class MaterialPaletteConfig
             r.Notice($"groundReflection.roughWiden: {LookConfigReader.F(ground.RoughWiden)} is not >= 0");
         if (ground.Saturation is < 0 or > 1 || double.IsNaN(ground.Saturation))
             r.Notice($"groundReflection.saturation: {LookConfigReader.F(ground.Saturation)} is outside [0, 1]");
+        // FW4w: the edge sheen is a blend fraction and a positive exponent (a 0 exponent would sheen the whole face, which is
+        // a glow, not an edge).
+        if (ground.EdgeSheen is < 0 or > 1 || double.IsNaN(ground.EdgeSheen))
+            r.Notice($"groundReflection.edgeSheen: {LookConfigReader.F(ground.EdgeSheen)} is outside [0, 1]");
+        if (!(ground.EdgeSheenPower >= 1))
+            r.Notice($"groundReflection.edgeSheenPower: {LookConfigReader.F(ground.EdgeSheenPower)} is not >= 1, so the sheen would cover the face, not the edge");
         // FW3b: the film surface draws FilmRow, so a palette without it leaves every film unconfigured; each row's numbers
         // are the shader's fractions, its pattern a word of the closed set, its period positive.
         if (!membranes.ContainsKey(FilmRow))
             r.Notice($"membranes.{FilmRow}: missing, so a look's film surface (its flame-class parts) has no membrane row to draw");
         foreach (var (name, m) in membranes)
         {
-            foreach (var (key, v) in new[] { ("alpha", m.Alpha), ("edgeAlpha", m.EdgeAlpha), ("patternContrast", m.PatternContrast) })
+            foreach (var (key, v) in new[] { ("alpha", m.Alpha), ("edgeAlpha", m.EdgeAlpha), ("patternContrast", m.PatternContrast), ("edgeWhite", m.EdgeWhite) })
                 if (v is < 0 or > 1 || double.IsNaN(v))
                     r.Notice($"membranes.{name}.{key}: {LookConfigReader.F(v)} is outside [0, 1]");
-            foreach (var (key, v) in new[] { ("emit", m.Emit), ("edgeEmit", m.EdgeEmit) })
+            foreach (var (key, v) in new[] { ("emit", m.Emit), ("edgeEmit", m.EdgeEmit), ("saturate", m.Saturate), ("veinEmit", m.VeinEmit) })
                 if (v < 0 || double.IsNaN(v))
                     r.Notice($"membranes.{name}.{key}: {LookConfigReader.F(v)} is not >= 0");
             if (!(m.EdgePower > 0))

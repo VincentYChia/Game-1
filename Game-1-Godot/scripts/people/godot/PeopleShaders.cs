@@ -87,12 +87,18 @@ float glint_band(float y, float clock, float phase, float echo) {
 uniform vec3 ground_light = vec3(0.0);
 uniform float ground_strength = 0.0;
 uniform vec2 ground_soft = vec2(0.15, 0.6);
+uniform vec3 sheen_light = vec3(0.0);
+uniform vec2 sheen_shape = vec2(0.0, 3.0);
 vec4 people_ground(vec3 n, vec3 view, float rough, float metal, mat4 inv_view) {
     vec3 r = normalize(mix(reflect(-view, n), n, rough * rough));
     float y = (inv_view * vec4(r, 0.0)).y;
     float w = max(ground_soft.x + ground_soft.y * rough, 1e-3);
     float down = 1.0 - smoothstep(-w, w, y);
-    return vec4(ground_light, clamp(ground_strength * down * metal, 0.0, 1.0));
+    float wg = clamp(ground_strength * down * metal, 0.0, 1.0);
+    float ws = clamp(sheen_shape.x * metal * pow(1.0 - clamp(abs(dot(n, view)), 0.0, 1.0), max(sheen_shape.y, 1.0)), 0.0, 1.0);
+    if (ws <= 0.0) return vec4(ground_light, wg);
+    float wt = wg + ws - wg * ws;
+    return vec4((ground_light * wg * (1.0 - ws) + sheen_light * ws) / wt, wt);
 }
 ";
 
@@ -115,6 +121,23 @@ vec4 people_ground(vec3 n, vec3 view, float rough, float metal, mat4 inv_view) {
     //     the AO), so it is reflected light, shadowed and tinted as the sky's would be, and nothing here emits.
     // Composed LAST (after the overrides in the lite variants; after the detail block, and the sign stamp on held items, in
     // the detail variants), so it reads the final normal, roughness and metallic of the pixel.
+    //
+    // FW4w: THE EDGE SHEEN, metal's night read (spec 16 #77: "at night, metal reads near cloth"; the owner's rule 4 of
+    // 2026-10-16, "embellish more and draw for style not realism. Think about how animators stylize their art"). With
+    // the sun hidden, steel was a mirror of a navy sky over a darker ground and cloth a dim diffuse, the same flat value.
+    // A painter keeps metal metal at night by VALUE GROUPING and an EDGE: the body stays dark and a thin cool line of
+    // reflected sky runs along every edge that turns away from the eye. people_ground does exactly that in the same one
+    // RADIANCE write: weighted by METALLIC and by the fresnel edge (1 - |N.V|)^power (sheen_shape: the row's blend and
+    // exponent), the sheen is laid OVER the ground term ("over" compositing: wg (1 - ws) + ws), its colour sheen_light -
+    // the sky's horizon light, lifted to at least the row's floor on the CPU (UpdateGroundLight). WHY NOT ONLY ABOVE THE
+    // HORIZON, as a physical sky reflection would be: the game and eye cameras look DOWN at a body (18-22 degrees), so a
+    // silhouette edge's grazing reflection points below the horizon and would show the dark ground - the flat read this
+    // fixes. The edge light is a stylised key (rule 4), like an animator's rim, so it follows the edge, not the sky. By day
+    // the horizon is far above the floor, so the rim is the bright sky (a thin highlight on the turning edge); at night the
+    // floor wins and the moonlit edge appears. Still RADIANCE, never EMISSION: Godot's specular pipeline takes it (F0, the
+    // BRDF by roughness, the specular occlusion), so cloth, skin and leather (metallic 0) never get it, and a metal's mean
+    // value barely moves while its edge reads (the gear sheet measures both). With the sheen off (blend 0) the function
+    // returns FW3b's vec4 exactly (the early return), so a palette without the row draws as before.
     internal const string GroundFragment = @"
     RADIANCE = people_ground(NORMAL, VIEW, ROUGHNESS, METALLIC, INV_VIEW_MATRIX);
 ";
@@ -726,6 +749,22 @@ void fragment() {" + LitFragmentBody + PeopleHeldOverrides + DetailFragment + He
     // chart's v, a fainter cross-rib every third cell). It is band-limited by footprint and fades to its MEAN line cover
     // (membrane_line_mean), never to zero, so the film's brightness does not jump with distance; the lite variant (LOD1,
     // LOD2, which carry no chart) draws that mean, which is exactly what the detail variant has faded to there.
+    //
+    // FW4w: THE BOLD FILM (the owner's rule 4 of 2026-10-16: "if you are having difficulty with readability, you can
+    // embellish more and draw for style not realism. Think about how animators stylize their art"). FW3b's film was a
+    // faint lavender sheet: at the game camera and at 28-56 tiles the Solteria's wings still read as arches with a light
+    // inner edge (JC3-6). The owner's art (w15/ref/Solteria 2.png) is a bright violet, veined, glowing wing. Three style
+    // levers, each a number of the row and each neutral at its default (so FW3b's row draws exactly as it did):
+    //   - SATURATE (membrane_saturate): the film colour's HSV saturation multiplied in sRGB, value and hue kept, capped at
+    //     full saturation (pm_gain never exceeds 1 / s): an accent saturated for the read, as a painter pushes an energy
+    //     colour. A GAIN, not a target: a villager's film, its vertex colour muted first (LookAssembler, JC3-7), stays
+    //     proportionally quieter than a player's;
+    //   - FILAMENTS (pattern 3) and VEIN EMIT (membrane_vein_emit): wandering primary veins along the chart's v, a finer
+    //     slanted branch family and a scatter of motes, the lines glowing brighter than the sheet; the motes' cell hash is
+    //     the chart cell's, never TIME, so a still body's film is still (CBS D2);
+    //   - EDGE WHITE (membrane_edge_white): the edge glow mixed toward the colour's own brightest channel, a white-hot
+    //     energy rim that keeps the hue family (the classic stylised read of a light-emitting sheet).
+    // The opacity and the glow themselves are the row's (raised by FW4w's numbers, not by code).
     internal const string MembraneHeader = @"
 shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_disabled, shadows_disabled, diffuse_burley, specular_schlick_ggx;
@@ -742,6 +781,9 @@ uniform int membrane_pattern = 0;
 uniform float membrane_period = 0.05;
 uniform float membrane_contrast = 0.0;
 uniform float membrane_line_mean = 0.0;
+uniform float membrane_saturate = 1.0;
+uniform float membrane_vein_emit = 0.0;
+uniform float membrane_edge_white = 0.0;
 varying vec2 v_mchart;
 float pm_line(float d, float width, float fw) {
     return 1.0 - smoothstep(width, width + max(fw, 1e-4), d);
@@ -760,6 +802,17 @@ float pm_pattern(int kind, vec2 p) {
         float rib = pm_line(0.5 - abs(fract(p.x) - 0.5), 0.04, fw);
         float cross = pm_line(3.0 * (0.5 - abs(fract(p.y / 3.0) - 0.5)), 0.04, fw);
         line = max(rib, 0.5 * cross);
+    } else if (kind == 3) {
+        float wa = 0.28 * sin(p.y * 1.7 + 0.9 * p.x) + 0.12 * sin(p.y * 4.3 - 1.3 * p.x);
+        float vein = pm_line(0.5 - abs(fract(p.x + wa) - 0.5), 0.05, fw);
+        float q = 2.0 * p.x - 0.9 * p.y;
+        float wb = 0.22 * sin(p.y * 2.9 + 1.7 * p.x);
+        float branch = 0.55 * pm_line(0.5 - abs(fract(q + wb) - 0.5), 0.03, 2.2 * fw);
+        vec2 mc = floor(p * 1.5);
+        float mh = fract(sin(mc.x * 127.1 + mc.y * 311.7) * 43758.5453);
+        vec2 mf = fract(p * 1.5) - (vec2(mh, fract(mh * 13.7)) * 0.7 + 0.15);
+        float mote = 0.8 * pm_line(length(mf), 0.06, 1.5 * fw);
+        line = max(vein, max(branch, mote));
     }
     return mix(membrane_line_mean, line, 1.0 - smoothstep(0.35, 0.7, fw));
 }
@@ -769,20 +822,24 @@ float pm_pattern(int kind, vec2 p) {
     // variant reads the chart, the lite one the mean), so the two can never drift apart.
     internal const string MembraneFragmentHead = @"
 void fragment() {
-    vec3 base = srgb2lin(COLOR.rgb) * membrane_tint;
+    float pm_mx = max(COLOR.r, max(COLOR.g, COLOR.b));
+    float pm_s = pm_mx > 0.0 ? (pm_mx - min(COLOR.r, min(COLOR.g, COLOR.b))) / pm_mx : 0.0;
+    float pm_gain = pm_s > 0.0 ? min(membrane_saturate, 1.0 / pm_s) : 1.0;
+    vec3 base = srgb2lin(vec3(pm_mx) - (vec3(pm_mx) - COLOR.rgb) * pm_gain) * membrane_tint;
     float l = dot(base, vec3(0.2126, 0.7152, 0.0722));
     base = mix(mix(base, vec3(l), state.x), lean.rgb, lean.a);
     float nv = clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0);
     float edge = pow(1.0 - nv, max(membrane_edge_power, 1e-3));";
 
     internal const string MembraneFragmentTail = @"
-    float glow = mix(membrane_emit, membrane_edge_emit, edge) * (1.0 + 2.0 * membrane_contrast * line);
+    float glow = mix(membrane_emit, membrane_edge_emit, edge) * (1.0 + 2.0 * membrane_contrast * line) + membrane_vein_emit * line;
+    vec3 hot = mix(base, vec3(max(base.r, max(base.g, base.b))), clamp(membrane_edge_white, 0.0, 1.0) * edge);
     ALBEDO = base * 0.2;
     ROUGHNESS = 0.3;
     SPECULAR = 0.5;
     METALLIC = 0.0;
     BACKLIGHT = vec3(0.0);
-    EMISSION = base * glow + flash.rgb * flash.a + rim.rgb * rim.a * edge;
+    EMISSION = hot * glow + flash.rgb * flash.a + rim.rgb * rim.a * edge;
     ALPHA = clamp(mix(membrane_alpha, membrane_edge_alpha, edge) + membrane_contrast * line * (1.0 - membrane_alpha), 0.0, 1.0)
           * (1.0 - clamp(max(state.z, state.w), 0.0, 1.0));
 }
@@ -891,6 +948,9 @@ void vertex() {" + VertexBody + @"
             m.SetShaderParameter(PGroundStrength, _groundAvailable ? _groundHold ?? _groundStrength : 0f);
             m.SetShaderParameter(PGroundSoft, _groundSoft);
             m.SetShaderParameter(PGroundLight, _groundLight);
+            // FW4w: the edge sheen (groundReflection.edgeSheen, edgeSheenPower) and the sheen light last measured.
+            m.SetShaderParameter(PSheenShape, new Vector2(_sheenHold ?? _sheenShape.X, _sheenShape.Y));
+            m.SetShaderParameter(PSheenLight, _sheenLight);
         }
         lock (Gate)
         {
@@ -898,6 +958,9 @@ void vertex() {" + VertexBody + @"
             _groundStrength = (float)g.Strength;
             _groundSoft = new Vector2((float)g.HorizonSoft, (float)g.RoughWiden);
             _groundSaturation = (float)g.Saturation;
+            _sheenShape = new Vector2((float)g.EdgeSheen, (float)g.EdgeSheenPower);
+            var floor = Linear(g.EdgeSheenFloor);
+            _sheenFloor = new Vector3(floor.R, floor.G, floor.B);
             _membranePalette = palette;
             _configured = Apply;
             foreach (var m in new[] { _solid, _dither, _held, _glyph })
@@ -926,9 +989,71 @@ void vertex() {" + VertexBody + @"
     private static Vector2 _groundSoft = new(0.15f, 0.6f);
     private static float _groundSaturation = 1f;
     private static float? _groundHold;
+    // FW4w: the edge sheen - its blend and fresnel exponent (the palette's), the floor of its light (linear), the light last
+    // written (the sky's horizon lifted to the floor, every frame) and the gear sheet's A/B hold of its blend.
+    private static readonly StringName PSheenLight = "sheen_light";
+    private static readonly StringName PSheenShape = "sheen_shape";
+    private static Vector2 _sheenShape = new(0f, 3f);
+    private static Vector3 _sheenFloor;
+    private static Vector3 _sheenLight;
+    private static float? _sheenHold;
     private static bool _following;
     private static ulong _sunId;
     private static int _sunRescanIn;
+
+    /// <summary>FW4w: the edge sheen's light the people materials last took (linear rgb), for the sheets' records.</summary>
+    public static Vector3 SheenLight
+    {
+        get { lock (Gate) return _sheenLight; }
+    }
+
+    /// <summary>
+    /// FW4w: the light a metal's edge sheen lays over its reflection (linear rgb): the sky's horizon radiance, lifted channel
+    /// by channel to at least <paramref name="floor"/> (material-palette.json groundReflection.edgeSheenFloor). By day the
+    /// horizon is far above the floor and wins; at night (DayNightCycle's navy horizon, about 0.01-0.03 linear) the floor
+    /// wins: the stylised moonlight that keeps metal reading as metal (spec 16 #77). Pure, so a test can type it.
+    /// </summary>
+    public static Vector3 SheenRadiance(Vector3 skyHorizon, Vector3 floor)
+        => new(Math.Max(skyHorizon.X, floor.X), Math.Max(skyHorizon.Y, floor.Y), Math.Max(skyHorizon.Z, floor.Z));
+
+    /// <summary>
+    /// FW4w: writes the edge sheen's light onto every lit people material (the three shared ones and every look's detail
+    /// instance), skipping a write that would change no channel by more than 0.001, as <see cref="SetGroundLight"/>. Main
+    /// thread.
+    /// </summary>
+    public static void SetSheenLight(Vector3 linear)
+    {
+        lock (Gate)
+        {
+            if (!float.IsFinite(linear.X) || !float.IsFinite(linear.Y) || !float.IsFinite(linear.Z)) return;
+            var d = linear - _sheenLight;
+            if (Math.Max(Math.Abs(d.X), Math.Max(Math.Abs(d.Y), Math.Abs(d.Z))) < 1e-3f) return;
+            _sheenLight = linear;
+            foreach (var m in new[] { _solid, _dither, _held })
+                m?.SetShaderParameter(PSheenLight, linear);
+            _detailInstances.RemoveAll(w => !w.TryGetTarget(out var dm) || !GodotObject.IsInstanceValid(dm));
+            foreach (var w in _detailInstances)
+                if (w.TryGetTarget(out var dm)) dm.SetShaderParameter(PSheenLight, linear);
+        }
+    }
+
+    /// <summary>
+    /// FW4w, for the gear sheet's A/B captures only: holds the edge sheen's blend at <paramref name="strength"/> (0: FW3b's
+    /// response) on every lit people material, or releases it to the palette's (null). No game path calls it.
+    /// </summary>
+    internal static void HoldEdgeSheen(float? strength)
+    {
+        lock (Gate)
+        {
+            _sheenHold = strength;
+            var shape = new Vector2(strength ?? _sheenShape.X, _sheenShape.Y);
+            foreach (var m in new[] { _solid, _dither, _held })
+                m?.SetShaderParameter(PSheenShape, shape);
+            _detailInstances.RemoveAll(w => !w.TryGetTarget(out var dm) || !GodotObject.IsInstanceValid(dm));
+            foreach (var w in _detailInstances)
+                if (w.TryGetTarget(out var dm)) dm.SetShaderParameter(PSheenShape, shape);
+        }
+    }
 
     /// <summary>The ground radiance the people materials last took (linear rgb), for the sheets' records.</summary>
     public static Vector3 GroundLight
@@ -1063,6 +1188,19 @@ void vertex() {" + VertexBody + @"
         var g = GroundRadiance(WorldLook.GrassAlbedo, sun is null ? Colors.Black : sun.LightColor.SrgbToLinear(), sun?.LightEnergy ?? 0f,
                                toSun.Y, sunOn, amb, ambE, _groundSaturation, SkyLowerHalf(env));
         SetGroundLight(g);
+        // FW4w: the edge sheen's light, the sky's horizon lifted to the row's floor, followed with the ground's.
+        SetSheenLight(SheenRadiance(SkyHorizon(env), _sheenFloor));
+    }
+
+    /// <summary>FW4w: the radiance of the sky at its horizon (a procedural sky's horizon colour, linear, times its energy
+    /// multiplier): the brightest light a metal's turning edge sees at night. Zero for any other sky, so the floor alone
+    /// lights the sheen.</summary>
+    private static Vector3 SkyHorizon(global::Godot.Environment? env)
+    {
+        if (env?.Sky?.SkyMaterial is not ProceduralSkyMaterial sky) return Vector3.Zero;
+        var h = sky.SkyHorizonColor.SrgbToLinear();
+        var m = sky.SkyEnergyMultiplier;
+        return new Vector3(h.R * m, h.G * m, h.B * m);
     }
 
     /// <summary>The radiance the sky shows below its horizon (a procedural sky's ground horizon and bottom colours, their
@@ -1164,6 +1302,10 @@ void vertex() {" + VertexBody + @"
     {
         "cells" => 1f - 0.92f * 0.92f,
         "veins" => 0.08f + 0.5f * 0.08f / 3f,
+        // FW4w: integrated numerically with the shader's own formulas at a vanishing footprint (the veins, the branches at
+        // 0.55 and the motes at 0.8, overlaps taken once by their max), 16.8 M samples over 64 x 64 cells
+        // (scratchpad/w19/FW4w/mean.py): the warp keeps no closed form.
+        "filaments" => 0.1375f,
         _ => 0f,
     };
 
@@ -1191,6 +1333,10 @@ void vertex() {" + VertexBody + @"
         m.SetShaderParameter("membrane_period", (float)r.PatternPeriod);
         m.SetShaderParameter("membrane_contrast", (float)r.PatternContrast);
         m.SetShaderParameter("membrane_line_mean", MembraneLineMean(r.Pattern));
+        // FW4w: the style levers (rule 4), each neutral at its default.
+        m.SetShaderParameter("membrane_saturate", (float)r.Saturate);
+        m.SetShaderParameter("membrane_vein_emit", (float)r.VeinEmit);
+        m.SetShaderParameter("membrane_edge_white", (float)r.EdgeWhite);
     }
 
     /// <summary>

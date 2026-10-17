@@ -1233,6 +1233,8 @@ public partial class PeopleLab
         // The densest look a form makes on the two rims the owner named: one helmet rim and a bracer cuff on each arm, all
         // at T4 (FW3a's own worst case). Over the allowance is printed as OVER - a downgrade the owner can choose later
         // (rule 1: "we can always downgrade later") - and is never a sheet error, so no copy is ever cut to pass it.
+        // FW4w: the library's budgets.mode (D187) is printed beside the report, so the sheet says which mode it was read in.
+        r.Line($"crest rims: budgets.mode {_ctx?.Details?.Budgets.Mode ?? DetailBudgets.Report} (report: an allowance is printed, never enforced; enforce is a downgrade, D187)");
         var looks = new JsonArray();
         var helm = CrestRimHosts[0].Host.Id;
         var cuff = CrestRimHosts[1].Host.Id;

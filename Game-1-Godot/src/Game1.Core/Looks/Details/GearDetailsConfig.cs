@@ -223,8 +223,52 @@ public sealed record DetailLevels(double HTiles, int HCellDiv, int VArmCellDiv, 
 }
 
 /// <summary><c>budgets</c> (D176): at most this many pattern evaluations per fragment (one border or band, one field)
-/// and this many INK region records per look.</summary>
-public sealed record DetailBudgets(int PatternsPerFragment, int InkRegionsPerLook);
+/// and this many INK region records per look; and (FW4w, D187) <see cref="Mode"/>, what every BUDGET row does with a
+/// number over its target.</summary>
+public sealed record DetailBudgets(int PatternsPerFragment, int InkRegionsPerLook)
+{
+    /// <summary>The default mode: every budget is a printed measurement, never a cut (D187).</summary>
+    public const string Report = "report";
+
+    /// <summary>The downgrade: the budget gates as typed and the levers (D129's arbitration, D178's LOD-H levers) act.</summary>
+    public const string Enforce = "enforce";
+
+    /// <summary>The closed set of <c>budgets.mode</c> words, the default first.</summary>
+    public static readonly IReadOnlyList<string> Modes = [Report, Enforce];
+
+    /// <summary>
+    /// FW4w (the owner's rule of 2026-10-16, "the absolute highest fidelity possible ... we can always downgrade later";
+    /// D187, spec 13.2; SCANS-5 / ANS-14): <c>budgets.mode</c>, the ONE switch between a measurement and a downgrade.
+    /// <see cref="Report"/> (the default, and the shipped file's word): every vertex, share, cap, level and cost budget
+    /// prints its number against its target and former gate and an over-row is a flag, so nothing is cut, coarsened or
+    /// stopped; the arbitration still computes and prints every step it WOULD take. <see cref="Enforce"/>: the gates
+    /// return as typed and the levers act, for a downgrade the owner names later. WHY A ROW AND NOT A CONSTANT: the
+    /// owner's "partially downgrade different aspects later" needs every lever kept and one switch to throw, read by the
+    /// game and the tests alike (<see cref="ResolveMode"/>), so a downgrade is data, never a code edit. WHY IN THIS FILE:
+    /// the budgets block is the detail library's (spec 3.7.10's key table), owned by the Foundation, so the mode sits
+    /// beside the two layout limits it does NOT govern: patternsPerFragment and inkRegionsPerLook are data layouts,
+    /// kept as gates in either mode (D187's kept list). An init member, so a record built positionally (a test fake, the
+    /// built-in rows) is report-only by construction.
+    /// </summary>
+    public string Mode { get; init; } = Report;
+
+    /// <summary>Whether the budget gates and levers act (the mode is <see cref="Enforce"/>).</summary>
+    public bool Enforced => Mode == Enforce;
+
+    /// <summary>
+    /// The mode a reader acts on: the file's <paramref name="fileMode"/>, unless <paramref name="overrideMode"/> names a
+    /// mode (the tests' <c>PEOPLE_BUDGETS</c>, spec 13.2: "PEOPLE_BUDGETS=enforce re-arms the gates for a downgrade
+    /// study"). An override that is no mode word is ignored, so a typo can never silently arm or disarm a gate; it is
+    /// returned as the second value so the caller can say so once.
+    /// </summary>
+    public static (string Mode, string? Ignored) ResolveMode(string fileMode, string? overrideMode)
+    {
+        var file = Modes.Contains(fileMode) ? fileMode : Report;
+        if (string.IsNullOrWhiteSpace(overrideMode)) return (file, null);
+        var o = overrideMode.Trim().ToLowerInvariant();
+        return Modes.Contains(o) ? (o, null) : (file, overrideMode);
+    }
+}
 
 /// <summary>The held extension's <c>budgets</c> (spec 3.9.12.4): vertices per held item at V, LOD0, LOD1 and LOD2.</summary>
 public sealed record HeldBudgets(int V, int Lod0, int Lod1, int Lod2);
@@ -901,9 +945,14 @@ internal sealed class DetailFile
             };
 
             var bu = Obj(Required(root, "budgets", ""), "budgets");
-            OnlyKnown(bu, "budgets", "patternsPerFragment", "inkRegionsPerLook");
+            OnlyKnown(bu, "budgets", "mode", "patternsPerFragment", "inkRegionsPerLook");
+            // FW4w (D187): the mode is optional and defaults to report, so a library written before the row (a fixture,
+            // an older checkout) is report-only by construction; a word outside the closed set is the lint below.
             var budgets = new DetailBudgets(Int(Required(bu, "patternsPerFragment", "budgets"), "budgets.patternsPerFragment"),
-                                            Int(Required(bu, "inkRegionsPerLook", "budgets"), "budgets.inkRegionsPerLook"));
+                                            Int(Required(bu, "inkRegionsPerLook", "budgets"), "budgets.inkRegionsPerLook"))
+            {
+                Mode = bu["mode"] is { } mode ? Str(mode, "budgets.mode") : DetailBudgets.Report,
+            };
 
             Shared = new SharedBlocks(version, depths, finish, ink, byMaterial, surfaces, patterns, motifs, keepOuts, levels, budgets)
             {
@@ -1457,6 +1506,10 @@ internal sealed class DetailFile
         if (s.Budgets.PatternsPerFragment is < 1 or > 2) Error("budgets.patternsPerFragment", "1 or 2: at most one border or band and one field per fragment (D176)");
         if (s.Budgets.InkRegionsPerLook < 1 || s.Budgets.InkRegionsPerLook > InkRegions.MaxRecords)
             Error("budgets.inkRegionsPerLook", $"1-{InkRegions.MaxRecords}: the region table's frozen size (D176)");
+        // FW4w (D187): one closed word, because a misspelt "enforce" read as report (or the reverse) would arm or disarm
+        // every budget gate without a word.
+        if (!DetailBudgets.Modes.Contains(s.Budgets.Mode))
+            Error("budgets.mode", $"'{s.Budgets.Mode}' is not a budgets mode ({string.Join(" or ", DetailBudgets.Modes)}; D187)");
 
         foreach (var (id, m) in Modules) ValidateModule(id, m, view);
         foreach (var (kit, path) in Kits) ValidateKit(kit, path, view);
