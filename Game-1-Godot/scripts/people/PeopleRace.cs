@@ -108,12 +108,15 @@ public static class PeopleRace
     /// shared): per wing joint, the rest turn and the unfurled turn, as <see cref="PeopleWings"/>. The SPREAD angles and
     /// holdParent are the race's <c>motion.wings.spread</c> (<c>RaceTree.WingsFor</c>). The REST angles are the look's yield
     /// (<c>LookRecipe.WingOutDeg</c>, <c>WingBackDeg</c>: fit.wingYield, a pauldron worn beside a blade) and go to each
-    /// wing chain's ROOT only - a joint whose key ends ".0" and that does not hold its parent (the blade's
-    /// <c>wing.X.0</c>) - because the yield turns the blades aside as rigid wholes: the blade's second joint rides its root,
+    /// wing chain's ROOT only - a joint whose key ends ".0", that does not hold its parent and whose bone does not hang
+    /// from another of the race's wing bones (the blade's <c>wing.X.0</c>; LC10) - because the yield turns the blades aside as rigid wholes: the blade's second joint rides its root,
     /// and the tail (<c>wingtail.X.0</c>, holdParent) keeps its body-space angles by design (D94), so a yield given to
     /// either would bend the blade or swing the tail. Every other joint rests at the bind (0, 0). A race with no wings
     /// (every race but the Solteria) gets <see cref="PeopleWings.None"/> whatever the yield, so a wingless body's solver
-    /// has nothing to resolve. Pure; engine-free so PeopleRaceTests can read it.
+    /// has nothing to resolve. LC10: each joint also carries its timing, the root <c>motion.wingUnfurl</c> stage its
+    /// spread row names (null for a row without one, or a stage the kit lacks, which KitCatalog's lint reports), so the
+    /// unfurl plays shoulder, elbow, tips; the rest yield is unaffected by it (progress 0 is exactly the rest).
+    /// Pure; engine-free so PeopleRaceTests can read it.
     /// </summary>
     public static PeopleWings Wings(KitCatalog kit, string race, float restOutDeg, float restBackDeg)
     {
@@ -121,14 +124,43 @@ public static class PeopleRace
         ArgumentNullException.ThrowIfNull(race);
         var spread = RaceTree.WingsFor(kit, race);
         if (spread.Count == 0) return PeopleWings.None;
+        // LC10: the chains' roots, read from the race's own added bones. A wing joint is a root only when its bone hangs
+        // from something that is not one of the race's WING bones (the blade's wing.X hangs from the spine); LC10's
+        // feather groups (wing.vaneN.X, children of the blade's joint) end ".0", and the ".0" rule alone would hand each
+        // of them the pauldron's yield on top of the blade's, swinging them out of the arch at rest. A wing bone is an
+        // added bone whose role is Wing (LC10-fix, the review: every added bone counted, so a wing chain hung from a
+        // race's tail or another non-wing added bone would have lost its root silently). A race with no addBones block
+        // keeps the ".0" rule (revision 3's fixtures).
+        var bones = (kit.Races.TryGetValue(race, out var block) ? block.AddBones : new System.Text.Json.Nodes.JsonArray())
+                    .OfType<System.Text.Json.Nodes.JsonObject>()
+                    .Select(o => (Id: (string?)o["id"] ?? "", Parent: (string?)o["parent"] ?? "", Role: (string?)o["role"] ?? ""))
+                    .Where(o => o.Id.Length > 0).ToList();
+        var wingBones = bones.Where(o => o.Role == "Wing").Select(o => o.Id).ToHashSet(StringComparer.Ordinal);
+        bool HangsFromAWing(string joint) => BoneOfWingKey(joint) is { } bone
+                                              && bones.Any(o => o.Id == bone && wingBones.Contains(o.Id) && wingBones.Contains(o.Parent));
         var joints = new Dictionary<string, PeopleWingJoint>(StringComparer.Ordinal);
         foreach (var (joint, s) in spread)
         {
-            var root = joint.EndsWith(".0", StringComparison.Ordinal) && !s.HoldParent;
+            var root = joint.EndsWith(".0", StringComparison.Ordinal) && !s.HoldParent && !HangsFromAWing(joint);
+            var stage = s.Stage is { } name && kit.Motion.WingUnfurl.Stages.TryGetValue(name, out var st) ? st : null;
             joints[joint] = new PeopleWingJoint(root ? restOutDeg : 0f, root ? restBackDeg : 0f,
-                                                (float)s.OutDeg, (float)s.BackDeg, s.HoldParent);
+                                                (float)s.OutDeg, (float)s.BackDeg, s.HoldParent, stage);
         }
         return new PeopleWings(joints);
+    }
+
+    /// <summary>LC10-fix: the right-side bone id of a side-free wing key ("wing.vane2.X.0" -> "wing.vane2.R"; an explicit
+    /// "wing.R.1" -> "wing.R"), read SEGMENT by segment as the solver's PeopleResolveWings reads a joint id (the first
+    /// side segment, "X", "R" or "L", after the first), never by substring, so a bone whose id holds ".X" elsewhere is
+    /// not rewritten. The last segment is the joint index. Null for a key with no side segment or no index.</summary>
+    public static string? BoneOfWingKey(string key)
+    {
+        var segs = key.Split('.');
+        if (segs.Length < 3) return null;
+        var at = Array.FindIndex(segs, 1, segs.Length - 2, x => x is "X" or "R" or "L");
+        if (at < 0) return null;
+        segs[at] = "R";
+        return string.Join('.', segs, 0, segs.Length - 1);
     }
 
     /// <summary>Planoman always (G is the Planoman, even on a kit with no races block); another race only when the kit

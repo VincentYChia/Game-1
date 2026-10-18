@@ -259,7 +259,13 @@ public sealed record KitGesture(IReadOnlyDictionary<string, double> Values,
                                 IReadOnlyDictionary<string, IReadOnlyList<double>> Vectors);
 
 public sealed record KitMotion(double WalkToRunSpeed, KitWalk Walk, KitRun Run, KitLook Look, KitAirborne Airborne,
-                               KitWristLimit WristLimit, IReadOnlyDictionary<string, KitGesture> Gestures);
+                               KitWristLimit WristLimit, IReadOnlyDictionary<string, KitGesture> Gestures)
+{
+    /// <summary>LC10: <c>motion.wingUnfurl</c>, the unfurl timing every winged people shares (WingUnfurl.cs has the
+    /// grammar). <see cref="KitWingUnfurl.None"/> where the file does not write it, so a race wing joint naming no stage
+    /// keeps revision 3's linear blend.</summary>
+    public KitWingUnfurl WingUnfurl { get; init; } = KitWingUnfurl.None;
+}
 
 /// <summary>D72, D80: the minimum shell thickness, the band and visible-step minimum and the default standoff.</summary>
 public sealed record KitLayering(double TMin, double BandMin, double VisibleStep, double Standoff);
@@ -467,8 +473,10 @@ public sealed record KitFeatureLayer(IReadOnlyDictionary<string, IReadOnlyList<s
                                      IReadOnlyDictionary<string, string>? Climate);
 
 /// <summary>D94: one wing joint's unfurled turn. <see cref="HoldParent"/>: the joint first undoes its parents'
-/// spread turns, so its own angles are in body space (the Solteria tail folds back on its own side).</summary>
-public sealed record KitWingSpread(double OutDeg, double BackDeg, bool HoldParent);
+/// spread turns, so its own angles are in body space (the Solteria tail folds back on its own side). LC10:
+/// <see cref="Stage"/> names the root <c>motion.wingUnfurl</c> stage whose keys time the joint's turn (shoulder,
+/// elbow, tips); null keeps the linear blend.</summary>
+public sealed record KitWingSpread(double OutDeg, double BackDeg, bool HoldParent, string? Stage = null);
 
 /// <summary>Multipliers on the root motion (stride, the walk's arm swing and the run's pump), a lean added to the
 /// run's, and the unfurled pose of each wing joint ("wing.X.0" names both sides). Presentation only.</summary>
@@ -1158,7 +1166,7 @@ internal sealed class KitParser
     private KitMotion ReadMotion(JsonObject o)
     {
         const string p = "motion";
-        _r.OnlyKnown(o, p, "walkToRunSpeed", "walk", "run", "look", "airborne", "wristLimit", "gestures");
+        _r.OnlyKnown(o, p, "walkToRunSpeed", "walk", "run", "look", "airborne", "wristLimit", "gestures", "wingUnfurl");
         JsonObject Block(string k) => _r.Obj(_r.Required(o, k, p), $"{p}.{k}");
         double N(JsonObject b, string bp, string k) => _r.Num(_r.Required(b, k, bp), $"{bp}.{k}");
         var walk = Block("walk");
@@ -1190,7 +1198,48 @@ internal sealed class KitParser
                         N(look, "motion.look", "pitchClampDeg"), N(look, "motion.look", "yawClampDeg")),
             new KitAirborne(N(air, "motion.airborne", "kneeDeg"), N(air, "motion.airborne", "armRaiseDeg")),
             new KitWristLimit(N(wrist, "motion.wristLimit", "cone"), N(wrist, "motion.wristLimit", "twist")),
-            gestures);
+            gestures)
+        {
+            WingUnfurl = o.TryGetPropertyValue("wingUnfurl", out var wu) ? ReadWingUnfurl(wu) : KitWingUnfurl.None,
+        };
+    }
+
+    /// <summary>
+    /// LC10: <c>motion.wingUnfurl</c> (WingUnfurl.cs). <c>seconds</c> and <c>furlSeconds</c> positive; every stage an
+    /// object of <c>out</c> and <c>back</c>, each a list of [t, f] keys holding WingUnfurl.KeysProblem's contract. A
+    /// broken key is a FormatException naming it, never a notice: a stage that did not start at the rest or end at the
+    /// spread would draw a wing that never quite closes or never quite opens, a plausible miss nobody would see.
+    /// </summary>
+    private KitWingUnfurl ReadWingUnfurl(JsonNode? n)
+    {
+        const string p = "motion.wingUnfurl";
+        var o = _r.Obj(n, p);
+        _r.OnlyKnown(o, p, "seconds", "furlSeconds", "stages");
+        double Seconds(string k)
+        {
+            var v = _r.Num(_r.Required(o, k, p), $"{p}.{k}");
+            return v > 0 ? v : throw new FormatException($"{File} {p}.{k}: {v} is not a positive duration");
+        }
+        var seconds = Seconds("seconds");
+        var furl = Seconds("furlSeconds");
+        var stages = _r.Map(_r.Required(o, "stages", p), p + ".stages", (sn, sp) =>
+        {
+            var so = _r.Obj(sn, sp);
+            _r.OnlyKnown(so, sp, "out", "back");
+            IReadOnlyList<KitUnfurlKey> Keys(string axis)
+            {
+                var ap = $"{sp}.{axis}";
+                var keys = _r.List(_r.Required(so, axis, sp), ap, (kn, kp) =>
+                {
+                    var pair = _r.List(kn, kp, _r.Num);
+                    return pair.Count == 2 ? new KitUnfurlKey(pair[0], pair[1])
+                        : throw new FormatException($"{File} {kp}: a key is [t, f], not {pair.Count} numbers");
+                });
+                return WingUnfurl.KeysProblem(keys) is { } problem ? throw new FormatException($"{File} {ap}: {problem}") : keys;
+            }
+            return new KitWingStage(Keys("out"), Keys("back"));
+        });
+        return new KitWingUnfurl(seconds, furl, new Dictionary<string, KitWingStage>(stages, StringComparer.Ordinal));
     }
 
     private KitEnvelope ReadEnvelope(JsonObject o)
@@ -1388,10 +1437,11 @@ internal sealed class KitParser
                 {
                     var jp = $"{mp}.wings.spread.{joint}";
                     var so = _r.Obj(sn, jp);
-                    _r.OnlyKnown(so, jp, "outDeg", "backDeg", "holdParent");
+                    _r.OnlyKnown(so, jp, "outDeg", "backDeg", "holdParent", "stage");
                     wings[joint] = new KitWingSpread(_r.Num(_r.Required(so, "outDeg", jp), jp + ".outDeg"),
                                                      _r.Num(_r.Required(so, "backDeg", jp), jp + ".backDeg"),
-                                                     so.TryGetPropertyValue("holdParent", out var hp) && _r.Bool(hp, jp + ".holdParent"));
+                                                     so.TryGetPropertyValue("holdParent", out var hp) && _r.Bool(hp, jp + ".holdParent"),
+                                                     so.TryGetPropertyValue("stage", out var st) ? _r.Str(st, jp + ".stage") : null);
                 }
             }
             double M(string k, double d) => mo.TryGetPropertyValue(k, out var v) ? _r.Num(v, $"{mp}.{k}") : d;
@@ -2768,6 +2818,10 @@ internal sealed class KitParser
 
         foreach (var joint in race.Motion.Wings.Keys.Where(j => !v.Joints.Contains(Side(j, "R"))))
             Notice($"{p}.motion.wings.spread: '{joint}' is not a joint of {race.Id}'s body");
+        // LC10: a stage the root timing does not hold would leave that joint on the linear blend while its siblings
+        // play their stages, the very insect opening the stages exist to replace, silently. A visible notice instead.
+        foreach (var (joint, ws) in race.Motion.Wings.Where(kv => kv.Value.Stage is { } st && !kit.Motion.WingUnfurl.Stages.ContainsKey(st)))
+            Notice($"{p}.motion.wings.spread.{joint}.stage: '{ws.Stage}' is not a stage of motion.wingUnfurl");
         foreach (var (companion, target) in race.ShellWith.Where(kv => !v.Parts.Contains(kv.Value)))
             Notice($"{p}: part '{companion}' is shelled with '{target}', which is not a part of the body (D110)");
 

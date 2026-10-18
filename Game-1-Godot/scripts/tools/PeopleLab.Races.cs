@@ -30,10 +30,21 @@ public partial class PeopleLab
             Name = "racesnear", Owner = owner + " (LC6b)", InAll = false, UsesLibrary = true,
             Figures = () => RacesSet().Where(f => f.Group is "lod" or "lodnear").ToList(),
         });
+        // LC10 (the owner, 2026-10-16: "the wings shouldn't unfurl like an insect but like an angel"): the unfurl as a
+        // frame strip. Each winged race's preview figure at WingSpread01 = k / UnfurlFrames for every k, so the sequence
+        // the kit's motion.wingUnfurl stages write (shoulder, then elbow, then the trailing tips, with anticipation,
+        // overshoot and settle) is looked at frame by frame from four sides at eye, near and game distance. Not in "all"
+        // and not recorded: no test reads these views (the poses are proved by PeopleWingPoseTests' unfurl rows); the
+        // owner runs PEOPLE_SHOT_SET=wingunfurl to judge the motion, and the sheet tiles the frames side by side.
+        sets.Add(new LabSet
+        {
+            Name = "wingunfurl", Owner = owner + " (LC10)", InAll = false, UsesLibrary = true,
+            Figures = () => WingUnfurlSet(),
+        });
         foreach (var (name, record) in new[]
                  {
                      ("t37", true), ("contrast", true), ("lod0", true), ("lod1", true), ("lod2", true), ("wing", true),
-                     ("lineup", false), ("lineupSide", false), ("lodNear", false),
+                     ("lineup", false), ("lineupSide", false), ("lodNear", false), ("unfurl", false),
                  })
             sets.ViewSet(name, owner + " (S6)", (height, turnDist) => RacesViews(name, height, turnDist), record);
     }
@@ -241,6 +252,30 @@ public partial class PeopleLab
         return list;
     }
 
+    /// <summary>LC10's frame count: WingSpread01 sampled at 0, 0.1, ..., 1, fine enough that the shoulder's lead, the
+    /// elbow's follow and the tips' overshoot each land on at least two frames (the stages' keys are 0.1 or more apart).</summary>
+    private const int UnfurlFrames = 10;
+
+    /// <summary>LC10's wingunfurl set: every drawable winged race (a race whose kit block writes motion.wings.spread),
+    /// its preview figure with its default features, one figure per unfurl frame; then (LC10-fix, the review: the read
+    /// ladder was shown for the folded wing only) the same figure folded and spread at each LOD's own distances (LOD0 at
+    /// 14, 28 and 56 tiles, LOD1 at 28, LOD2 at 56, the game camera from four sides, D109's rows), so the far rung of the
+    /// opened wing is judged on the mesh that is drawn there: it must still say "winged, spread", not noise.</summary>
+    private List<RaceFig> WingUnfurlSet()
+    {
+        var kit = _ctx!.Kit;
+        var list = new List<RaceFig>();
+        foreach (var race in RacesDrawn(kit).Where(r => RaceTree.WingsFor(kit, r).Count > 0))
+        {
+            for (var k = 0; k <= UnfurlFrames; k++)
+                list.Add(Fig($"unfurl.{race}.f{k:00}", "unfurl", race, spread: k / (float)UnfurlFrames, views: "unfurl"));
+            for (var lod = 0; lod <= 2; lod++)
+                foreach (var (name, spread) in new[] { ("rest", 0f), ("spread", 1f) })
+                    list.Add(Fig($"unfurl.{race}.{name}.L{lod}", "unfurl", race, spread: spread, lod: lod, views: "lod" + lod));
+        }
+        return list;
+    }
+
     private static IEnumerable<Dictionary<string, string>> Product(List<(string Name, string[] Options)> axes, int i)
     {
         if (i == axes.Count) { yield return new Dictionary<string, string>(StringComparer.Ordinal); yield break; }
@@ -301,6 +336,11 @@ public partial class PeopleLab
                                }).ToList();
             case "lineupSide":
                 return new List<View> { new("eye14_side", 90f, 0f, eye, 14f, true), new("game14_side", 90f, -18.3f, 72f, 14f, false) };
+            case "unfurl":
+                // LC10: eye (eye14, level), near (the game camera at 4 tiles) and game (game14) from the four sides.
+                return sides.Select(s => new View($"eye14_{s.Name}", s.Yaw, 0f, eye, 14f, true))
+                            .Concat(sides.Select(s => new View($"near4_{s.Name}", s.Yaw, -18.3f, 72f, 4f, false)))
+                            .Concat(sides.Select(s => new View($"game14_{s.Name}", s.Yaw, -18.3f, 72f, 14f, false))).ToList();
             default: throw new ArgumentException($"no races view set '{set}'");
         }
     }

@@ -173,9 +173,15 @@ public sealed class PeopleMotion
 /// <see cref="HoldParent"/> (the Solteria tail) makes the joint first undo every turn this layer gave its parent
 /// joints, so its own angles are in body space: a tail hung under a blade that spreads 75 degrees out would
 /// otherwise swing across the back into its mirror (review finding RV3R-18).
+/// <para>LC10 (the angel unfurl): <see cref="Stage"/> is the joint's timing, the shared <c>motion.wingUnfurl</c> stage
+/// its race's spread row names (shoulder, elbow, tips: WingUnfurl.cs). WingSpread01 is then the unfurl's PROGRESS and
+/// each angle moves by its stage's fraction at that progress, out and back on their own keys, so the shoulder leads,
+/// the elbow follows and the tips trail, gather and overshoot; at progress 0 and 1 the fraction is exactly 0 and 1, so
+/// rest and spread are the poses they always were. Null: the linear blend of revision 3 (every fixture, every joint a
+/// race leaves unstaged).</para>
 /// </summary>
 public readonly record struct PeopleWingJoint(float RestOutDeg, float RestBackDeg, float SpreadOutDeg, float SpreadBackDeg,
-                                              bool HoldParent = false);
+                                              bool HoldParent = false, KitWingStage? Stage = null);
 
 /// <summary>
 /// THE WINGS' POSE NUMBERS FOR ONE BODY (revision 3, D94; <see cref="PeopleInput.Wings"/>). A map from a wing
@@ -400,8 +406,12 @@ public sealed partial class BodyPoseSolver
         foreach (var (j, _, _) in _peopleWingPlan) { turn[j] = Id; turned[j] = false; }
         foreach (var (j, side, w) in _peopleWingPlan)
         {
-            var outDeg = w.RestOutDeg + (w.SpreadOutDeg - w.RestOutDeg) * s;
-            var backDeg = w.RestBackDeg + (w.SpreadBackDeg - w.RestBackDeg) * s;
+            // LC10: a staged joint takes its stage's fraction of the turn at this progress (WingUnfurl.Evaluate: the
+            // smoothstep between the stage's keys, exactly 0 at 0 and 1 at 1); an unstaged joint the progress itself.
+            var fo = w.Stage is { } st ? (float)WingUnfurl.Evaluate(st.Out, s) : s;
+            var fb = w.Stage is { } sb ? (float)WingUnfurl.Evaluate(sb.Back, s) : s;
+            var outDeg = w.RestOutDeg + (w.SpreadOutDeg - w.RestOutDeg) * fo;
+            var backDeg = w.RestBackDeg + (w.SpreadBackDeg - w.RestBackDeg) * fb;
             // A zero turn stays the exact identity (no normalised product), so a joint at the bind keeps its bits.
             var own = outDeg == 0f && backDeg == 0f
                 ? Id
