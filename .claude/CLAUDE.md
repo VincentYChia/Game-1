@@ -35,6 +35,28 @@
 
 ---
 
+## GOVERNING VISUAL DESIGN: the three-layer asset system (owner, 2026-10-18)
+
+**Read `Game-1-Godot/docs/VISUAL_ASSET_SYSTEM.md` before any visual work (creatures, peoples, armor, weapons, effects).** It governs
+every older visual spec where they conflict. The plan that folds the existing work into it is `Game-1-Godot/docs/VISUAL_ASSET_SYSTEM_FOLD_IN.md`.
+
+> "You aren't making individual 3d models, you should be making a system. The core of the game has to be infinite expansion with ease."
+
+- **L1, the asset maker.** Customizable part generators: bodies, heads, arms, legs, tails, horns, wings, crests, gear parts.
+  Tune SHAPE and STYLE here.
+- **L2, templates per species or type.** A wolf, Planoman, a sword, a heavy outfit, each assembled from L1 assets.
+  Tune ASSEMBLY and OVERALL STYLE here.
+- **L3, detail combinations.** Detail modules, finishes, ornaments, palettes. Tune DECORATION here.
+- **Tags modify any layer, always RELATIVE:** additive or multiplicative, never absolute. Scopes include species, global and element.
+  A never-seen tagged entity (a new wolf, a frost sword) gets a similar, tag-modified look automatically. No per-item authoring.
+- **Share by purpose and design, not by name.** Horns that differ per species are separate design families.
+- **Quality is tuned IN THE SYSTEM, never on one model.** A visual gap is a system finding: a new aspect, an altered component or a
+  new combination. Fix it there, regenerate everything, and judge the whole catalog.
+- **Standing visual rules:** fidelity first (budgets are reported, never cuts); readability by colour, texture and coloured texture;
+  stylize as animators do; mail is a layer; nothing floats; fits every body; tier is quality, not bulk; the read ladder by distance.
+
+---
+
 ## Active Development: Living World & Combat Overhaul (March 2026)
 
 All development targets the **2D Python/Pygame version**. Unity migration is paused indefinitely.
