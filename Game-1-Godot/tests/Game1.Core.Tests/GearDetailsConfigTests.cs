@@ -380,9 +380,10 @@ public class GearDetailsConfigTests
         Assert.Equal(new[] { new GlyphReserve("chest", 0.62, 0.74, -40, 40), new GlyphReserve("forearm", 0.60, 0.80, 60, 120) },
                      c.KeepOuts.GlyphReserves);
         Assert.Equal(0.010, c.KeepOuts.FeaturePad);
-        // FW1: the sharp-rim angle (item 1; the crease emitter's 35) and the 64-record INK table (review-2 note N16).
+        // FW1: the sharp-rim angle (item 1; the crease emitter's 35). The INK table: FW1's 64 records (review-2 note N16),
+        // raised to 252 by FW5 (note N19: a layered heavy T4 figure wants about 171 records).
         Assert.Equal(new DetailLevels(6, 2, 4, 8, 7, 0.5) { SharpDeg = 35 }, c.Levels);
-        Assert.Equal(new DetailBudgets(2, 64), c.Budgets);
+        Assert.Equal(new DetailBudgets(2, 252), c.Budgets);
         Assert.Equal(InkRegions.MaxRecords, c.Budgets.InkRegionsPerLook);
     }
 
@@ -845,7 +846,7 @@ public class GearDetailsConfigTests
         Assert.Null(w0);
         Assert.Empty(n0);
         Assert.Equal(DetailBudgets.Report, absent!.Budgets.Mode);
-        Assert.Equal(new DetailBudgets(2, 64), absent.Budgets);
+        Assert.Equal(new DetailBudgets(2, 252), absent.Budgets);   // FW5 (N19): the shipped table, 252 records
 
         var (enforced, w1, n1) = With(shared: f => f["budgets"]!["mode"] = "enforce");
         Assert.Null(w1);

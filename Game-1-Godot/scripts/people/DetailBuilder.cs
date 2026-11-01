@@ -1924,6 +1924,16 @@ public static partial class DetailBuilder
     private static double? NumOrTierRow(JsonNode? n, int tier, GearDetailsConfig cfg)
         => n is JsonValue v && v.TryGetValue<string>(out var row) ? TierQuality.Number(row, tier, cfg) : NumOf(n, tier);
 
+    /// <summary>FW5 (N20): the tier row a variant's shape key names (<c>"lengthBy": "tipRatio.crest"</c>,
+    /// <c>"hOverR": "tipRatio.crest"</c>), or null for a plain number or no key. A named row is a SHAPE ratio across the
+    /// tiers (the point's tip ratio), never a length (<see cref="EmitCrest"/>, <see cref="EmitRivet"/>).</summary>
+    private static string? SharpnessRow(JsonNode? n)
+        => n is JsonValue v && v.TryGetValue<string>(out var row) ? row : null;
+
+    /// <summary>FW5 (N20): the one tier row that may lengthen a form (Q7, spec 3.7.8; D120's 1 + 0.06 q): the row a
+    /// point form's outward height follows across the tiers.</summary>
+    public const string LengthRow = "length";
+
     // ---- the joint and the chart -----------------------------------------------------------------------------
 
     /// <summary>The joint a sample's DETAIL part rides (<see cref="RideSpan"/>), or null when the host knows none.</summary>
@@ -2522,6 +2532,15 @@ public static partial class DetailBuilder
     /// breath): a torus-section loft round the axis, with the variant's <c>core</c> role (a void) as a flush disc inside;
     /// <c>facets</c> makes it a faceted pyramid; <c>petals</c> adds that many lobes round the head (a rosette), lower by
     /// <c>petalDepth</c>. Painted, it is a dot row (the <c>pearl</c> motif) in the dark ink role.
+    ///
+    /// FW5 (review-2 note N20; D190, D120): WHEN <c>hOverR</c> NAMES A TIER ROW, THE ROW IS A SHAPE RATIO AT A CONSTANT
+    /// HEIGHT. The <c>point</c> head's row (<c>tipRatio.crest</c>, T1 1.0 -> T4 2.0) used to multiply the height - a T4
+    /// point twice as tall on the same base, so every point on a rim grew outward with tier, against the owner's "closer
+    /// and sharper, not bigger" and D120's length law (a free child grows at most 10%). Now the head keeps the height of
+    /// its T1 shape for its placed size (H = R0 x row[T1], R0 the placed size the density law and the seat read: a worn
+    /// rivet's is rOverPitch x the pitch, already smaller as a higher tier sets the rows closer) and the tier narrows its
+    /// base: R = H / row[t], so H / R IS the row at every tier and H / R0 never moves. A numeric <c>hOverR</c> (dome, flat, stud) is a shape
+    /// as before, byte for byte.
     /// </summary>
     private static IReadOnlyList<ModuleInstance> EmitRivet(EmitInput input) => EachInstance(input, (c, i, k) =>
     {
@@ -2529,7 +2548,13 @@ public static partial class DetailBuilder
         var ink = new List<InkRegion>();
         var v = input.VariantRow;
         var R = (double)i.Size;
-        var H = c.Num(v["hOverR"]) * R;
+        double H;
+        if (SharpnessRow(v["hOverR"]) is { } sharpRow)
+        {
+            H = TierQuality.Number(sharpRow, GearGrammar.MinTier, input.Cfg) * R;
+            R = H / TierQuality.Number(sharpRow, c.Tier, input.Cfg);
+        }
+        else H = c.Num(v["hOverR"]) * R;
         var root = RivetRootFraction * R;
         var n = i.N;
         var t = i.T;
@@ -3188,12 +3213,13 @@ public static partial class DetailBuilder
     // ---- crest: a CBS template at a point, or spanning an edge or path -----------------------------------------
 
     /// <summary>
-    /// A crest (spec 3.7.5): the variant's CBS template in the crest box - x along the anchor's outward normal (the call's
-    /// height L, times the variant's <c>lengthBy</c> tier row: a sharper point is longer), y across (W, the call's
-    /// <c>width</c>, else L0, the call's height before the sharpness law), z along the edge or path (the run's length
-    /// when it spans one, else - at a point, or for one copy of a repeated point form - the call's <c>length</c>, else
-    /// L0) - rooted the block's <c>rootIn</c> of L inside its host (C-4: a free child roots at least
-    /// 25%), and scaled by spec 3.9.12.3's one rule.
+    /// A crest (spec 3.7.5): the variant's CBS template in the crest box - x along the anchor's outward normal (the
+    /// height L: the call's height L0, times <c>length</c>[t] for a form with a sharpness row - its <c>lengthBy</c> -
+    /// whose ratio narrows the base instead of lengthening it, FW5 below; L0 itself for every other form), y across (W,
+    /// the call's <c>width</c>, else L0, divided by that ratio), z along the edge or path (the run's length when it spans
+    /// one, else - at a point, or for one copy of a repeated point form - the call's <c>length</c>, else L0, divided by
+    /// the same ratio) - rooted the block's <c>rootIn</c> of L inside its host (C-4: a free child roots at least 25%), and
+    /// scaled by spec 3.9.12.3's one rule.
     ///
     /// FW1 (JF's flag 4): ON A LINE THE BOX BENDS WITH THE LINE. The box's z is the run's ARC, so every station of a part
     /// takes the frame of the line at its own arc (its own normal, across and running direction), never the middle
@@ -3209,11 +3235,21 @@ public static partial class DetailBuilder
     ///
     /// FW3a: A POINT FORM ROUND A CLOSED LINE IS COPIES (<see cref="EmitInput.Repeated"/>): each copy is placed rigidly at
     /// its own slot exactly as at a point - its own template, in its own box, never swept - so the ring reads as a crown
-    /// of points, a row of acorns, a ring of horns. AND SHARPER MEANS LONGER, NOT BIGGER (spec 3.7.5's crest row: "tip
-    /// ratio ... by sharpness", T1 1.0 -> T4 2.0): <c>lengthBy</c> lengthens the height L only, and the box's W and its
-    /// length along z default to the call's height BEFORE it (L0), so a T4 point is twice as tall on the same base. Before
-    /// FW3a both defaulted to the lengthened L and the whole point scaled up: a tip ratio of 1 at every tier and twice the
-    /// bulk at T4 (a call that gives its own width and length was never affected).
+    /// of points, a row of acorns, a ring of horns.
+    ///
+    /// FW5 (review-2 note N20; D190, D120): SHARPER IS A SHAPE RATIO AT A CONSTANT EXTENT. FW3a read the crest row's
+    /// tip ratio (spec 3.7.5: "tip ratio ... by sharpness", T1 1.0 -> T4 2.0, the <c>lengthBy</c> row) as a LENGTH: the
+    /// height L0 x ratio on an unchanged base, so a T4 point stood twice as tall - 16-39 copies on a helm rim each twice
+    /// as far out, against D120's length law (1 + 0.06 q along hangs and lames; a free child grows at most 10%) and the
+    /// owner's "closer and sharper, not bigger" (D190). Now a point form's height is L0 x <c>length</c>[t] (Q7's gentle
+    /// law, 1.00-1.06, the one tier row that may lengthen a form at all), and the tip ratio r = row[t] / row[T1] NARROWS
+    /// THE BASE: the box's y (W, the call's <c>width</c>, else L0) and its z (the copy's own length along the line: the
+    /// call's <c>length</c>, else L0) are divided by r, so the template's base half (0.5 of the box) reads 0.5 L0 at T1
+    /// and 0.25 L0 at T4 under a tip 1.06 L0 out. The copy's footprint for the repeat spacing (<see cref="CopyFoot"/>)
+    /// still reads the call's own numbers, so the rim's pitch is the density law's as before: a higher tier is copies
+    /// closer and sharper on the same rim, at the same height. A crest variant with no sharpness row (comb, haute, the
+    /// bead and acorn finials, the plume, the horn, the gadling) is unchanged, byte for byte. The row's key keeps FW3a's
+    /// spelling, <c>lengthBy</c>, which the loader and the config tests pin; what it names is the sharpness row.
     /// </summary>
     private static IReadOnlyList<ModuleInstance> EmitCrest(EmitInput input) => EachInstance(input, (c, i, k) =>
     {
@@ -3222,11 +3258,16 @@ public static partial class DetailBuilder
         if (v["parts"] is not JsonArray template || i.Lods.Length == 0 || i.Size <= 0) return (parts, [], []);
         var L0 = (double)i.Size;
         var L = L0;
-        if (v["lengthBy"] is { } by) L *= c.Num(by);
-        var W = c.P.Num("width") is { } w ? w * c.Scale : L0;
+        var sharpen = 1.0;
+        if (SharpnessRow(v["lengthBy"]) is { } sharpRow)
+        {
+            L = L0 * TierQuality.Number(LengthRow, c.Tier, input.Cfg);
+            sharpen = TierQuality.Number(sharpRow, c.Tier, input.Cfg) / TierQuality.Number(sharpRow, GearGrammar.MinTier, input.Cfg);
+        }
+        var W = (c.P.Num("width") is { } w ? w * c.Scale : L0) / sharpen;
         // A copy stands as a point does: its own length along the line, never the run's arc.
         var single = input.Anchor.Kind == GearGrammar.AnchorKind.Point || input.Repeated;
-        var T = single ? (c.P.Num("length") is { } l ? l * c.Scale : L0) : TotalArc(input.Anchor);
+        var T = single ? (c.P.Num("length") is { } l ? l * c.Scale : L0) / sharpen : TotalArc(input.Anchor);
         var rootIn = c.P.Num("rootIn") ?? 0;
         var at = input.At[k];
         var across = at.T.Cross(at.N);   // x (out) cross y (across) = z (along): a right-handed crest box

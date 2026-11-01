@@ -809,6 +809,66 @@ public partial class PeopleLab : Node3D
     }
 
     /// <summary>
+    /// FW5 (note N22): how far an item's TIP lies along its own +X from its grip (the held items' frame, spec 3.3: the
+    /// grip at the origin, +X along the item), read from its meshes' bounds in the item's frame - the farthest corner of
+    /// any mesh's AABB along +X. Measured once per item, before the views, because the item's extent does not move with
+    /// the pose. 0 for an item with no mesh (its tip is then its grip, and the grip check stands alone).
+    /// </summary>
+    private static float ItemTipAlong(Node3D item, IReadOnlyList<MeshInstance3D> meshes)
+    {
+        var toItem = item.GlobalTransform.AffineInverse();
+        var along = 0f;
+        foreach (var m in meshes)
+        {
+            var local = toItem * m.GlobalTransform;
+            var box = m.GetAabb();
+            for (var corner = 0; corner < 8; corner++)
+                along = MathF.Max(along, (local * box.GetEndpoint(corner)).X);
+        }
+        return along;
+    }
+
+    /// <summary>
+    /// FW5 (note N22; the review of FW5w): every vertex of an item's meshes that lies AHEAD OF ITS GRIP - at or past the
+    /// grip along the item's own +X (spec 3.3's held frame) - in the item's frame, each once. N22 excuses the part behind
+    /// the grip (the handle running on under the fist past the bottom edge, which first person draws, spec 5.14.4), and
+    /// names the F1b case it was written for as staying red: a frame cutting the GUARD at the side edge. The guard's
+    /// quillons stand across the item near the grip, where neither the grip point nor the tip sees them, so the check
+    /// reads the item's own geometry ahead of the grip rather than one more chosen point: whatever is ahead of the fist -
+    /// guard, blade, head, tip - is what the sheet examines, and none of it may leave the frame. Measured once per item,
+    /// before the views, like the tip: the item's shape does not move with the pose.
+    /// </summary>
+    private static Vector3[] ItemFrontPoints(Node3D item, IReadOnlyList<MeshInstance3D> meshes)
+    {
+        var toItem = item.GlobalTransform.AffineInverse();
+        var front = new HashSet<Vector3>();
+        foreach (var m in meshes)
+        {
+            if (m.Mesh is not { } mesh) continue;
+            var local = toItem * m.GlobalTransform;
+            for (var surface = 0; surface < mesh.GetSurfaceCount(); surface++)
+                foreach (var v in mesh.SurfaceGetArrays(surface)[(int)Mesh.ArrayType.Vertex].AsVector3Array())
+                {
+                    var p = local * v;
+                    if (p.X >= 0f) front.Add(p);
+                }
+        }
+        return front.ToArray();
+    }
+
+    /// <summary>
+    /// FW5 (note N22): whether a world point is inside the item views' frame: in front of the camera and projecting
+    /// into the 16:9 frame (<see cref="ItemPxW"/> x <see cref="Px"/>) the item views render into (the viewport is that
+    /// size while they are captured, so UnprojectPosition speaks in its pixels).
+    /// </summary>
+    private bool PointInFrame(Vector3 world)
+    {
+        if (_cam.IsPositionBehind(world)) return false;
+        var p = _cam.UnprojectPosition(world);
+        return p.X >= 0f && p.X < ItemPxW && p.Y >= 0f && p.Y < Px;
+    }
+
+    /// <summary>
     /// "examine" and "examine:&lt;source&gt;": the registered examination sources (spec 12.1). None registered, or an
     /// unknown source, is a refusal before anything is drawn: an examination run that drew nothing would read as a
     /// review that passed.
@@ -885,8 +945,9 @@ public partial class PeopleLab : Node3D
     /// <summary>
     /// A figure's item views (fp42): the bodies hidden, the item spawned alone where first person holds it (Fp42Item), each
     /// view in colour and as a mask (the item's meshes drawn with the mask material) in the 16:9 frame (ItemPxW x Px), each
-    /// mask checked for an item cut by the frame (EdgesTouched), then the item freed, the square frame restored and the
-    /// bodies shown again. After the body's own views, so a set without an item view captures what it did before F1b.
+    /// mask's touched edges recorded (EdgesTouched) and the item's grip and tip checked against the frame (FW5, N22: a
+    /// warning only when one of them leaves it), then the item freed, the square frame restored and the bodies shown
+    /// again. After the body's own views, so a set without an item view captures what it did before F1b.
     /// </summary>
     private async Task CaptureItemViews(RaceFig f, List<RaceBody> bodies, List<View> views, JsonArray shots, JsonObject proj,
                                         JsonArray errors, Func<string, string> path)
@@ -908,6 +969,8 @@ public partial class PeopleLab : Node3D
         var meshes = item.FindChildren("*", nameof(MeshInstance3D), true, false).OfType<MeshInstance3D>().ToList();
         if (item is MeshInstance3D self) meshes.Add(self);
         var own = meshes.ToDictionary(m => m, m => m.MaterialOverride);
+        var tipAlong = ItemTipAlong(item, meshes);
+        var front = ItemFrontPoints(item, meshes);
         // First person's own screen for the item views (ItemPxW: 16:9, so the lens is 90 degrees horizontal); the body
         // views' square frame comes back in the finally below, before the next figure draws.
         _vp!.Size = new Vector2I(ItemPxW, Px);
@@ -932,11 +995,39 @@ public partial class PeopleLab : Node3D
                 var mask = await Shot(path("mask_" + v.Name));
                 shots.Add((JsonNode?)("mask_" + v.Name));
                 var edges = EdgesTouched(mask);
+                // FW5 (review-2 note N22; request WE2h-1): the warning is for an item whose TIP or GRIP point leaves the
+                // frame. A real sword's grip runs on under the fist past the bottom edge, which first person draws
+                // (spec 5.14.4), so a mask touching the bottom edge alone is the item held as it is held, not a frame
+                // cutting what the sheet examines. The edges still go in the record (a sheet may read them); the
+                // F1b case this was written for - a square frame cutting the guard at the right edge - still warns:
+                // through the tip when the blade runs out past it, and through the points ahead of the grip
+                // (ItemFrontPoints) when only the guard's quillon is cut.
+                var grip = item.GlobalTransform.Origin;
+                var tip = item.GlobalTransform * new Vector3(tipAlong, 0f, 0f);
+                var gripIn = PointInFrame(grip);
+                var tipIn = PointInFrame(tip);
+                var xf = item.GlobalTransform;
+                var frontOut = front.Count(p => !PointInFrame(xf * p));
                 if (proj[v.Name] is JsonObject rec)
+                {
                     rec["edges"] = new JsonArray(edges.Select(e => (JsonNode?)e).ToArray());
-                if (edges.Count > 0)
-                    Warn($"[peoplelab] {f.Id}: {v.Name}'s item runs off the frame at the {string.Join(", ", edges)} edge(s); " +
-                         "part of the item cannot be examined (the hilt reads a tier's fittings, spec 12.1)");
+                    rec["tipAlong"] = Num(tipAlong);
+                    rec["tip"] = Px2(_cam.UnprojectPosition(tip));
+                    rec["gripIn"] = gripIn;
+                    rec["tipIn"] = tipIn;
+                    rec["front"] = front.Length;
+                    rec["frontOut"] = frontOut;
+                }
+                var outside = new List<string>();
+                if (!gripIn) outside.Add("the grip");
+                if (!tipIn) outside.Add("the tip");
+                if (frontOut > 0) outside.Add($"{frontOut} of the {front.Length} points ahead of the grip");
+                // The sentence names the edges the mask touches when it touches any; a point can also leave with no
+                // edge touched (behind the camera, or past an edge no drawn pixel reaches), and then it says only that.
+                if (outside.Count > 0)
+                    Warn($"[peoplelab] {f.Id}: {v.Name}'s item " +
+                         (edges.Count > 0 ? $"runs off the frame at the {string.Join(", ", edges)} edge{(edges.Count > 1 ? "s" : "")}" : "leaves the frame") +
+                         $" (outside it: {string.Join(", ", outside)}); part of the item cannot be examined (the hilt reads a tier's fittings, spec 12.1)");
             }
         }
         finally

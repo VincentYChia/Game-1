@@ -124,6 +124,12 @@ public static class BodyMesher
         /// <summary>The part baked for a grid of cell <paramref name="cell"/> (plan units) as MASS or DETAIL.</summary>
         BodyGeometry.Shape Bake(PartDef part, float cell, bool detail);
 
+        /// <summary>FW5 (request WE2a-1): the part baked as DETAIL at the recipe's DETAIL floors (the literals unless a
+        /// finer level lowered one). A DEFAULT member that ignores the floors, so a stand-in source (BodyMesherTests'
+        /// analytic shapes, which have no profile or stations to floor) keeps compiling and meshing as it did; the
+        /// production source overrides it.</summary>
+        BodyGeometry.Shape Bake(PartDef part, float cell, bool detail, BodyGeometry.DetailFloors floors) => Bake(part, cell, detail);
+
         /// <summary>The arc fraction of control point <paramref name="ctrlIndex"/> on bone <paramref name="boneId"/>:
         /// where that joint's skin band is centred (spec 3.8).</summary>
         float JointS(string boneId, int ctrlIndex);
@@ -141,6 +147,9 @@ public static class BodyMesher
         }
 
         public BodyGeometry.Shape Bake(PartDef part, float cell, bool detail) => BodyGeometry.Bake(part, _splines, cell, detail);
+
+        public BodyGeometry.Shape Bake(PartDef part, float cell, bool detail, BodyGeometry.DetailFloors floors)
+            => BodyGeometry.Bake(part, _splines, cell, detail, floors);
 
         public float JointS(string boneId, int ctrlIndex)
             => _splines.TryGetValue(boneId, out var s)
@@ -519,12 +528,17 @@ public static class BodyMesher
             CheckSwitches(r);
             _sw = new BodyGeometry.EmitSwitches(r.BlobMax ?? BodyGeometry.BlobMaxDefault, r.SlabMax ?? BodyGeometry.SlabMaxDefault,
                                                 r.RingSnap, r.CreaseDeg);
+            _floors = new BodyGeometry.DetailFloors(r.DetailSpacingMin ?? BodyGeometry.SpacingMinDefault,
+                                                    r.DetailHalfMin ?? BodyGeometry.HalfMinDefault);
 
             (_class, _flame, _probe, _extent) = Classify();
         }
 
         /// <summary>The recipe's emitter switches (F2c), read once: every DETAIL emit of this build passes them.</summary>
         private readonly BodyGeometry.EmitSwitches _sw;
+        /// <summary>FW5 (request WE2a-1): the recipe's DETAIL floors (the literals unless it lowered one), passed to the
+        /// DETAIL bake only; the MASS bake and the classification probe bake at the literals.</summary>
+        private readonly BodyGeometry.DetailFloors _floors;
 
         /// <summary>
         /// Piece mode's inputs (spec 5.2 items 1-2) are refused loudly when malformed rather than meshed at a
@@ -584,6 +598,13 @@ public static class BodyMesher
                 throw new InvalidOperationException($"recipe '{r.EnemyId}' CreaseDeg {cd} must lie strictly between 0 and 180 degrees (spec 5.12.2)");
             if (r.SharpDeg is { } sd && !(sd > 0f && sd < 180f))
                 throw new InvalidOperationException($"recipe '{r.EnemyId}' SharpDeg {sd} must lie strictly between 0 and 180 degrees (FW1, spec 5.12.2)");
+            // FW5 (request WE2a-1): a floor is only ever LOWERED by a finer level; one above the literal would coarsen
+            // every small DETAIL part of that recipe, a downgrade lever D187 forbids, so it is refused like a cap under
+            // its emitter's floor.
+            if (r.DetailSpacingMin is { } dsm && !(dsm > 0f && dsm <= BodyGeometry.SpacingMinDefault))
+                throw new InvalidOperationException($"recipe '{r.EnemyId}' DetailSpacingMin {dsm} must lie in (0, {BodyGeometry.SpacingMinDefault}]: a DETAIL loft's station-spacing floor is only lowered (FW5, request WE2a-1)");
+            if (r.DetailHalfMin is { } dhm && !(dhm > 0f && dhm <= BodyGeometry.HalfMinDefault))
+                throw new InvalidOperationException($"recipe '{r.EnemyId}' DetailHalfMin {dhm} must lie in (0, {BodyGeometry.HalfMinDefault}]: a DETAIL shape's half-extent floor is only lowered (FW5, request WE2a-1)");
             foreach (var p in r.Parts)
                 if (p.Lods is { } mask)
                 {
@@ -942,7 +963,7 @@ public static class BodyMesher
             Parallel.For(0, detailIdx.Length, _par, j =>
             {
                 var i = detailIdx[j];
-                var shape = _baker.Bake(_r.Parts[i], cell, true);
+                var shape = _baker.Bake(_r.Parts[i], cell, true, _floors);
                 shapes[i] = shape;
                 prepared[j] = PrepareDetail(geo, i, cell, ringScale);
             });

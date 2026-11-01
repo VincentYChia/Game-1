@@ -69,18 +69,42 @@ public sealed record InkRegion(float U0, float U1, float V0, float V1, string Ki
 /// DRAWING over its whole chart (<see cref="FieldEverywhere"/>: sentinel bounds, wrap 0), so equal drawings on different
 /// pieces are exact duplicates and merge into one record (about one per material family); field-pattern records go
 /// first in the table and never step; only ornament steps down (spec 3.7.7 step 6); and the index is a byte (CUSTOM3.r)
-/// and a float (CUSTOM2.w), so 64 records cost nothing at the vertex and 3 KB per look on the GPU (64 x 48 B).
+/// and a float (CUSTOM2.w), so the records cost nothing at the vertex and only their packed floats on the GPU.
+///
+/// FW5 (review-2 note N19; RV4R2-62): THE TABLE IS 252 RECORDS, RAISED TOWARD ITS BYTE INDEX. FW1's 64 could not hold a
+/// layered heavy figure's ornament: AR1a-fix measured the toy heavy at 104 records at T3 and 171 at T4, so on CP1's
+/// pictures the rivets, engraved borders and mail rings over the cap drew the marked MISS colour or a stepped ornament -
+/// a layout constant deciding what a T4 look may wear. The byte index admits 254 records (0-253; 254 is the miss, 255
+/// no region), and the only cost of more is the detail material's uniform block, which Vulkan guarantees to 16,384
+/// bytes (maxUniformBufferRange): at 252 records the table is 12,096 B, and PeopleShaderSourceTests computes every detail
+/// variant's whole block (std140, as Godot lays a material's uniforms out) under that bound, so the number is probed on
+/// every run, never assumed. A look whose table would need an ornament step is now a LAYOUT FAILURE the tests and the
+/// step closes report (<see cref="LayoutFailures"/>, D176, spec 13.2); the runtime keeps FW1's posture, a step printed
+/// and an over-cap record drawn in the miss colour, never a truncation. Past 252 is FW6's work (one record per distinct
+/// drawing, then per-piece tables) and then the owner's question.
 /// </summary>
 public static class InkRegions
 {
-    /// <summary>Records per look (D176 as FW1 amends it: the index is a byte, so the table is sized by its GPU cost, 64 x
-    /// 48 B = 3 KB; <c>budgets.inkRegionsPerLook</c> is 64 and may not exceed this). The detail shaders size their region
-    /// array and their region tests from this number (<see cref="ComposeShader"/>), never from a literal.</summary>
-    public const int MaxRecords = 64;
+    /// <summary>Records per look (D176 as FW1 and FW5 amend it: the index is a byte, so the table is sized by its GPU
+    /// cost, 252 x 48 B = 12,096 B of the material's uniform block, which stays under Vulkan's guaranteed 16,384 B with
+    /// every other uniform the detail variants carry - the one check that can move this number;
+    /// <c>budgets.inkRegionsPerLook</c> is 252 and may not exceed this, and this may never exceed
+    /// <see cref="MissByte"/> - 1). The detail shaders size their region array and their region tests from this number
+    /// (<see cref="ComposeShader"/>), never from a literal.</summary>
+    public const int MaxRecords = 252;
     /// <summary>Floats per packed record: all twelve used (the wrap since JF, the surface code since FW1).</summary>
     public const int FloatsPerRecord = 12;
-    /// <summary>Bytes per packed record (spec 5.12.4: 64 x 48 B per look).</summary>
+    /// <summary>Bytes per packed record (spec 5.12.4: <see cref="MaxRecords"/> x 48 B per look).</summary>
     public const int BytesPerRecord = FloatsPerRecord * sizeof(float);
+
+    /// <summary>FW5 (N19): the bytes the whole packed table takes in a detail material's uniform block (every element of
+    /// a vec4 array is 16 B, so the packed floats and the block agree): 252 x 48 = 12,096.</summary>
+    public const int TableBytes = MaxRecords * BytesPerRecord;
+
+    /// <summary>FW5 (N19): the uniform block size every Vulkan device guarantees (maxUniformBufferRange, 16,384 B). A
+    /// detail material's block - the table and every other uniform the variant declares - stays at or under it, so the
+    /// people draw on the least device the engine runs on, not only on the build machine (PeopleShaderSourceTests).</summary>
+    public const int GuaranteedUniformBlockBytes = 16384;
 
     /// <summary>The field-region index of a vertex that is in no region (CUSTOM3.r).</summary>
     public const byte NoRegionByte = 255;
@@ -225,7 +249,7 @@ public static class InkRegions
     {
         ArgumentNullException.ThrowIfNull(wanted);
         if (cap is < 0 or > MaxRecords)
-            throw new ArgumentOutOfRangeException(nameof(cap), cap, $"an INK region table holds at most {MaxRecords} records (D176 as FW1 amends it: 64 x 48 B per look)");
+            throw new ArgumentOutOfRangeException(nameof(cap), cap, $"an INK region table holds at most {MaxRecords} records (D176 as FW1 and FW5 amend it: {MaxRecords} x 48 B per look)");
         var input = wanted.ToList();
         var table = new List<InkRegion>(input.Count);
         map = new int[input.Count];
@@ -328,6 +352,28 @@ public static class InkRegions
     private static InkRegion Union(InkRegion a, InkRegion b)
         => a with { U0 = Math.Min(a.U0, b.U0), U1 = Math.Max(a.U1, b.U1), V0 = Math.Min(a.V0, b.V0), V1 = Math.Max(a.V1, b.V1) };
 
+    /// <summary>
+    /// FW5 (review-2 note N19 item 3): what a look's table would LOSE at <paramref name="cap"/>, one line each - every
+    /// ornament step <see cref="Build(IEnumerable{InkRegion}, int, out int[])"/> would take (a stepped drawing is a
+    /// drawing the look no longer wears as designed) and, when the steps still do not fit, the records over the cap (the
+    /// marked miss). Empty when every wanted record keeps its own kind. WHY a separate reader and not a flag on Build:
+    /// Build is the runtime's, and the runtime keeps FW1's posture (step, print, never truncate); the tests of a look
+    /// (T101's look half) and the step closes read THIS and fail on any line, so a look that would need a step is a red
+    /// layout failure (D176, spec 13.2) and the cap is widened or the owner is asked with the numbers - never a silent
+    /// ornament step on a shipped look. A pure function of the wanted list and the cap.
+    /// </summary>
+    public static IReadOnlyList<string> LayoutFailures(IEnumerable<InkRegion> wanted, int cap)
+    {
+        ArgumentNullException.ThrowIfNull(wanted);
+        var input = wanted.ToList();
+        var (table, degraded, over) = Build(input, cap, out _);
+        var lines = new List<string>(degraded.Count + 1);
+        foreach (var step in degraded) lines.Add($"layout: {step} (a step the look's design did not ask for)");
+        if (over)
+            lines.Add($"layout: the table wants {table.Count} records after every step, over the cap of {cap} (the records past it draw the marked miss)");
+        return lines;
+    }
+
     /// <summary>The table packed into <see cref="MaxRecords"/> x <see cref="FloatsPerRecord"/> floats in the layout
     /// above; unused records are all zero (kind 0 with zero bounds covers nothing).</summary>
     public static float[] Pack(IReadOnlyList<InkRegion> table)
@@ -367,7 +413,7 @@ public static class InkRegions
 
     /// <summary>
     /// FW1 (review-2 notes N16 item 3 and N17): the detail shader text with its table sizes written in from the ONE
-    /// source of each: the region array is <see cref="MaxRecords"/> x 3 vec4 and every region test compares with
+    /// source of each: the region array is <see cref="MaxRecords"/> x 3 vec4 (756 since FW5) and every region test compares with
     /// <see cref="MaxRecords"/> (JF's literal 48 and 16 are gone, so a table and its shader can never disagree); the
     /// over-cap index is <see cref="MissByte"/>; the sign stamp's array is two vec4 per shape word of the LOADED
     /// visual-rows.json (<see cref="SignStamp.Table"/>) and its index clamps to the last of them. PeopleShaders composes

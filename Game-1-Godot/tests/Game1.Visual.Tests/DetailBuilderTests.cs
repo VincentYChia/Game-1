@@ -1415,8 +1415,9 @@ public class DetailBuilderTests
     /// says <c>"along": "repeat"</c> places at least three copies at T1 and more at T4, its pitch exactly the density law
     /// on 3 copy footprints (the bead's and the point's footprint is their height: independent arithmetic here), the count
     /// round(arc / pitch); every copy is its own rigid template (never one swept ring: the bead stays a blob), the same
-    /// size at T4 as its call's height says (not bigger), and the point is sharper by the tip ratio on the SAME base
-    /// (height = tipRatio x size, base half = 0.5 x size, at a point anchor too). The comb (an edge form) still runs as
+    /// size at T4 as its call's height says (not bigger), and the point is sharper by the tip ratio AT THE SAME OUTWARD
+    /// EXTENT (FW5, note N20: height = size x length[t], base half = 0.5 x size / r, at a point anchor too; FW3a read
+    /// the ratio as a height, twice as tall at T4, which is now the red fixture). The comb (an edge form) still runs as
     /// one instance, and a point form on an OPEN line still runs along it. Mutations (FW3a's records): the repeat branch
     /// off (one ring again), the pitch read without the density law (T1 and T4 equal), the copies swept, and the base
     /// read from the lengthened height each turn this red.
@@ -1488,7 +1489,7 @@ public class DetailBuilderTests
         Assert.Equal("span", Assert.Single(one.Runs).Rule);
         Assert.Single(one.Instances);
 
-        // At a POINT the same law: the tip ratio lengthens the point on its own base.
+        // At a POINT the same law: the tip ratio narrows the point's base under a constant height (FW5, N20).
         for (var tier = 1; tier <= 4; tier++)
         {
             var at = DetailBuilder.Build(DetailFixture.Host("fix.plate.slab", tier), [DetailFixture.Call("fix.plate.slab", "crest", "point", "point.apex", new JsonObject { ["height"] = 0.05 })], Lib, null);
@@ -1496,19 +1497,216 @@ public class DetailBuilderTests
         }
     }
 
-    /// <summary>A crest point's loft (FW3a): its height is the tip ratio times its size, its base half 0.5 x its size on
-    /// both axes - sharper by tier on the same base, never a bigger point.</summary>
+    /// <summary>
+    /// A crest point's loft under FW5's law (review-2 note N20; D190 "closer and sharper, not bigger", D120's length law):
+    /// its height is its size x <c>length</c>[t] (Q7's 1.00-1.06, the one tier row that may lengthen a form), and the tip
+    /// ratio r = <c>tipRatio.crest</c>[t] / [T1] NARROWS its base: base half = 0.5 x size / r on both axes, within 2% (the
+    /// parts are written to 6 decimals). Its outward extent from the host along the anchor normal is that height above its
+    /// sunk root. FW3a's law (height = tipRatio x size on an unchanged base, "twice as tall at T4") is the red fixture:
+    /// restored, it reads as <see cref="Fw3aTwiceAsTall"/>, which must be FALSE above T1 (at T1 both ratios are 1 and the
+    /// laws agree).
+    /// </summary>
     private static void AssertSharperNotBigger(DetailBuilder.ModuleInstance inst, int tier, string where)
     {
         var pt = Assert.Single(inst.Parts);
         Assert.Equal("loft", pt["kind"]?.GetValue<string>());
         var ctrl = pt["ctrl"]!.AsArray().Select(DetailFixture.V).ToList();
         var height = (ctrl[^1] - ctrl[0]).Length();
-        var ratio = TierQuality.Number("tipRatio.crest", tier, Lib);
-        Assert.True(Math.Abs(height - ratio * inst.Size) < 1e-4, $"{where}: the point is {height:0.#####} tall, the tip ratio {ratio:0.###} x its size {inst.Size:0.#####} says {ratio * inst.Size:0.#####}");
+        var length = TierQuality.Number(DetailBuilder.LengthRow, tier, Lib);
+        Assert.True(Math.Abs(height - length * inst.Size) < 1e-4, $"{where}: the point is {height:0.#####} tall; its size {inst.Size:0.#####} x length[T{tier}] {length:0.###} says {length * inst.Size:0.#####} (sharper never lengthens a point, N20)");
+        // Its outward extent is that height less the root it is sunk by (C-4's rootIn x L, so nothing floats): the root
+        // sits at or under the host surface, and the tip stands straight out along the anchor normal from it.
+        var sink = (ctrl[0] - inst.P).Dot(inst.N);
+        Assert.True(sink <= 1e-6, $"{where}: the point's root stands {sink:0.#####} off the host (it must be sunk into it, never float)");
+        var reach = (ctrl[^1] - inst.P).Dot(inst.N);
+        Assert.True(Math.Abs(reach - (sink + length * inst.Size)) < 1e-4, $"{where}: the point reaches {reach:0.#####} out along the anchor normal, not its height {length * inst.Size:0.#####} above its root at {sink:0.#####}");
+        var r = TierQuality.Number("tipRatio.crest", tier, Lib) / TierQuality.Number("tipRatio.crest", GearGrammar.MinTier, Lib);
+        var want = 0.5 * inst.Size / r;
         var baseRow = pt["prof"]!.AsArray()[0]!.AsArray();
-        Assert.True(Math.Abs(baseRow[1]!.GetValue<double>() - 0.5 * inst.Size) < 1e-5 && Math.Abs(baseRow[2]!.GetValue<double>() - 0.5 * inst.Size) < 1e-5,
-                    $"{where}: the point's base half is {baseRow[1]} x {baseRow[2]}, not 0.5 x its size {inst.Size:0.#####} (a bigger point, not a sharper one)");
+        var (by, bz) = (baseRow[1]!.GetValue<double>(), baseRow[2]!.GetValue<double>());
+        Assert.True(Math.Abs(by - want) <= 0.02 * want && Math.Abs(bz - want) <= 0.02 * want,
+                    $"{where}: the point's base half is {by} x {bz}, not 0.5 x its size {inst.Size:0.#####} / r {r:0.###} = {want:0.#####} within 2% (sharpness narrows the base, N20)");
+        Assert.False(tier > GearGrammar.MinTier && Fw3aTwiceAsTall(inst, tier), $"{where}: FW3a's law is back - the point stands tipRatio x its size tall ({height:0.#####}), bigger at T{tier}, not sharper");
+    }
+
+    /// <summary>FW3a's superseded law, kept as the fixture N20 names ("FW3a's 2x-tall copy restored ... is red"): a point
+    /// whose height is <c>tipRatio.crest</c>[t] x its size. True of a FW3a-built point above T1, false of a FW5 one.</summary>
+    private static bool Fw3aTwiceAsTall(DetailBuilder.ModuleInstance inst, int tier)
+    {
+        var pt = inst.Parts[0];
+        var ctrl = pt["ctrl"]!.AsArray().Select(DetailFixture.V).ToList();
+        var height = (ctrl[^1] - ctrl[0]).Length();
+        return Math.Abs(height - TierQuality.Number("tipRatio.crest", tier, Lib) * inst.Size) < 1e-4;
+    }
+
+    /// <summary>
+    /// How far an instance's parts reach from the host surface along the anchor normal (host units): the farthest point
+    /// of any part from the instance's anchor sample along its normal. A rigid loft reaches to its farthest control
+    /// point (its profile lies across the run, not along the normal); a SWEPT loft's control line runs along the edge
+    /// at the part's centre height, so its profile half is added; a slab its centre plus its x half (the crest box's x
+    /// is the normal, PlaceTemplate's rot); a blob its centre plus its x radius; a facet its centre plus its tip height.
+    /// Any other kind is a throw: a part this cannot size would pass the extent law for free.
+    /// </summary>
+    private static double OutwardExtent(DetailBuilder.ModuleInstance inst, bool swept)
+    {
+        var best = double.MinValue;
+        foreach (var part in inst.Parts)
+        {
+            var kind = part["kind"]?.GetValue<string>() ?? "";
+            double Along(JsonNode? p) => (DetailFixture.V(p) - inst.P).Dot(inst.N);
+            double e = kind switch
+            {
+                "loft" => part["ctrl"]!.AsArray().Max(Along)
+                          + (swept ? part["prof"]!.AsArray().Max(q => Math.Max(q![1]!.GetValue<double>(), q[2]!.GetValue<double>())) : 0.0),
+                "slab" => Along(part["center"]) + DetailFixture.V(part["half"]).X,
+                "blob" => Along(part["center"]) + DetailFixture.V(part["radii"]).X,
+                "facet" => Along(part["center"]) + part["tip"]![0]!.GetValue<double>(),
+                _ => throw new InvalidOperationException($"{inst.Module}/{inst.Variant}: a {kind} part, which OutwardExtent cannot size"),
+            };
+            best = Math.Max(best, e);
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// T48 (a)'s module-extent clause, the one place it is decided: tier t's outward extent over T1's is at most
+    /// length[t] (Q7's gentle law, the one tier row that may lengthen a form) and never under 1 (tier is quality, not
+    /// bulk, and not a cut). <paramref name="reach"/> is indexed by tier (1-4; [0] unused), in whatever unit the caller
+    /// measured (<paramref name="unit"/> names it in the message).
+    /// </summary>
+    private static void AssertExtentLaw(double[] reach, double[] length, string label, string unit)
+    {
+        for (var tier = 2; tier <= 4; tier++)
+        {
+            var ratio = reach[tier] / reach[1];
+            Assert.True(ratio <= length[tier] + 1e-3 && ratio >= 1 - 1e-3,
+                        $"{label}: reaches {reach[tier]:0.#####} {unit} out at T{tier} against {reach[1]:0.#####} at T1 (x{ratio:0.###}); the law allows at most length[T{tier}] {length[tier]:0.###}, and never less (tier is quality, not bulk, not a cut)");
+        }
+    }
+
+    /// <summary>
+    /// FW5 (review of FW5w, minor 3): THE EXTENT LAW'S RATIO CLAUSE IS RED ON ITS OWN. In the module test the point form
+    /// meets <see cref="AssertSharperNotBigger"/> first, so FW3a's law restored there never reaches the ratio clause;
+    /// these are its own fixtures, in the shipped rows' numbers: a form whose reach follows Q7's length row is green, one
+    /// that grows by the crest's tip ratio (FW3a's law on any form, 2x at T4) is red at the top, and one that shrinks by it
+    /// (a tier read as a cut) is red at the bottom.
+    /// </summary>
+    [Fact]
+    [Trait(PeopleTestGates.Trait, PeopleTestGates.Gate)]
+    public void TheExtentLawIsRedOnAFormThatGrowsOrShrinksWithTier()
+    {
+        var length = Enumerable.Range(0, 5).Select(t => t == 0 ? 1.0 : TierQuality.Number(DetailBuilder.LengthRow, t, Lib)).ToArray();
+        var tip = Enumerable.Range(0, 5).Select(t => t == 0 ? 1.0 : TierQuality.Number("tipRatio.crest", t, Lib) / TierQuality.Number("tipRatio.crest", GearGrammar.MinTier, Lib)).ToArray();
+        Assert.True(tip[4] > length[4] + 0.1, $"the fixture needs a tip ratio well above the length row (T4: {tip[4]} against {length[4]})");
+        AssertExtentLaw(length.Select(l => 0.7 * l).ToArray(), length, "fixture.lengthRow", "sizes");
+        var grows = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertExtentLaw(tip.Select(r => 0.7 * r).ToArray(), length, "fixture.grows", "sizes"));
+        Assert.Contains("the law allows at most length[T2]", grows.Message);
+        _out.WriteLine($"red as it must be: {grows.Message.Split('\n')[^1]}");
+        var shrinks = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertExtentLaw(tip.Select(r => 0.7 / r).ToArray(), length, "fixture.shrinks", "sizes"));
+        Assert.Contains("fixture.shrinks", shrinks.Message);
+        _out.WriteLine($"red as it must be: {shrinks.Message.Split('\n')[^1]}");
+    }
+
+    /// <summary>
+    /// FW5 (review-2 note N20; T48 (a)'s module-extent clause, first green here): ACROSS T1-T4 EVERY SIL MODULE
+    /// PLACEMENT'S OUTWARD EXTENT CHANGES BY AT MOST length[t]. The crest is the one SIL module (its ladder is sil at
+    /// every level, so a second one must be added here the day it exists); every variant is placed at a point anchor of
+    /// the plate and round the two closed rims FW3a's sheet uses (a worn cuff and a held shield's rim), and each tier's
+    /// farthest reach along the anchor normal (<see cref="OutwardExtent"/>, per unit of each copy's placed size, so the
+    /// precision axis's T1 size jitter is not read as extent) is within length[t] of T1's - never shorter either: tier is
+    /// quality, not bulk, and not a cut. The point form narrows its base by the tip ratio instead
+    /// (<see cref="AssertSharperNotBigger"/>); FW3a's law restored (the height x the ratio, twice as tall at T4) is red
+    /// there. THE RIVET'S POINT HEAD follows the same rule (hOverR naming the row): its height is R0 x row[T1] at every
+    /// tier, R0 the placed size (a worn rivet's is rOverPitch x the pitch, so the density law already makes a T4 row's
+    /// heads smaller as it sets them closer - that is the density law's, measured by the rivet tests, not the tip
+    /// ratio's), its radius R = H / row[t], so H / R is the row at every tier and H / R0 never moves; the dome (a
+    /// numeric hOverR) is the shape it was, H = 0.55 R, at every tier. The rim pitch is the density law's as before (the repeat test), so a higher tier is
+    /// copies closer and sharper on the same rim at the same height - D190's "closer and sharper, not bigger".
+    /// </summary>
+    [Fact]
+    [Trait(PeopleTestGates.Trait, PeopleTestGates.Gate)]
+    public void ASilModulesOutwardExtentIsConstantAcrossTiers()
+    {
+        var sil = Lib.Modules.Where(m => new[] { m.Value.Depth.V, m.Value.Depth.LodH, m.Value.Depth.Lod0, m.Value.Depth.Lod1, m.Value.Depth.Lod2 }
+                                                .Any(l => l.Contains("sil"))).Select(m => m.Key).ToList();
+        Assert.Equal(["crest"], sil);
+        var crest = Lib.Modules["crest"];
+        var length = Enumerable.Range(0, 5).Select(t => t == 0 ? 1.0 : TierQuality.Number(DetailBuilder.LengthRow, t, Lib)).ToArray();
+        Assert.True(length[4] > length[1] && length[4] <= 1.1, $"length[T4] {length[4]} is not Q7's gentle law");
+        var placements = new (string Id, string At, double? Height)[]
+        {
+            ("fix.plate.slab", "point.apex", 0.05), ("fix.band.R", "edge.cuff.0", 0.02), ("fix.shield", "edge.rim", null),
+        };
+        var rows = 0;
+        foreach (var (id, at, height) in placements)
+            foreach (var variant in crest.VariantWords.Where(w => crest.Variants[w]["parts"] is JsonArray))
+            {
+                var reach = new double[5];
+                var raw = new double[5];
+                var anchorIsPoint = false;
+                for (var tier = 1; tier <= 4; tier++)
+                {
+                    var host = DetailFixture.Host(id, tier);
+                    var p = height is { } h ? new JsonObject { ["height"] = h } : new JsonObject();
+                    var o = DetailBuilder.Build(host, [DetailFixture.Call(id, "crest", variant, at, p)], Lib, null);
+                    var where = $"{id} T{tier} crest/{variant}@{at}";
+                    Assert.True(o.Notices.Count == 0, $"{where}: {string.Join("; ", o.Notices)}");
+                    var drawn = o.Instances.Where(i => i.Parts.Count > 0).ToList();
+                    Assert.NotEmpty(drawn);
+                    var anchor = host.Anchors.Anchors.Single(a => DetailBuilder.FullName(a) == at);
+                    var swept = anchor.Kind != GearGrammar.AnchorKind.Point && o.Runs.Count > 0 && o.Runs[0].Rule == "span";
+                    // In units of each copy's own placed size: the precision axis jitters a regular copy's size by up to
+                    // 12% at T1 and none at T4 (tiers.jitter), so a raw maximum over the copies of a rim would read that
+                    // hand-made spread as a change of extent. Per unit of size, only the shape's own law is measured.
+                    reach[tier] = drawn.Max(i => OutwardExtent(i, swept) / i.Size);
+                    raw[tier] = drawn.Max(i => OutwardExtent(i, swept));
+                    anchorIsPoint = anchor.Kind == GearGrammar.AnchorKind.Point;
+                    Assert.True(reach[tier] > 0, $"{where}: reaches {reach[tier]} out");
+                    if (variant == "point") foreach (var inst in drawn) AssertSharperNotBigger(inst, tier, where);
+                }
+                AssertExtentLaw(reach, length, $"{id} crest/{variant}@{at}", "sizes");
+                // AT A POINT NOTHING JITTERS (EmitRun jitters a regular run's pitch, even or count slots; a point is
+                // one slot that never moves or resizes), so there the RAW extent, in host units, is held to the same
+                // law: a form that grew with tier THROUGH ITS PLACED SIZE (a tier law in SizeOf) divides out of the
+                // per-size reach above and would pass it, and is red here. Round a rim, where T1's copies jitter, the
+                // same SizeOf sets the size and APointFormRepeatsRoundAClosedRim's same-size clause (a T4 copy is the
+                // call's own size) holds it.
+                if (anchorIsPoint) AssertExtentLaw(raw, length, $"{id} crest/{variant}@{at} (raw)", "host units");
+                _out.WriteLine($"{id} crest/{variant}@{at}: reach (in sizes) {string.Join("/", reach.Skip(1).Select(r => r.ToString("0.#####")))} at T1-T4 (length {string.Join("/", length.Skip(1).Select(l => l.ToString("0.###")))})");
+                rows++;
+            }
+        Assert.True(rows >= 3 * 10, $"{rows} rows measured");
+
+        // The rivet's point head: the same row as a shape ratio at a constant height; the dome a shape as before.
+        var row = TierQuality.Number("tipRatio.crest", GearGrammar.MinTier, Lib);
+        var hAtT1 = new Dictionary<string, double>();
+        foreach (var head in new[] { "point", "dome" })
+            for (var tier = 1; tier <= 4; tier++)
+            {
+                var o = DetailBuilder.Build(DetailFixture.Host("fix.plate.slab", tier), [DetailFixture.Call("fix.plate.slab", "rivet", head, "point.apex")], Lib, null);
+                var where = $"fix.plate.slab T{tier} rivet/{head}@point.apex";
+                Assert.True(o.Notices.Count == 0, $"{where}: {string.Join("; ", o.Notices)}");
+                var inst = Assert.Single(o.Instances.Where(i => i.Parts.Count > 0));
+                var pt = Assert.Single(inst.Parts);
+                Assert.Equal("loft", pt["kind"]?.GetValue<string>());
+                var ctrl = pt["ctrl"]!.AsArray().Select(DetailFixture.V).ToList();
+                var H = (ctrl[^1] - inst.P).Dot(inst.N);
+                var R = pt["prof"]!.AsArray()[0]!.AsArray()[1]!.GetValue<double>();   // the profile's first row is the full radius (r 1.0)
+                if (head == "point")
+                {
+                    // H = R0 x row[T1] (R0 the placed size), the same at every tier; R = H / row[t].
+                    Assert.True(Math.Abs(H - row * inst.Size) < 1e-5, $"{where}: the head is {H:0.#####} tall, not row[T1] {row} x its size {inst.Size:0.#####}");
+                    var wantR = H / TierQuality.Number("tipRatio.crest", tier, Lib);
+                    Assert.True(Math.Abs(R - wantR) <= 0.02 * wantR, $"{where}: the head's radius is {R:0.#####}, not H / row[T{tier}] = {wantR:0.#####} within 2%");
+                    Assert.False(tier > GearGrammar.MinTier && Math.Abs(H - TierQuality.Number("tipRatio.crest", tier, Lib) * inst.Size) < 1e-5,
+                                 $"{where}: FW3a's law is back - the head stands row[T{tier}] x its size tall");
+                }
+                else Assert.True(Math.Abs(H - 0.55 * R) < 1e-5, $"{where}: a dome is {H:0.#####} tall on a radius {R:0.#####}, not 0.55 R (a numeric hOverR is a shape, unchanged)");
+                // Per unit of the placed size: the tip ratio never lengthens a head (the size itself is the density law's).
+                if (tier == 1) hAtT1[head] = H / inst.Size;
+                else Assert.True(Math.Abs(H / inst.Size - hAtT1[head]) < 1e-4, $"{where}: the head is {H / inst.Size:0.#####} of its placed size tall at T{tier} against {hAtT1[head]:0.#####} at T1");
+                _out.WriteLine($"{where}: H {H:0.#####} R {R:0.#####} H/R {H / R:0.###}");
+            }
     }
 
     /// <summary>

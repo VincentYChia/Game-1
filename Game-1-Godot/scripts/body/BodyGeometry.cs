@@ -59,6 +59,34 @@ public static class BodyGeometry
         public static readonly EmitSwitches Default = new(BlobMaxDefault, SlabMaxDefault, null, null);
     }
 
+    /// <summary>The DETAIL loft's station-spacing floor (plan tiles): today's literal of the spec 3.2 resample
+    /// (<c>spacing = max(0.02, max(1.4 cell, 0.8 minT))</c>), kept as the default by the same rule as
+    /// <see cref="BlobMaxDefault"/>: a config key would move every body at once.</summary>
+    public const float SpacingMinDefault = 0.02f;
+
+    /// <summary>The half-extent floor of every shape (plan tiles): a loft's profile halves, a blob's radii, a slab's
+    /// halves, a facet's radius and half depth are never read under it (spec 3.2's "0.002 floor"), the default by the
+    /// same rule as <see cref="BlobMaxDefault"/>.</summary>
+    public const float HalfMinDefault = 0.002f;
+
+    /// <summary>
+    /// FW5 (request WE2a-1; the F2c precedent of <see cref="EmitSwitches"/>, fact 169): the two floors a recipe may
+    /// LOWER for its DETAIL parts. <paramref name="SpacingMin"/> stands in for the literal 0.02 of the DETAIL loft's
+    /// station spacing, <paramref name="HalfMin"/> for the literal 0.002 of every DETAIL shape's half extent (loft
+    /// profile halves, blob radii, slab halves, facet radius and half depth). <see cref="Default"/> is exactly today's
+    /// literals, which is what every enemy, every legacy people recipe and every LOD0-LOD2 recipe gets, so their
+    /// meshes are byte-identical (T16, every [peoplehash] line). WHY: at the held V level (cell 0.004, D144) the two
+    /// literals, not the cell, set every small loft - a grip's roll meshed as a hexagon, a wire wrap as a pentagonal
+    /// zig-zag, a fuller's 0.0015 ribs drawn 0.004 tall, a serration's teeth as rods - on the most-watched object in
+    /// the game (first person, spec 3.9.0); the V recipe lowers both from <c>weapon-models.json</c>'s cell row, and a
+    /// finer level may lower them too (LOD-H, LOD-V). A floor is only ever lowered: the mesher refuses one above the
+    /// default (CheckSwitches), because a higher floor is a coarsening lever, which D187 forbids.
+    /// </summary>
+    public sealed record DetailFloors(float SpacingMin, float HalfMin)
+    {
+        public static readonly DetailFloors Default = new(SpacingMinDefault, HalfMinDefault);
+    }
+
     /// <summary>
     /// Spec 3.1: a DETAIL emitter's ring count at a LOD, <paramref name="lod0Count"/> (the emitter's own spec 3.5
     /// count at this LOD's cell) times <paramref name="ringScale"/> (1 at LOD0, mesher.lod1RingScale at LOD1 and
@@ -76,20 +104,24 @@ public static class BodyGeometry
     /// depends on the cell and on whether the part is meshed as DETAIL (<paramref name="detail"/>). The
     /// resolver bakes generator hosts at cell 0, the finest spacing the formula allows, because it has no grid.
     /// </summary>
-    public static Shape Bake(PartDef part, IReadOnlyDictionary<string, BoneSpline> bones, float cell, bool detail)
+    public static Shape Bake(PartDef part, IReadOnlyDictionary<string, BoneSpline> bones, float cell, bool detail,
+                             DetailFloors? floors = null)
     {
         ArgumentNullException.ThrowIfNull(part);
         ArgumentNullException.ThrowIfNull(bones);
+        // FW5 (request WE2a-1): the recipe's floors, which only the mesher's DETAIL bake passes; every other caller
+        // (the MASS bake, the resolver's generator hosts, the probe) bakes at the literals.
+        var fl = floors ?? DetailFloors.Default;
         // A negative or non-finite cell would make the spacing formula of spec 3.2 meaningless; the resolver's
         // cell 0 is legal and means "the finest spacing the formula allows".
         if (!float.IsFinite(cell) || cell < 0f)
             throw new ArgumentOutOfRangeException(nameof(cell), cell, "cell must be finite and >= 0 (spec 3.2)");
         return part switch
         {
-            LoftDef l => new LoftPart(l, bones, cell, detail),
-            BlobDef b => new BlobPart(b),
-            SlabDef s => new SlabPart(s),
-            FacetDef f => new FacetPart(f),
+            LoftDef l => new LoftPart(l, bones, cell, detail, fl),
+            BlobDef b => new BlobPart(b, fl),
+            SlabDef s => new SlabPart(s, fl),
+            FacetDef f => new FacetPart(f, fl),
             MembraneDef m => new MembranePart(m, cell),
             _ => throw new ArgumentException($"part '{part.Id}' has no geometry kind (the five kinds are closed, spec 2.2)", nameof(part)),
         };
@@ -837,9 +869,15 @@ public static class BodyGeometry
         private readonly ThetaSection[]? _tt;
         private readonly float _ttMax;
 
-        public LoftPart(LoftDef d, IReadOnlyDictionary<string, BoneSpline> bones, float cell, bool detail) : base(d)
+        /// <summary>FW5 (request WE2a-1): the half-extent floor this loft's profile is read at, the recipe's
+        /// <see cref="DetailFloors.HalfMin"/> on a DETAIL bake and the literal 0.002 everywhere else.</summary>
+        private readonly float _halfMin;
+
+        public LoftPart(LoftDef d, IReadOnlyDictionary<string, BoneSpline> bones, float cell, bool detail, DetailFloors? floors = null) : base(d)
         {
             _d = d;
+            var fl = floors ?? DetailFloors.Default;
+            _halfMin = fl.HalfMin;
             if (d.ThetaT is { } tt)
             {
                 // A recipe built in code (the piece builder, a test) never passed the loader, so the loader's rules are
@@ -888,8 +926,8 @@ public static class BodyGeometry
                 Notices.Add($"[body] loft '{d.Id}' profile keys are not in s order; read sorted");
             if (keys.Length == 0)
             {
-                Notices.Add($"[body] loft '{d.Id}' has no profile keys; drawn at the 0.002 floor (spec 3.2)");
-                keys = [new ProfileKey(0f, 0.002f, 0.002f)];
+                Notices.Add($"[body] loft '{d.Id}' has no profile keys; drawn at the {(_halfMin == HalfMinDefault ? "0.002" : _halfMin.ToString("0.#####", CultureInfo.InvariantCulture))} floor (spec 3.2)");
+                keys = [new ProfileKey(0f, _halfMin, _halfMin)];
             }
             var ks = keys.Select(k => k.S).ToArray();
             var ka = keys.Select(k => k.A).ToArray();
@@ -905,8 +943,10 @@ public static class BodyGeometry
             if (_tt is not null) _maxR += _ttMax;
 
             // Spec 3.2 arc-length resample. Spacing depends on the cell and the MASS/DETAIL fate.
+            // FW5 (request WE2a-1): the DETAIL floor is the recipe's (the literal 0.02 unless a finer level lowered it:
+            // at held V, cell 0.004, the literal and not the cell set every small loft's station count).
             var spacing = detail
-                ? MathF.Max(0.02f, MathF.Max(1.4f * cell, 0.8f * _minT))
+                ? MathF.Max(fl.SpacingMin, MathF.Max(1.4f * cell, 0.8f * _minT))
                 : MathF.Max(0.012f, MathF.Min(1.2f * cell, 0.9f * _minT + 0.01f));
             var span = _t1 - _t0;
             var len = _spine.Length * span;
@@ -945,8 +985,8 @@ public static class BodyGeometry
                 var m = MathF.Max(_a[k], _b[k]);
                 if (m * kappa <= 0.9f) continue;
                 var f = 0.9f / (m * kappa);
-                _a[k] = MathF.Max(0.002f, _a[k] * f);
-                _b[k] = MathF.Max(0.002f, _b[k] * f);
+                _a[k] = MathF.Max(_halfMin, _a[k] * f);
+                _b[k] = MathF.Max(_halfMin, _b[k] * f);
                 guarded++;
                 minFactor = MathF.Min(minFactor, f);
             }
@@ -998,8 +1038,8 @@ public static class BodyGeometry
             var bs = _t0 + (_t1 - _t0) * s;
             var fr = _spine.FrameAt(bs);
             var c = _spine.PointAt(bs);
-            var a = MathF.Max(0.002f, Profile.Monotone(ks, ka, s));
-            var b = MathF.Max(0.002f, Profile.Monotone(ks, kb, s));
+            var a = MathF.Max(_halfMin, Profile.Monotone(ks, ka, s));
+            var b = MathF.Max(_halfMin, Profile.Monotone(ks, kb, s));
             if (_d.Flare != 0f)
             {
                 var fl = 1f + _d.Flare * (1f - Smooth(0f, 0.12f, s));
@@ -1473,14 +1513,16 @@ public static class BodyGeometry
         private readonly bool _ellipsoid;
         private readonly Aabb _bounds;
 
-        public BlobPart(BlobDef d) : base(d)
+        public BlobPart(BlobDef d, DetailFloors? floors = null) : base(d)
         {
             _d = d;
             if (!d.Center.IsFinite() || !d.Radii.IsFinite() || !float.IsFinite(d.E))
                 throw new ArgumentException($"blob '{d.Id}' has a non-finite centre, radii or exponent", nameof(d));
-            // A zero radius would divide by zero; the loft's 0.002 floor (spec 3.2) is the floor here too.
-            _radii = new Vector3(MathF.Max(0.002f, MathF.Abs(d.Radii.X)), MathF.Max(0.002f, MathF.Abs(d.Radii.Y)), MathF.Max(0.002f, MathF.Abs(d.Radii.Z)));
-            if (_radii != d.Radii) Notices.Add($"[body] blob '{d.Id}' radii {d.Radii} read as {_radii} (positive, at least 0.002)");
+            // A zero radius would divide by zero; the loft's 0.002 floor (spec 3.2) is the floor here too - the recipe's
+            // on a DETAIL bake (FW5, request WE2a-1), the literal everywhere else.
+            var hm = (floors ?? DetailFloors.Default).HalfMin;
+            _radii = new Vector3(MathF.Max(hm, MathF.Abs(d.Radii.X)), MathF.Max(hm, MathF.Abs(d.Radii.Y)), MathF.Max(hm, MathF.Abs(d.Radii.Z)));
+            if (_radii != d.Radii) Notices.Add($"[body] blob '{d.Id}' radii {d.Radii} read as {_radii} (positive, at least {(hm == HalfMinDefault ? "0.002" : hm.ToString("0.#####", CultureInfo.InvariantCulture))})");
             _r = new Basis(d.Rot.Normalized());
             _rt = _r.Transposed();
             _ellipsoid = MathF.Abs(d.E - 2f) < 1e-3f;
@@ -1581,13 +1623,15 @@ public static class BodyGeometry
         private readonly float _bevel;
         private readonly Aabb _bounds;
 
-        public SlabPart(SlabDef d) : base(d)
+        public SlabPart(SlabDef d, DetailFloors? floors = null) : base(d)
         {
             _d = d;
             if (!d.Center.IsFinite() || !d.Half.IsFinite() || !float.IsFinite(d.Bevel) || !float.IsFinite(d.Taper))
                 throw new ArgumentException($"slab '{d.Id}' has a non-finite field", nameof(d));
-            _half = new Vector3(MathF.Max(0.002f, MathF.Abs(d.Half.X)), MathF.Max(0.002f, MathF.Abs(d.Half.Y)), MathF.Max(0.002f, MathF.Abs(d.Half.Z)));
-            if (_half != d.Half) Notices.Add($"[body] slab '{d.Id}' half {d.Half} read as {_half} (positive, at least 0.002)");
+            // The half-extent floor: the recipe's on a DETAIL bake (FW5, request WE2a-1), the literal 0.002 everywhere else.
+            var hm = (floors ?? DetailFloors.Default).HalfMin;
+            _half = new Vector3(MathF.Max(hm, MathF.Abs(d.Half.X)), MathF.Max(hm, MathF.Abs(d.Half.Y)), MathF.Max(hm, MathF.Abs(d.Half.Z)));
+            if (_half != d.Half) Notices.Add($"[body] slab '{d.Id}' half {d.Half} read as {_half} (positive, at least {(hm == HalfMinDefault ? "0.002" : hm.ToString("0.#####", CultureInfo.InvariantCulture))})");
             // A bevel wider than the box would turn its inner box inside out; it is held to the thinnest half.
             _bevel = Math.Clamp(d.Bevel, 0f, MathF.Min(_half.X, MathF.Min(_half.Y, _half.Z)));
             if (_bevel != d.Bevel) Notices.Add($"[body] slab '{d.Id}' bevel {F(d.Bevel)} clamped to {F(_bevel)} (0 to its thinnest half)");
@@ -1770,11 +1814,12 @@ public static class BodyGeometry
         private readonly int _n;
         private readonly Vector3[] _ring;                  // local ring vertices at y = 0 (radius jittered)
         private readonly float _hd, _tipTop, _tipBot;
+        private readonly float _radius;                    // the authored radius at the half-extent floor (FW5, WE2a-1)
         private readonly (Vector3 N, float O)[] _planes;  // local half-spaces n . q <= o
         private readonly Aabb _bounds;
         private readonly float _maxRing;
 
-        public FacetPart(FacetDef d) : base(d)
+        public FacetPart(FacetDef d, DetailFloors? floors = null) : base(d)
         {
             _d = d;
             if (!d.Center.IsFinite() || !float.IsFinite(d.Radius) || !float.IsFinite(d.HalfDepth) || !float.IsFinite(d.Jitter)
@@ -1782,12 +1827,16 @@ public static class BodyGeometry
                 throw new ArgumentException($"facet '{d.Id}' has a non-finite field", nameof(d));
             _n = Math.Max(3, d.Sides);
             if (_n != d.Sides) Notices.Add($"[body] facet '{d.Id}' has {d.Sides} sides; drawn with 3");
-            _hd = MathF.Max(0.002f, MathF.Abs(d.HalfDepth));
+            // The half-extent floor on the half depth and the radius: the recipe's on a DETAIL bake (FW5, request
+            // WE2a-1: a serration's tooth is thinner than 0.002 at held V), the literal 0.002 everywhere else.
+            var hm = (floors ?? DetailFloors.Default).HalfMin;
+            _hd = MathF.Max(hm, MathF.Abs(d.HalfDepth));
             _tipTop = MathF.Max(0f, d.TipTop);
             _tipBot = MathF.Max(0f, d.TipBottom);
             _r = new Basis(d.Rot.Normalized());
             _rt = _r.Transposed();
-            var radius = MathF.Max(0.002f, MathF.Abs(d.Radius));
+            var radius = MathF.Max(hm, MathF.Abs(d.Radius));
+            _radius = radius;
 
             // Per-vertex radius jitter 1 + Jitter (2 Hash01(id:i) - 1) (spec 3.5). The key is the AUTHORED id:
             // a mirrored twin (".L") hashes its ".R" id and reads vertex (n - i) mod n, because the mirror flips
@@ -1801,7 +1850,7 @@ public static class BodyGeometry
             {
                 var src = mirrored ? (_n - i) % _n : i;
                 var jit = 1f + d.Jitter * (2f * StableSeed.Hash01($"{key}:{src.ToString(CultureInfo.InvariantCulture)}") - 1f);
-                var ri = MathF.Max(0.002f, radius * jit);
+                var ri = MathF.Max(hm, radius * jit);
                 var th = MathF.Tau * i / _n;
                 _ring[i] = new Vector3(ri * MathF.Cos(th), 0f, ri * MathF.Sin(th));
                 _maxRing = MathF.Max(_maxRing, ri);
@@ -1841,7 +1890,7 @@ public static class BodyGeometry
         }
 
         public override Aabb Bounds => _bounds;
-        public override float MinThickness => MathF.Min(MathF.Max(0.002f, MathF.Abs(_d.Radius)), _hd);
+        public override float MinThickness => MathF.Min(_radius, _hd);
         public override float MaxRadius => MathF.Max(_maxRing, _hd + MathF.Max(_tipTop, _tipBot));
         public override bool Flat => true;
 
@@ -1862,7 +1911,7 @@ public static class BodyGeometry
         public override PartLocal Local(Vector3 p)
         {
             var q = p.IsFinite() ? ToLocal(p) : Vector3.Zero;
-            var r = MathF.Max(0.002f, MathF.Abs(_d.Radius));
+            var r = _radius;
             return PointLocal(new Vector3(q.X / r, q.Y / _hd, q.Z / r));
         }
 

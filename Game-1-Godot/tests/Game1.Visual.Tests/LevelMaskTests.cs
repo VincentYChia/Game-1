@@ -89,7 +89,8 @@ internal static class ToyBodies
 
     /// <summary>Every token the fidelity switches can write (recipe and part level): none may appear on an enemy.</summary>
     internal static readonly string[] Tokens =
-        ["|RingMax=", "|RingSnap=", "|CreaseDeg=", "|BlobMax=", "|SlabMax=", "|PieceLevels=", "Lods:", "ThetaT:", "|SharpDeg="];
+        ["|RingMax=", "|RingSnap=", "|CreaseDeg=", "|BlobMax=", "|SlabMax=", "|PieceLevels=", "Lods:", "ThetaT:", "|SharpDeg=",
+         "|DetailSpacingMin=", "|DetailHalfMin="];
 }
 
 /// <summary>
@@ -237,6 +238,11 @@ public class LevelMaskTests
         Refused(r => r.RingSnap = 0, "a zero snap");
         Refused(r => r.CreaseDeg = 0f, "a zero crease");
         Refused(r => r.CreaseDeg = 180f, "a 180-degree crease");
+        // FW5 (request WE2a-1): a floor is only lowered; zero, negative and above-the-literal are refused.
+        Refused(r => r.DetailSpacingMin = 0f, "a zero spacing floor");
+        Refused(r => r.DetailSpacingMin = 0.03f, "a spacing floor above the literal 0.02");
+        Refused(r => r.DetailHalfMin = -0.001f, "a negative half-extent floor");
+        Refused(r => r.DetailHalfMin = 0.004f, "a half-extent floor above the literal 0.002");
         Refused(r => r.Parts = r.Parts.Select(p => p with { Lods = "0h" }).ToArray(), "a mask out of order");
         Refused(r => r.Parts = r.Parts.Select(p => p with { Lods = "x" }).ToArray(), "a mask letter that is no level");
     }
@@ -266,6 +272,89 @@ public class LevelMaskTests
         Assert.Equal(3164, nh);
     }
 
+    /// <summary>
+    /// FW5 (request WE2a-1; the F2c precedent): THE TWO DETAIL FLOORS LOWER ONLY WHERE A RECIPE SETS THEM. A straight
+    /// DETAIL pin (a loft 0.05 long, profile 0.0015 x 0.0015: a fuller's rib, a wire's gauge) and a tooth (a facet of
+    /// radius 0.0015, half depth 0.0005: a serration) are baked at the held V cell (0.004, D144) through BodyGeometry.Bake:
+    ///   * at the literals the pin gets max(6, ceil(0.05 / 0.02)) + 1 = 7 stations, because the 0.02 floor and not the
+    ///     cell sets its spacing, and its profile is read at 0.002 (the loft floor); the tooth's radius and half depth
+    ///     read 0.002 x 0.002 (a rod);
+    ///   * with DetailSpacingMin 0.004 the spacing is max(1.4 cell, 0.8 minT) = 0.0056 and the pin gets
+    ///     max(6, ceil(0.05 / 0.0056)) + 1 = 10 stations; with DetailHalfMin 0.0004 the profile reads 0.0015 and the
+    ///     tooth keeps its 0.0015 x 0.0005.
+    /// The station count is read from the emitted mesh (rings x ring vertices) and the half extents from the shape's
+    /// MinThickness, MaxRadius and the emitted vertices' radius about the spine. The literals are the default: a bake
+    /// with no floors equals a bake at DetailFloors.Default vertex for vertex, and no creature-config key holds either
+    /// floor (a config key would move every body at once, fact 169). Through the mesher, a one-level toy variant with the
+    /// floors set meshes more vertices than the same variant without them, and the floors reach no MASS part: a MASS
+    /// loft of the same profile is the same mesh with and without them.
+    /// </summary>
+    [Fact]
+    public void TheDetailFloorsLowerOnlyWhereSet()
+    {
+        foreach (var name in new[] { "DetailSpacingMin", "DetailHalfMin" })
+            Assert.Null(typeof(BodyConfig.MesherBlock).GetMember(name, BindingFlags.Public | BindingFlags.Instance).FirstOrDefault());
+        Assert.Equal(0.02f, BodyGeometry.SpacingMinDefault);
+        Assert.Equal(0.002f, BodyGeometry.HalfMinDefault);
+        Assert.Equal(new BodyGeometry.DetailFloors(0.02f, 0.002f), BodyGeometry.DetailFloors.Default);
+
+        const string Pin = """{"id":"pin","kind":"loft","swatch":"body","rides":"root","fuse":"detail","ctrl":[[0,0.5,0],[0.05,0.5,0]],"frame":"rmf","ref":[0,1,0],"prof":[[0,0.0015,0.0015],[1,0.0015,0.0015]],"caps":["flat","flat"]}""";
+        const string Tooth = """{"id":"tooth","kind":"facet","swatch":"body","rides":"root","fuse":"detail","center":[0,0.6,0],"radius":0.0015,"halfDepth":0.0005,"sides":3}""";
+        const float CellV = 0.004f;
+        var bones = new Dictionary<string, BodyGeometry.BoneSpline>(StringComparer.Ordinal);
+        var lowered = new BodyGeometry.DetailFloors(0.004f, 0.0004f);
+
+        // The pin: stations through the emitted mesh (the loft emits rings x ringVerts vertices plus its two flat caps).
+        (int Stations, float Radius) PinAt(BodyGeometry.DetailFloors? floors)
+        {
+            var shape = BodyGeometry.Bake(ToyBodies.Part(Pin), bones, CellV, true, floors);
+            var mesh = shape.Emit(CellV, 6, 48, 1f, BodyGeometry.EmitSwitches.Default);
+            var pos = mesh.Positions;
+            // Every ring vertex lies at one radius about the spine (y = 0.5, z = 0); the stations are the distinct x.
+            var ring = pos.Where(p => MathF.Abs(MathF.Sqrt((p.Y - 0.5f) * (p.Y - 0.5f) + p.Z * p.Z)) > 1e-5f).ToList();
+            var stations = ring.Select(p => MathF.Round(p.X, 4)).Distinct().Count();
+            var radius = ring.Max(p => MathF.Sqrt((p.Y - 0.5f) * (p.Y - 0.5f) + p.Z * p.Z));
+            return (stations, radius);
+        }
+        var (literalStations, literalRadius) = PinAt(null);
+        var (defaultStations, defaultRadius) = PinAt(BodyGeometry.DetailFloors.Default);
+        var (loweredStations, loweredRadius) = PinAt(lowered);
+        _out.WriteLine($"pin at cell {CellV}: {literalStations} stations, radius {literalRadius:0.#####} at the literals; {loweredStations} stations, radius {loweredRadius:0.#####} lowered");
+        Assert.Equal(7, literalStations);
+        Assert.Equal((literalStations, literalRadius), (defaultStations, defaultRadius));
+        Assert.Equal(10, loweredStations);
+        Assert.InRange(literalRadius, 0.0019f, 0.0021f);
+        Assert.InRange(loweredRadius, 0.0014f, 0.0016f);
+
+        // The tooth: its radius and half depth through the shape's own extents.
+        var rod = BodyGeometry.Bake(ToyBodies.Part(Tooth), bones, CellV, true, null);
+        var tooth = BodyGeometry.Bake(ToyBodies.Part(Tooth), bones, CellV, true, lowered);
+        Assert.Equal(0.002f, rod.MinThickness, 6);
+        Assert.Equal(0.002f, rod.MaxRadius, 6);
+        Assert.Equal(0.0005f, tooth.MinThickness, 6);
+        Assert.Equal(0.0015f, tooth.MaxRadius, 6);
+
+        // Through the mesher: a one-level V variant of the pin and the tooth, with and without the floors; the floors
+        // reach the recipe that sets them and change its mesh, and a MASS loft of the pin's profile is untouched.
+        var plain = ToyBodies.OneLevel(ToyBodies.Recipe("toy.floors", Plate, Pin, Tooth), "v", CellV);
+        var set = ToyBodies.OneLevel(ToyBodies.Recipe("toy.floors", Plate, Pin, Tooth), "v", CellV);
+        set.DetailSpacingMin = 0.004f;
+        set.DetailHalfMin = 0.0004f;
+        set.Hash = set.ComputeHash();
+        Assert.NotEqual(plain.Hash, set.Hash);
+        var nPlain = Mesh(plain, 0).Positions.Length;
+        var nSet = Mesh(set, 0).Positions.Length;
+        _out.WriteLine($"toy.floors at V: {nPlain} vertices at the literals, {nSet} with the floors lowered");
+        Assert.True(nSet > nPlain, $"the lowered floors added no vertex ({nPlain} -> {nSet})");
+        const string MassPin = """{"id":"mass.pin","kind":"loft","swatch":"body","rides":"root","fuse":"mass","ctrl":[[0,-0.5,0],[0.3,-0.5,0]],"frame":"rmf","ref":[0,1,0],"prof":[[0,0.05,0.05],[1,0.05,0.05]],"caps":["flat","flat"]}""";
+        var massPlain = ToyBodies.OneLevel(ToyBodies.Recipe("toy.massfloors", MassPin), "v", CellV);
+        var massSet = ToyBodies.OneLevel(ToyBodies.Recipe("toy.massfloors", MassPin), "v", CellV);
+        massSet.DetailSpacingMin = 0.004f;
+        massSet.DetailHalfMin = 0.0004f;
+        massSet.Hash = massSet.ComputeHash();
+        Assert.Equal(Mesh(massPlain, 0).ComputeHash(), Mesh(massSet, 0).ComputeHash());
+    }
+
     [Fact]
     public void EachSwitchReachesTheTextOnlyWhenSet()
     {
@@ -286,6 +375,8 @@ public class LevelMaskTests
         One(x => x.BlobMax = 48, x => x.BlobMax = null, "|BlobMax=48");
         One(x => x.SlabMax = 20, x => x.SlabMax = null, "|SlabMax=20");
         One(x => x.PieceLevels = "v", x => x.PieceLevels = null, "|PieceLevels=\"v\"");
+        One(x => x.DetailSpacingMin = 0.004f, x => x.DetailSpacingMin = null, "|DetailSpacingMin=0.004");
+        One(x => x.DetailHalfMin = 0.0004f, x => x.DetailHalfMin = null, "|DetailHalfMin=0.0004");
 
         // The part-level fields: a key of the part's object only when set.
         var parts = r.Parts;

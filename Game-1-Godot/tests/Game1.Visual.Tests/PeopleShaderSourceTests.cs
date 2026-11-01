@@ -48,6 +48,11 @@ namespace Game1.Visual.Tests;
 /// </summary>
 public class PeopleShaderSourceTests
 {
+    // FW5 (N19): the uniform-block probe prints every variant's block, line by line, as the record of the probe.
+    private readonly Xunit.Abstractions.ITestOutputHelper _out;
+
+    public PeopleShaderSourceTests(Xunit.Abstractions.ITestOutputHelper output) => _out = output;
+
     private static string BodyPath => Path.Combine(BodyTestGates.GodotRoot, "scripts", "body", "BodyShaders.cs");
     private static string PeoplePath => Path.Combine(BodyTestGates.GodotRoot, "scripts", "people", "godot", "PeopleShaders.cs");
 
@@ -554,6 +559,111 @@ public class PeopleShaderSourceTests
         Assert.Contains("uniform vec4 ink_surface[3];", detail, StringComparison.Ordinal);
         Assert.Contains("int pd_bs = int(pd_b2.w + 0.5);", detail, StringComparison.Ordinal);
         Assert.Contains("pd_surf = ink_surface[clamp(pd_bs - 1, 0, 2)].rgb;", detail, StringComparison.Ordinal);
+    }
+
+    // ---- FW5: the detail material's uniform block under Vulkan's guaranteed range (review-2 note N19) -----------------
+
+    /// <summary>
+    /// The bytes a composed shader's material uniform block takes, laid out as Godot 4.4.1 lays a ShaderMaterial's
+    /// uniforms out (servers/rendering/shader_compiler.cpp, std140): every <c>uniform</c> that is not a sampler, not
+    /// <c>instance</c> (the per-instance buffer) and not <c>global</c> (the global buffer), in declaration order; a
+    /// scalar 4 B at 4, a vec2 8 at 8, a vec3 12 at 16, a vec4 16 at 16, a matN N x 16 at 16; an ARRAY of N elements is
+    /// its element size x N rounded up to a multiple of 16 N (so a float array takes 16 B per element, the stride the
+    /// detail shader's comment on shape_profile names) at alignment 16; the whole rounded up to 16. One line per uniform
+    /// in <paramref name="lines"/>, so a reader can see where the bytes go. A declaration this cannot size is a throw
+    /// (a silent 0 would pass the bound for free).
+    /// </summary>
+    private static int UniformBlockBytes(string shader, List<string>? lines = null)
+    {
+        var decl = new System.Text.RegularExpressions.Regex(@"^\s*(instance\s+|global\s+)?uniform\s+(\w+)\s+(\w+)\s*(\[\s*(\d+)\s*\])?", System.Text.RegularExpressions.RegexOptions.Multiline);
+        var offset = 0;
+        foreach (System.Text.RegularExpressions.Match m in decl.Matches(shader))
+        {
+            var scope = m.Groups[1].Value.Trim();
+            var type = m.Groups[2].Value;
+            var name = m.Groups[3].Value;
+            if (scope.Length > 0 || type.StartsWith("sampler", StringComparison.Ordinal)) continue;
+            var (size, align) = type switch
+            {
+                "float" or "int" or "uint" or "bool" => (4, 4),
+                "vec2" or "ivec2" or "uvec2" or "bvec2" => (8, 8),
+                "vec3" or "ivec3" or "uvec3" or "bvec3" => (12, 16),
+                "vec4" or "ivec4" or "uvec4" or "bvec4" => (16, 16),
+                "mat2" => (32, 16), "mat3" => (48, 16), "mat4" => (64, 16),
+                _ => throw new InvalidOperationException($"uniform {type} {name}: a type this layout cannot size"),
+            };
+            if (m.Groups[5].Success)
+            {
+                var n = int.Parse(m.Groups[5].Value, System.Globalization.CultureInfo.InvariantCulture);
+                size *= n;
+                var stride = 16 * n;
+                if (size % stride != 0) size += stride - size % stride;
+                align = 16;
+            }
+            if (offset % align != 0) offset += align - offset % align;
+            lines?.Add($"{offset,6}  {size,6}  {type} {name}{(m.Groups[5].Success ? "[" + m.Groups[5].Value + "]" : "")}");
+            offset += size;
+        }
+        if (offset % 16 != 0) offset += 16 - offset % 16;
+        return offset;
+    }
+
+    /// <summary>The detail shader text composed as ComposeShader composes it but at <paramref name="records"/> records
+    /// (the probe's two candidates and the red fixture), the sign stamp at the shipped 26 words.</summary>
+    private static string ComposeAt(string code, int records)
+        => code.Replace(Game1.Core.Looks.InkRegions.TokInkVec4s, (records * 3).ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+               .Replace(Game1.Core.Looks.InkRegions.TokInkRecords, records.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+               .Replace(Game1.Core.Looks.InkRegions.TokInkMiss, Game1.Core.Looks.InkRegions.MissByte.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+               .Replace(Game1.Core.Looks.InkRegions.TokShapeVec4s, "52", StringComparison.Ordinal)
+               .Replace(Game1.Core.Looks.InkRegions.TokShapeLast, "25", StringComparison.Ordinal);
+
+    /// <summary>
+    /// FW5 (review-2 note N19 item 1, the probe; RV4R2-62): every detail variant's material uniform block, with the INK
+    /// table at Game1.Core.Looks.InkRegions.MaxRecords (252) and every other uniform the variant declares (family_pbr and
+    /// its three sisters, the pattern tables, the roles and tier edges, the sign stamp's two vec4 per word), stays at or
+    /// under the 16,384 bytes every Vulkan device guarantees for one uniform buffer range
+    /// (Game1.Core.Looks.InkRegions.GuaranteedUniformBlockBytes), laid out as Godot lays it out (UniformBlockBytes). The
+    /// two candidates N19 named are both printed (252: 12,096 B of table; 192: 9,216 B), so the record of the probe is this
+    /// test's output, and the largest that fits is the one MaxRecords holds. The fixture: the same variant composed with
+    /// a table that overruns the bound by one vec4 is red, so the check is proven able to fail, and a later uniform added
+    /// to the variants that pushes the block over turns this red on the next run instead of failing on the least device.
+    /// </summary>
+    [Fact]
+    public void TheDetailUniformBlockFitsTheGuaranteedRange()
+    {
+        var (body, people) = Texts();
+        var all = Resolve(body, people);
+        var bound = Game1.Core.Looks.InkRegions.GuaranteedUniformBlockBytes;
+        Assert.Equal(16384, bound);
+        var largest = 0;
+        foreach (var code in DetailCodes)
+        {
+            var composed = Game1.Core.Looks.InkRegions.ComposeShader(all[code], 26);
+            var lines = new List<string>();
+            var bytes = UniformBlockBytes(composed, lines);
+            var at252 = UniformBlockBytes(ComposeAt(all[code], 252));
+            var at192 = UniformBlockBytes(ComposeAt(all[code], 192));
+            _out.WriteLine($"[fw5-probe] {code}: uniform block {bytes} B at MaxRecords {Game1.Core.Looks.InkRegions.MaxRecords} (252: {at252} B, 192: {at192} B; bound {bound} B)");
+            foreach (var l in lines) _out.WriteLine("    " + l);
+            Assert.Contains(lines, l => l.Contains($"vec4 ink_regions[{Game1.Core.Looks.InkRegions.MaxRecords * 3}]", StringComparison.Ordinal));
+            Assert.True(bytes <= bound, $"{code}: the uniform block is {bytes} B, over the guaranteed {bound} B");
+            Assert.True(at192 < at252 && at252 - at192 == 60 * Game1.Core.Looks.InkRegions.BytesPerRecord);
+            largest = Math.Max(largest, bytes);
+            // The rest of the block beside the table: the records that fit are (bound - rest) / 48, and MaxRecords is
+            // the largest of N19's two candidates that does.
+            var rest = bytes - Game1.Core.Looks.InkRegions.TableBytes;
+            var fit = (bound - rest) / Game1.Core.Looks.InkRegions.BytesPerRecord;
+            Assert.True(fit >= 252, $"{code}: only {fit} records fit beside the variant's other {rest} B; 252 does not");
+            // The red fixture: one vec4 past the bound.
+            var over = (bound - rest) / 16 + 1;
+            var red = UniformBlockBytes(ComposeAt(all[code], 1).Replace("vec4 ink_regions[3]", $"vec4 ink_regions[{over}]", StringComparison.Ordinal));
+            Assert.True(red > bound, $"{code}: the fixture at {over} vec4 reads {red} B, not over {bound}");
+        }
+        _out.WriteLine($"[fw5-probe] the largest detail block at MaxRecords: {largest} B of {bound} B");
+        // The layout rules themselves, on a text whose answer is known by hand: a float, a vec3 (aligned 16), a float
+        // array of 3 (16 per element), a vec4 array of 2, an instance and a global uniform (not in the block), a sampler.
+        const string toy = "uniform float a;\nuniform vec3 b;\nuniform float c[3];\ninstance uniform vec4 d;\nglobal uniform float e;\nuniform sampler2DArray f : filter_linear;\nuniform vec4 g[2];\nuniform int h = 1;\n";
+        Assert.Equal(4 + 12 + 16 + 48 + 32 + 4 + 12, UniformBlockBytes(toy));
     }
 
     [Fact]

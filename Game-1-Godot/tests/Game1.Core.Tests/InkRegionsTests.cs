@@ -184,12 +184,17 @@ public class InkRegionsTests
     /// order a figure's pieces arrive in must never decide what is dropped). The table puts the twenty surfaces first, in
     /// wanted order, each its own record; the ornament steps down to fit 64, every step printed and none naming a surface;
     /// every wanted record has a home. JF's behaviour as a fixture (the table of 16, every record past it pointing at no
-    /// record) loses four surfaces, and the check is red.
+    /// record) loses four surfaces, and the check is red. FW5 (note N19): the shipped table is 252 records, which hold all
+    /// seventy with no step (TheTableHoldsAHeavyT4FigureWithNoStep); the RUNTIME's step law is still FW1's, so it is
+    /// exercised here at FW1's 64 as the cap a caller passes (Build's cap may be any size up to MaxRecords).
     /// </summary>
     [Fact]
     public void FieldPatternsAreFirstAndNeverDropped()
     {
-        Assert.Equal(64, InkRegions.MaxRecords);
+        // FW5 (N19): 252 since FW5; FW1's 64 is the cap this fixture steps at (and the red cap of
+        // TheTableHoldsAHeavyT4FigureWithNoStep below), so the step law is still seen to work.
+        Assert.Equal(252, InkRegions.MaxRecords);
+        const int stepCap = 64;
         var surfaces = Enumerable.Range(0, 20).Select(i => InkRegions.FieldEverywhere(
             GearGrammar.FieldPatterns[1 + i % (GearGrammar.FieldPatterns.Count - 1)], i % 2 == 0 ? "ink.dark" : "ink.mid",
             0.010f + 0.001f * i, 0.45f)).ToList();
@@ -202,9 +207,9 @@ public class InkRegionsTests
         var wanted = ornament.Take(25).Concat(surfaces).Concat(ornament.Skip(25)).ToList();
         Assert.Equal(70, wanted.Distinct().Count());
 
-        var (table, degraded, over) = InkRegions.Build(wanted, InkRegions.MaxRecords, out var map);
+        var (table, degraded, over) = InkRegions.Build(wanted, stepCap, out var map);
         Assert.False(over);
-        Assert.InRange(table.Count, 21, InkRegions.MaxRecords);
+        Assert.InRange(table.Count, 21, stepCap);
         Assert.Equal(surfaces, table.Take(20));
         Assert.NotEmpty(degraded);
         Assert.All(degraded, l => Assert.DoesNotContain(GearGrammar.FieldPatterns, p => l.Contains("engrave." + p + "@", StringComparison.Ordinal)));
@@ -282,9 +287,97 @@ public class InkRegionsTests
         Assert.Equal(new[] { 0, 1, 1 }, map);
     }
 
+    // ---- FW5: the table holds a heavy T4 figure, and a step is a layout failure (review-2 note N19) -------------------
+
+    /// <summary>A toy heavy head-to-toe look at T4 as AR1a-fix measured it (171 records, memo AR1a-fix open issue 2):
+    /// <paramref name="n"/> DISTINCT records that never merge - each its own motif, bounds, kind and inset - so the count
+    /// is the count the table must hold. Surfaces first (the figure's drawings), then the ornament of every piece.</summary>
+    private static List<InkRegion> HeavyFigure(int n)
+    {
+        var list = new List<InkRegion>();
+        var patterns = GearGrammar.FieldPatterns.Where(p => p != "stitch.row").ToList();
+        var roles = GearGrammar.InkRoles;
+        // The surfaces: one full-chart record per distinct drawing (pattern x role x period), FW1's N16 item 1.
+        for (var i = 0; list.Count < Math.Min(n, 24); i++)
+            list.Add(InkRegions.FieldEverywhere(patterns[i % patterns.Count], roles[i % roles.Count], 0.010f + 0.001f * (i / patterns.Count), 0.45f));
+        string[] motifs = ["diaper", "foliate", "damask", "rope", "pearl", "meander", "interlace", "runningScroll", "line", "doubleLine"];
+        for (var i = 0; list.Count < n; i++)
+        {
+            var kind = i % 3 == 0 ? "field" : i % 3 == 1 ? "band" : "border";
+            // Distinct bounds AND a distinct period per record: a step merges only alike drawings, so none of these can
+            // ever merge, and a cap below n must step or run over.
+            list.Add(new InkRegion(0f, 1f, 0.002f * i, 0.002f * i + 0.0015f, kind, motifs[i % motifs.Length], roles[i % roles.Count],
+                                   0.020f + 0.0001f * i, 0.4f, kind == "border" ? 0.012f : 0f));
+        }
+        Assert.Equal(n, list.Distinct().Count());
+        return list;
+    }
+
+    /// <summary>
+    /// FW5 (review-2 note N19, items 2-4; RV4R2-62): the table is 252 records (252 x 48 B = 12,096 B on the GPU), under
+    /// the byte index's 254 (MissByte and NoRegionByte keep their two values), so a toy heavy head-to-toe look at 171
+    /// records keeps every record at its own kind with no step and no line from LayoutFailures; a table of exactly
+    /// MaxRecords distinct records fits the same way; MaxRecords + 1 distinct surfaces is the marked failure (over, the
+    /// records past the cap drawing the miss) and LayoutFailures says so. FW1's 64 restored as the fixture cap: the same
+    /// heavy look needs steps, and LayoutFailures is red with one line per step - the silent ornament step CP1's pictures
+    /// showed as a layout constant deciding what a T4 look may wear. The config's budgets.inkRegionsPerLook follows
+    /// MaxRecords (GearDetailsConfigTests pins them equal).
+    /// </summary>
+    [Fact]
+    public void TheTableHoldsAHeavyT4FigureWithNoStep()
+    {
+        Assert.Equal(252, InkRegions.MaxRecords);
+        Assert.True(InkRegions.MaxRecords <= InkRegions.MissByte - 1, "the table may never reach the miss index");
+        Assert.Equal(12096, InkRegions.TableBytes);
+        Assert.Equal(16384, InkRegions.GuaranteedUniformBlockBytes);
+        Assert.True(InkRegions.TableBytes < InkRegions.GuaranteedUniformBlockBytes);
+
+        var heavy = HeavyFigure(171);
+        var (table, degraded, over) = InkRegions.Build(heavy, InkRegions.MaxRecords, out var map);
+        Assert.False(over);
+        Assert.Empty(degraded);
+        Assert.Equal(171, table.Count);
+        Assert.Equal(Enumerable.Range(0, 171), map);
+        for (var i = 0; i < heavy.Count; i++) Assert.Equal(heavy[i], table[map[i]]);
+        Assert.Empty(InkRegions.LayoutFailures(heavy, InkRegions.MaxRecords));
+
+        // Exactly MaxRecords distinct records fit; the packed table is the shader's whole array.
+        var full = HeavyFigure(InkRegions.MaxRecords);
+        var (fullTable, fullSteps, fullOver) = InkRegions.Build(full, InkRegions.MaxRecords, out _);
+        Assert.False(fullOver);
+        Assert.Empty(fullSteps);
+        Assert.Equal(InkRegions.MaxRecords, fullTable.Count);
+        Assert.Equal(InkRegions.MaxRecords * InkRegions.FloatsPerRecord, InkRegions.Pack(fullTable).Length);
+        Assert.Empty(InkRegions.LayoutFailures(full, InkRegions.MaxRecords));
+
+        // MaxRecords + 1 distinct SURFACES (which never step or merge) is the marked failure: over, nothing dropped, the
+        // record past the cap named, and Pack refuses the whole table (the assembler marks the vertices past the cap).
+        var surfaces = Enumerable.Range(0, InkRegions.MaxRecords + 1).Select(i => InkRegions.FieldEverywhere(
+            GearGrammar.FieldPatterns[1 + i % (GearGrammar.FieldPatterns.Count - 1)], GearGrammar.InkRoles[i % GearGrammar.InkRoles.Count],
+            0.010f + 0.0001f * i, 0.45f)).ToList();
+        Assert.Equal(InkRegions.MaxRecords + 1, surfaces.Distinct().Count());
+        var (overTable, overSteps, isOver) = InkRegions.Build(surfaces, InkRegions.MaxRecords, out _);
+        Assert.True(isOver);
+        Assert.Empty(overSteps);
+        Assert.Equal(InkRegions.MaxRecords + 1, overTable.Count);
+        Assert.Throws<ArgumentException>(() => InkRegions.Pack(overTable));
+        var overLines = InkRegions.LayoutFailures(surfaces, InkRegions.MaxRecords);
+        Assert.Single(overLines);
+        Assert.Contains($"wants {InkRegions.MaxRecords + 1} records", overLines[0]);
+
+        // FW1's 64 as the fixture cap: the heavy look steps its ornament (silently, before FW5) and the check is red.
+        var (t64, d64, over64) = InkRegions.Build(heavy, 64, out var map64);
+        Assert.NotEmpty(d64);
+        Assert.All(map64, i => Assert.InRange(i, 0, t64.Count - 1));
+        var red = InkRegions.LayoutFailures(heavy, 64);
+        Assert.NotEmpty(red);
+        Assert.All(red, l => Assert.StartsWith("layout: ", l, StringComparison.Ordinal));
+        Assert.Equal(d64.Count + (over64 ? 1 : 0), red.Count);
+    }
+
     /// <summary>
     /// N16 item 3 and N17: the detail shader text names its sizes by token, and ComposeShader writes them from the one
-    /// source of each - the region array MaxRecords x 3 vec4 (192), the region tests MaxRecords (64), the over-cap index
+    /// source of each - the region array MaxRecords x 3 vec4 (756 since FW5), the region tests MaxRecords (252), the over-cap index
     /// MissByte (254), the sign stamp's array two vec4 per loaded shape word and its clamp the last row - so a table and the
     /// shader that reads it can never disagree. A stamp needs at least the MISS row.
     /// </summary>
@@ -292,9 +385,9 @@ public class InkRegionsTests
     public void TheShaderSizesAreWrittenFromTheTables()
     {
         const string code = "uniform vec4 ink_regions[PD_INK_VEC4S]; if (r < PD_INK_RECORDS) {} if (r == PD_INK_MISS) {} uniform vec4 shape_profile[PD_SHAPE_VEC4S]; clamp(s, 0, PD_SHAPE_LAST);";
-        Assert.Equal("uniform vec4 ink_regions[192]; if (r < 64) {} if (r == 254) {} uniform vec4 shape_profile[54]; clamp(s, 0, 26);",
+        Assert.Equal("uniform vec4 ink_regions[756]; if (r < 252) {} if (r == 254) {} uniform vec4 shape_profile[54]; clamp(s, 0, 26);",
                      InkRegions.ComposeShader(code, 27));
-        Assert.Equal("uniform vec4 ink_regions[192]; if (r < 64) {} if (r == 254) {} uniform vec4 shape_profile[52]; clamp(s, 0, 25);",
+        Assert.Equal("uniform vec4 ink_regions[756]; if (r < 252) {} if (r == 254) {} uniform vec4 shape_profile[52]; clamp(s, 0, 25);",
                      InkRegions.ComposeShader(code, 26));
         Assert.Throws<ArgumentOutOfRangeException>(() => InkRegions.ComposeShader(code, 0));
         Assert.Equal(254, InkRegions.MissByte);

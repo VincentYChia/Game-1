@@ -329,6 +329,26 @@ public sealed class BodyRecipe
     public int? SlabMax { get; set; }
 
     /// <summary>
+    /// FW5 (request WE2a-1, the F2c precedent): the DETAIL loft's station-spacing FLOOR (plan tiles) in place of the
+    /// literal 0.02 (<see cref="BodyGeometry.SpacingMinDefault"/>); null reads the literal. Set by the held V recipe
+    /// from <c>weapon-models.json</c>'s V cell (0.004: a station every max(1.4 cell, 0.8 minT) = 0.0056, so a grip's
+    /// roll is a ring and a wire wrap a cord, not a hexagon and a zig-zag), and by a finer level that wants it. Only
+    /// ever lowered (the mesher refuses one above the literal). Appended to the canonical text only when set, so every
+    /// enemy and every legacy or LOD0-LOD2 recipe keeps its text and its hash (T16, every [peoplehash] line).
+    /// </summary>
+    public float? DetailSpacingMin { get; set; }
+
+    /// <summary>
+    /// FW5 (request WE2a-1): the half-extent FLOOR of DETAIL shapes (plan tiles: a loft's profile halves, a blob's
+    /// radii, a slab's halves, a facet's radius and half depth) in place of the literal 0.002
+    /// (<see cref="BodyGeometry.HalfMinDefault"/>); null reads the literal. At held V the literal is half a cell and
+    /// above the held rows' own numbers (a fuller's 0.0015 ribs, a wrap's 0.0012 relief, a serration tooth thinner than
+    /// the edge), so the V recipe sets a tenth of its cell (0.0004). Only ever lowered; appended to the canonical text
+    /// only when set, by <see cref="DetailSpacingMin"/>'s rule.
+    /// </summary>
+    public float? DetailHalfMin { get; set; }
+
+    /// <summary>
     /// A one-level variant (D175): the ONE level this recipe meshes, as its mask letter, "h" (LOD-H) or "v" (LOD-V and
     /// held V); null, the default, meshes LOD0, LOD1 and LOD2 as before. A one-level recipe has one PieceCells entry (and
     /// one PieceOrigins entry, when it has a lattice), is built as lod 0 and nothing else, and its parts' <c>lods</c>
@@ -412,6 +432,10 @@ public sealed class BodyRecipe
         if (PieceLevels is { } levels) sb.Append("|PieceLevels=").Append(Canon.Str(levels));
         // FW1's switch, last and by the same rule (null on every enemy and every legacy people recipe).
         if (SharpDeg is { } sharp) sb.Append("|SharpDeg=").Append(Canon.Num(sharp));
+        // FW5's two floors (request WE2a-1), after FW1's and by the same rule: appended only when set, so no enemy
+        // and no legacy or LOD0-LOD2 recipe sees a byte of them (T16).
+        if (DetailSpacingMin is { } spacingMin) sb.Append("|DetailSpacingMin=").Append(Canon.Num(spacingMin));
+        if (DetailHalfMin is { } halfMin) sb.Append("|DetailHalfMin=").Append(Canon.Num(halfMin));
         return sb.ToString();
     }
 

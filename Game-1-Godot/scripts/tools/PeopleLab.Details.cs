@@ -1205,7 +1205,9 @@ public partial class PeopleLab
                     var centre = line.Samples.Aggregate(Vector3.Zero, (acc, s) => acc + s.P) / line.Samples.Count;
                     var whole = new DetailBuilder.AnchorSample(centre, new Vector3(0f, 0f, 1f), new Vector3(1f, 0f, 0f), "host", 0f, 0f, 0f);
                     // Framed so the rim and its T4 copies fill the cell as the bracer's do at the close distance (its
-                    // radius plus two heights, a T4 point's length), the whole frame kept (no centre crop).
+                    // radius plus two heights: FW3a's T4 point was twice as tall; since FW5 (note N20) no copy stands
+                    // past 1.06 heights, so the margin is kept for a like frame, not for a taller point), the whole
+                    // frame kept (no centre crop).
                     var frameD = SheetCloseTiles * (host.Radius + 2f * (float)height) / (SheetHosts[0].Radius + 2f * 0.025f);
                     cell = await SheetCell(b, "h", whole, frameD, -55f, cells, $"crest/{variant}@{edge} on {host.Id} T4 level h, the whole rim from below", wholeFrame: true);
                     img.BlitRect(cell, new Rect2I(0, 0, SheetCellPx, SheetCellPx), new Vector2I(4 * SheetCellPx, vi * SheetCellPx));

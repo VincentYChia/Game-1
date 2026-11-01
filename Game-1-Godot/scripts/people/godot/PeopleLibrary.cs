@@ -313,22 +313,58 @@ public static class PeopleLibrary
     /// The key of a held item's V level (spec 5.12.9): its mesh key with <c>|lod=v</c> appended, hashed as every look key is
     /// (<see cref="LookHash.Fnv1a64"/>). Derived from the LOD0 key rather than from a second copy of the held text, so the
     /// tokens the weapons track adds to <c>HeldLook.MeshKey</c> (WE0) reach the V key with no edit here, and the V mesh can
-    /// never be served for another item or collide with the item's own LOD0 entry.
+    /// never be served for another item or collide with the item's own LOD0 entry. FW5 (N21): the V case of
+    /// <see cref="HeldKeyAt"/>, byte-equal to it (the V key does not move).
     /// </summary>
-    public static ulong HeldKeyV(ulong heldKey)
-        => LookHash.Fnv1a64(string.Create(CultureInfo.InvariantCulture, $"{heldKey:x16}|lod=v"));
+    public static ulong HeldKeyV(ulong heldKey) => HeldKeyAt(heldKey, HeldLevelV);
+
+    /// <summary>FW5 (review-2 note N21): the four levels a held item is cached at - the channelled LOD0 and V (the
+    /// detail upload) and the static LOD1 and LOD2 - as the <c>lods</c> mask letters a held recipe is built at (WE2a
+    /// builds LOD0-LOD2 and V; D168 puts the people channels on LOD0, held items included).</summary>
+    public const char HeldLevel0 = '0', HeldLevel1 = '1', HeldLevel2 = '2', HeldLevelV = 'v';
+
+    /// <summary>
+    /// FW5 (review-2 note N21; RV4R2-77): the key of a held item at one LEVEL: its mesh key with <c>|lod=&lt;level&gt;</c>
+    /// appended and hashed (one spelling for every derived held key, WE0's erratum in owners/ERRATA.md: derived from
+    /// <c>HeldLook.MeshKey</c>, never from a second copy of the held text), for <see cref="HeldLevel0"/>,
+    /// <see cref="HeldLevel1"/>, <see cref="HeldLevel2"/> and <see cref="HeldLevelV"/>. <c>HeldKeyAt(k, 'v')</c> is
+    /// <see cref="HeldKeyV"/>(k) byte for byte. Any other level is a throw: a key for a level nobody builds would cache a
+    /// mesh nobody can ask for again.
+    /// </summary>
+    public static ulong HeldKeyAt(ulong heldKey, char level)
+    {
+        if (level is not (HeldLevel0 or HeldLevel1 or HeldLevel2 or HeldLevelV))
+            throw new ArgumentOutOfRangeException(nameof(level), level, "a held item is cached at level '0', '1', '2' or 'v' (spec 5.12.9, FW5)");
+        return LookHash.Fnv1a64(string.Create(CultureInfo.InvariantCulture, $"{heldKey:x16}|lod={level}"));
+    }
 
     /// <summary>
     /// A held item at level V (spec 5.12.1, D144: the local player's held items and the inventory preview, cell 0.004, one
     /// level), uploaded with the people channels (<c>PeopleAssets.ToHeldDetailMesh</c>, F2e) and kept in the same 64-entry
     /// LRU as the LOD0 items, under <see cref="HeldKeyV"/>(<paramref name="heldKey"/>) (spec 5.12.9). <paramref name="build"/>
     /// is the weapons track's (HeldBuilder's V recipe and HeldBuilder's channels). Main thread; null when the people are
-    /// unavailable or the build failed (logged once per key).
+    /// unavailable or the build failed (logged once per key). FW5 (N21): the V case of <see cref="HeldMeshAt"/>.
     /// </summary>
-    public static ArrayMesh? HeldMeshV(ulong heldKey, Func<PeopleArrays> build)
+    public static ArrayMesh? HeldMeshV(ulong heldKey, Func<PeopleArrays> build) => HeldMeshAt(heldKey, HeldLevelV, build);
+
+    /// <summary>
+    /// FW5 (review-2 note N21; RV4R2-77): a held item at one of its four levels, in the same LRU 64 as every held entry,
+    /// under <see cref="HeldKeyAt"/>(<paramref name="heldKey"/>, <paramref name="level"/>): the detail upload with the
+    /// people channels (<c>PeopleAssets.ToHeldDetailMesh</c>) for <see cref="HeldLevel0"/> and <see cref="HeldLevelV"/>
+    /// (D168: the channels ride LOD0 and V), the static upload of the body arrays alone (<c>PeopleAssets.ToStaticMesh</c>
+    /// of <see cref="PeopleArrays.Core"/>) for <see cref="HeldLevel1"/> and <see cref="HeldLevel2"/>, which carry no
+    /// channels. <paramref name="build"/> is the weapons track's (HeldBuilder's recipe at that level and its channels);
+    /// it is called once, on the calling (main) thread, on the first request of that level. Null when the people are
+    /// unavailable or the build failed (logged once per key). <see cref="HeldMesh"/> stays for the legacy path until WE9.
+    /// A level outside the four throws before the library is touched.
+    /// </summary>
+    public static ArrayMesh? HeldMeshAt(ulong heldKey, char level, Func<PeopleArrays> build)
     {
         ArgumentNullException.ThrowIfNull(build);
-        return HeldEntry(HeldKeyV(heldKey), () => PeopleAssets.ToHeldDetailMesh(build()));
+        var key = HeldKeyAt(heldKey, level);
+        return level is HeldLevel1 or HeldLevel2
+            ? HeldEntry(key, () => PeopleAssets.ToStaticMesh(build().Core))
+            : HeldEntry(key, () => PeopleAssets.ToHeldDetailMesh(build()));
     }
 
     // One held entry of the LRU 64, by key: a hit is only marked used; a miss is made on the calling (main) thread.
@@ -1350,6 +1386,8 @@ public static class PeopleLibrary
     ///   assembly), its carrier checked against the float-channel contract, the base body's one-level .h file read back
     ///   from disk with its topology and its mesh hash, and the carrier uploaded through the detail upload on this (main)
     ///   thread. Off (and passing) only when gear-details.json is absent, so there is no LOD-H to test.</item>
+    /// <item>FW5 (note N21): the held cache's four levels (<see cref="HeldLevelSelfTest"/>): four distinct keys per item,
+    ///   the V key unmoved, a fifth level refused.</item>
     /// </list>
     /// Returns the verdict line; never throws (an exception is a FAIL naming it).
     /// </summary>
@@ -1410,17 +1448,41 @@ public static class PeopleLibrary
             var details = ctx.Details is not null ? "loaded" : detailsFile ? "MISSING" : "absent";
 
             var (closeOk, close, closeWhy) = LodHSelfTest(st, disk, look);
+            var (levelsOk, levels, levelsWhy) = HeldLevelSelfTest();
 
             var line = Head + $"corrupt={(reported ? "reported" : "missed")} deleted={(deleted ? "yes" : "no")} " +
                        $"rebuilt={(rebuilt ? "yes" : "no")} confighash-moves={(moves ? "yes" : "no")} " +
-                       $"evict-order={(order ? "stale,least-used" : "WRONG")} details={details} {close}";
-            var pass = reported && deleted && rebuilt && moves && order && details != "MISSING" && closeOk;
-            return line + (pass ? " RESULT PASS" : $" RESULT FAIL piece={piece.PieceId} warning={warning ?? "none"} reload={againWarning ?? "ok"} key={st.ConfigHash:x16}/{before:x16}/{after:x16} evict={orderWhy} lodh={closeWhy}");
+                       $"evict-order={(order ? "stale,least-used" : "WRONG")} details={details} {close} {levels}";
+            var pass = reported && deleted && rebuilt && moves && order && details != "MISSING" && closeOk && levelsOk;
+            return line + (pass ? " RESULT PASS" : $" RESULT FAIL piece={piece.PieceId} warning={warning ?? "none"} reload={againWarning ?? "ok"} key={st.ConfigHash:x16}/{before:x16}/{after:x16} evict={orderWhy} lodh={closeWhy} heldlevels={levelsWhy}");
         }
         catch (Exception e)
         {
             return Head + $"RESULT FAIL {e.GetType().Name}: {e.Message}";
         }
+    }
+
+    /// <summary>
+    /// FW5 (review-2 note N21): the held-level half of the self-test, run in the engine on the real members (the xunit
+    /// half, PeopleLibraryHeldTests, cannot link this file and pins the source instead): one item's four level keys
+    /// (<see cref="HeldKeyAt"/>) are four distinct keys, none the item's own; the 'v' key equals <see cref="HeldKeyV"/>
+    /// byte for byte (the V key does not move); and a level outside the four is refused with the typed throw before any
+    /// hash or cache is touched. Returns whether it held, the verdict word (<c>heldlevels=four,v-equal,refused</c>) and
+    /// what failed. The fixture (red once, FW5w's record): the guard in HeldKeyAt removed makes the third word WRONG.
+    /// </summary>
+    private static (bool Ok, string Words, string Why) HeldLevelSelfTest()
+    {
+        const ulong probe = 0x0123456789abcdefUL;
+        var keys = new[] { HeldKeyAt(probe, HeldLevel0), HeldKeyAt(probe, HeldLevel1), HeldKeyAt(probe, HeldLevel2), HeldKeyAt(probe, HeldLevelV) };
+        var four = keys.Distinct().Count() == 4 && !keys.Contains(probe);
+        var vEqual = HeldKeyAt(probe, HeldLevelV) == HeldKeyV(probe);
+        bool refused;
+        try { HeldKeyAt(probe, '3'); refused = false; }
+        catch (ArgumentOutOfRangeException) { refused = true; }
+        var words = $"heldlevels={(four ? "four" : "WRONG")},{(vEqual ? "v-equal" : "WRONG")},{(refused ? "refused" : "WRONG")}";
+        var why = four && vEqual && refused ? "ok"
+            : $"keys={string.Join("/", keys.Select(k => k.ToString("x16", CultureInfo.InvariantCulture)))} v={HeldKeyV(probe):x16} refused={refused}";
+        return (four && vEqual && refused, words, why);
     }
 
     /// <summary>

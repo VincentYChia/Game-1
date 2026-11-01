@@ -921,9 +921,11 @@ public class LookAssemblerTests
     /// equal there, here, and on 1 and 8 threads. Retyped by FW1 (2026-10-15) from its sandbox's suite run: the hash covers
     /// the packed INK table as the shader receives it, which is MaxRecords x 12 floats, and the table grew from 16 records
     /// to 64 (review-2 note N16), so 576 more zero floats are hashed; no vertex byte of this look moved (its pieces are
-    /// untiered and it wants no records).</summary>
-    private const ulong PeopleHashLod0 = 0x6E7C1B4724B72C69UL;
-    private const ulong PeopleHashLodH = 0x05232173F2771F7CUL;
+    /// untiered and it wants no records). Retyped by FW5w (2026-10-31) from its sandbox's suite run for the same reason:
+    /// the table grew from 64 records to 252 (review-2 note N19), so 2,256 more zero floats are hashed; no vertex byte of
+    /// this look moved.</summary>
+    private const ulong PeopleHashLod0 = 0xD58AE4113481D731UL;
+    private const ulong PeopleHashLodH = 0x987902CAC8BB4B24UL;
 
     [Fact]
     public void PeopleHashIsTypedAndThreadFree()
