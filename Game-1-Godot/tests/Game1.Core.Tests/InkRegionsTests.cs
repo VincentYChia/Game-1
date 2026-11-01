@@ -17,6 +17,13 @@ namespace Game1.Core.Tests;
 /// the detail shaders' sizes are written from the table and the loaded sign rows (TheShaderSizesAreWrittenFromTheTables,
 /// TheSignStampIsSizedFromTheRows; F2e's 26-row cap is a fixture there and is red).
 ///
+/// FW6 (fold-in plan 5.3; note N19): records gathered piece by piece have each piece's footprints joined when the table
+/// would otherwise step (EachPiecesFootprintsJoinExactly: one rectangle per run of one drawing, never across pieces,
+/// exact on every mesh, the one-piece join as the red fixture); a look that fits keeps FW5's table byte for byte
+/// (ALookThatFitsKeepsItsTableExactly); and the REAL heavy T4 (724 records, 31 pieces) fits in 84 records with no step,
+/// where FW5's flat table stepped 226 and one record per drawing would spill ink on every mesh
+/// (TheRealHeavyT4FitsWithNoStep). Mutations: scratchpad/w13/appendixA/FW6w.md.
+///
 /// Mutations that turn this file red (recorded in scratchpad/w13/appendixA/F2d.md): drop the merge after a step (every
 /// ornament then falls to a border before the cap is reached: StepsDownFieldBandBorder's cap-16 rows), drop the degraded line (the steps no longer print), truncate the table
 /// to the cap (a wanted record loses its home: EveryWantedRecordHasAHome), and swap two packed offsets (PackIsTheFrozenLayout).
@@ -375,6 +382,240 @@ public class InkRegionsTests
         Assert.Equal(d64.Count + (over64 ? 1 : 0), red.Count);
     }
 
+    // ---- FW6: each piece's footprints joined, so the real heavy T4 fits with no step (fold-in plan 5.3; note N19) ----
+
+    /// <summary>Whether a chart point is inside a record's rectangle, closed on every side: the CPU mirror of the
+    /// shader's pd_inside away from its one-pixel smoothstep (a full-chart record is inside everywhere).</summary>
+    private static bool Inside(InkRegion r, float u, float v)
+        => InkRegions.IsEverywhere(r) || (u >= r.U0 && u <= r.U1 && v >= r.V0 && v <= r.V1);
+
+    /// <summary>
+    /// The per-mesh losslessness check FW6's join must pass, one line per problem: for every table record and every
+    /// piece that has wanted records drawn by it, those records draw the same drawing (all but the bounds) and the
+    /// record's rectangle is EXACTLY the union of their rectangles - sampled on a grid over the rectangle and a margin
+    /// round it, every row and column through each member's own edges included. On that mesh the record a vertex reads
+    /// then draws the very pixels its own records asked for: no ink on a pixel none of them covers (a spill from
+    /// another piece, or a hull wider than its members) and none missing.
+    /// </summary>
+    private static List<string> FootprintProblems(IReadOnlyList<InkRegion> wanted, IReadOnlyList<int> pieces, IReadOnlyList<InkRegion> table,
+                                                  IReadOnlyList<int> map)
+    {
+        var problems = new List<string>();
+        var pieceOf = new int[wanted.Count];
+        for (int k = 0, i = 0; k < pieces.Count; k++)
+            for (var c = 0; c < pieces[k]; c++) pieceOf[i++] = k;
+        foreach (var group in Enumerable.Range(0, wanted.Count).GroupBy(i => (map[i], pieceOf[i])))
+        {
+            var rec = table[group.Key.Item1];
+            var members = group.Select(i => wanted[i]).ToList();
+            if (members.Any(m => (m with { U0 = 0, U1 = 0, V0 = 0, V1 = 0 }) != (rec with { U0 = 0, U1 = 0, V0 = 0, V1 = 0 })))
+            {
+                problems.Add($"table record {group.Key.Item1} draws another drawing than piece {group.Key.Item2}'s records it stands for");
+                continue;
+            }
+            if (InkRegions.IsEverywhere(rec)) continue;
+            var us = members.SelectMany(m => new[] { m.U0, m.U1 }).Concat(Grid(rec.U0, rec.U1)).Distinct().ToList();
+            var vs = members.SelectMany(m => new[] { m.V0, m.V1 }).Concat(Grid(rec.V0, rec.V1)).Distinct().ToList();
+            var bad = 0;
+            foreach (var u in us)
+                foreach (var v in vs)
+                    if (Inside(rec, u, v) != members.Any(m => Inside(m, u, v))) bad++;
+            if (bad > 0) problems.Add($"table record {group.Key.Item1} on piece {group.Key.Item2}: {bad} sampled points differ from the union of its {members.Count} records");
+        }
+        return problems;
+
+        static IEnumerable<float> Grid(float a, float b)
+        {
+            var pad = 0.1f * (b - a) + 1e-3f;
+            for (var s = 0; s <= 40; s++) yield return a - pad + (b - a + 2 * pad) * s / 40f;
+        }
+    }
+
+    /// <summary>
+    /// FW6: the join on a toy that shows each rule. One piece wants a ridge's flute lines as one overlapping band per
+    /// flute (the shape the real heavy T4's 545 flute records have), split at a keep-out into an upper and a lower run,
+    /// two bands of another drawing that touch end to end in v, a small field held inside a large one of the same
+    /// drawing, a surface field pattern and a bounded patch of the same pattern; a second piece wants a flute run of the same drawing whose rectangles would
+    /// join the first piece's in the chart's (u, v). Joined: each run is one record, the abutting bands one, the held
+    /// field the holder, the surface and the patch it holds untouched (a field pattern always draws as itself, N16); the two pieces' runs stay apart (a join across them would draw the other
+    /// mesh's ink); every member's home holds it and draws its drawing; the sampled union is exact on every mesh. A band
+    /// that only meets another across the theta seam (u written past one turn) stays its own record.
+    /// </summary>
+    [Fact]
+    public void EachPiecesFootprintsJoinExactly()
+    {
+        const float wrap = 0.6f;
+        InkRegion Band(float u0, float u1, float v0, float v1, string motif = "line", string role = "ink.lift")
+            => new InkRegion(u0, u1, v0, v1, "band", motif, role, 0f, 1f, 0f) { Wrap = wrap };
+        var a = new List<InkRegion>();
+        for (var i = 0; i < 12; i++) a.Add(Band(0.02f * i, 0.02f * i + 0.12f, 0.10f, 0.30f));   // upper run
+        for (var i = 0; i < 12; i++) a.Add(Band(0.02f * i, 0.02f * i + 0.12f, 0.40f, 0.55f));   // lower run (keep-out between)
+        a.Add(Band(0.30f, 0.40f, 0.00f, 0.10f, "runningScroll", "ink.dark"));
+        a.Add(Band(0.30f, 0.40f, 0.10f, 0.20f, "runningScroll", "ink.dark"));                    // abuts the one above in v
+        a.Add(new InkRegion(0.10f, 0.50f, 0.60f, 0.80f, "field", "foliate", "ink.dark", 0.0177f, 1f, 0f) { Wrap = wrap });
+        a.Add(new InkRegion(0.20f, 0.30f, 0.65f, 0.70f, "field", "foliate", "ink.dark", 0.0177f, 1f, 0f) { Wrap = wrap });
+        a.Add(InkRegions.FieldEverywhere("mail.riveted", "ink.dark", 0.02f, 0.45f));
+        var mailPatch = new InkRegion(0.10f, 0.20f, 0.10f, 0.20f, "field", "mail.riveted", "ink.dark", 0.02f, 0.45f, 0f);
+        a.Add(mailPatch);                                                                         // a field pattern the surface holds
+        a.Add(Band(0.58f, 0.62f, 0.10f, 0.30f));                                                 // across the seam: u past 0.6
+        var b = new List<InkRegion>();
+        for (var i = 0; i < 6; i++) b.Add(Band(0.20f + 0.02f * i, 0.32f + 0.02f * i, 0.10f, 0.30f));
+        var wanted = a.Concat(b).ToList();
+        int[] pieces = [a.Count, b.Count];
+
+        var (joined, map) = InkRegions.JoinFootprints(wanted, pieces);
+        // Piece a: the upper run, the lower run, the two scroll bands, the foliate holder, the surface, the bounded mail
+        // patch (a field pattern draws as itself, N16, so the surface that holds it never absorbs it) and the seam band (7);
+        // piece b: its run (1).
+        Assert.Equal(8, joined.Count);
+        Assert.Equal(Band(a[0].U0, a[11].U1, 0.10f, 0.30f), joined[0]);
+        Assert.Equal(Band(a[12].U0, a[23].U1, 0.40f, 0.55f), joined[1]);
+        Assert.Equal(Band(0.30f, 0.40f, 0.00f, 0.20f, "runningScroll", "ink.dark"), joined[2]);
+        Assert.Equal(new InkRegion(0.10f, 0.50f, 0.60f, 0.80f, "field", "foliate", "ink.dark", 0.0177f, 1f, 0f) { Wrap = wrap }, joined[3]);
+        Assert.Equal(InkRegions.FieldEverywhere("mail.riveted", "ink.dark", 0.02f, 0.45f), joined[4]);
+        Assert.Equal(mailPatch, joined[5]);
+        Assert.Equal(Band(0.58f, 0.62f, 0.10f, 0.30f), joined[6]);
+        Assert.Equal(Band(b[0].U0, b[5].U1, 0.10f, 0.30f), joined[7]);
+        Assert.All(map.Take(12), m => Assert.Equal(0, m));
+        Assert.All(map.Skip(a.Count), m => Assert.Equal(7, m));
+        Assert.Empty(FootprintProblems(wanted, pieces, joined, map));
+
+        // The same records as ONE piece (no boundary given) join piece b's run into piece a's: the very spill FW6 refuses,
+        // and the losslessness check, which reads the true pieces, is red.
+        var (spill, spillMap) = InkRegions.JoinFootprints(wanted, [wanted.Count]);
+        Assert.Equal(7, spill.Count);
+        Assert.NotEmpty(FootprintProblems(wanted, pieces, spill, spillMap));
+
+        // Two equal pieces (a left and a right) join alike, and the table's exact-duplicate step makes them one record each.
+        // At a cap of 7 (the 31 distinct records of a piece over it) they fit with no step; at 6 a step is still needed,
+        // and that is the red layout failure, said by the overload with pieces exactly as by the flat one.
+        var lr = a.Concat(a).ToList();
+        int[] two = [a.Count, a.Count];
+        var (lrTable, lrSteps, lrOver) = InkRegions.Build(lr, two, 7, out var lrMap);
+        Assert.Equal(7, lrTable.Count);
+        Assert.Empty(lrSteps);
+        Assert.False(lrOver);
+        Assert.Equal(lrMap.Take(a.Count), lrMap.Skip(a.Count));
+        Assert.Empty(FootprintProblems(lr, two, lrTable, lrMap));
+        Assert.Empty(InkRegions.LayoutFailures(lr, two, 7));
+        Assert.NotEmpty(InkRegions.LayoutFailures(lr, two, 6));
+    }
+
+    /// <summary>
+    /// FW6: a look that fits as it is keeps FW5's table exactly - the same records, map and lines as the flat overload
+    /// at every cap it fits - so no look that draws today changes a byte of its packed table (its people hash) and no
+    /// held item's sign stamp moves its centre; the join is only for a look the steps would otherwise touch. And the
+    /// piece counts are checked: they sum to the wanted list and none is negative.
+    /// </summary>
+    [Fact]
+    public void ALookThatFitsKeepsItsTableExactly()
+    {
+        var heavy = HeavyFigure(171);
+        // Overlapping bands of one drawing on one piece, which the join WOULD merge if it ran.
+        var flutes = Enumerable.Range(0, 20).Select(i => new InkRegion(0.02f * i, 0.02f * i + 0.12f, 0.1f, 0.3f, "band", "line", "ink.lift", 0f, 1f, 0f)).ToList();
+        var wanted = heavy.Concat(flutes).ToList();
+        int[] pieces = [100, 71, 20];
+        var (flat, flatSteps, flatOver) = InkRegions.Build(wanted, InkRegions.MaxRecords, out var flatMap);
+        var (byPiece, steps, over) = InkRegions.Build(wanted, pieces, InkRegions.MaxRecords, out var map);
+        Assert.Equal(191, flat.Count);
+        Assert.Equal(flat, byPiece);
+        Assert.Equal(flatMap, map);
+        Assert.Equal(flatSteps, steps);
+        Assert.Equal(flatOver, over);
+        Assert.Equal(InkRegions.Pack(flat), InkRegions.Pack(byPiece));
+        Assert.Empty(InkRegions.LayoutFailures(wanted, pieces, InkRegions.MaxRecords));
+
+        Assert.Throws<ArgumentException>(() => InkRegions.Build(wanted, [100, 71], InkRegions.MaxRecords, out _));
+        Assert.Throws<ArgumentOutOfRangeException>(() => InkRegions.Build(wanted, [200, -9], InkRegions.MaxRecords, out _));
+        Assert.Throws<ArgumentOutOfRangeException>(() => InkRegions.Build(wanted, pieces, InkRegions.MaxRecords + 1, out _));
+        Assert.Throws<ArgumentException>(() => InkRegions.JoinFootprints(wanted, [wanted.Count + 1]));
+    }
+
+    /// <summary>
+    /// FW6's done-when (fold-in plan 5.3), on the REAL heavy T4: track a's toy head-to-toe heavy at T4 (chestplate,
+    /// helmet, gauntlets, leggings and boots, every asset's INK records from the Foundation's detail builder on its
+    /// published field, gathered in look order exactly as ArmorBudgetTests.TheToyFiguresRealRecordsFitTheTable gathers
+    /// them; <see cref="RealHeavyT4Text"/>). 724 records, 453 distinct, 26 drawings, 31 pieces. FW5's flat table steps
+    /// 226 ornament records at 252 and LayoutFailures is red (the fixture: the overload without pieces); joined per
+    /// piece it is 84 records, every one its own kind, no step, no line, far inside the byte index and the 252 FW5
+    /// sized the uniform block for, and the per-mesh losslessness check holds for every record. Dropping the bounds
+    /// instead (one record per drawing) would fit in 26 but draw every flute band across its whole chart: red in the
+    /// same check, which is why the join keeps the rectangles.
+    /// </summary>
+    [Fact]
+    public void TheRealHeavyT4FitsWithNoStep()
+    {
+        var (wanted, pieces) = RealHeavyT4();
+        Assert.Equal(724, wanted.Count);
+        Assert.Equal(31, pieces.Count);
+        Assert.Equal(453, wanted.Distinct().Count());
+        Assert.Equal(26, wanted.Select(r => r with { U0 = 0, U1 = 0, V0 = 0, V1 = 0 }).Distinct().Count());
+        Assert.DoesNotContain(wanted, InkRegions.IsFieldPattern);
+
+        // FW5 as a fixture: the flat table steps the ornament, and the look is a red layout failure.
+        var (flat, flatSteps, flatOver) = InkRegions.Build(wanted, InkRegions.MaxRecords, out _);
+        Assert.Equal(226, flatSteps.Count);
+        Assert.False(flatOver);
+        Assert.Equal(InkRegions.MaxRecords, flat.Count);
+        Assert.Equal(226, InkRegions.LayoutFailures(wanted, InkRegions.MaxRecords).Count);
+
+        // FW6: each piece's footprints joined - no step, every record its own kind, every mesh drawing exactly its own ink.
+        var (table, steps, over) = InkRegions.Build(wanted, pieces, InkRegions.MaxRecords, out var map);
+        Assert.Empty(steps);
+        Assert.False(over);
+        Assert.Equal(84, table.Count);
+        Assert.Empty(InkRegions.LayoutFailures(wanted, pieces, InkRegions.MaxRecords));
+        Assert.Equal(wanted.Count, map.Length);
+        for (var i = 0; i < wanted.Count; i++)
+        {
+            var home = table[map[i]];
+            Assert.Equal(wanted[i].Kind, home.Kind);
+            Assert.True(home.U0 <= wanted[i].U0 && home.U1 >= wanted[i].U1 && home.V0 <= wanted[i].V0 && home.V1 >= wanted[i].V1);
+        }
+        Assert.Empty(FootprintProblems(wanted, pieces, table, map));
+        Assert.Equal(InkRegions.MaxRecords * InkRegions.FloatsPerRecord, InkRegions.Pack(table).Length);
+        Assert.True(table.Count + 2 <= InkRegions.NoRegionByte, "inside the byte index");
+
+        // One record per drawing with the bounds dropped (the hull of each drawing on the whole figure): 26 records, and
+        // every mesh would draw ink where none of its records asked for it.
+        var drawings = new List<InkRegion>();
+        var hullMap = new int[wanted.Count];
+        for (var i = 0; i < wanted.Count; i++)
+        {
+            var key = wanted[i] with { U0 = 0, U1 = 0, V0 = 0, V1 = 0 };
+            var at = drawings.FindIndex(d => (d with { U0 = 0, U1 = 0, V0 = 0, V1 = 0 }) == key);
+            if (at < 0) { at = drawings.Count; drawings.Add(wanted[i]); }
+            var d0 = drawings[at];
+            drawings[at] = d0 with { U0 = Math.Min(d0.U0, wanted[i].U0), U1 = Math.Max(d0.U1, wanted[i].U1), V0 = Math.Min(d0.V0, wanted[i].V0), V1 = Math.Max(d0.V1, wanted[i].V1) };
+            hullMap[i] = at;
+        }
+        Assert.Equal(26, drawings.Count);
+        Assert.NotEmpty(FootprintProblems(wanted, pieces, drawings, hullMap));
+    }
+
+    /// <summary>The real heavy T4's records from <see cref="RealHeavyT4Text"/>, in look order, and each piece's count.</summary>
+    private static (List<InkRegion> Wanted, List<int> Pieces) RealHeavyT4()
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var drawings = new List<InkRegion>();
+        var pieces = new List<List<InkRegion>>();
+        foreach (var line in RealHeavyT4Text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var w = line.Split(' ');
+            if (w[0] == "D")
+                drawings.Add(new InkRegion(0f, 0f, 0f, 0f, w[1], w[2], w[3], float.Parse(w[4], inv), float.Parse(w[5], inv), float.Parse(w[6], inv))
+                             { Wrap = float.Parse(w[7], inv), Surface = w[8] == "-" ? null : w[8] });
+            else if (w[0] == "P") pieces.Add([]);
+            else if (w[0] == "=") pieces.Add([.. pieces[int.Parse(w[2], inv)]]);
+            else
+                pieces[^1].Add(drawings[int.Parse(w[0], inv)] with
+                {
+                    U0 = float.Parse(w[1], inv), U1 = float.Parse(w[2], inv), V0 = float.Parse(w[3], inv), V1 = float.Parse(w[4], inv),
+                });
+        }
+        return (pieces.SelectMany(p => p).ToList(), pieces.Select(p => p.Count).ToList());
+    }
+
     /// <summary>
     /// N16 item 3 and N17: the detail shader text names its sizes by token, and ComposeShader writes them from the one
     /// source of each - the region array MaxRecords x 3 vec4 (756 since FW5), the region tests MaxRecords (252), the over-cap index
@@ -471,4 +712,550 @@ public class InkRegionsTests
             Directory.Delete(root, true);
         }
     }
+
+    /// <summary>
+    /// THE REAL HEAVY T4's INK RECORDS (FW6w, 2026-11-01): track a's toy head-to-toe heavy at T4 as
+    /// ArmorBudgetTests.TheToyFiguresRealRecordsFitTheTable gathers them (AR2a's LayeredBench, the toy outfits, Planoman's
+    /// standard build, every asset's records from DetailBuilder.Build on its published field, in look order), dumped once
+    /// in a throwaway clone of `a` (scratchpad/w19/FW6w/records.tsv; mkfixture.py wrote this text from it) so the table
+    /// half of T101 is held here, in Core, without the armor track's builder. Lines: "D kind motif role period contrast
+    /// inset wrap surface" one drawing (its index is its order, "-" no surface); "P asset" a piece begins; "d u0 u1 v0 v1"
+    /// one record of drawing d on it; "= asset k" a piece whose records equal piece k's (a right side mirroring its left
+    /// in the chart). Floats are written round-trip, so the records are the builder's bit for bit.
+    /// </summary>
+    private const string RealHeavyT4Text = """
+        D band pearl ink.dark 0.0354 1 0 0.39139977 -
+        D field hatch ink.dark 0 1 0 0.55513513 -
+        D field hatch ink.dark 0 1 0 0.3739516 -
+        D field hatch ink.dark 0 1 0 0.37348822 -
+        D field pearl ink.dark 0.0354 1 0 0.55513513 -
+        D field pearl ink.dark 0.0354 1 0 0.3739516 -
+        D field pearl ink.dark 0.0354 1 0 0.37348822 -
+        D band runningScroll ink.dark 0.01416 1 0 0.55513513 -
+        D band runningScroll ink.dark 0.01416 1 0 0.3739516 -
+        D band runningScroll ink.dark 0.01416 1 0 0.37348822 -
+        D band runningScroll ink.dark 0.01416 1 0 0.31334525 -
+        D field foliate ink.dark 0.0177 1 0 0.31334525 -
+        D band line ink.lift 0 1 0 0.31334525 -
+        D band line ink.lift 0 1 0 0.85348064 -
+        D band runningScroll ink.dark 0.01416 1 0 0.85348064 -
+        D field foliate ink.dark 0.0177 1 0 0.85348064 -
+        D band runningScroll ink.dark 0.01416 1 0 0.3632938 -
+        D field foliate ink.dark 0.0177 1 0 0.3632938 -
+        D band line ink.lift 0 1 0 0.3632938 -
+        D band runningScroll ink.dark 0.01416 1 0 0.39139977 -
+        D field foliate ink.dark 0.0177 1 0 0.39139977 -
+        D band line ink.lift 0 1 0 0.39139977 -
+        D band runningScroll ink.dark 0.01416 1 0 0.57691425 -
+        D field foliate ink.dark 0.0177 1 0 0.57691425 -
+        D band line ink.lift 0 1 0 0.57691425 -
+        D field pearl ink.dark 0.0354 1 0 0.85348064 -
+        P soft.boot.L
+        0 0.08793794 0.10776194 0.6874331 0.95227027
+        = soft.boot.R 0
+        P rigid.greathelm
+        1 0 0.5397147 -0.03776499 0.03776499
+        2 0 0.36356407 -0.007875349 0.007875349
+        3 0 0.36311355 0.03832411 0.08942292
+        4 -0.009912 0.5496267 -0.047676988 0.047676988
+        5 -0.009912 0.37347606 -0.01778735 0.01778735
+        6 -0.009912 0.37302554 0.02841211 0.09933492
+        7 0 0.5397147 -0.03776499 0.03776499
+        8 0 0.36356407 -0.007875349 0.007875349
+        9 0 0.36311355 0.03832411 0.08942292
+        P cop.shoulder.L
+        10 0.252417 0.48742595 0 0.12429811
+        11 0.252417 0.48742595 0 0.12429811
+        12 0.252417 0.3244938 -0.059 0.18329811
+        12 0.20649381 0.252417 -0.059 0
+        12 0.20649381 0.252417 0.12429811 0.18329811
+        12 0.252417 0.335746 -0.059 0.18329811
+        12 0.21774599 0.252417 -0.059 0
+        12 0.21774599 0.252417 0.12429811 0.18329811
+        12 0.252417 0.34646004 -0.059 0.18329811
+        12 0.22846004 0.252417 -0.059 0
+        12 0.22846004 0.252417 0.12429811 0.18329811
+        12 0.252417 0.35658917 -0.059 0.18329811
+        12 0.23858917 0.252417 -0.059 0
+        12 0.23858917 0.252417 0.12429811 0.18329811
+        12 0.252417 0.3663564 -0.059 0.18329811
+        12 0.24835639 0.252417 -0.059 0
+        12 0.24835639 0.252417 0.12429811 0.18329811
+        12 -0.05556552 0.06243448 -0.059 0.18329811
+        12 -0.04636182 0.07163818 -0.059 0.18329811
+        12 -0.03735701 0.08064299 -0.059 0.18329811
+        12 -0.028507315 0.089492686 -0.059 0.18329811
+        12 -0.019753322 0.09824668 -0.059 0.18329811
+        12 -0.011070862 0.10692914 -0.059 0.18329811
+        12 -0.0024237614 0.11557624 -0.059 0.18329811
+        12 0.0062233433 0.124223344 -0.059 0.18329811
+        12 0.014905803 0.13290581 -0.059 0.18329811
+        12 0.023659796 0.1416598 -0.059 0.18329811
+        12 0.03250949 0.15050949 -0.059 0.18329811
+        12 0.041514296 0.1595143 -0.059 0.18329811
+        12 0.050718 0.168718 -0.059 0.18329811
+        12 0.06014131 0.1740807 -0.059 0.18329811
+        12 0.1740807 0.17814131 -0.059 0
+        12 0.1740807 0.17814131 0.12429811 0.18329811
+        12 0.06990857 0.1740807 -0.059 0.18329811
+        12 0.1740807 0.18790857 -0.059 0
+        12 0.1740807 0.18790857 0.12429811 0.18329811
+        12 0.08003768 0.1740807 -0.059 0.18329811
+        12 0.1740807 0.19803768 -0.059 0
+        12 0.1740807 0.19803768 0.12429811 0.18329811
+        12 0.09075172 0.1740807 -0.059 0.18329811
+        12 0.1740807 0.20875172 -0.059 0
+        12 0.1740807 0.20875172 0.12429811 0.18329811
+        12 0.10200391 0.1740807 -0.059 0.18329811
+        12 0.1740807 0.22000392 -0.059 0
+        12 0.1740807 0.22000392 0.12429811 0.18329811
+        = cop.shoulder.R 3
+        P lames.shoulder.L
+        10 0.252417 0.48742595 0.12429811 0.21752168
+        11 0.252417 0.48742595 0.12429811 0.21752168
+        12 0.19587684 0.31387684 0.06529811 0.27652168
+        12 0.20865965 0.32665965 0.06529811 0.27652168
+        12 0.22144249 0.3394425 0.06529811 0.27652168
+        12 0.23422535 0.35222536 0.06529811 0.27652168
+        12 0.2470082 0.3650082 0.06529811 0.27652168
+        12 -0.05355419 0.064445816 0.06529811 0.27652168
+        12 -0.0407713 0.0772287 0.06529811 0.27652168
+        12 -0.027988456 0.090011545 0.06529811 0.27652168
+        12 -0.015205648 0.10279436 0.06529811 0.27652168
+        12 -0.0024228515 0.115577154 0.06529811 0.27652168
+        12 0.010359918 0.12835991 0.06529811 0.27652168
+        12 0.023142634 0.14114264 0.06529811 0.27652168
+        12 0.035925318 0.15392531 0.06529811 0.27652168
+        12 0.048707962 0.16670796 0.06529811 0.27652168
+        12 0.06149057 0.17949057 0.06529811 0.27652168
+        12 0.07427316 0.19227317 0.06529811 0.27652168
+        12 0.087055735 0.20505574 0.06529811 0.27652168
+        12 0.09983832 0.21783832 0.06529811 0.27652168
+        12 0.112620905 0.2306209 0.06529811 0.27652168
+        = lames.shoulder.R 5
+        P rigid.cuirass
+        13 -0.10673333 0.12926668 0.07588896 0.59251773
+        13 -0.08167823 0.15432177 0.07588896 0.59251773
+        13 -0.05727299 0.17780846 0.07588896 0.59251773
+        13 0.17780846 0.17872702 0.07588896 0.31634516
+        13 0.17780846 0.17872702 0.47451773 0.59251773
+        13 -0.033808343 0.17780846 0.07588896 0.59251773
+        13 0.17780846 0.20219167 0.07588896 0.31634516
+        13 0.17780846 0.20219167 0.47451773 0.59251773
+        13 -0.011386386 0.17780846 0.07588896 0.59251773
+        13 0.17780846 0.22461362 0.07588896 0.31634516
+        13 0.17780846 0.22461362 0.47451773 0.59251773
+        13 0.010066942 0.17780846 0.07588896 0.59251773
+        13 0.17780846 0.24606694 0.07588896 0.31634516
+        13 0.17780846 0.24606694 0.47451773 0.59251773
+        13 0.0307377 0.17780846 0.07588896 0.59251773
+        13 0.24893185 0.2667377 0.07588896 0.59251773
+        13 0.17780846 0.24893185 0.07588896 0.31634516
+        13 0.17780846 0.24893185 0.47451773 0.59251773
+        13 0.050848223 0.17780846 0.07588896 0.59251773
+        13 0.24893185 0.28684822 0.07588896 0.59251773
+        13 0.17780846 0.24893185 0.07588896 0.31634516
+        13 0.17780846 0.24893185 0.47451773 0.59251773
+        13 0.070611 0.17780846 0.07588896 0.42991796
+        13 0.24893185 0.306611 0.07588896 0.42991796
+        13 0.17780846 0.24893185 0.07588896 0.31634516
+        13 0.090238646 0.17780846 0.07588896 0.42991796
+        13 0.24893185 0.32623866 0.07588896 0.42991796
+        13 0.17780846 0.24893185 0.07588896 0.31634516
+        13 0.10985866 0.17780846 0.07588896 0.42991796
+        13 0.24893185 0.34585866 0.07588896 0.42991796
+        13 0.17780846 0.24893185 0.07588896 0.31634516
+        13 0.12955423 0.17780846 0.07588896 0.42991796
+        13 0.24893185 0.36555424 0.07588896 0.42991796
+        13 0.17780846 0.24893185 0.07588896 0.31634516
+        13 0.14945139 0.17780846 0.07588896 0.59251773
+        13 0.24893185 0.3854514 0.07588896 0.59251773
+        13 0.17780846 0.24893185 0.07588896 0.31634516
+        13 0.17780846 0.24893185 0.47451773 0.59251773
+        13 0.16973574 0.17780846 0.07588896 0.59251773
+        13 0.24893185 0.40573576 0.07588896 0.59251773
+        13 0.17780846 0.24893185 0.07588896 0.31634516
+        13 0.17780846 0.24893185 0.47451773 0.59251773
+        13 0.24893185 0.4266649 0.07588896 0.59251773
+        13 0.19066489 0.24893185 0.07588896 0.31634516
+        13 0.19066489 0.24893185 0.47451773 0.59251773
+        13 0.24893185 0.44857416 0.07588896 0.59251773
+        13 0.21257415 0.24893185 0.07588896 0.31634516
+        13 0.21257415 0.24893185 0.47451773 0.59251773
+        13 0.24893185 0.4715242 0.07588896 0.59251773
+        13 0.23552419 0.24893185 0.07588896 0.31634516
+        13 0.23552419 0.24893185 0.47451773 0.59251773
+        13 0.2594811 0.4954811 0.07588896 0.59251773
+        13 0.2842638 0.5202638 0.07588896 0.59251773
+        13 0.30952293 0.5455229 0.07588896 0.59251773
+        13 0.3347555 0.57075554 0.07588896 0.59251773
+        13 0.35948914 0.59548914 0.07588896 0.59251773
+        13 0.38338202 0.6045488 0.07588896 0.59251773
+        13 0.6045488 0.619382 0.07588896 0.31634516
+        13 0.6045488 0.619382 0.47451773 0.59251773
+        13 0.4062634 0.6045488 0.07588896 0.59251773
+        13 0.6045488 0.6422634 0.07588896 0.31634516
+        13 0.6045488 0.6422634 0.47451773 0.59251773
+        13 0.42813185 0.6045488 0.07588896 0.59251773
+        13 0.6045488 0.6641318 0.07588896 0.31634516
+        13 0.6045488 0.6641318 0.47451773 0.59251773
+        13 0.4490398 0.6045488 0.07588896 0.59251773
+        13 0.6756722 0.68503976 0.07588896 0.59251773
+        13 0.6045488 0.6756722 0.07588896 0.31634516
+        13 0.6045488 0.6756722 0.47451773 0.59251773
+        13 0.46927837 0.6045488 0.07588896 0.59251773
+        13 0.6756722 0.7052784 0.07588896 0.59251773
+        13 0.6045488 0.6756722 0.07588896 0.31634516
+        13 0.6045488 0.6756722 0.47451773 0.59251773
+        13 0.4891503 0.6045488 0.07588896 0.42991796
+        13 0.6756722 0.7251503 0.07588896 0.42991796
+        13 0.6045488 0.6756722 0.07588896 0.31634516
+        13 0.50883704 0.6045488 0.07588896 0.42991796
+        13 0.6756722 0.74483705 0.07588896 0.42991796
+        13 0.6045488 0.6756722 0.07588896 0.31634516
+        13 0.52845705 0.6045488 0.07588896 0.42991796
+        13 0.6756722 0.76445705 0.07588896 0.42991796
+        13 0.6045488 0.6756722 0.07588896 0.31634516
+        13 0.54809356 0.6045488 0.07588896 0.42991796
+        13 0.6756722 0.78409356 0.07588896 0.42991796
+        13 0.6045488 0.6756722 0.07588896 0.31634516
+        13 0.5678563 0.6045488 0.07588896 0.59251773
+        13 0.6756722 0.8038563 0.07588896 0.59251773
+        13 0.6045488 0.6756722 0.07588896 0.31634516
+        13 0.6045488 0.6756722 0.47451773 0.59251773
+        13 0.5879921 0.6045488 0.07588896 0.59251773
+        13 0.6756722 0.8239921 0.07588896 0.59251773
+        13 0.6045488 0.6756722 0.07588896 0.31634516
+        13 0.6045488 0.6756722 0.47451773 0.59251773
+        13 0.6756722 0.84470856 0.07588896 0.59251773
+        13 0.60870856 0.6756722 0.07588896 0.31634516
+        13 0.60870856 0.6756722 0.47451773 0.59251773
+        13 0.6756722 0.86622393 0.07588896 0.59251773
+        13 0.6302239 0.6756722 0.07588896 0.31634516
+        13 0.6302239 0.6756722 0.47451773 0.59251773
+        13 0.6756722 0.8887145 0.07588896 0.59251773
+        13 0.6527145 0.6756722 0.07588896 0.31634516
+        13 0.6527145 0.6756722 0.47451773 0.59251773
+        13 0.67624307 0.91224307 0.07588896 0.59251773
+        13 0.70069736 0.93669736 0.07588896 0.59251773
+        14 0 0.17780846 0.19388896 0.47451773
+        14 0.24893185 0.6045488 0.19388896 0.47451773
+        14 0.17780846 0.24893185 0.19388896 0.31634516
+        14 0.6756722 0.82977283 0.19388896 0.47451773
+        14 0.6045488 0.6756722 0.19388896 0.31634516
+        15 0 0.17780846 0.19388896 0.47451773
+        15 0.24893185 0.6045488 0.19388896 0.47451773
+        15 0.17780846 0.24893185 0.19388896 0.31634516
+        15 0.6756722 0.82977283 0.19388896 0.47451773
+        15 0.6045488 0.6756722 0.19388896 0.31634516
+        13 -0.047733326 0.07026668 0.13488896 0.5335177
+        13 -0.022678226 0.095321774 0.13488896 0.5335177
+        13 0.0017270101 0.119727015 0.13488896 0.5335177
+        13 0.02519166 0.14319167 0.13488896 0.5335177
+        13 0.047613613 0.16561362 0.13488896 0.5335177
+        13 0.06906694 0.17780846 0.13488896 0.5335177
+        13 0.17780846 0.18706694 0.13488896 0.31634516
+        13 0.17780846 0.18706694 0.47451773 0.5335177
+        13 0.0897377 0.17780846 0.13488896 0.5335177
+        13 0.17780846 0.2077377 0.13488896 0.31634516
+        13 0.17780846 0.2077377 0.47451773 0.5335177
+        13 0.10984822 0.17780846 0.13488896 0.5335177
+        13 0.17780846 0.22784823 0.13488896 0.31634516
+        13 0.17780846 0.22784823 0.47451773 0.5335177
+        13 0.129611 0.17780846 0.13488896 0.37091798
+        13 0.17780846 0.247611 0.13488896 0.31634516
+        13 0.14923865 0.17780846 0.13488896 0.37091798
+        13 0.24893185 0.26723865 0.13488896 0.37091798
+        13 0.17780846 0.24893185 0.13488896 0.31634516
+        13 0.16885866 0.17780846 0.13488896 0.37091798
+        13 0.24893185 0.28685868 0.13488896 0.37091798
+        13 0.17780846 0.24893185 0.13488896 0.31634516
+        13 0.24893185 0.30655423 0.13488896 0.37091798
+        13 0.18855423 0.24893185 0.13488896 0.31634516
+        13 0.24893185 0.3264514 0.13488896 0.5335177
+        13 0.20845139 0.24893185 0.13488896 0.31634516
+        13 0.20845139 0.24893185 0.47451773 0.5335177
+        13 0.24893185 0.34673575 0.13488896 0.5335177
+        13 0.22873574 0.24893185 0.13488896 0.31634516
+        13 0.22873574 0.24893185 0.47451773 0.5335177
+        13 0.24966489 0.3676649 0.13488896 0.5335177
+        13 0.27157417 0.38957417 0.13488896 0.5335177
+        13 0.2945242 0.4125242 0.13488896 0.5335177
+        13 0.3184811 0.4364811 0.13488896 0.5335177
+        13 0.3432638 0.4612638 0.13488896 0.5335177
+        13 0.36852294 0.48652294 0.13488896 0.5335177
+        13 0.39375553 0.5117555 0.13488896 0.5335177
+        13 0.41848913 0.5364891 0.13488896 0.5335177
+        13 0.44238204 0.560382 0.13488896 0.5335177
+        13 0.4652634 0.5832634 0.13488896 0.5335177
+        13 0.48713183 0.6045488 0.13488896 0.5335177
+        13 0.6045488 0.60513186 0.13488896 0.31634516
+        13 0.6045488 0.60513186 0.47451773 0.5335177
+        13 0.5080398 0.6045488 0.13488896 0.5335177
+        13 0.6045488 0.6260398 0.13488896 0.31634516
+        13 0.6045488 0.6260398 0.47451773 0.5335177
+        13 0.52827835 0.6045488 0.13488896 0.5335177
+        13 0.6045488 0.6462784 0.13488896 0.31634516
+        13 0.6045488 0.6462784 0.47451773 0.5335177
+        13 0.5481503 0.6045488 0.13488896 0.37091798
+        13 0.6045488 0.6661503 0.13488896 0.31634516
+        13 0.56783706 0.6045488 0.13488896 0.37091798
+        13 0.6756722 0.6858371 0.13488896 0.37091798
+        13 0.6045488 0.6756722 0.13488896 0.31634516
+        13 0.58745706 0.6045488 0.13488896 0.37091798
+        13 0.6756722 0.70545703 0.13488896 0.37091798
+        13 0.6045488 0.6756722 0.13488896 0.31634516
+        13 0.6756722 0.72509354 0.13488896 0.37091798
+        13 0.6070936 0.6756722 0.13488896 0.31634516
+        13 0.6756722 0.7448563 0.13488896 0.5335177
+        13 0.62685627 0.6756722 0.13488896 0.31634516
+        13 0.62685627 0.6756722 0.47451773 0.5335177
+        13 0.6756722 0.76499206 0.13488896 0.5335177
+        13 0.6469921 0.6756722 0.13488896 0.31634516
+        13 0.6469921 0.6756722 0.47451773 0.5335177
+        13 0.6756722 0.78570855 0.13488896 0.5335177
+        13 0.6677085 0.6756722 0.13488896 0.31634516
+        13 0.6677085 0.6756722 0.47451773 0.5335177
+        13 0.6892239 0.8072239 0.13488896 0.5335177
+        13 0.71171445 0.8297145 0.13488896 0.5335177
+        13 0.7352431 0.85324305 0.13488896 0.5335177
+        13 0.7596974 0.87769735 0.13488896 0.5335177
+        P rigid.fauld
+        14 0 0.82977283 0.091842145 0.20409365
+        15 0 0.82977283 0.091842145 0.20409365
+        13 -0.04455254 0.073447466 0.032842144 0.26309365
+        13 -0.01509617 0.102903835 0.032842144 0.26309365
+        13 0.013597806 0.1315978 0.032842144 0.26309365
+        13 0.041177418 0.15917742 0.032842144 0.26309365
+        13 0.06771245 0.18571246 0.032842144 0.26309365
+        13 0.09336965 0.21136965 0.032842144 0.26309365
+        13 0.118417285 0.2364173 0.032842144 0.26309365
+        13 0.14313413 0.26113415 0.032842144 0.26309365
+        13 0.16775501 0.285755 0.032842144 0.26309365
+        13 0.19248888 0.31048888 0.032842144 0.26309365
+        13 0.21757424 0.33557424 0.032842144 0.26309365
+        13 0.24329124 0.36129126 0.032842144 0.26309365
+        13 0.26990327 0.38790327 0.032842144 0.26309365
+        13 0.297597 0.415597 0.032842144 0.26309365
+        13 0.32639775 0.44439775 0.032842144 0.26309365
+        13 0.35588643 0.47388643 0.032842144 0.26309365
+        13 0.385597 0.50359696 0.032842144 0.26309365
+        13 0.4150111 0.5330111 0.032842144 0.26309365
+        13 0.44352493 0.5615249 0.032842144 0.26309365
+        13 0.4709947 0.58899474 0.032842144 0.26309365
+        13 0.49742872 0.61542875 0.032842144 0.26309365
+        13 0.5230074 0.64100736 0.032842144 0.26309365
+        13 0.5480055 0.6660055 0.032842144 0.26309365
+        13 0.5727 0.69070005 0.032842144 0.26309365
+        13 0.5973209 0.7153209 0.032842144 0.26309365
+        13 0.62207705 0.740077 0.032842144 0.26309365
+        13 0.64721185 0.7652119 0.032842144 0.26309365
+        13 0.6730074 0.7910074 0.032842144 0.26309365
+        13 0.69972295 0.817723 0.032842144 0.26309365
+        13 0.727626 0.845626 0.032842144 0.26309365
+        13 0.7565049 0.8745049 0.032842144 0.26309365
+        P rigid.rerebrace.L
+        10 0.252417 0.48742595 0.12429811 0.24859622
+        11 0.252417 0.48742595 0.12429811 0.24859622
+        12 0.2000044 0.3180044 0.06529811 0.30759624
+        12 0.21584968 0.3338497 0.06529811 0.30759624
+        12 0.23169495 0.34969494 0.06529811 0.30759624
+        12 0.24754024 0.36554024 0.06529811 0.30759624
+        12 -0.049959786 0.068040214 0.06529811 0.30759624
+        12 -0.0341145 0.083885506 0.06529811 0.30759624
+        12 -0.018269233 0.09973077 0.06529811 0.30759624
+        12 -0.0024239605 0.11557604 0.06529811 0.30759624
+        12 0.013421338 0.13142134 0.06529811 0.30759624
+        12 0.029266637 0.14726664 0.06529811 0.30759624
+        12 0.04511197 0.16311197 0.06529811 0.30759624
+        12 0.06095726 0.17895727 0.06529811 0.30759624
+        12 0.07680264 0.19480264 0.06529811 0.30759624
+        12 0.09264796 0.21064797 0.06529811 0.30759624
+        12 0.10849329 0.22649328 0.06529811 0.30759624
+        = rigid.rerebrace.R 9
+        P cop.elbow.L
+        10 0.039168157 0.19584078 0.24859622 0.32317507
+        11 0.039168157 0.19584078 0.24859622 0.32317507
+        12 0.039168157 0.11789226 0.18959622 0.3821751
+        12 -0.00010774115 0.039168157 0.18959622 0.24859622
+        12 -0.00010774115 0.039168157 0.32317507 0.3821751
+        12 0.039168157 0.13351107 0.18959622 0.3821751
+        12 0.015511071 0.039168157 0.18959622 0.24859622
+        12 0.015511071 0.039168157 0.32317507 0.3821751
+        12 0.039168157 0.14819714 0.18959622 0.3821751
+        12 0.030197138 0.039168157 0.18959622 0.24859622
+        12 0.030197138 0.039168157 0.32317507 0.3821751
+        12 0.04446394 0.16246395 0.18959622 0.3821751
+        12 0.058508933 0.17650893 0.18959622 0.3821751
+        12 0.072552636 0.19055264 0.18959622 0.3821751
+        12 0.08681697 0.19584078 0.18959622 0.3821751
+        12 0.19584078 0.20481697 0.18959622 0.24859622
+        12 0.19584078 0.20481697 0.32317507 0.3821751
+        12 0.10149975 0.19584078 0.18959622 0.3821751
+        12 0.19584078 0.21949975 0.18959622 0.24859622
+        12 0.19584078 0.21949975 0.32317507 0.3821751
+        12 0.117117114 0.19584078 0.18959622 0.3821751
+        12 0.19584078 0.23511712 0.18959622 0.24859622
+        12 0.19584078 0.23511712 0.32317507 0.3821751
+        = cop.elbow.R 11
+        P lames.hand.L
+        16 0.030274482 0.15137242 -0.007236825 0.007236817
+        17 0.030274482 0.15137242 -0.007236825 0.007236817
+        18 -0.024170948 0.09382905 -0.066236824 0.06623682
+        18 -0.009700731 0.10829927 -0.066236824 0.06623682
+        18 0.010738429 0.12873843 -0.066236824 0.06623682
+        18 0.031823434 0.14982344 -0.066236824 0.06623682
+        18 0.05290846 0.17090847 -0.066236824 0.06623682
+        18 0.07334761 0.19134761 -0.066236824 0.06623682
+        18 0.08781785 0.20581785 -0.066236824 0.06623682
+        = lames.hand.R 13
+        P rigid.bracer.L
+        10 0 0.30464122 0.32317507 0.62149054
+        11 0 0.30464122 0.32317507 0.62149054
+        12 -0.049703777 0.068296224 0.26417506 0.68049055
+        12 -0.017919961 0.10008004 0.26417506 0.68049055
+        12 0.013863592 0.1318636 0.26417506 0.68049055
+        12 0.045646712 0.16364671 0.26417506 0.68049055
+        12 0.07742945 0.19542944 0.26417506 0.68049055
+        12 0.10921198 0.22721198 0.26417506 0.68049055
+        12 0.14099468 0.2589947 0.26417506 0.68049055
+        12 0.1727777 0.2907777 0.26417506 0.68049055
+        12 0.20456114 0.32256114 0.26417506 0.68049055
+        12 0.23634492 0.3543449 0.26417506 0.68049055
+        = rigid.bracer.R 15
+        P rigid.gauntlet.L
+        16 0 0.3532023 -0.018580398 0.018580398
+        17 0 0.3532023 -0.018580398 0.018580398
+        18 -0.056687985 0.061312016 -0.0775804 0.0775804
+        18 -0.03222626 0.08577374 -0.0775804 0.0775804
+        18 -0.00816975 0.10983025 -0.0775804 0.0775804
+        18 0.016951945 0.13495195 -0.0775804 0.0775804
+        18 0.043810785 0.16181079 -0.0775804 0.0775804
+        18 0.069128074 0.18712807 -0.0775804 0.0775804
+        18 0.09322657 0.21122657 -0.0775804 0.0775804
+        18 0.11760115 0.23560116 -0.0775804 0.0775804
+        18 0.14229 0.26029 -0.0775804 0.0775804
+        18 0.16634248 0.2843425 -0.0775804 0.0775804
+        18 0.19093142 0.3089314 -0.0775804 0.0775804
+        18 0.21750839 0.3355084 -0.0775804 0.0775804
+        18 0.24353239 0.3615324 -0.0775804 0.0775804
+        18 0.2677707 0.3857707 -0.0775804 0.0775804
+        18 0.29193285 0.40993285 -0.0775804 0.0775804
+        = rigid.gauntlet.R 17
+        P cop.knee.L
+        19 0.29354984 0.4892497 0.37694332 0.49002627
+        20 0.29354984 0.4892497 0.37694332 0.49002627
+        21 0.29354984 0.37361956 0.3179433 0.54902625
+        21 0.25561956 0.29354984 0.3179433 0.37694332
+        21 0.25561956 0.29354984 0.49002627 0.54902625
+        21 0.29354984 0.39195833 0.3179433 0.54902625
+        21 0.27395833 0.29354984 0.3179433 0.37694332
+        21 0.27395833 0.29354984 0.49002627 0.54902625
+        21 0.29354984 0.40923718 0.3179433 0.54902625
+        21 0.29123718 0.29354984 0.3179433 0.37694332
+        21 0.29123718 0.29354984 0.49002627 0.54902625
+        21 0.30790728 0.42590728 0.3179433 0.54902625
+        21 0.32426533 0.44226533 0.3179433 0.54902625
+        21 -0.050865952 0.067134045 0.3179433 0.54902625
+        21 -0.034507915 0.083492085 0.3179433 0.54902625
+        21 -0.017837686 0.09784994 0.3179433 0.54902625
+        21 0.09784994 0.10016231 0.3179433 0.37694332
+        21 0.09784994 0.10016231 0.49002627 0.54902625
+        21 -0.0005586638 0.09784994 0.3179433 0.54902625
+        21 0.09784994 0.11744134 0.3179433 0.37694332
+        21 0.09784994 0.11744134 0.49002627 0.54902625
+        21 0.017780138 0.09784994 0.3179433 0.54902625
+        21 0.09784994 0.13578014 0.3179433 0.37694332
+        21 0.09784994 0.13578014 0.49002627 0.54902625
+        = cop.knee.R 19
+        P rigid.cuisse.L
+        19 0.31529427 0.6088441 0 0.37694332
+        20 0.31529427 0.6088441 0 0.37694332
+        21 0.31529427 0.3754661 0.058511034 0.43594334
+        21 0.2574661 0.31529427 0.11308299 0.43594334
+        21 0.31529427 0.39079276 -0.059 0.43594334
+        21 0.27279276 0.31529427 -0.059 0
+        21 0.27279276 0.31529427 0.11308299 0.43594334
+        21 0.31529427 0.40611938 -0.059 0.43594334
+        21 0.28811938 0.31529427 -0.059 0
+        21 0.28811938 0.31529427 0.11308299 0.43594334
+        21 0.31529427 0.42144597 -0.059 0.43594334
+        21 0.30344597 0.31529427 -0.059 0
+        21 0.30344597 0.31529427 0.11308299 0.43594334
+        21 0.31877258 0.43677258 -0.059 0.43594334
+        21 -0.057300597 0.060699407 -0.059 0.43594334
+        21 -0.041973986 0.076026015 -0.059 0.43594334
+        21 -0.026647381 0.09135262 -0.059 0.43594334
+        21 -0.01132077 0.10667923 -0.059 0.43594334
+        21 0.004005847 0.12200585 -0.059 0.43594334
+        21 0.019332485 0.13733248 -0.059 0.43594334
+        21 0.03465912 0.15265912 -0.059 0.43594334
+        21 0.04998576 0.16798577 -0.059 0.43594334
+        21 0.06531242 0.18331243 -0.059 0.43594334
+        21 0.080639094 0.1986391 -0.059 0.43594334
+        21 0.09596576 0.21396576 -0.059 0.43594334
+        21 0.11129244 0.21744432 -0.059 0.43594334
+        21 0.21744432 0.22929244 -0.059 0
+        21 0.21744432 0.22929244 0.11308299 0.43594334
+        21 0.1266191 0.21744432 -0.059 0.43594334
+        21 0.21744432 0.2446191 -0.059 0
+        21 0.21744432 0.2446191 0.11308299 0.43594334
+        21 0.14194578 0.21744432 -0.059 0.43594334
+        21 0.21744432 0.25994578 -0.059 0
+        21 0.21744432 0.25994578 0.11308299 0.43594334
+        21 0.15727244 0.21744432 0.058511034 0.43594334
+        21 0.21744432 0.27527243 0.11308299 0.43594334
+        = rigid.cuisse.R 21
+        P rigid.greave.L
+        19 0 0.38052756 0.49002627 0.75388664
+        20 0 0.38052756 0.49002627 0.75388664
+        21 -0.055919822 0.062080182 0.43102625 0.81288666
+        21 -0.037203275 0.080796726 0.43102625 0.81288666
+        21 -0.018486606 0.0995134 0.43102625 0.81288666
+        21 0.00023034577 0.11823035 0.43102625 0.81288666
+        21 0.018947678 0.13694768 0.43102625 0.81288666
+        21 0.03766548 0.15566549 0.43102625 0.81288666
+        21 0.05638383 0.17438383 0.43102625 0.81288666
+        21 0.075102665 0.19310267 0.43102625 0.81288666
+        21 0.09382197 0.21182197 0.43102625 0.81288666
+        21 0.11254167 0.23054168 0.43102625 0.81288666
+        21 0.1312616 0.2492616 0.43102625 0.81288666
+        21 0.1499816 0.26798162 0.43102625 0.81288666
+        21 0.16870159 0.2867016 0.43102625 0.81288666
+        21 0.18742134 0.30542135 0.43102625 0.81288666
+        21 0.20614076 0.32414076 0.43102625 0.81288666
+        21 0.22485973 0.34285972 0.43102625 0.81288666
+        21 0.2435782 0.3615782 0.43102625 0.81288666
+        21 0.26229614 0.38029614 0.43102625 0.81288666
+        21 0.28101358 0.39901358 0.43102625 0.81288666
+        21 0.29973063 0.41773063 0.43102625 0.81288666
+        21 0.31844735 0.43644735 0.43102625 0.81288666
+        = rigid.greave.R 23
+        P cop.toe.L
+        22 0.4807619 0.6730666 -0.00834555 0
+        23 0.4807619 0.6730666 -0.00834555 0
+        24 -0.05899999 0.05900001 -0.06734555 0.059
+        = cop.toe.R 25
+        P rigid.sabaton.L
+        22 0.43268567 0.7211428 -0.0020032711 0.0020032711
+        23 0.43268567 0.7211428 -0.0020032711 0.0020032711
+        24 0.38955018 0.5075502 -0.06100327 0.06100327
+        24 0.41397107 0.53197104 -0.06100327 0.06100327
+        24 0.44636238 0.5643624 -0.06100327 0.06100327
+        24 0.47092256 0.58892256 -0.06100327 0.06100327
+        24 0.48409757 0.6020976 -0.06100327 0.06100327
+        24 0.50418437 0.6221844 -0.06100327 0.06100327
+        24 -0.059 0.059 -0.06100327 0.06100327
+        24 -0.04527015 0.072729856 -0.06100327 0.06100327
+        24 -0.02518334 0.09281666 -0.06100327 0.06100327
+        24 -0.012008295 0.105991706 -0.06100327 0.06100327
+        24 0.01255186 0.13055186 -0.06100327 0.06100327
+        24 0.044943187 0.16294318 -0.06100327 0.06100327
+        24 0.0693641 0.1873641 -0.06100327 0.06100327
+        = rigid.sabaton.R 27
+        P trim.strap.L
+        25 -0.009912 0.009912 0.24520506 0.26502907
+        25 -0.009912 0.009912 0.24520506 0.26502907
+        = trim.strap.R 29
+        """;
 }

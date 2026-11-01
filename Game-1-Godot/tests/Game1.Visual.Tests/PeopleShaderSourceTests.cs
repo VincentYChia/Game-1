@@ -493,6 +493,63 @@ public class PeopleShaderSourceTests
         Assert.True(problems.Count == 0, string.Join("\n", problems));
     }
 
+    /// <summary>The motif and pattern samples the detail block must take in the chart's OWN (u, v): the atlas field, the
+    /// analytic field, the atlas band and the analytic band.</summary>
+    private static readonly string[] ChartUvSamples =
+    {
+        "vec3(pd_uv / pd_period, pd_pr.x)", "vec2 pd_p = pd_uv / pd_period;",
+        "vec3(pd_uv / max(pd_b1.w, 1e-4) * pattern_scale[pd_bpc], pd_bpr.x)", "vec2 pd_bp = pd_uv / max(pd_b1.w, 1e-4);",
+    };
+
+    /// <summary>
+    /// FW6 (fold-in plan 5.3): what makes a joined record draw exactly as its members. InkRegions.JoinFootprints joins one
+    /// piece's records of one drawing whose rectangles together are a rectangle, and that is lossless only while the
+    /// fragment reads a record's bounds (the first vec4, pd_r0 and pd_b0) in pd_inside alone - a rectangle test - and
+    /// samples every motif and pattern in the chart's own (u, v), never relative to the rectangle (a joined flute run
+    /// would otherwise restart its pattern's phase at the run's new edge). One line per break. The held sign stamp's
+    /// centre (HeldSignFragment's pd_s0) is the one other reader of a record's bounds; held items build their table
+    /// through the flat InkRegions.Build, which never joins.
+    /// </summary>
+    private static List<string> JoinProblems(IReadOnlyDictionary<string, string> all)
+    {
+        var problems = new List<string>();
+        var frag = all["DetailFragment"];
+        foreach (var (name, decl) in new[] { ("pd_r0", "vec4 pd_r0 = ink_regions[pd_fr * 3];"), ("pd_b0", "vec4 pd_b0 = ink_regions[pd_br * 3];") })
+        {
+            if (Count(frag, decl) != 1)
+            {
+                problems.Add($"the detail fragment does not read a record's bounds as '{decl}' once");
+                continue;
+            }
+            var reads = Count(frag, name) - 1;
+            var inside = Count(frag, $"pd_inside({name},");
+            if (reads != inside)
+                problems.Add($"a record's bounds ({name}) are read {reads - inside} time(s) outside pd_inside: a record FW6 joined would draw differently from its members");
+        }
+        foreach (var sample in ChartUvSamples)
+            if (!frag.Contains(sample, StringComparison.Ordinal))
+                problems.Add($"the detail fragment no longer samples '{sample}' in the chart's own (u, v): a joined run would restart its pattern at its new edge");
+        return problems;
+    }
+
+    [Fact]
+    public void AJoinedRecordDrawsAsItsMembers()
+    {
+        var (body, people) = Texts();
+        var lf = people.Replace("\r\n", "\n", StringComparison.Ordinal);
+        Assert.Empty(JoinProblems(Resolve(body, lf)));
+
+        // A band's motif sampled relative to its rectangle: red.
+        const string band = "vec2 pd_bp = pd_uv / max(pd_b1.w, 1e-4);";
+        Assert.Equal(1, Count(lf, band));
+        Assert.NotEmpty(JoinProblems(Resolve(body, lf.Replace(band, "vec2 pd_bp = (pd_uv - pd_b0.xz) / max(pd_b1.w, 1e-4);", StringComparison.Ordinal))));
+
+        // A field record's bounds read outside pd_inside (its centre, as the held stamp reads its cartouche's): red.
+        const string field = "        vec4 pd_r1 = ink_regions[pd_fr * 3 + 1];\n";
+        Assert.Equal(1, Count(lf, field));
+        Assert.NotEmpty(JoinProblems(Resolve(body, lf.Replace(field, field + "        float pd_mid = 0.5 * (pd_r0.x + pd_r0.y);\n", StringComparison.Ordinal))));
+    }
+
     /// <summary>F2e's four mutations of spec 14.1.3.1, applied to the texts in memory; each must turn its check red.</summary>
     /// <summary>The detail variants' table sizes as tokens (FW1, review-2 notes N16 item 3 and N17): the region array and
     /// every region test name InkRegions' tokens, the sign stamp's array and clamp name the shape tokens, and no literal
