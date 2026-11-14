@@ -54,6 +54,13 @@ every older visual spec where they conflict. The plan that folds the existing wo
   new combination. Fix it there, regenerate everything, and judge the whole catalog.
 - **Standing visual rules:** fidelity first (budgets are reported, never cuts); readability by colour, texture and coloured texture;
   stylize as animators do; mail is a layer; nothing floats; fits every body; tier is quality, not bulk; the read ladder by distance.
+- **Thin and finished, for every item (owner, 2026-11-01; added 2026-11-14 by R0).** Read `Game-1-Godot/docs/THIN_FINISH_PLAN.md`
+  before any gear or item visual work: "a more 2d style armor with only a bit of 3d", built OUTWARD in thin layers on a
+  zero-thickness base suit; details as colour or film outside the hitbox; a finishing pass that smooths, keeps crisp edges and
+  adds connectors; information from value, colour roles, finish, sheen, irregularity and small effects, never bulk; tier,
+  element and rarity act on finish and effects, never bulk, and tier never changes a base colour; no "bubble letter" shapes. Approved: "This is near
+  perfect. If you can maintain this for all items in game and ensure the system is as modular as possible for future
+  permutations then we will have hit gold". VAS and the people spec carry dated marks where this method supersedes them.
 
 ---
 
