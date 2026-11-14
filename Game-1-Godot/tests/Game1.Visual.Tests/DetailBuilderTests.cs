@@ -1541,11 +1541,18 @@ public class DetailBuilderTests
 
     /// <summary>
     /// How far an instance's parts reach from the host surface along the anchor normal (host units): the farthest point
-    /// of any part from the instance's anchor sample along its normal. A rigid loft reaches to its farthest control
-    /// point (its profile lies across the run, not along the normal); a SWEPT loft's control line runs along the edge
-    /// at the part's centre height, so its profile half is added; a slab its centre plus its x half (the crest box's x
-    /// is the normal, PlaceTemplate's rot); a blob its centre plus its x radius; a facet its centre plus its tip height.
-    /// Any other kind is a throw: a part this cannot size would pass the extent law for free.
+    /// of any part from the instance's anchor sample along its normal. A SWEPT loft's control line runs along the edge
+    /// at the part's centre height, so its profile half is added. A RIGID loft reaches to its farthest control station
+    /// plus, at each station, the profile's half there times how far the profile disc tilts toward the normal
+    /// (sqrt(1 - (t.N)^2), t the line's tangent): a crest point stands straight out (t = N), so its profile adds nothing,
+    /// as before; a fringe strand leans out and down off its edge (DetailBuilder.Armor's EmitFringe), so its profile
+    /// adds the part that faces outward. A slab reaches its centre plus its box's support along the normal, sum of
+    /// half[i] x |R e[i] . N| with R its <c>rot</c> (a crest box's x is the normal, so that is its x half, as before; a
+    /// fringe slab's x runs along the leaning strand); a blob its centre plus its ellipsoid's support,
+    /// sqrt(sum (radii[i] x R e[i] . N)^2) (a crest bead's x radius, as before); a facet its centre plus its tip height.
+    /// Request FW5-2 (row P0-9): the rule must size every SIL module's parts in ITS orientation, not the crest box's, or
+    /// a second module's extent is read from the wrong axis. Any other kind is a throw: a part this cannot size would
+    /// pass the extent law for free.
     /// </summary>
     private static double OutwardExtent(DetailBuilder.ModuleInstance inst, bool swept)
     {
@@ -1554,16 +1561,58 @@ public class DetailBuilderTests
         {
             var kind = part["kind"]?.GetValue<string>() ?? "";
             double Along(JsonNode? p) => (DetailFixture.V(p) - inst.P).Dot(inst.N);
+            // The part's local axes in host space: rot is the body system's Euler degrees (R = Rz Ry Rx, PlaceTemplate's
+            // Euler); a part written without one is axis-aligned.
+            Vector3 Axis(Vector3 e) => part["rot"] is JsonArray r
+                ? PieceRotation.FromEulerDegrees(r[0]!.GetValue<double>(), r[1]!.GetValue<double>(), r[2]!.GetValue<double>()).Apply(e)
+                : e;
+            double Support(Vector3 h) => Math.Abs(h.X * Axis(new Vector3(1, 0, 0)).Dot(inst.N)) + Math.Abs(h.Y * Axis(new Vector3(0, 1, 0)).Dot(inst.N))
+                                         + Math.Abs(h.Z * Axis(new Vector3(0, 0, 1)).Dot(inst.N));
+            double Ellipsoid(Vector3 r) => Math.Sqrt(Math.Pow(r.X * Axis(new Vector3(1, 0, 0)).Dot(inst.N), 2) + Math.Pow(r.Y * Axis(new Vector3(0, 1, 0)).Dot(inst.N), 2)
+                                                     + Math.Pow(r.Z * Axis(new Vector3(0, 0, 1)).Dot(inst.N), 2));
             double e = kind switch
             {
-                "loft" => part["ctrl"]!.AsArray().Max(Along)
-                          + (swept ? part["prof"]!.AsArray().Max(q => Math.Max(q![1]!.GetValue<double>(), q[2]!.GetValue<double>())) : 0.0),
-                "slab" => Along(part["center"]) + DetailFixture.V(part["half"]).X,
-                "blob" => Along(part["center"]) + DetailFixture.V(part["radii"]).X,
+                "loft" when swept => part["ctrl"]!.AsArray().Max(Along)
+                                     + part["prof"]!.AsArray().Max(q => Math.Max(q![1]!.GetValue<double>(), q[2]!.GetValue<double>())),
+                "loft" => RigidLoftReach(part, inst),
+                "slab" => Along(part["center"]) + Support(DetailFixture.V(part["half"])),
+                "blob" => Along(part["center"]) + Ellipsoid(DetailFixture.V(part["radii"])),
                 "facet" => Along(part["center"]) + part["tip"]![0]!.GetValue<double>(),
                 _ => throw new InvalidOperationException($"{inst.Module}/{inst.Variant}: a {kind} part, which OutwardExtent cannot size"),
             };
             best = Math.Max(best, e);
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// A rigid loft's reach along the anchor normal: at every control station, its height along the normal plus the
+    /// profile's half there (the rows' [u, y, z], u the arc fraction, read between rows by straight lines; the larger of
+    /// y and z, an upper bound on an elliptical disc) times the disc's tilt toward the normal, sqrt(1 - (t.N)^2), t the
+    /// line's tangent at the station (central difference; one-sided at the ends). A station on a line that runs along N
+    /// adds nothing, so a crest point measures as before.
+    /// </summary>
+    private static double RigidLoftReach(JsonObject part, DetailBuilder.ModuleInstance inst)
+    {
+        var ctrl = part["ctrl"]!.AsArray().Select(DetailFixture.V).ToList();
+        var prof = part["prof"]!.AsArray().Select(q => (U: q![0]!.GetValue<double>(), H: Math.Max(q[1]!.GetValue<double>(), q[2]!.GetValue<double>()))).ToList();
+        var arc = new double[ctrl.Count];
+        for (var j = 1; j < ctrl.Count; j++) arc[j] = arc[j - 1] + (ctrl[j] - ctrl[j - 1]).Length();
+        double HalfAt(double u)
+        {
+            if (u <= prof[0].U) return prof[0].H;
+            for (var q = 1; q < prof.Count; q++)
+                if (u <= prof[q].U)
+                    return prof[q - 1].H + (prof[q].H - prof[q - 1].H) * (u - prof[q - 1].U) / Math.Max(1e-12, prof[q].U - prof[q - 1].U);
+            return prof[^1].H;
+        }
+        var best = double.MinValue;
+        for (var j = 0; j < ctrl.Count; j++)
+        {
+            var d = ctrl[Math.Min(j + 1, ctrl.Count - 1)] - ctrl[Math.Max(j - 1, 0)];
+            var tn = d.LengthSquared() > 1e-16f ? d.Normalized().Dot(inst.N) : 1f;
+            var u = arc[^1] > 0 ? arc[j] / arc[^1] : 0;
+            best = Math.Max(best, (ctrl[j] - inst.P).Dot(inst.N) + HalfAt(u) * Math.Sqrt(Math.Max(0, 1 - tn * tn)));
         }
         return best;
     }
@@ -1609,9 +1658,12 @@ public class DetailBuilderTests
 
     /// <summary>
     /// FW5 (review-2 note N20; T48 (a)'s module-extent clause, first green here): ACROSS T1-T4 EVERY SIL MODULE
-    /// PLACEMENT'S OUTWARD EXTENT CHANGES BY AT MOST length[t]. The crest is the one SIL module (its ladder is sil at
-    /// every level, so a second one must be added here the day it exists); every variant is placed at a point anchor of
-    /// the plate and round the two closed rims FW3a's sheet uses (a worn cuff and a held shield's rim), and each tier's
+    /// PLACEMENT'S OUTWARD EXTENT CHANGES BY AT MOST length[t]. Every module whose depth ladder is sil at some level is
+    /// measured (request FW5-2, row P0-9: the crest on the real tree today, and track `a`'s a.fringe beside it; the test
+    /// once asserted the list was the crest alone and measured nothing else). Each one's every variant is placed on
+    /// each fixture placement its bind and its size blocks admit - a point anchor of the plate, and the two closed rims
+    /// FW3a's sheet uses (a worn cuff and a held shield's rim; a module with no params.held never binds a held host) -
+    /// and a SIL module none admits, or a variant that draws nothing, is a red with its name, never a skip. Each tier's
     /// farthest reach along the anchor normal (<see cref="OutwardExtent"/>, per unit of each copy's placed size, so the
     /// precision axis's T1 size jitter is not read as extent) is within length[t] of T1's - never shorter either: tier is
     /// quality, not bulk, and not a cut. The point form narrows its base by the tip ratio instead
@@ -1629,53 +1681,101 @@ public class DetailBuilderTests
     {
         var sil = Lib.Modules.Where(m => new[] { m.Value.Depth.V, m.Value.Depth.LodH, m.Value.Depth.Lod0, m.Value.Depth.Lod1, m.Value.Depth.Lod2 }
                                                 .Any(l => l.Contains("sil"))).Select(m => m.Key).ToList();
-        Assert.Equal(["crest"], sil);
-        var crest = Lib.Modules["crest"];
+        // Request FW5-2 (row P0-9, FX0): EVERY SIL module is measured, not the crest alone (track `a`'s a.fringe is SIL at
+        // every LOD, and the old trip-wire, the list asserted equal to ["crest"], turned red there without measuring
+        // it). The crest must still be among them: it is the law's first subject and the point form's sharper-not-bigger
+        // clause below is its own.
+        Assert.Contains("crest", sil);
         var length = Enumerable.Range(0, 5).Select(t => t == 0 ? 1.0 : TierQuality.Number(DetailBuilder.LengthRow, t, Lib)).ToArray();
         Assert.True(length[4] > length[1] && length[4] <= 1.1, $"length[T4] {length[4]} is not Q7's gentle law");
+        // The fixture's placements, one per anchor kind a SIL module may bind today: a point (the plate's apex) and two
+        // closed edges (a worn cuff and a held shield's rim, FW3a's sheet). A module is placed on every one whose anchor
+        // kind its bind admits AND whose size block it carries: a row with no params.held block "never binds a held
+        // host" (ModuleRow.Held, D173; the builder marks such a call with a notice), so an armor-only module such as
+        // a.fringe (params.worn alone) is measured on the worn cuff and not on the shield.
         var placements = new (string Id, string At, double? Height)[]
         {
             ("fix.plate.slab", "point.apex", 0.05), ("fix.band.R", "edge.cuff.0", 0.02), ("fix.shield", "edge.rim", null),
         };
+        var kindOf = placements.ToDictionary(pl => (pl.Id, pl.At),
+                                             pl => DetailFixture.Host(pl.Id, 1).Anchors.Anchors.Single(a => DetailBuilder.FullName(a) == pl.At).Kind);
+        var heldOf = placements.ToDictionary(pl => (pl.Id, pl.At), pl => DetailFixture.Host(pl.Id, 1).Block == GearGrammar.SizeBlock.Held);
         var rows = 0;
-        foreach (var (id, at, height) in placements)
-            foreach (var variant in crest.VariantWords.Where(w => crest.Variants[w]["parts"] is JsonArray))
+        var perModule = new Dictionary<string, int>();
+        foreach (var module in sil)
+        {
+            var mrow = Lib.Modules[module];
+            var admitted = placements.Where(pl => mrow.Bind.Contains(kindOf[(pl.Id, pl.At)])
+                                                  && (heldOf[(pl.Id, pl.At)] ? mrow.Held is not null : mrow.Worn is not null)).ToList();
+            // One guard: a SIL module the fixture cannot place is a red WITH ITS NAME, never a silent skip (a module
+            // bound only to a face, a seam or a path needs a fixture placement of that kind added here first).
+            Assert.True(admitted.Count > 0,
+                        $"SIL module '{module}' binds {string.Join(", ", mrow.Bind.Select(GearGrammar.Word))} ({(mrow.Worn is null ? "" : "worn")}{(mrow.Worn is not null && mrow.Held is not null ? " and " : "")}{(mrow.Held is null ? "" : "held")}): no fixture placement admits it, so its extent is unmeasured (request FW5-2)");
+            perModule[module] = 0;
+            foreach (var (id, at, height) in admitted)
+            foreach (var variant in mrow.VariantWords)
             {
                 var reach = new double[5];
                 var raw = new double[5];
                 var anchorIsPoint = false;
+                var (spreadSized, spreadRaw) = (0.0, 0.0);
                 for (var tier = 1; tier <= 4; tier++)
                 {
                     var host = DetailFixture.Host(id, tier);
                     var p = height is { } h ? new JsonObject { ["height"] = h } : new JsonObject();
-                    var o = DetailBuilder.Build(host, [DetailFixture.Call(id, "crest", variant, at, p)], Lib, null);
-                    var where = $"{id} T{tier} crest/{variant}@{at}";
+                    var o = DetailBuilder.Build(host, [DetailFixture.Call(id, module, variant, at, p)], Lib, null);
+                    var where = $"{id} T{tier} {module}/{variant}@{at}";
                     Assert.True(o.Notices.Count == 0, $"{where}: {string.Join("; ", o.Notices)}");
                     var drawn = o.Instances.Where(i => i.Parts.Count > 0).ToList();
-                    Assert.NotEmpty(drawn);
+                    // A variant that draws nothing here is a red with its name too: a SIL form with no parts has no
+                    // extent to hold to the law, and passing it would be the silent skip the guard above forbids.
+                    Assert.True(drawn.Count > 0, $"{where}: draws no part, so its extent is unmeasured");
                     var anchor = host.Anchors.Anchors.Single(a => DetailBuilder.FullName(a) == at);
                     var swept = anchor.Kind != GearGrammar.AnchorKind.Point && o.Runs.Count > 0 && o.Runs[0].Rule == "span";
                     // In units of each copy's own placed size: the precision axis jitters a regular copy's size by up to
                     // 12% at T1 and none at T4 (tiers.jitter), so a raw maximum over the copies of a rim would read that
-                    // hand-made spread as a change of extent. Per unit of size, only the shape's own law is measured.
-                    reach[tier] = drawn.Max(i => OutwardExtent(i, swept) / i.Size);
-                    raw[tier] = drawn.Max(i => OutwardExtent(i, swept));
+                    // hand-made spread as a change of extent. Per unit of size, only the shape's own law is measured -
+                    // for a form drawn at its placed size; one drawn at its row's own size is measured raw (below).
+                    var copies = drawn.Select(i => (Raw: OutwardExtent(i, swept), Sized: OutwardExtent(i, swept) / i.Size)).ToList();
+                    reach[tier] = copies.Max(x => x.Sized);
+                    raw[tier] = copies.Max(x => x.Raw);
+                    // T1's copies carry the most jitter: how far they spread among themselves in each unit says which
+                    // unit the form is drawn in (below).
+                    if (tier == GearGrammar.MinTier)
+                        (spreadSized, spreadRaw) = (1 - copies.Min(x => x.Sized) / reach[tier], 1 - copies.Min(x => x.Raw) / raw[tier]);
                     anchorIsPoint = anchor.Kind == GearGrammar.AnchorKind.Point;
                     Assert.True(reach[tier] > 0, $"{where}: reaches {reach[tier]} out");
-                    if (variant == "point") foreach (var inst in drawn) AssertSharperNotBigger(inst, tier, where);
+                    if (module == "crest" && variant == "point") foreach (var inst in drawn) AssertSharperNotBigger(inst, tier, where);
                 }
-                AssertExtentLaw(reach, length, $"{id} crest/{variant}@{at}", "sizes");
+                // THE UNIT A FORM IS DRAWN IN (request FW5-2, row P0-9). A crest copy is a template scaled by its own placed
+                // size, so per unit of size its T1 copies agree and a raw maximum would read their jitter as extent. A
+                // fringe strand is sized by its row's params.length (EmitFringe) and ignores the jittered placed size, so
+                // there the RAW reach is what its T1 copies agree in, and dividing by the jittered size reads the same
+                // jitter the other way (measured in p09a with a constant strand: raw 0.059274 at every tier, per-size
+                // 1.66 at T1 falling to 1.48 at T4). The law is held in the unit in which T1's copies spread the least -
+                // the unit the jitter does not enter; a single copy (a point) ties and keeps the per-size unit, with the
+                // raw clause below as before.
+                var bySize = spreadSized <= spreadRaw;
+                if (bySize) AssertExtentLaw(reach, length, $"{id} {module}/{variant}@{at}", "sizes");
+                else AssertExtentLaw(raw, length, $"{id} {module}/{variant}@{at}", "host units (its copies are drawn at their row's size, not their placed size)");
                 // AT A POINT NOTHING JITTERS (EmitRun jitters a regular run's pitch, even or count slots; a point is
                 // one slot that never moves or resizes), so there the RAW extent, in host units, is held to the same
                 // law: a form that grew with tier THROUGH ITS PLACED SIZE (a tier law in SizeOf) divides out of the
                 // per-size reach above and would pass it, and is red here. Round a rim, where T1's copies jitter, the
                 // same SizeOf sets the size and APointFormRepeatsRoundAClosedRim's same-size clause (a T4 copy is the
                 // call's own size) holds it.
-                if (anchorIsPoint) AssertExtentLaw(raw, length, $"{id} crest/{variant}@{at} (raw)", "host units");
-                _out.WriteLine($"{id} crest/{variant}@{at}: reach (in sizes) {string.Join("/", reach.Skip(1).Select(r => r.ToString("0.#####")))} at T1-T4 (length {string.Join("/", length.Skip(1).Select(l => l.ToString("0.###")))})");
+                if (anchorIsPoint) AssertExtentLaw(raw, length, $"{id} {module}/{variant}@{at} (raw)", "host units");
+                _out.WriteLine(bySize
+                    ? $"{id} {module}/{variant}@{at}: reach (in sizes) {string.Join("/", reach.Skip(1).Select(r => r.ToString("0.#####")))} at T1-T4 (length {string.Join("/", length.Skip(1).Select(l => l.ToString("0.###")))})"
+                    : $"{id} {module}/{variant}@{at}: reach (in host units; T1 copies spread {spreadRaw:0.###} raw, {spreadSized:0.###} per size) {string.Join("/", raw.Skip(1).Select(r => r.ToString("0.######")))} at T1-T4 (length {string.Join("/", length.Skip(1).Select(l => l.ToString("0.###")))})");
                 rows++;
+                perModule[module]++;
             }
-        Assert.True(rows >= 3 * 10, $"{rows} rows measured");
+        }
+        // The crest's own floor as before (its 14 variants at three placements today), and every SIL module measured
+        // at least once per admitted placement.
+        Assert.True(perModule["crest"] >= 3 * 10, $"{perModule["crest"]} crest rows measured");
+        _out.WriteLine($"{rows} rows over {sil.Count} SIL module(s): {string.Join(", ", perModule.Select(kv => $"{kv.Key} {kv.Value}"))}");
 
         // The rivet's point head: the same row as a shape ratio at a constant height; the dome a shape as before.
         var row = TierQuality.Number("tipRatio.crest", GearGrammar.MinTier, Lib);
