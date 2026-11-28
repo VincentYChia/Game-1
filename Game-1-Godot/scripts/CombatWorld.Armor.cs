@@ -274,7 +274,7 @@ public partial class CombatWorld
                     error = $"entry '{entry}': {why}, so its base material is unknown (write @{family}/<tier>/<material>)";
                     return false;
                 }
-                material = kf.BaseMaterial == "item" ? gear.PreviewDefaults.ItemMaterial : kf.BaseMaterial;
+                material = GearLook.BaseMaterialOf(slot, family, kit) switch { null or "item" => gear.PreviewDefaults.ItemMaterial, var bm => bm };
             }
         }
 

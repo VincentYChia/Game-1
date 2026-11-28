@@ -1,0 +1,313 @@
+{
+  "metadata": {
+    "chassis": "bladed",
+    "version": 1,
+    "created": "2026-10-13",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The bladed chassis of the held grammar: its classes (sword_1h, sword_2h, dagger; the sickle (tool)), their forms, the traits that set one slot's kind, the part kinds with their interfaces, and its props, in normalised slot-box units. See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md sections 3.9.7.2 and 3.9.12.2.",
+    "owners": "Created EMPTY by WE0 (spec 14.1.5) so the chassis has its one file and its one owner from the first day. WE1 types sword_1h (its forms sword, shortsword and longsword, the traits precision, fast, bleed and lifesteal, and every kind sword_1h uses at rungs 1-4); WE3a adds sword_2h, dagger and sickle, with their forms, kinds and scabbards. A chassis task edits only this file and its own tests (D159); a builder defect is a request to WEfix<n>, a missing shared row a request to WEdata<n> (spec 14.1.2.8).",
+    "degrade": "STRICT (CBS D20): the loader (WeaponPartsConfig, glob weapon-parts-*.json) reads only this file family. A file that will not parse, whose metadata.chassis is not the file's own suffix, whose version is not 1, or whose blocks are not objects is ONE warning and the composed held items are unavailable; the legacy held models (weapon-models.json) are unaffected. Keys named metadata or why, and any key starting with _, are prose; any other unknown key is one notice naming its file and path."
+  },
+  "why": "WE1 (2026-10-15) typed sword_1h only: its three forms, the four bladed traits, and every kind sword_1h places at rungs 1-4. Every number is a FRACTION of its slot's box (spec 3.9.12.3: x of L, y of T, z of W; a scalar size of min(T, W); a centreline isotropically by L), so one kind serves every class at its own size and a tier never reads a number here: the point law, the section, the thickness and the length are gear-details rows, applied by the composer after scaling (one law per axis). 'anchors' place the anchors a kind publishes in its own frame (the guard's top face, a quillon's end), which is where the next kind is seated: the overlap graph is built from these positions and each kind's own seat, never from a per-class offset.",
+  "classes": {
+    "sword_1h": {
+      "standard": "sword", "hands": 1, "attach": "main", "twoHand": { "mode": "hilt", "spacing": 0.10 }, "length": 0.95, "styles": 8, "distance": "thin",
+      "boxes": {
+        "grip":    { "L": { "one": 0.165, "two": 0.21 }, "W": 0.034, "T": 0.034 },
+        "guard":   { "L": 0.024, "W": 0.24,  "T": 0.028 },
+        "blank":   { "L": 0.72,  "W": 0.093, "T": 0.011 },
+        "ricasso": { "L": 0.03,  "W": 0.093, "T": 0.012 },
+        "pommel":  { "L": 0.060, "W": 0.060, "T": 0.060 }
+      },
+      "ladder": {},
+      "signature": ["guard.lunate", ["guard.swept", "blank.waisted"]],
+      "surfaces": { "grip": "strap", "guard": "accentMetal", "blank": "field", "ricasso": "field", "pommel": "accentMetal", "sheath": { "of": ["strap", "haft"] } }
+    },
+    "sword_2h": {
+      "_why": "H9a: the greatsword archetype (WeaponClass: subtype greatsword). The same kinds as sword_1h at its own boxes (one kind, many sizes): the blank 1.08 long (revision 3's step-1 blade, 0.07 to 1.15), the guard span 0.34, a 0.072 pommel. Two hands by default ('default' hand tag reads hands 2); hilt mode at spacing 0.14 (weapon-models.json twoHand, unchanged), so GripSpanTwoIsDerived puts the grip's end at -(0.14 + 0.045 + 0.01) and both grip spans are 0.25 long: a greatsword's grip never shortens in one fist. T4 is the shared lunate guard (spec 3.9.7.2's second candidate; the flamberge blank, its first, is a later row's).",
+      "standard": "greatsword", "hands": 2, "attach": "main", "twoHand": { "mode": "hilt", "spacing": 0.14 }, "length": 1.50, "styles": 8, "distance": "thin",
+      "boxes": {
+        "grip":    { "L": { "one": 0.25, "two": 0.25 }, "W": 0.038, "T": 0.038 },
+        "guard":   { "L": 0.028, "W": 0.34,  "T": 0.032 },
+        "blank":   { "L": 1.08,  "W": 0.12,  "T": 0.016 },
+        "ricasso": { "L": 0.04,  "W": 0.12,  "T": 0.017 },
+        "pommel":  { "L": 0.072, "W": 0.072, "T": 0.072 }
+      },
+      "ladder": {},
+      "signature": ["guard.lunate"],
+      "surfaces": { "grip": "grip", "guard": "trim", "blank": "body", "ricasso": "body", "pommel": "trim", "sheath": { "of": ["leather", "haft"] } }
+    },
+    "dagger": {
+      "_why": "H9a: the dagger archetype (WeaponClass: subtype dagger). sword_1h's kinds at the dagger's boxes (the 0.29 blank of revision 3's step-1 dagger, a 0.11 guard span, a 0.044 pommel, spec 3.9.7.2's 0.095 grip); one hand, no two-hand row. The T2 quillons are the chassis ladder's own cell (spec: 'guard T2 quillons'), so the class spends no departure; its signature is the recurved kukri blank, and its cartouche is the smaller 0.012 (spec 3.9.12.2's class override). The item's own tags pick its traits (fast, precision) by the chassis's trait rows.",
+      "standard": "dagger", "hands": 1, "attach": "main", "length": 0.43, "styles": 8, "distance": "thin",
+      "boxes": {
+        "grip":    { "L": 0.095, "W": 0.028, "T": 0.028 },
+        "guard":   { "L": 0.016, "W": 0.11,  "T": 0.020 },
+        "blank":   { "L": 0.29,  "W": 0.072, "T": 0.010 },
+        "ricasso": { "L": 0.02,  "W": 0.072, "T": 0.011 },
+        "pommel":  { "L": 0.044, "W": 0.044, "T": 0.044 }
+      },
+      "ladder": {},
+      "signature": ["blank.recurve"],
+      "cartouche": { "R": 0.012 },
+      "surfaces": { "grip": "grip", "guard": "trim", "blank": "body", "ricasso": "body", "pommel": "trim", "sheath": { "of": ["leather", "haft"] } }
+    },
+    "sickle": {
+      "_why": "H9a: the sickle archetype (a tool: gear-looks.json toolSubtypes sickle). Its form sets the hooked blank at every tier and takes no scabbard (a tool is swapped in, never holstered). The grip is the 0.155 handle, its top at the chassis's root rule; the guard stays a small bar collar at every tier (two departure cells, so the quillons of the default ladder never grow on a tool), and the pommel is a small butt knob (the shared pommel ladder: the roll and the T4 setting the chassis binds need its anchors). T4 is spec 3.9.7.2's call signature: the shared serration, on the hook's inner (cutting, concave: edge.blade.R, checked on a near crop) edge only, over its working middle (s 0.50-0.85: relief teeth are area, so the run is kept to the part of the edge that cuts); the third departure cell keeps the T3 faceted knob at T4, because a crown of points on a 0.04 knob is a tool's bulk, not its finish.",
+      "standard": "sickle", "hands": 1, "attach": "main", "length": 0.40, "styles": 4, "distance": "thin",
+      "boxes": {
+        "grip":    { "L": 0.155, "W": 0.032, "T": 0.032 },
+        "guard":   { "L": 0.016, "W": 0.052, "T": 0.040 },
+        "blank":   { "L": 0.30,  "W": 0.044, "T": 0.008 },
+        "ricasso": { "L": 0.016, "W": 0.036, "T": 0.010 },
+        "pommel":  { "L": 0.040, "W": 0.040, "T": 0.040 }
+      },
+      "ladder": { "guard": { "2": "bar", "3": "bar" }, "pommel": { "4": "polygonal" } },
+      "signature": [ { "slot": "edge", "call": { "m": "w.serration", "variant": "teeth", "at": "edge.blade.R", "params": { "s": [0.5, 0.85] } } } ],
+      "surfaces": { "grip": "grip", "guard": "trim", "blank": "body", "ricasso": "body", "pommel": "trim" }
+    }
+  },
+  "forms": {
+    "sword":      { "class": "sword_1h", "factor": 1.00, "kinds": { "blank": "taper" } },
+    "shortsword": { "class": "sword_1h", "factor": 0.92, "kinds": { "blank": "leaf" } },
+    "longsword":  { "class": "sword_1h", "factor": 1.06, "kinds": { "blank": "taper" } },
+    "greatsword": { "class": "sword_2h", "factor": 1.00, "kinds": { "blank": "taper" } },
+    "dagger":     { "class": "dagger",   "factor": 1.00, "kinds": { "blank": "taper" } },
+    "sickle":     { "class": "sickle",   "factor": 1.00, "kinds": { "blank": "sickle", "sheath": "none" },
+                    "_why": "H9a: the hook is the form's kind at every tier (absent from the blank ladder, so it replaces the base); 'none' takes the scabbard off a tool, which is swapped in, never holstered." }
+  },
+  "latentForms": {},
+  "traits": {
+    "precision": [ { "slot": "point", "kind": "needle" } ],
+    "fast":      [ { "slot": "blank", "scale": { "W": 0.88 } }, { "slot": "fuller", "kind": "single", "mode": "floor" } ],
+    "bleed":     [ { "slot": "edge", "module": { "m": "w.serration", "variant": "teeth", "at": "edge.blade.*", "params": { "s": [0.55, 0.85] } } } ],
+    "lifesteal": [ { "slot": "fuller", "kind": "channel" } ]
+  },
+  "kinds": {
+    "grip.round": {
+      "why": "The root of the overlap graph: its top (point.hilt) sits hand.width / 2 + hand.margin above the main fist (the chassis's root rule, D141), so a grip span two simply runs further down.",
+      "consumes": "point.main", "seat": 0,
+      "publishes": ["point.hilt", "point.pommelSeat", "ring.grip.top", "ring.grip.bottom", "path.grip"],
+      "anchors": { "point.hilt": [0, 0, 0], "point.pommelSeat": [-1, 0, 0], "ring.grip.top": [0, 0, 0], "ring.grip.bottom": [-1, 0, 0] },
+      "parts": [ { "id": "grip", "kind": "loft", "ctrl": [[-1, 0, 0], [0, 0, 0]], "prof": [[0, 0.5, 0.5], [1, 0.5, 0.5]], "caps": ["flat", "flat"] } ],
+      "elaboration": 1
+    },
+    "guard.bar": {
+      "why": "T1: a plain machined bar. Bevels follow the tier law (bevelLaw 1: 0.45 of the thinnest half at T1 to 0.15 at T4, HeldGrammar.ScalePart), so tier reads as a crisper edge, never as bulk.",
+      "consumes": "point.hilt", "seat": 0.004,
+      "publishes": ["face.root", "point.quillon.L", "point.quillon.R", "face.guard.+", "face.guard.-"],
+      "anchors": { "face.root": [0.5, 0, 0], "point.quillon.L": [0, 0, -0.5], "point.quillon.R": [0, 0, 0.5], "face.guard.+": [0, 0.5, 0], "face.guard.-": [0, -0.5, 0] },
+      "parts": [ { "id": "bar", "kind": "slab", "center": [0, 0, 0], "half": [0.5, 0.5, 0.5], "bevelLaw": 1 } ],
+      "elaboration": 1
+    },
+    "guard.quillons": {
+      "why": "T2: straight quillons that sweep a little toward the blade at their ends (the old 0-10 degree droop style, now the centreline's own bend, so the quillon anchors sit exactly on the ends the finials ride). H6 (the method's style; PROPOSAL 3.6, 3.8): a crisp block plus ONE continuous loft from quillon tip to quillon tip THROUGH the block, so no arm root meets the block and the root notch goes (SPIKE-H, S2.P1-2). The arm tapers from the axis to a neck at most 0.6 of its axis section and its centreline sweeps, and its END is a terminal ladder the stack's terminal rung indexes (tier.finish.t3 and t4 on the guard purpose): 0 a plain tapered end, 1 a spatulate flare past the neck, 2 the flare with a crisper, flatter section (the faceted end). A rung changes how the end is drawn, never the arm's length or mass: the flare restores at most the arm's own mid section. Bevels follow the tier law (bevelLaw 1: 0.45 of the thinnest half at T1 to 0.15 at T4, HeldGrammar.ScalePart), so tier reads as a crisper edge, never as bulk.",
+      "consumes": "point.hilt", "seat": 0.004,
+      "publishes": ["face.root", "point.quillon.L", "point.quillon.R", "face.guard.+", "face.guard.-"],
+      "anchors": { "face.root": [0.5, 0, 0], "point.quillon.L": [0.9, 0, -0.52], "point.quillon.R": [0.9, 0, 0.52], "face.guard.+": [0, 0.5, 0], "face.guard.-": [0, -0.5, 0] },
+      "parts": [ { "id": "block", "kind": "slab", "center": [0, 0, 0], "half": [0.5, 0.5, 0.12], "bevelLaw": 1 },
+                 { "id": "arms", "kind": "loft", "ctrl": [[0.9, 0, -5.2], [0.45, 0, -4.0], [0.12, 0, -2.4], [0, 0, -1.0], [0, 0, 0], [0, 0, 1.0], [0.12, 0, 2.4], [0.45, 0, 4.0], [0.9, 0, 5.2]],
+                   "prof": [[0.0, 0.24, 0.028], [0.06, 0.24, 0.028], [0.18, 0.28, 0.033], [0.34, 0.36, 0.044], [0.44, 0.4, 0.05], [0.5, 0.4, 0.05], [0.56, 0.4, 0.05], [0.66, 0.36, 0.044], [0.82, 0.28, 0.033], [0.94, 0.24, 0.028], [1.0, 0.24, 0.028]],
+                   "caps": ["flat", "flat"], "superN": 2.6 } ],
+      "terminals": { "part": "arms", "ladder": [{}, {"prof": [[0.0, 0.3, 0.04], [0.025, 0.3, 0.04], [0.06, 0.24, 0.028], [0.18, 0.28, 0.033], [0.34, 0.36, 0.044], [0.44, 0.4, 0.05], [0.5, 0.4, 0.05], [0.56, 0.4, 0.05], [0.66, 0.36, 0.044], [0.82, 0.28, 0.033], [0.94, 0.24, 0.028], [0.975, 0.3, 0.04], [1.0, 0.3, 0.04]]}, {"prof": [[0.0, 0.3, 0.04], [0.025, 0.3, 0.04], [0.06, 0.24, 0.028], [0.18, 0.28, 0.033], [0.34, 0.36, 0.044], [0.44, 0.4, 0.05], [0.5, 0.4, 0.05], [0.56, 0.4, 0.05], [0.66, 0.36, 0.044], [0.82, 0.28, 0.033], [0.94, 0.24, 0.028], [0.975, 0.3, 0.04], [1.0, 0.3, 0.04]], "superN": 4.0}] },
+      "elaboration": 2
+    },
+    "guard.quillons.recurved": {
+      "why": "T3: the quillons turn their ends toward the blade (the scroll finial rides the turned end). Elaboration, not mass: the arm keeps T2's section and the turn is the centreline's. H6 (the method's style; PROPOSAL 3.6, 3.8): a crisp block plus ONE continuous loft from quillon tip to quillon tip THROUGH the block, so no arm root meets the block and the root notch goes (SPIKE-H, S2.P1-2). The arm tapers from the axis to a neck at most 0.6 of its axis section and its centreline sweeps, and its END is a terminal ladder the stack's terminal rung indexes (tier.finish.t3 and t4 on the guard purpose): 0 a plain tapered end, 1 a spatulate flare past the neck, 2 the flare with a crisper, flatter section (the faceted end). A rung changes how the end is drawn, never the arm's length or mass: the flare restores at most the arm's own mid section. Bevels follow the tier law (bevelLaw 1: 0.45 of the thinnest half at T1 to 0.15 at T4, HeldGrammar.ScalePart), so tier reads as a crisper edge, never as bulk.",
+      "consumes": "point.hilt", "seat": 0.004,
+      "publishes": ["face.root", "point.quillon.L", "point.quillon.R", "face.guard.+", "face.guard.-"],
+      "anchors": { "face.root": [0.5, 0, 0], "point.quillon.L": [1.95, 0, -0.5], "point.quillon.R": [1.95, 0, 0.5], "face.guard.+": [0, 0.5, 0], "face.guard.-": [0, -0.5, 0] },
+      "parts": [ { "id": "block", "kind": "slab", "center": [0, 0, 0], "half": [0.5, 0.5, 0.12], "bevelLaw": 1 },
+                 { "id": "arms", "kind": "loft", "ctrl": [[1.95, 0, -5.0], [0.9, 0, -4.75], [0.3, 0, -3.9], [0.05, 0, -2.4], [0, 0, -1.0], [0, 0, 0], [0, 0, 1.0], [0.05, 0, 2.4], [0.3, 0, 3.9], [0.9, 0, 4.75], [1.95, 0, 5.0]],
+                   "prof": [[0.0, 0.24, 0.03], [0.06, 0.24, 0.03], [0.18, 0.28, 0.035], [0.34, 0.36, 0.046], [0.44, 0.4, 0.052], [0.5, 0.4, 0.052], [0.56, 0.4, 0.052], [0.66, 0.36, 0.046], [0.82, 0.28, 0.035], [0.94, 0.24, 0.03], [1.0, 0.24, 0.03]],
+                   "caps": ["flat", "flat"], "superN": 2.8 } ],
+      "terminals": { "part": "arms", "ladder": [{}, {"prof": [[0.0, 0.3, 0.042], [0.025, 0.3, 0.042], [0.06, 0.24, 0.03], [0.18, 0.28, 0.035], [0.34, 0.36, 0.046], [0.44, 0.4, 0.052], [0.5, 0.4, 0.052], [0.56, 0.4, 0.052], [0.66, 0.36, 0.046], [0.82, 0.28, 0.035], [0.94, 0.24, 0.03], [0.975, 0.3, 0.042], [1.0, 0.3, 0.042]]}, {"prof": [[0.0, 0.3, 0.042], [0.025, 0.3, 0.042], [0.06, 0.24, 0.03], [0.18, 0.28, 0.035], [0.34, 0.36, 0.046], [0.44, 0.4, 0.052], [0.5, 0.4, 0.052], [0.56, 0.4, 0.052], [0.66, 0.36, 0.046], [0.82, 0.28, 0.035], [0.94, 0.24, 0.03], [0.975, 0.3, 0.042], [1.0, 0.3, 0.042]], "superN": 4.0}] },
+      "elaboration": 3
+    },
+    "guard.lunate": {
+      "why": "sword_1h's first T4 signature candidate: the arms sweep up beside the blade as a crescent, which changes the guard's outline; it still publishes both quillon points, so the finial carries up (T96). H6 (the method's style; PROPOSAL 3.6, 3.8): a crisp block plus ONE continuous loft from quillon tip to quillon tip THROUGH the block, so no arm root meets the block and the root notch goes (SPIKE-H, S2.P1-2). The arm tapers from the axis to a neck at most 0.6 of its axis section and its centreline sweeps, and its END is a terminal ladder the stack's terminal rung indexes (tier.finish.t3 and t4 on the guard purpose): 0 a plain tapered end, 1 a spatulate flare past the neck, 2 the flare with a crisper, flatter section (the faceted end). A rung changes how the end is drawn, never the arm's length or mass: the flare restores at most the arm's own mid section. Bevels follow the tier law (bevelLaw 1: 0.45 of the thinnest half at T1 to 0.15 at T4, HeldGrammar.ScalePart), so tier reads as a crisper edge, never as bulk.",
+      "consumes": "point.hilt", "seat": 0.004,
+      "publishes": ["face.root", "point.quillon.L", "point.quillon.R", "face.guard.+", "face.guard.-"],
+      "anchors": { "face.root": [0.5, 0, 0], "point.quillon.L": [3.3, 0, -0.44], "point.quillon.R": [3.3, 0, 0.44], "face.guard.+": [0, 0.5, 0], "face.guard.-": [0, -0.5, 0] },
+      "parts": [ { "id": "block", "kind": "slab", "center": [0, 0, 0], "half": [0.5, 0.5, 0.12], "bevelLaw": 1 },
+                 { "id": "arms", "kind": "loft", "ctrl": [[3.3, 0, -4.4], [1.7, 0, -3.8], [0.5, 0, -2.4], [0.0, 0, -0.9], [0.0, 0, 0.0], [0.0, 0, 0.9], [0.5, 0, 2.4], [1.7, 0, 3.8], [3.3, 0, 4.4]],
+                   "prof": [[0.0, 0.24, 0.033], [0.06, 0.24, 0.033], [0.18, 0.28, 0.0415], [0.34, 0.36, 0.056], [0.44, 0.4, 0.062], [0.5, 0.4, 0.062], [0.56, 0.4, 0.062], [0.66, 0.36, 0.056], [0.82, 0.28, 0.0415], [0.94, 0.24, 0.033], [1.0, 0.24, 0.033]],
+                   "caps": ["flat", "flat"], "superN": 3.0 } ],
+      "terminals": { "part": "arms", "ladder": [{}, {"prof": [[0.0, 0.27, 0.046], [0.025, 0.27, 0.046], [0.06, 0.24, 0.033], [0.18, 0.28, 0.0415], [0.34, 0.36, 0.056], [0.44, 0.4, 0.062], [0.5, 0.4, 0.062], [0.56, 0.4, 0.062], [0.66, 0.36, 0.056], [0.82, 0.28, 0.0415], [0.94, 0.24, 0.033], [0.975, 0.27, 0.046], [1.0, 0.27, 0.046]]}, {"prof": [[0.0, 0.27, 0.046], [0.025, 0.27, 0.046], [0.06, 0.24, 0.033], [0.18, 0.28, 0.0415], [0.34, 0.36, 0.056], [0.44, 0.4, 0.062], [0.5, 0.4, 0.062], [0.56, 0.4, 0.062], [0.66, 0.36, 0.056], [0.82, 0.28, 0.0415], [0.94, 0.24, 0.033], [0.975, 0.27, 0.046], [1.0, 0.27, 0.046]], "superN": 4.5}] },
+      "elaboration": 4
+    },
+    "guard.swept": {
+      "why": "sword_1h's second T4 signature candidate (O37, spec 3.9.7.2: a swept hilt with a waisted blade; request WE/data-1): the knuckle bow and the side rings, each a thin loft. 'arms' is ONE continuous loft: the rear quillon sweeps up toward the blade (+z), passes THROUGH the block, and the front quillon turns down past the fist into the knuckle bow, which ends free beside the grip (a short bow, so it fits every grip span without a per-span row). The two side rings loop out over each flat from inside the block and come back to rest on the blade's root beside the cartouche (z 1.25 L, outside the sign's R 0.016), so the sign stays readable. It publishes both quillon points (the rear tip and the bow's end), so the finial carries up (T96). H6 (the method's style; PROPOSAL 3.6, 3.8): a crisp block plus ONE continuous loft from quillon tip to quillon tip THROUGH the block, so no arm root meets the block and the root notch goes (SPIKE-H, S2.P1-2). The arm tapers from the axis to a neck at most 0.6 of its axis section and its centreline sweeps, and its END is a terminal ladder the stack's terminal rung indexes (tier.finish.t3 and t4 on the guard purpose): 0 a plain tapered end, 1 a spatulate flare past the neck, 2 the flare with a crisper, flatter section (the faceted end). A rung changes how the end is drawn, never the arm's length or mass: the flare restores at most the arm's own mid section. Bevels follow the tier law (bevelLaw 1: 0.45 of the thinnest half at T1 to 0.15 at T4, HeldGrammar.ScalePart), so tier reads as a crisper edge, never as bulk.",
+      "consumes": "point.hilt", "seat": 0.004,
+      "publishes": ["face.root", "point.quillon.L", "point.quillon.R", "face.guard.+", "face.guard.-"],
+      "anchors": { "face.root": [0.5, 0, 0], "point.quillon.L": [-5.6, 0, -0.24], "point.quillon.R": [2.6, 0, 0.42], "face.guard.+": [0, 0.5, 0], "face.guard.-": [0, -0.5, 0] },
+      "parts": [ { "id": "block", "kind": "slab", "center": [0, 0, 0], "half": [0.5, 0.5, 0.12], "bevelLaw": 1 },
+                 { "id": "arms", "kind": "loft", "ctrl": [[2.6, 0, 4.2], [1.3, 0, 3.6], [0.3, 0, 2.3], [0, 0, 1.0], [0, 0, 0], [-0.1, 0, -1.2], [-0.5, 0, -2.6], [-1.6, 0, -3.5], [-3.2, 0, -3.6], [-4.6, 0, -3.1], [-5.6, 0, -2.4]],
+                   "prof": [[0, 0.24, 0.03], [0.06, 0.24, 0.03], [0.2, 0.3, 0.04], [0.33, 0.38, 0.05], [0.39, 0.4, 0.054], [0.45, 0.38, 0.05], [0.6, 0.32, 0.042], [0.8, 0.28, 0.036], [0.94, 0.24, 0.03], [1, 0.24, 0.03]],
+                   "caps": ["flat", "flat"], "superN": 2.8 },
+                 { "id": "ringP", "kind": "loft", "ctrl": [[0.2, 0.3, 0.9], [0.5, 1.5, 1.25], [1.3, 2.3, 1.25], [2.3, 2.3, 1.25], [2.9, 1.4, 1.25], [3.0, 0.6, 1.25], [2.9, 0.27, 1.25]],
+                   "prof": [[0, 0.2, 0.024], [0.4, 0.18, 0.021], [0.8, 0.15, 0.018], [1, 0.14, 0.017]], "caps": ["flat", "flat"], "superN": 2.2 },
+                 { "id": "ringN", "kind": "loft", "ctrl": [[0.2, -0.3, 0.9], [0.5, -1.5, 1.25], [1.3, -2.3, 1.25], [2.3, -2.3, 1.25], [2.9, -1.4, 1.25], [3.0, -0.6, 1.25], [2.9, -0.27, 1.25]],
+                   "prof": [[0, 0.2, 0.024], [0.4, 0.18, 0.021], [0.8, 0.15, 0.018], [1, 0.14, 0.017]], "caps": ["flat", "flat"], "superN": 2.2 } ],
+      "terminals": { "part": "arms", "ladder": [{}, {"prof": [[0, 0.3, 0.04], [0.025, 0.3, 0.04], [0.06, 0.24, 0.03], [0.2, 0.3, 0.04], [0.33, 0.38, 0.05], [0.39, 0.4, 0.054], [0.45, 0.38, 0.05], [0.6, 0.32, 0.042], [0.8, 0.28, 0.036], [0.94, 0.24, 0.03], [0.975, 0.3, 0.04], [1, 0.3, 0.04]]}, {"prof": [[0, 0.3, 0.04], [0.025, 0.3, 0.04], [0.06, 0.24, 0.03], [0.2, 0.3, 0.04], [0.33, 0.38, 0.05], [0.39, 0.4, 0.054], [0.45, 0.38, 0.05], [0.6, 0.32, 0.042], [0.8, 0.28, 0.036], [0.94, 0.24, 0.03], [0.975, 0.3, 0.04], [1, 0.3, 0.04]], "superN": 4.0}] },
+      "elaboration": 4
+    },
+    "blank.taper": {
+      "why": "One loft. 'prof' is [s, a, b]: a the half thickness (x T), b the half width (x W) up to the point. The composer rewrites a by the thickness law (w.rootThick, w.distal), the stations from the point start by the point law (w.pointStart, w.tipWidth) and the section by w.superN: the tier never lives in a kind.",
+      "consumes": "face.root", "seat": 0.004,
+      "publishes": ["point.tip", "path.spine", "edge.blade.L", "edge.blade.R", "face.flat.+", "face.flat.-", "face.cartouche.+", "face.cartouche.-", "edge.cartouche", "path.display"],
+      "anchors": { "point.tip": [1, 0, 0], "face.flat.+": [0.5, 0.5, 0], "face.flat.-": [0.5, -0.5, 0], "face.cartouche.+": [0.05, 0.5, 0], "face.cartouche.-": [0.05, -0.5, 0] },
+      "parts": [ { "id": "blade", "kind": "loft", "ctrl": [[0, 0, 0], [1, 0, 0]],
+                   "prof": [[0, 0.5, 0.5], [0.06, 0.5, 0.5], [0.3, 0.5, 0.46], [0.5, 0.5, 0.42], [0.7, 0.5, 0.35], [0.82, 0.5, 0.3], [1, 0.5, 0.25]],
+                   "caps": ["flat", "point"] } ],
+      "elaboration": 1
+    },
+    "blank.leaf": {
+      "why": "The shortsword's blank: it swells at s 0.6 before the point.",
+      "consumes": "face.root", "seat": 0.004,
+      "publishes": ["point.tip", "path.spine", "edge.blade.L", "edge.blade.R", "face.flat.+", "face.flat.-", "face.cartouche.+", "face.cartouche.-", "edge.cartouche", "path.display"],
+      "anchors": { "point.tip": [1, 0, 0], "face.flat.+": [0.5, 0.5, 0], "face.flat.-": [0.5, -0.5, 0], "face.cartouche.+": [0.05, 0.5, 0], "face.cartouche.-": [0.05, -0.5, 0] },
+      "parts": [ { "id": "blade", "kind": "loft", "ctrl": [[0, 0, 0], [1, 0, 0]],
+                   "prof": [[0, 0.5, 0.46], [0.06, 0.5, 0.46], [0.35, 0.5, 0.46], [0.6, 0.5, 0.52], [0.75, 0.5, 0.45], [0.82, 0.5, 0.4], [1, 0.5, 0.25]],
+                   "caps": ["flat", "point"] } ],
+      "elaboration": 1
+    },
+    "blank.sickle": {
+      "why": "H9a: the sickle's hook (spec 3.9.7.2, renamed from crescent, T54), one loft bent in the blade's own plane (z), so the edge crease, the fuller, the point law and the ink ride it as they ride a straight blank. The centreline is revision 3's step-1 sickle normalised by the slot's L (0.30): out 0.13 and over, its point turned back toward the hand at 0.93 L. Every station tapers (no constant section), so the hook thins to its point by shape, never by bulk.",
+      "consumes": "face.root", "seat": 0.004,
+      "publishes": ["point.tip", "path.spine", "edge.blade.L", "edge.blade.R", "face.flat.+", "face.flat.-", "face.cartouche.+", "face.cartouche.-", "edge.cartouche", "path.display"],
+      "anchors": { "point.tip": [0.333, 0, 0.933], "face.flat.+": [0.5, 0.5, 0], "face.flat.-": [0.5, -0.5, 0], "face.cartouche.+": [0.05, 0.5, 0], "face.cartouche.-": [0.05, -0.5, 0] },
+      "parts": [ { "id": "blade", "kind": "loft", "ctrl": [[0, 0, 0], [0.433, 0, 0.2], [0.6, 0, 0.6], [0.333, 0, 0.933]],
+                   "prof": [[0, 0.5, 0.5], [0.06, 0.5, 0.5], [0.2, 0.48, 0.47], [0.35, 0.45, 0.44], [0.5, 0.42, 0.4], [0.65, 0.38, 0.35], [0.8, 0.33, 0.3], [0.9, 0.3, 0.27], [1, 0.25, 0.22]],
+                   "caps": ["flat", "point"], "ref": [0, 1, 0] } ],
+      "elaboration": 1
+    },
+    "blank.recurve": {
+      "why": "H9a: the dagger's T4 signature, the kukri's S (spec 3.9.7.2): the centreline bows forward to 0.10 L at mid-blade and returns past the axis to the point, so the OUTLINE changes and the mass does not: its stations hold taper's mean half width (0.40 W), the area the 1.03 cap reads.",
+      "consumes": "face.root", "seat": 0.004,
+      "publishes": ["point.tip", "path.spine", "edge.blade.L", "edge.blade.R", "face.flat.+", "face.flat.-", "face.cartouche.+", "face.cartouche.-", "edge.cartouche", "path.display"],
+      "anchors": { "point.tip": [1, 0, -0.02], "face.flat.+": [0.5, 0.5, 0], "face.flat.-": [0.5, -0.5, 0], "face.cartouche.+": [0.05, 0.5, 0], "face.cartouche.-": [0.05, -0.5, 0] },
+      "parts": [ { "id": "blade", "kind": "loft", "ctrl": [[0, 0, 0], [0.25, 0, 0.05], [0.5, 0, 0.1], [0.75, 0, 0.07], [1, 0, -0.02]],
+                   "prof": [[0, 0.5, 0.44], [0.06, 0.5, 0.44], [0.25, 0.5, 0.4], [0.45, 0.5, 0.42], [0.6, 0.5, 0.44], [0.72, 0.48, 0.42], [0.82, 0.45, 0.36], [0.92, 0.4, 0.29], [1, 0.35, 0.22]],
+                   "caps": ["flat", "point"], "ref": [0, 1, 0] } ],
+      "elaboration": 2
+    },
+    "blank.waisted": {
+      "why": "O37's second T4 candidate's blade (spec 3.9.7.2: narrows at 0.35, swells toward the point): one loft like the taper and the leaf. Its swell peaks at s 0.60, before the T4 point law's start (w.pointStart 0.62), so the law keeps it and the point runs from the swell. Nine stations (spec 3.9.7.2); the tier never lives here.",
+      "consumes": "face.root", "seat": 0.004,
+      "publishes": ["point.tip", "path.spine", "edge.blade.L", "edge.blade.R", "face.flat.+", "face.flat.-", "face.cartouche.+", "face.cartouche.-", "edge.cartouche", "path.display"],
+      "anchors": { "point.tip": [1, 0, 0], "face.flat.+": [0.5, 0.5, 0], "face.flat.-": [0.5, -0.5, 0], "face.cartouche.+": [0.05, 0.5, 0], "face.cartouche.-": [0.05, -0.5, 0] },
+      "parts": [ { "id": "blade", "kind": "loft", "ctrl": [[0, 0, 0], [1, 0, 0]],
+                   "prof": [[0, 0.5, 0.5], [0.06, 0.5, 0.5], [0.2, 0.5, 0.45], [0.35, 0.5, 0.40], [0.48, 0.5, 0.43], [0.6, 0.5, 0.47], [0.72, 0.5, 0.42], [0.84, 0.5, 0.33], [1, 0.5, 0.25]],
+                   "caps": ["flat", "point"] } ],
+      "elaboration": 1
+    },
+    "point.standard": {
+      "why": "The tier's point law on the blank it consumes: no geometry of its own.",
+      "consumes": "point.tip", "seat": 0, "publishes": [], "parts": [], "point": {}, "elaboration": 1
+    },
+    "point.needle": {
+      "why": "precision: the point starts at s 0.65 at the latest, its tip half as wide again, its last 35% a diamond (superN 1.0).",
+      "consumes": "point.tip", "seat": 0, "publishes": [], "parts": [], "point": { "start": 0.65, "tipScale": 0.5, "superN": 1.0 }, "elaboration": 2
+    },
+    "edge.grind": {
+      "consumes": "edge.blade.*", "seat": 0, "publishes": [], "parts": [],
+      "bindings": [ { "m": "w.bevel", "variant": "grind", "at": "edge.blade.*" } ], "elaboration": 1
+    },
+    "edge.bevel": {
+      "consumes": "edge.blade.*", "seat": 0, "publishes": [], "parts": [],
+      "bindings": [ { "m": "w.bevel", "variant": "bevel", "at": "edge.blade.*" } ], "elaboration": 2
+    },
+    "edge.bevel2": {
+      "consumes": "edge.blade.*", "seat": 0, "publishes": [], "parts": [],
+      "bindings": [ { "m": "w.bevel", "variant": "bevel2", "at": "edge.blade.*" } ], "elaboration": 3
+    },
+    "edge.honed": {
+      "consumes": "edge.blade.*", "seat": 0, "publishes": [], "parts": [],
+      "bindings": [ { "m": "w.bevel", "variant": "honed", "at": "edge.blade.*" } ], "elaboration": 4
+    },
+    "fuller.single": {
+      "why": "Drawn, not carved (D27): w.fuller's two ridge ribs bound an INK channel; it is the glyph reserve's home.",
+      "consumes": "path.spine", "seat": 0, "publishes": [], "parts": [],
+      "bindings": [ { "m": "w.fuller", "variant": "groove", "at": "path.spine", "params": { "s": [0.06, 0.61], "w": 0.35 } } ], "elaboration": 1
+    },
+    "fuller.double": {
+      "consumes": "path.spine", "seat": 0, "publishes": [], "parts": [],
+      "bindings": [ { "m": "w.fuller", "variant": "double", "at": "path.spine", "params": { "s": [0.06, 0.62], "w": 0.35 } } ], "elaboration": 2
+    },
+    "fuller.channel": {
+      "why": "lifesteal: one deep channel (its roughness lowered by the module's channelRough).",
+      "consumes": "path.spine", "seat": 0, "publishes": [], "parts": [],
+      "bindings": [ { "m": "w.fuller", "variant": "channel", "at": "path.spine", "params": { "s": [0.06, 0.62], "w": 0.35 } } ], "elaboration": 2
+    },
+    "ricasso.plain": {
+      "why": "The unsharpened root: a flat bar 0.03 long seated on the guard, so the section stays a flat bar there whatever the tier's section.",
+      "consumes": "face.root", "seat": 0.004,
+      "publishes": ["face.ricasso"], "anchors": { "face.ricasso": [0.5, 0.5, 0] },
+      "parts": [ { "id": "flat", "kind": "slab", "center": [0.5, 0, 0], "half": [0.5, 0.5, 0.48], "bevelLaw": 1 } ],
+      "elaboration": 1
+    },
+    "ricasso.marked": {
+      "why": "The plain ricasso framed for the sign: it owns the roped roll round the cartouche (edge.cartouche, which the core blank publishes, so the binding sits over an inner layer), so the frame arrives with the kind at whatever tier a class ladder places it, never by a chassis row gated to a tier.",
+      "consumes": "face.root", "seat": 0.004,
+      "publishes": ["face.ricasso"], "anchors": { "face.ricasso": [0.5, 0.5, 0] },
+      "parts": [ { "id": "flat", "kind": "slab", "center": [0.5, 0, 0], "half": [0.5, 0.5, 0.48], "bevelLaw": 1 } ],
+      "bindings": [ { "m": "roll", "variant": "roped", "at": "edge.cartouche" } ],
+      "elaboration": 2
+    },
+    "pommel.sphere": {
+      "consumes": "point.pommelSeat", "seat": "0.2R",
+      "publishes": ["ring.pommel.top", "point.pommel.face"], "anchors": { "ring.pommel.top": [0, 0, 0], "point.pommel.face": [-0.5, 0, 0.5] },
+      "parts": [ { "id": "ball", "kind": "blob", "center": [-0.5, 0, 0], "radii": [0.5, 0.5, 0.5] } ],
+      "elaboration": 1
+    },
+    "pommel.wheel": {
+      "why": "A disc on edge with a peen block below it.",
+      "consumes": "point.pommelSeat", "seat": "0.2R",
+      "publishes": ["ring.pommel.top", "point.pommel.face"], "anchors": { "ring.pommel.top": [0, 0, 0], "point.pommel.face": [-0.5, 0, 0.28] },
+      "parts": [ { "id": "wheel", "kind": "blob", "center": [-0.5, 0, 0], "radii": [0.5, 0.6, 0.28] },
+                 { "id": "peen", "kind": "blob", "center": [-1.0, 0, 0], "radii": [0.12, 0.15, 0.15] } ],
+      "elaboration": 2
+    },
+    "pommel.polygonal": {
+      "why": "A faceted prism round the axis, 8 or 10 sides by style (a choice, never a range), on a peen block.",
+      "consumes": "point.pommelSeat", "seat": "0.2R",
+      "publishes": ["ring.pommel.top", "point.pommel.face"], "anchors": { "ring.pommel.top": [0, 0, 0], "point.pommel.face": [-0.5, 0, 0.5] },
+      "parts": [ { "id": "block", "kind": "facet", "center": [-0.5, 0, 0], "rot": [0, 0, -90], "sides": "$facets", "radius": 0.5, "halfDepth": 0.45 },
+                 { "id": "peen", "kind": "slab", "center": [-1.02, 0, 0], "half": [0.08, 0.2, 0.2], "bevelLaw": 1 } ],
+      "style": { "facets": { "of": [8, 10] } }, "elaboration": 3
+    },
+    "pommel.crowned": {
+      "why": "A ball under a crown of six points, an even-step echo about the item axis (symmetry is an operator).",
+      "consumes": "point.pommelSeat", "seat": "0.2R",
+      "publishes": ["ring.pommel.top", "point.pommel.face"], "anchors": { "ring.pommel.top": [0, 0, 0], "point.pommel.face": [-0.55, 0, 0.5] },
+      "parts": [ { "id": "ball", "kind": "blob", "center": [-0.55, 0, 0], "radii": [0.45, 0.5, 0.5] },
+                 { "id": "crown", "kind": "blob", "center": [-1.0, 0, 0.36], "radii": [0.14, 0.1, 0.1] } ],
+      "echo": { "parts": ["crown"], "count": 6 }, "elaboration": 4
+    },
+    "wrap.plain": {
+      "consumes": "path.grip", "seat": 0, "publishes": [], "parts": [],
+      "bindings": [ { "m": "w.wrap", "variant": "plain", "at": "path.grip" } ], "elaboration": 1
+    },
+    "wrap.spiral": {
+      "consumes": "path.grip", "seat": 0, "publishes": [], "parts": [],
+      "bindings": [ { "m": "w.wrap", "variant": "spiral", "at": "path.grip" } ], "elaboration": 2
+    },
+    "wrap.wire": {
+      "why": "Twisted wire; the leather shows between its turns (the held 'layer through the gap'); the Turk's heads at T4 are the fitting.end kit's own rung.",
+      "consumes": "path.grip", "seat": 0, "publishes": [], "parts": [],
+      "bindings": [ { "m": "w.wrap", "variant": "wire", "at": "path.grip" } ], "elaboration": 3
+    },
+    "sheath.scabbard": {
+      "why": "D184: a loft OVER the blank, never a profile of its own. The composer derives both parts from the placed blank after the point law (the over law, spec 3.9.6 and 3.9.7.2): 'body' runs the blank's own centreline (so a curved, recurved or waved blank is carried exactly) with every station the blank's half thickness and half width plus 'offset' (its inner face 0.004 off the blade, the same breakpoints, so the clearance holds between stations too); 'end' runs straight on along the blank's end tangent from 'offset' inside the body, and the scabbard reaches 'past' (0.02) beyond the blade's point. No box, no factor and no tier number: the blank already carries them. A separate piece shown only while the item is holstered; its locket and chape are the shared fitting.end kit at the item's tier, and its throat (the body's root, where the blank's root sits in the guard) seats on the worn strap (I0). Leather, or wood by style (the class's surfaces choice).",
+      "consumes": "face.root", "seat": 0,
+      "over": { "slot": "blank", "offset": 0.004, "past": 0.02 },
+      "publishes": ["point.sheath.throat", "ring.sheath.locket", "ring.sheath.chape"],
+      "anchors": { "point.sheath.throat": [0, 0, 0], "ring.sheath.locket": [0.04, 0, 0], "ring.sheath.chape": [0.96, 0, 0] },
+      "parts": [ { "id": "body", "kind": "loft", "caps": ["flat", "flat"] },
+                 { "id": "end", "kind": "loft", "caps": ["flat", "point"] } ],
+      "bindings": [ { "kit": "fitting.end", "at": "ring.sheath.locket", "from": 1 }, { "kit": "fitting.end", "at": "ring.sheath.chape", "from": 1 } ],
+      "elaboration": 1
+    }
+  },
+  "props": {}
+}

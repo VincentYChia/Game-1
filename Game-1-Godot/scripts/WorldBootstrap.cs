@@ -1,5 +1,6 @@
 using Game1.Core.Content;
 using Game1.Core.Data;
+using Game1.Core.Looks;
 using Game1.Core.World;
 using Game1.Core.World.Geography;
 using Godot;
@@ -124,6 +125,12 @@ public partial class WorldBootstrap : Node3D
     private int _shotTick;
     private Camera3D? _shotCam;
 
+    // The station sheet (G1_SHOT_TARGET=stations, IT7's look at its templates): every placed station, in placement
+    // order, with the node it was drawn as and its footprint, so the shot sequence frames each template by its own box
+    // (never a guess per type). Filled by BuildStations; read only by StepStationShots.
+    private readonly List<(string Type, int Tier, Node3D Node, StationFootprint Footprint)> _stationNodes = new();
+    private bool _stationShots;
+
     /// <summary>Chunk → biome type (geo chunk type, else legacy biome) — shared by
     /// AmbientLife so ambience matches the ground.</summary>
     internal string BiomeTypeAt(int cx, int cy) =>
@@ -237,7 +244,7 @@ public partial class WorldBootstrap : Node3D
 
         // Origin fixtures: the 20 free starter stations (world_system.py:671-692)
         // and the whole UI. Built once — they don't stream.
-        BuildStations(combat);
+        BuildStations(combat, root);
         BuildUi(combat, player);
 
         // The whole streamed world (terrain, roads, villages, NPCs, resources,
@@ -249,6 +256,7 @@ public partial class WorldBootstrap : Node3D
 
         _shotDir = System.Environment.GetEnvironmentVariable("G1_SHOT");
         if (_shotDir != null && _dayNight != null) _dayNight.SetFraction(0.5f);  // noon — clearest light
+        _stationShots = _shotDir != null && System.Environment.GetEnvironmentVariable("G1_SHOT_TARGET") == "stations";
         DumpWorldStats();
     }
 
@@ -419,6 +427,11 @@ public partial class WorldBootstrap : Node3D
     private void StepScreenshots()
     {
         _shotTick++;
+        if (_stationShots)
+        {
+            StepStationShots();
+            return;
+        }
         var p = _streamPlayer?.GlobalPosition ?? Vector3.Zero;
         void Cam(Vector3 pos, Vector3 look, Vector3 up)
         {
@@ -503,6 +516,92 @@ public partial class WorldBootstrap : Node3D
             case 354: Cam(new Vector3(_shotTarget.X + 1, Ground(_shotTarget) + 240, _shotTarget.Z + 1), new Vector3(_shotTarget.X, Ground(_shotTarget) - 40, _shotTarget.Z), Vector3.Back); break;
             case 362: Save("mtn_topdown.png"); break;
             case 370: GetTree().Quit(); break;
+        }
+    }
+
+    /// <summary>The station views (G1_SHOT_TARGET=stations): each rung of the read ladder as a lens, a distance and a
+    /// direction from the station's centre (yaw from the station's front, the world's +Z, toward +X; pitch above the
+    /// horizon). near and front are the design rung (the outline, the bevels, the finish rungs read one by one), eye8 the
+    /// middle rung, game14 the play camera's own lens and angle (PeopleLab's game14: 72 degrees, 14 tiles, 18.3 down).</summary>
+    private static readonly (string Name, float Fov, float Dist, float YawDeg, float PitchDeg)[] StationViews =
+    {
+        ("near", 50f, 3.4f, 30f, 15f),
+        ("front", 50f, 3.4f, 0f, 4f),
+        ("eye8", 50f, 8f, 30f, 15f),
+        ("game14", 72f, 14f, 20f, 18.3f),
+    };
+
+    /// <summary>
+    /// IT7's look at its templates (G1_SHOT_TARGET=stations with G1_SHOT=&lt;dir&gt;): every placed station ALONE (the
+    /// others and every label hidden, so one frame holds one template) at each of <see cref="StationViews"/>, then the
+    /// whole starter area with its labels, at noon, written as PNGs and quit. The pictures are the game's own draw: the
+    /// held detail material with its INK table (StationMesh), the placed frame's basis, the recipe's material and the
+    /// terrain the station is seated on, so nothing in them is a lab stand-in. The HUD layers, the scatter, the resource
+    /// nodes, the villages and the villagers are hidden so the frame is the template on its ground. A debug sequence that ends in Quit, so moving visibility here never reaches play.
+    /// </summary>
+    private void StepStationShots()
+    {
+        const int start = 180, every = 6;
+        if (_shotTick == 100)
+        {
+            GetTree().Root.FindChild("ClassSelect", true, false)?.QueueFree();
+            foreach (var layer in GetTree().Root.FindChildren("*", nameof(CanvasLayer), true, false).OfType<CanvasLayer>())
+                layer.Visible = false;
+            if (_streamPlayer is Node3D pl) pl.Visible = false;
+            // The world's tall things (trees and rocks, resource nodes, villages, villagers and their name plates) stand
+            // between a camera and a station or shade it; hidden, the frame holds the template on its own ground.
+            foreach (var world in new[] { "Scatter", "Resources", "Villages", "Npcs" })
+                if (GetNodeOrNull(world) is Node3D n3) n3.Visible = false;
+            GD.Print($"[shot] stations: {_stationNodes.Count} placed, {StationViews.Length} views each, then the overview");
+        }
+        if (_shotTick < start) return;
+        var n = _shotTick - start;
+        var index = n / every;
+        var phase = n % every;
+        var count = _stationNodes.Count * StationViews.Length;
+        if (index > count)
+        {
+            if (phase == 0) GetTree().Quit();
+            return;
+        }
+        if (phase == 0)
+        {
+            _shotCam ??= new Camera3D { Far = 6000f, Fov = 68f };
+            if (_shotCam.GetParent() == null) AddChild(_shotCam);
+            _shotCam.Current = true;
+            if (index == count)
+            {
+                // The overview: every station with its label, from in front of the middle column, over the tier rows.
+                foreach (var st in _stationNodes) ShowStation(st.Node, true, true);
+                var mid = _stationNodes.Count > 0 ? _stationNodes.Average(st => st.Node.Position.Y) : 0f;
+                _shotCam.Fov = 60f;
+                _shotCam.GlobalPosition = new Vector3(0f, mid + 6.5f, -1.5f);
+                _shotCam.LookAt(new Vector3(0f, mid + 0.6f, -13f), Vector3.Up);
+                return;
+            }
+            var (type, tier, node, fp) = _stationNodes[index / StationViews.Length];
+            var (view, fov, dist, yaw, pitch) = StationViews[index % StationViews.Length];
+            foreach (var st in _stationNodes) ShowStation(st.Node, st.Node == node, false);
+            var centre = node.Position + Vector3.Up * (float)(fp.Height * 0.5);
+            var (y, p) = (Mathf.DegToRad(yaw), Mathf.DegToRad(pitch));
+            var dir = new Vector3(Mathf.Sin(y) * Mathf.Cos(p), Mathf.Sin(p), Mathf.Cos(y) * Mathf.Cos(p));
+            _shotCam.Fov = fov;
+            _shotCam.GlobalPosition = centre + dir * dist;
+            _shotCam.LookAt(centre, Vector3.Up);
+            GD.Print(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"[shot] station {type} T{tier} {view}: fov {fov}, {dist} tiles, yaw {yaw}, pitch {pitch}, centre ({centre.X:0.00}, {centre.Y:0.00}, {centre.Z:0.00}), footprint {fp.Width}x{fp.Depth}x{fp.Height}"));
+            return;
+        }
+        if (phase != every - 1) return;
+        var name = index == count ? "stations_overview.png"
+            : $"station_{_stationNodes[index / StationViews.Length].Type}_t{_stationNodes[index / StationViews.Length].Tier}_{StationViews[index % StationViews.Length].Name}.png";
+        GetViewport().GetTexture().GetImage().SavePng(System.IO.Path.Combine(_shotDir!, name));
+        GD.Print($"[shot] saved {name}");
+
+        static void ShowStation(Node3D node, bool visible, bool label)
+        {
+            node.Visible = visible;
+            foreach (var l in node.GetChildren().OfType<Label3D>()) l.Visible = label;
         }
     }
 
@@ -870,60 +969,159 @@ public partial class WorldBootstrap : Node3D
     //  ORIGIN FIXTURES — stations + UI, built once (never streamed)
     // =====================================================================
 
-    /// <summary>The 20 free starter stations near origin (world_system.py:671-692):
-    /// columns x = -8 smithing, -4 refining, 0 adornments, 4 alchemy,
-    /// 8 engineering; tiers 1-4 at y = -10/-12/-14/-16.</summary>
-    private void BuildStations(CombatWorld combat)
+    /// <summary>
+    /// The free starter stations near the origin (world_system.py:671-692), each a TEMPLATE on the held grammar's placed
+    /// chassis (IT7, PLAN row IT7). Everything that was a table here is now a row of station-looks.json: where each type's
+    /// column stands and which rows its tiers take, which template a station's content record routes to (by its subtype,
+    /// type and tags, never its id), the placed frame that stands the composed station in the world, and the template's
+    /// FIXED footprint, which is also its collision box. The discipline colour and icon dictionaries and the billboard's
+    /// tier size (1.1 + 0.12 x tier, which wrote tier as bulk and as collision) are gone: tier is finish inside the
+    /// footprint, and the look's colours are the colour roles of the station's recipe materials (the look context's
+    /// material hints). A station whose look cannot be resolved (no people library, no template, a build that throws) is
+    /// drawn as a marked box of its footprint and says why once; its collision and its crafting are unaffected.
+    /// </summary>
+    private void BuildStations(CombatWorld combat, string root)
     {
         var parent = new Node3D { Name = "Stations" };
         AddChild(parent);
-        var colors = new Dictionary<string, Color>
+        // Reported, never gated (D187): what the templates cost at boot, printed with the placement count.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var (cfg, warning) = StationLooksConfig.Load(root);
+        if (cfg is null)
         {
-            ["smithing"] = new(180 / 255f, 60 / 255f, 60 / 255f),
-            ["alchemy"] = new(60 / 255f, 180 / 255f, 60 / 255f),
-            ["refining"] = new(180 / 255f, 120 / 255f, 60 / 255f),
-            ["engineering"] = new(60 / 255f, 120 / 255f, 180 / 255f),
-            ["adornments"] = new(180 / 255f, 60 / 255f, 180 / 255f),
-        };
-        var iconName = new Dictionary<string, string>
+            // The placements are rows of the table too, so without it there is nothing to place: loud, never a guess.
+            GD.PushError(warning ?? $"[looks] {StationLooksConfig.FileName} did not load; no crafting station is placed");
+            return;
+        }
+        var notices = new List<string>();
+        var ctx = PeopleLibrary.Context;
+        var bodyCfg = PeopleLibrary.Config;
+        var details = ctx?.Details;
+        var drawable = ctx is not null && bodyCfg is not null && details is not null;
+        if (!drawable)
+            notices.Add($"[looks] stations: the people library is unavailable ({PeopleLibrary.Warning ?? "no detail library"}); every station is drawn as its marked footprint box");
+        else
+            notices.AddRange(cfg.Lint(ctx!.Weapons));
+        var materials = (IEnumerable<MaterialDefinition>?)combat.MaterialDb?.Materials.Values ?? Array.Empty<MaterialDefinition>();
+
+        // Resolve every placement first (engine-free: StationLooks), then compose and build the meshes in parallel
+        // (HeldGrammar and HeldBuilder are engine-free and their bytes never depend on the thread count), then make the
+        // nodes on this thread, in placement order.
+        var placed = cfg.Placements().Select(at =>
         {
-            ["smithing"] = "forge", ["refining"] = "refinery",
-            ["adornments"] = "enchanting_table", ["alchemy"] = "alchemy_table",
-            ["engineering"] = "engineering_bench",
-        };
-        var columns = new (string Type, int X)[]
+            var f = StationLooks.Definition(cfg, materials, at, notices);
+            var look = drawable
+                ? StationLooks.For(f, at, cfg, ctx!.Weapons, ctx.MaterialHints, ctx.Palette)
+                : new StationLook(null, "people library unavailable", null, cfg.FootprintOf(cfg.Types.GetValueOrDefault(at.Type, "")) ?? StationLooksConfig.MissFootprint, []);
+            notices.AddRange(look.Notices);
+            return (At: at, Look: look);
+        }).ToArray();
+        var specs = new HeldSpec?[placed.Length];
+        var built = new HeldMeshes?[placed.Length];
+        if (drawable)
         {
-            ("smithing", -8), ("refining", -4), ("adornments", 0),
-            ("alchemy", 4), ("engineering", 8),
-        };
-        foreach (var (type, x) in columns)
-        {
-            for (var tier = 1; tier <= 4; tier++)
+            var muted = PeopleConfigs.Current.Npc.Muted;
+            var errors = new string?[placed.Length];
+            Parallel.For(0, placed.Length, i =>
             {
-                var y = -10 - (tier - 1) * 2;
-                // seat on the MESH surface (not the continuous field) so the base
-                // rests ON the ground, + a hair up to clear it.
-                var h = TerrainHeightField.HMesh(x + 0.5, y + 0.5) + 0.02f;
-                var node = new Node3D { Position = new Vector3(x + 0.5f, h, y + 0.5f) };
-                var size = 1.1f + 0.12f * tier;
-                var stex = IconCache.Figure($"stations/{iconName[type]}_t{tier}.png");
-                BillboardCube.Build(node, size, colors[type], stex);
-                var body = new StaticBody3D { Position = new Vector3(0, size * 0.5f, 0) };
-                body.AddChild(new CollisionShape3D
-                { Shape = new BoxShape3D { Size = new Vector3(size, size, size) } });
-                node.AddChild(body);
-                node.AddChild(new Label3D
+                if (placed[i].Look.Key is not { } key) return;
+                try
                 {
-                    Text = $"{CombatWorld.Prettify(type)} T{tier}",
-                    FontSize = 34, OutlineSize = 10,
-                    Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
-                    Position = new Vector3(0, 1.7f + 0.2f * tier, 0),
-                });
-                parent.AddChild(node);
-                combat.RegisterStation(type, tier, node);
+                    var spec = HeldGrammar.Compose(key, ctx!.Weapons, details!, ctx.Rows, ctx.Palette);
+                    specs[i] = spec;
+                    built[i] = HeldBuilder.Build(spec, ctx.Weapons, details!, bodyCfg!, null, ctx.Palette, muted);
+                }
+                catch (Exception e)
+                {
+                    errors[i] = $"[looks] station {placed[i].At.Type} T{placed[i].At.Tier}: its template could not be built ({e.GetType().Name}: {e.Message}); drawn as its marked footprint box";
+                }
+            });
+            for (var i = 0; i < placed.Length; i++)
+            {
+                if (errors[i] is { } err) notices.Add(err);
+                if (specs[i] is { } sp) notices.AddRange(sp.Notices);
+                if (built[i] is { } m) notices.AddRange(m.Notices);
             }
         }
+
+        // The placed frame: the world image of each item axis is a column of the basis (up to Y, front to Z, the side to
+        // X with the right-hand rule's sign), so the composed station is turned into the world, never mirrored.
+        var frame = cfg.Frame;
+        Vector3 Column(int itemAxis)
+        {
+            var (worldAxis, sign) = frame.WorldOf(itemAxis);
+            return worldAxis switch { 0 => new Vector3(sign, 0, 0), 1 => new Vector3(0, sign, 0), _ => new Vector3(0, 0, sign) };
+        }
+        var basis = new Basis(Column(0), Column(1), Column(2));
+        for (var i = 0; i < placed.Length; i++)
+        {
+            var (at, look) = placed[i];
+            var fp = look.Footprint;
+            // A station is centred on its tile and seated on the MESH surface (not the continuous field), so the plinth
+            // rests ON the ground, plus the frame's hair of clearance.
+            var gx = at.X + 0.5;
+            var gz = at.Z + 0.5;
+            var h = TerrainHeightField.HMesh(gx, gz) + (float)frame.GroundClear;
+            var node = new Node3D { Name = $"Station_{at.Type}_T{at.Tier}", Position = new Vector3((float)gx, h, (float)gz) };
+            if (specs[i] is { } spec && built[i] is { } meshes) node.AddChild(StationMesh(spec, meshes, basis));
+            else node.AddChild(MarkedBox(fp));
+            // The collision box IS the footprint: the template's alone, so it is one size at every tier.
+            var size = new Vector3((float)fp.Width, (float)fp.Height, (float)fp.Depth);
+            var body = new StaticBody3D { Position = new Vector3(0, size.Y * 0.5f, 0) };
+            body.AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = size } });
+            node.AddChild(body);
+            node.AddChild(new Label3D
+            {
+                Text = $"{CombatWorld.Prettify(at.Type)} T{at.Tier}",
+                FontSize = 34, OutlineSize = 10,
+                Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
+                Position = new Vector3(0, (float)(fp.Height + frame.LabelGap), 0),
+            });
+            parent.AddChild(node);
+            combat.RegisterStation(at.Type, at.Tier, node);
+            _stationNodes.Add((at.Type, at.Tier, node, fp));
+        }
+        foreach (var n in notices.Distinct()) GD.PushWarning(n);
+        GD.Print($"Stations placed: {placed.Length} ({built.Count(b => b is not null)} as templates, {notices.Distinct().Count()} notice(s)) in {clock.ElapsedMilliseconds} ms");
     }
+
+    /// <summary>A built station as a node: LOD0 uploaded with the people channels on the held detail material (its INK
+    /// table; a station carries no sign, so no cartouche stamp), turned by the placed frame's basis; on a device without
+    /// the detail path, the same LOD0 on the lite held material.</summary>
+    private static Node3D StationMesh(HeldSpec spec, HeldMeshes meshes, Basis basis)
+    {
+        var holder = new Node3D { Name = "template", Transform = new Transform3D(basis, Vector3.Zero) };
+        var material = PeopleShaders.HeldDetailInstance(InkRegions.Pack(meshes.Regions), -1, new Vector4(-1f, 0f, 0f, 0f), brightInk: !spec.Key.Muted);
+        MeshInstance3D mi;
+        if (material is not null)
+        {
+            mi = new MeshInstance3D { Name = "station", Mesh = PeopleAssets.ToHeldDetailMesh(meshes.Lod0) };
+            mi.SetSurfaceOverrideMaterial(0, material);
+        }
+        else
+        {
+            mi = new MeshInstance3D { Name = "station", Mesh = PeopleAssets.ToStaticMesh(meshes.Lod0.Core) };
+            mi.SetSurfaceOverrideMaterial(0, PeopleShaders.Held);
+        }
+        mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.On;
+        holder.AddChild(mi);
+        return holder;
+    }
+
+    /// <summary>The loud miss (D21): the footprint as a box in the marked colour, so an unresolved station is seen at once
+    /// and still stands where its collision is.</summary>
+    private static MeshInstance3D MarkedBox(StationFootprint fp)
+        => new()
+        {
+            Name = "marked",
+            Mesh = new BoxMesh { Size = new Vector3((float)fp.Width, (float)fp.Height, (float)fp.Depth) },
+            MaterialOverride = new StandardMaterial3D { AlbedoColor = MissColour },
+            Position = new Vector3(0, (float)fp.Height * 0.5f, 0),
+        };
+
+    /// <summary>The marked colour of an unresolved station: magenta, the colour every people miss is drawn in (D21), so it
+    /// reads as "not resolved", never as a style.</summary>
+    private static readonly Color MissColour = new(1f, 0f, 1f);
 
     /// <summary>The tabbed menu book + standalone popups + the six minigame
     /// overlays. Built once (UI doesn't stream).</summary>

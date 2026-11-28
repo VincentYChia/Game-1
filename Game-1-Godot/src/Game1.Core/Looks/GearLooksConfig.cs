@@ -19,6 +19,17 @@ public sealed record PreviewDefaults(int Tier, string ItemMaterial);
 /// matching suffix and reading the rest as a materialTokens token.</summary>
 public sealed record RecipeInputMaterial(IReadOnlyDictionary<string, string> Ids, IReadOnlyList<string> Suffixes);
 
+/// <summary>
+/// The held half of the item route table (IT2; gear-looks.json <c>routes</c>, whose <c>why</c> states the order
+/// WeaponModelLook.Route reads them in). Every key is an item's own word, never an item id: <see cref="ShieldTypes"/> and
+/// <see cref="ToolTypes"/> are item types; <see cref="Synonyms"/> a subtype word to a held class (it must agree with the
+/// sim's WeaponClass for every word the sim swings, a test); <see cref="ClassTags"/> and <see cref="ToolTags"/> a class
+/// word in an item's tags to a held class or tool family, read only for a word the sim leaves unswung.
+/// </summary>
+public sealed record HeldRoutes(IReadOnlyList<string> ShieldTypes, IReadOnlyList<string> ToolTypes,
+                                IReadOnlyDictionary<string, string> Synonyms, IReadOnlyDictionary<string, string> ClassTags,
+                                IReadOnlyDictionary<string, string> ToolTags);
+
 /// <summary>One row of rungs.qualityBands: the economy's 0-100 quality score at or above
 /// <see cref="Points"/> is <see cref="Rung"/> (D58; the last row whose threshold is met wins).</summary>
 public sealed record QualityBand(int Points, int Rung);
@@ -60,13 +71,15 @@ public sealed record ChannelRow(string Surface, string Channel, IReadOnlyList<st
 /// <summary>
 /// gear-looks.json: how an equipped item becomes look entries (people spec 3.2). Read by GearLook,
 /// WeaponModelLook, GradeRung and MaterialHints (W0e) and by the armor loadout (W0g); it carries no stat and
-/// names no item but the eight material overrides, which are presentation (D56).
+/// names no item (IT2 retired the eight id-keyed material overrides: an item's material is its recipe's, F7, and
+/// its route is its fields', the <c>routes</c> block).
 ///
-/// THE POSTURE (D54, WIS D26). <see cref="BuiltIn"/> is IDENTICAL to the shipped file - LookConfigTests holds
-/// them field for field - so a missing or broken file degrades to exactly what the file would have said, and
-/// the only observable difference is the ONE warning <see cref="Load"/> returns. A built-in that "improved on"
-/// the file would make a machine with a broken content root dress its people differently from one without,
-/// with nothing on screen saying so.
+/// THE POSTURE (D54, WIS D26). <see cref="BuiltIn"/> IS the shipped file: the build embeds it in this assembly
+/// (F0, C3; Game1.Core.csproj) and BuiltIn parses that copy, so a missing or broken file degrades to exactly what
+/// the file said when the game was built, and the only observable difference is the ONE warning <see cref="Load"/>
+/// returns. A built-in that "improved on" the file would make a machine with a broken content root dress its people
+/// differently from one without, with nothing on screen saying so; a hand-typed twin of the file made every new row
+/// two edits, and a forgotten C# half turned ten tests red (the C3 probe).
 ///
 /// STRICT ON TYPES, NOTICES FOR EVERYTHING ELSE. <see cref="Parse"/> throws a FormatException naming the key
 /// path when a value has the wrong JSON type, and Load turns that into the built-in plus the warning. An
@@ -91,8 +104,6 @@ public sealed class GearLooksConfig
     /// <summary>A subtype that names its family outright (gambeson padded, hauberk and chainmail mail).</summary>
     public required IReadOnlyDictionary<string, string> SubtypeFamily { get; init; }
     public required PreviewDefaults PreviewDefaults { get; init; }
-    /// <summary>D56 step 2: itemId to material, consulted before the itemId's token.</summary>
-    public required IReadOnlyDictionary<string, string> MaterialOverrides { get; init; }
     /// <summary>D56 step 3: an itemId's text before its first underscore, to a material.</summary>
     public required IReadOnlyDictionary<string, string> MaterialTokens { get; init; }
     public required RecipeInputMaterial RecipeInputMaterial { get; init; }
@@ -113,6 +124,9 @@ public sealed class GearLooksConfig
     public required IReadOnlyDictionary<string, string> AccessorySubtypes { get; init; }
     public required IReadOnlyDictionary<string, string> ShieldSubtypes { get; init; }
     public required IReadOnlyDictionary<string, string> ToolSubtypes { get; init; }
+    /// <summary>IT2's held route vocabulary (the <c>routes</c> block): item types, subtype synonyms and class words in
+    /// tags, each to the held class or family that draws them.</summary>
+    public required HeldRoutes Routes { get; init; }
     /// <summary>The section 2.3 surface partition, in file order.</summary>
     public required IReadOnlyList<ChannelRow> Channels { get; init; }
 
@@ -122,254 +136,145 @@ public sealed class GearLooksConfig
 
     // ---- the built-in copy -------------------------------------------------------------------------
 
-    /// <summary>Identical to the shipped gear-looks.json (LookConfigTests.GearLooksDefaultsEqualTheFile).
-    /// Edit both or neither.</summary>
-    public static GearLooksConfig BuiltIn { get; } = MakeBuiltIn();
+    /// <summary>
+    /// The shipped gear-looks.json AS THE BUILD EMBEDDED IT (F0, C3), parsed by <see cref="Parse(string)"/>'s own code
+    /// on first use. There is no second, hand-typed table: a new row in the file (a tool subtype, a material token, a
+    /// glyph) is the built-in's row too after the next build, with no C# edit. LookConfigTests holds "the embedded copy
+    /// equals the file", so an assembly built before an edit to the file is red rather than silently degrading to the
+    /// older values.
+    ///
+    /// The channel rows' WHY lives beside them in the file's "_" prose, plus two notes the file does not repeat: "eye",
+    /// "shoe", "grip", "haft" and "void" are FIXED colours that carry no fact, so a viewer is never asked to read one;
+    /// and the race's two identity surfaces (D103) follow hair - "accent", the race's accent tone, baked as a key and
+    /// substituted by the assembler, and "fixed", the race's anatomy colour, baked from the race palette as written -
+    /// so PieceBuilderTests.SurfacesBakeTheirSource never sees an albedo row nobody bakes.
+    /// </summary>
+    public static GearLooksConfig BuiltIn => EmbeddedCopy.Value;
 
-    private static Dictionary<string, string> Map(params (string Key, string Value)[] rows)
-    {
-        var d = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (k, v) in rows) d[k] = v;
-        return d;
-    }
-
-    private static GearLooksConfig MakeBuiltIn()
-    {
-        IReadOnlyDictionary<string, IReadOnlyList<string>> Weights(string robes, string light, string[] medium, string heavy)
-            => new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
-            {
-                ["robes"] = new[] { robes }, ["light"] = new[] { light }, ["medium"] = medium, ["heavy"] = new[] { heavy },
-            };
-
-        return new GearLooksConfig
-        {
-            SlotMap = Map(("helmet", "helmet"), ("chestplate", "chestplate"), ("leggings", "leggings"),
-                          ("boots", "boots"), ("gauntlets", "gauntlets"), ("accessory", "accessory"),
-                          ("mainHand", "held.main"), ("offHand", "held.off"), ("axe", "held.tool"),
-                          ("pickaxe", "held.tool")),
-            SlotCodes = new Dictionary<string, int>(StringComparer.Ordinal)
-            {
-                ["helmet"] = 1, ["chestplate"] = 2, ["gauntlets"] = 3, ["leggings"] = 4, ["boots"] = 5, ["accessory"] = 6,
-            },
-            WeightTags = new[] { "robes", "light", "medium", "heavy" },
-            SubtypeWeight = Map(("robe", "robes"), ("hood", "robes"), ("shoes", "robes"), ("tunic", "light"),
-                                ("cap", "light"), ("trousers", "light"), ("boots", "light"), ("gloves", "light"),
-                                ("gauntlets", "light"), ("bracers", "light"), ("gambeson", "medium"),
-                                ("hauberk", "medium"), ("chainmail", "medium"), ("helmet", "medium"),
-                                ("leggings", "medium"), ("chestplate", "heavy"), ("breastplate", "heavy"),
-                                ("helm", "heavy"), ("greaves", "heavy"), ("sabatons", "heavy")),
-            FamilyFor = new Dictionary<string, IReadOnlyDictionary<string, IReadOnlyList<string>>>(StringComparer.Ordinal)
-            {
-                // padded and mail are two families with their own signatures, so either still reads as medium.
-                ["chestplate"] = Weights("robes", "light", new[] { "padded", "mail" }, "heavy"),
-                ["helmet"] = Weights("robes", "light", new[] { "medium" }, "heavy"),
-                ["gauntlets"] = Weights("robes", "light", new[] { "medium" }, "heavy"),
-                ["leggings"] = Weights("robes", "light", new[] { "medium" }, "heavy"),
-                ["boots"] = Weights("robes", "light", new[] { "medium" }, "heavy"),
-            },
-            SubtypeFamily = Map(("gambeson", "padded"), ("hauberk", "mail"), ("chainmail", "mail")),
-            PreviewDefaults = new PreviewDefaults(1, "iron"),
-            MaterialOverrides = Map(("composite_longbow", "wood_dark"), ("fire_crystal_staff", "wood_dark"),
-                                    ("inferno_blade", "steel"), ("void_piercer", "steel"),
-                                    ("frostbite_hammer", "iron"), ("blood_reaver", "steel"),
-                                    ("lightning_chain_whip", "leather"), ("reinforced_fishing_rod", "wood_light")),
-            MaterialTokens = Map(("copper", "copper"), ("bronze", "bronze"), ("tin", "iron"), ("iron", "iron"),
-                                 ("steel", "steel"), ("mithril", "mithril"), ("adamantine", "adamantine"),
-                                 ("orichalcum", "bronze"), ("leather", "leather"), ("hide", "hide"),
-                                 ("cloth", "cloth"), ("linen", "cloth"), ("wool", "cloth"), ("silk", "cloth"),
-                                 ("pine", "wood_light"), ("oak", "wood_light"), ("ash", "wood_light"),
-                                 ("birch", "wood_light"), ("maple", "wood_light"), ("bamboo", "bamboo"),
-                                 ("ironwood", "wood_dark"), ("ebony", "wood_dark"), ("worldtree", "wood_dark"),
-                                 ("bone", "bone"), ("crystal", "crystal")),
-            RecipeInputMaterial = new RecipeInputMaterial(
-                Map(("wolf_pelt", "leather"), ("beetle_carapace", "chitin"), ("slime_gel", "cloth"), ("dire_fang", "bone")),
-                new[] { "_ingot", "_plank", "_scales" }),
-            RarityAliases = Map(("mythical", "mythic"), ("unique", "mythic")),
-            Rungs = new GradeRungs(
-                new Dictionary<string, int>(StringComparer.Ordinal)
-                {
-                    ["common"] = 0, ["uncommon"] = 1, ["rare"] = 2, ["epic"] = 3, ["legendary"] = 4, ["mythic"] = 4,
-                },
-                new Dictionary<string, int>(StringComparer.Ordinal)
-                {
-                    ["Normal"] = 0, ["Fine"] = 1, ["Superior"] = 2, ["Masterwork"] = 3, ["Legendary"] = 4,
-                },
-                new[] { new QualityBand(0, 0), new QualityBand(25, 1), new QualityBand(50, 2), new QualityBand(75, 3),
-                        new QualityBand(90, 4) }),
-            Glint = new GlintRule(3, 4),
-            FlairTiming = new FlairTiming(2.4, 0.3, 0.10, 0.6, 0.75),
-            Glyphs = Map(("damage_multiplier", "Chevron"), ("durability_multiplier", "Plate"),
-                         ("damage_over_time", "Teardrop"), ("slow", "Flake"), ("chain_damage", "Zigzag"),
-                         ("damage_reduction", "Hoop"), ("reflect_damage", "Shard"),
-                         ("gathering_speed_multiplier", "Dash"), ("bonus_yield_chance", "Star"),
-                         ("harvest_original_form", "Strand"), ("movement_speed_multiplier", "Comma"),
-                         ("health_regeneration", "Petal"), ("weight_multiplier", "Puff"),
-                         ("durability_regeneration", "Curl"), ("soulbound", "Orb"), ("knockback", "Fork"),
-                         ("lifesteal", "Clot")),
-            GlyphMiss = "Tongue",
-            GlyphCaps = new GlyphCaps(6, 4),
-            Notch = new NotchSize(0.012, 0.003),
-            Hum = new HumRule(0.5),
-            AccessorySubtypes = Map(("ring", "acc.ring"), ("amulet", "acc.amulet"), ("bracelet", "acc.bracelet")),
-            ShieldSubtypes = Map(("buckler", "buckler"), ("shield", "buckler"), ("kite_shield", "kite"),
-                                 ("tower_shield", "tower")),
-            ToolSubtypes = Map(("pickaxe", "pickaxe"), ("axe", "axe_tool"), ("axe_tool", "axe_tool"),
-                               ("sickle", "sickle"), ("fishing_rod", "fishing_rod")),
-            // Section 2.3, one row per (surface, channel). "eye", "shoe", "grip", "haft" and "void" are fixed
-            // colours: they carry no fact, so a viewer can never be asked to read one. Revision 3: the race joins the
-            // facts geometry carries (D99: stature, posture, name feature), and section 2.3's two identity surfaces a
-            // race brings (D103) follow hair: "accent", the race's accent tone, which the piece builder bakes as a key
-            // and the assembler substitutes, and "fixed", a race's anatomy colour, which the piece builder bakes from
-            // the race palette as written. S3 typed them and held them back until S4 baked both (FX-2S ships them), so
-            // PieceBuilderTests.SurfacesBakeTheirSource never saw an albedo row nobody bakes.
-            Channels = new[]
-            {
-                Row("skin", "albedo", new[] { "identity" }, null, "skinTone"),
-                Row("hair", "albedo", new[] { "identity" }, null, "hairTone"),
-                Row("accent", "albedo", new[] { "identity" }, null, "accentTone"),
-                Row("fixed", "albedo", new[] { "identity" }, null, "racePalette"),
-                Row("eye", "albedo", Array.Empty<string>(), null, "baseRow"),
-                Row("under", "albedo", new[] { "role" }, "geometry.shape", "roleTint"),
-                Row("shoe", "albedo", Array.Empty<string>(), null, "palette.leather"),
-                Row("body", "albedo", new[] { "material" }, null, "familyOrPiece"),
-                Row("trim", "albedo", new[] { "material" }, null, "item"),
-                Row("hum", "albedo", new[] { "material" }, null, "item"),
-                Row("hum", "emissive", new[] { "element" }, "geometry.shape", "weaponLook"),
-                Row("grip", "albedo", Array.Empty<string>(), null, "weaponModels"),
-                Row("haft", "albedo", Array.Empty<string>(), null, "weaponModels"),
-                Row("void", "albedo", Array.Empty<string>(), null, "palette.void"),
-                Row("tabard", "albedo", new[] { "faction" }, "emblem.shape", "emblemTable"),
-                Row("emblem", "albedo", new[] { "faction" }, "emblem.shape", "emblemTable"),
-                Row("emblem", "shape", new[] { "faction" }, null, "emblemTable"),
-                Row("glyph", "emissiveShape", new[] { "enchantment" }, null, "gearLooks.glyphs"),
-                Row("glint", "emissiveBand", new[] { "grade" }, null, "gradeRung"),
-                Row("mark", "rimPresence", new[] { "player" }, null, "player"),
-                Row("mark", "rimHue", new[] { "team" }, null, "team", reserved: true),
-                Row("nameplate", "text", new[] { "who" }, null, "name"),
-                Row("geometry", "shape", new[] { "weight", "class", "tier", "coverage", "role", "build", "identity", "race" },
-                    null, "kit"),
-                // Revision 4 (section 2.5.1, D121, D142, C1; F2a): the four rows the shared detail library brings. The
-                // finish is ONE row on the pseudo-surface "gear" (body, trim, grip and haft, worn and held: the hum is a
-                // region of these), because one law writes every one of them - gear-details.json finish x the surface's
-                // shading class, lerped by tier - and four rows claiming one law would be four places to disagree. INK
-                // is a VALUE channel ("albedoValue", never hue: it is not in ChannelLint.HueChannels, so the material's
-                // albedo row stays the only hue a gear surface has) and a normal; the held sign is shape. ChannelLint
-                // holds the new laws: ink never emits, flair never darkens, the finish is tier and the glint is grade.
-                Row("gear", "finish", new[] { "tier" }, "geometry.shape", "gearDetails.finish"),
-                Row("ink", "albedoValue", new[] { "tier" }, "geometry.shape", "gearDetails.inkRoles"),
-                Row("ink", "normal", Array.Empty<string>(), null, "gearDetails.patterns"),
-                Row("sign", "shape", new[] { "element" }, null, "visualRows.shape"),
-            },
-        };
-    }
-
-    private static ChannelRow Row(string surface, string channel, string[] facts, string? partner, string source,
-                                  bool reserved = false)
-        => new(surface, channel, facts, partner, source, reserved);
+    private static readonly Lazy<GearLooksConfig> EmbeddedCopy =
+        new(() => LookConfigFile.ParseEmbedded(FileName, json => Parse(json, null)));
 
     // ---- loading -----------------------------------------------------------------------------------
 
     /// <summary>
-    /// Loads &lt;contentRoot&gt;/Definitions.JSON/gear-looks.json. Never throws and never returns null: a
-    /// missing root, a missing file or one that will not parse gives <see cref="BuiltIn"/> (the very instance)
-    /// plus one warning; otherwise the parsed file, no warning, and its notices.
+    /// Loads &lt;contentRoot&gt;/Definitions.JSON/gear-looks.json. Never throws on the file read at RUN time and never
+    /// returns null: a missing root, a missing file or one that will not parse gives <see cref="BuiltIn"/> (the very
+    /// instance) plus one warning; otherwise the parsed file, no warning, and its notices. The file the BUILD embeds is
+    /// the exception (F0, request MG-S2.F0-1): it has no built-in beneath it, so a setting missing from it throws on
+    /// first use of BuiltIn, and LookConfigTests ("defaults equal the file", "zero notices") turn red before such a
+    /// build ships. A JSON edit reaches the game at once; the embedded fallback follows on the next build.
     /// </summary>
     public static (GearLooksConfig Config, string? Warning, IReadOnlyList<string> Notices) Load(string? contentRoot)
-        => LookConfigFile.Load(contentRoot, FileName, "gear looks", BuiltIn, Parse, c => c.Notices);
+        => LookConfigFile.Load(contentRoot, FileName, "gear looks", () => BuiltIn, Parse, c => c.Notices);
 
     /// <summary>Strict on types: throws FormatException naming the key path. Everything else is a notice on
     /// the result.</summary>
-    public static GearLooksConfig Parse(string json)
-    {
-        var r = new LookConfigReader(FileName);
-        var root = r.Root(json);
-        var d = BuiltIn;
-        r.OnlyKnown(root, "", "slotMap", "slotCodes", "weightTags", "subtypeWeight", "familyFor", "subtypeFamily",
-                    "previewDefaults", "materialOverrides", "materialTokens", "recipeInputMaterial", "rarityAliases",
-                    "rungs", "glint", "flairTiming", "glyphs", "glyphMiss", "glyphCaps", "notch", "hum",
-                    "accessorySubtypes", "shieldSubtypes", "toolSubtypes", "channels");
+    public static GearLooksConfig Parse(string json) => Parse(json, () => BuiltIn);
 
-        var slotMap = r.Field(root, "slotMap", "", d.SlotMap, r.StrMap);
-        var slotCodes = r.Field(root, "slotCodes", "", d.SlotCodes, r.IntMap);
-        var weightTags = r.Field(root, "weightTags", "", d.WeightTags, r.StrList);
-        var subtypeWeight = r.Field(root, "subtypeWeight", "", d.SubtypeWeight, r.StrMap);
-        var familyFor = r.Field(root, "familyFor", "", d.FamilyFor, (n, p) => r.Map(n, p, (m, mp) => r.Map(m, mp, r.StrList)));
-        var subtypeFamily = r.Field(root, "subtypeFamily", "", d.SubtypeFamily, r.StrMap);
-        var preview = r.Field(root, "previewDefaults", "", d.PreviewDefaults, (n, p) =>
+    /// <summary>The one parser of the file and of its embedded copy. <paramref name="builtIn"/> is asked for only
+    /// when a setting is missing; it is null while the embedded copy itself is parsed (<see cref="BuiltIn"/>), and
+    /// the reader is then COMPLETE: a missing setting throws, because there is nothing beneath that copy to
+    /// fall back to.</summary>
+    private static GearLooksConfig Parse(string json, Func<GearLooksConfig>? builtIn)
+    {
+        var r = new LookConfigReader(FileName, complete: builtIn is null);
+        var root = r.Root(json);
+        GearLooksConfig d() => builtIn!();
+        r.OnlyKnown(root, "", "slotMap", "slotCodes", "weightTags", "subtypeWeight", "familyFor", "subtypeFamily",
+                    "previewDefaults", "materialTokens", "recipeInputMaterial", "rarityAliases",
+                    "rungs", "glint", "flairTiming", "glyphs", "glyphMiss", "glyphCaps", "notch", "hum",
+                    "accessorySubtypes", "shieldSubtypes", "toolSubtypes", "routes", "channels");
+
+        var slotMap = r.Field(root, "slotMap", "", () => d().SlotMap, r.StrMap);
+        var slotCodes = r.Field(root, "slotCodes", "", () => d().SlotCodes, r.IntMap);
+        var weightTags = r.Field(root, "weightTags", "", () => d().WeightTags, r.StrList);
+        var subtypeWeight = r.Field(root, "subtypeWeight", "", () => d().SubtypeWeight, r.StrMap);
+        var familyFor = r.Field(root, "familyFor", "", () => d().FamilyFor, (n, p) => r.Map(n, p, (m, mp) => r.Map(m, mp, r.StrList)));
+        var subtypeFamily = r.Field(root, "subtypeFamily", "", () => d().SubtypeFamily, r.StrMap);
+        var preview = r.Field(root, "previewDefaults", "", () => d().PreviewDefaults, (n, p) =>
         {
             var o = r.Obj(n, p);
             r.OnlyKnown(o, p, "tier", "itemMaterial");
-            return new PreviewDefaults(r.Field(o, "tier", p, d.PreviewDefaults.Tier, r.Int),
-                                       r.Field(o, "itemMaterial", p, d.PreviewDefaults.ItemMaterial, r.Str));
+            return new PreviewDefaults(r.Field(o, "tier", p, () => d().PreviewDefaults.Tier, r.Int),
+                                       r.Field(o, "itemMaterial", p, () => d().PreviewDefaults.ItemMaterial, r.Str));
         });
-        var overrides = r.Field(root, "materialOverrides", "", d.MaterialOverrides, r.StrMap);
-        var tokens = r.Field(root, "materialTokens", "", d.MaterialTokens, r.StrMap);
-        var recipeInput = r.Field(root, "recipeInputMaterial", "", d.RecipeInputMaterial, (n, p) =>
+        var tokens = r.Field(root, "materialTokens", "", () => d().MaterialTokens, r.StrMap);
+        var recipeInput = r.Field(root, "recipeInputMaterial", "", () => d().RecipeInputMaterial, (n, p) =>
         {
             var o = r.Obj(n, p);
             r.OnlyKnown(o, p, "ids", "suffixes");
-            return new RecipeInputMaterial(r.Field(o, "ids", p, d.RecipeInputMaterial.Ids, r.StrMap),
-                                           r.Field(o, "suffixes", p, d.RecipeInputMaterial.Suffixes, r.StrList));
+            return new RecipeInputMaterial(r.Field(o, "ids", p, () => d().RecipeInputMaterial.Ids, r.StrMap),
+                                           r.Field(o, "suffixes", p, () => d().RecipeInputMaterial.Suffixes, r.StrList));
         });
-        var aliases = r.Field(root, "rarityAliases", "", d.RarityAliases, r.StrMap);
-        var rungs = r.Field(root, "rungs", "", d.Rungs, (n, p) =>
+        var aliases = r.Field(root, "rarityAliases", "", () => d().RarityAliases, r.StrMap);
+        var rungs = r.Field(root, "rungs", "", () => d().Rungs, (n, p) =>
         {
             var o = r.Obj(n, p);
             r.OnlyKnown(o, p, "rarity", "quality", "qualityBands");
             return new GradeRungs(
-                r.Field(o, "rarity", p, d.Rungs.Rarity, r.IntMap),
-                r.Field(o, "quality", p, d.Rungs.Quality, r.IntMap),
-                r.Field(o, "qualityBands", p, d.Rungs.QualityBands, (bn, bp) => r.List(bn, bp, (e, ep) =>
+                r.Field(o, "rarity", p, () => d().Rungs.Rarity, r.IntMap),
+                r.Field(o, "quality", p, () => d().Rungs.Quality, r.IntMap),
+                r.Field(o, "qualityBands", p, () => d().Rungs.QualityBands, (bn, bp) => r.List(bn, bp, (e, ep) =>
                 {
                     var pair = r.IntList(e, ep);
                     if (pair.Count != 2) throw r.Bad(ep, "a [points, rung] pair", e);
                     return new QualityBand(pair[0], pair[1]);
                 })));
         });
-        var glint = r.Field(root, "glint", "", d.Glint, (n, p) =>
+        var glint = r.Field(root, "glint", "", () => d().Glint, (n, p) =>
         {
             var o = r.Obj(n, p);
             r.OnlyKnown(o, p, "minRung", "echoRung");
-            return new GlintRule(r.Field(o, "minRung", p, d.Glint.MinRung, r.Int),
-                                 r.Field(o, "echoRung", p, d.Glint.EchoRung, r.Int));
+            return new GlintRule(r.Field(o, "minRung", p, () => d().Glint.MinRung, r.Int),
+                                 r.Field(o, "echoRung", p, () => d().Glint.EchoRung, r.Int));
         });
-        var timing = r.Field(root, "flairTiming", "", d.FlairTiming, (n, p) =>
+        var timing = r.Field(root, "flairTiming", "", () => d().FlairTiming, (n, p) =>
         {
             var o = r.Obj(n, p);
             r.OnlyKnown(o, p, "glintPeriodS", "glintEchoLagS", "glintBandWidth", "humHz", "humMin");
-            var t = d.FlairTiming;
-            return new FlairTiming(r.Field(o, "glintPeriodS", p, t.GlintPeriodS, r.Num),
-                                   r.Field(o, "glintEchoLagS", p, t.GlintEchoLagS, r.Num),
-                                   r.Field(o, "glintBandWidth", p, t.GlintBandWidth, r.Num),
-                                   r.Field(o, "humHz", p, t.HumHz, r.Num),
-                                   r.Field(o, "humMin", p, t.HumMin, r.Num));
+            FlairTiming t() => d().FlairTiming;
+            return new FlairTiming(r.Field(o, "glintPeriodS", p, () => t().GlintPeriodS, r.Num),
+                                   r.Field(o, "glintEchoLagS", p, () => t().GlintEchoLagS, r.Num),
+                                   r.Field(o, "glintBandWidth", p, () => t().GlintBandWidth, r.Num),
+                                   r.Field(o, "humHz", p, () => t().HumHz, r.Num),
+                                   r.Field(o, "humMin", p, () => t().HumMin, r.Num));
         });
-        var glyphs = r.Field(root, "glyphs", "", d.Glyphs, r.StrMap);
-        var glyphMiss = r.Field(root, "glyphMiss", "", d.GlyphMiss, r.Str);
-        var caps = r.Field(root, "glyphCaps", "", d.GlyphCaps, (n, p) =>
+        var glyphs = r.Field(root, "glyphs", "", () => d().Glyphs, r.StrMap);
+        var glyphMiss = r.Field(root, "glyphMiss", "", () => d().GlyphMiss, r.Str);
+        var caps = r.Field(root, "glyphCaps", "", () => d().GlyphCaps, (n, p) =>
         {
             var o = r.Obj(n, p);
             r.OnlyKnown(o, p, "perItem", "armorTotal");
-            return new GlyphCaps(r.Field(o, "perItem", p, d.GlyphCaps.PerItem, r.Int),
-                                 r.Field(o, "armorTotal", p, d.GlyphCaps.ArmorTotal, r.Int));
+            return new GlyphCaps(r.Field(o, "perItem", p, () => d().GlyphCaps.PerItem, r.Int),
+                                 r.Field(o, "armorTotal", p, () => d().GlyphCaps.ArmorTotal, r.Int));
         });
-        var notch = r.Field(root, "notch", "", d.Notch, (n, p) =>
+        var notch = r.Field(root, "notch", "", () => d().Notch, (n, p) =>
         {
             var o = r.Obj(n, p);
             r.OnlyKnown(o, p, "lengthTiles", "widthTiles");
-            return new NotchSize(r.Field(o, "lengthTiles", p, d.Notch.LengthTiles, r.Num),
-                                 r.Field(o, "widthTiles", p, d.Notch.WidthTiles, r.Num));
+            return new NotchSize(r.Field(o, "lengthTiles", p, () => d().Notch.LengthTiles, r.Num),
+                                 r.Field(o, "widthTiles", p, () => d().Notch.WidthTiles, r.Num));
         });
-        var hum = r.Field(root, "hum", "", d.Hum, (n, p) =>
+        var hum = r.Field(root, "hum", "", () => d().Hum, (n, p) =>
         {
             var o = r.Obj(n, p);
             r.OnlyKnown(o, p, "minRank");
-            return new HumRule(r.Field(o, "minRank", p, d.Hum.MinRank, r.Num));
+            return new HumRule(r.Field(o, "minRank", p, () => d().Hum.MinRank, r.Num));
         });
-        var accessory = r.Field(root, "accessorySubtypes", "", d.AccessorySubtypes, r.StrMap);
-        var shield = r.Field(root, "shieldSubtypes", "", d.ShieldSubtypes, r.StrMap);
-        var tool = r.Field(root, "toolSubtypes", "", d.ToolSubtypes, r.StrMap);
-        var channels = r.Field(root, "channels", "", d.Channels, (n, p) => r.List(n, p, (e, ep) =>
+        var accessory = r.Field(root, "accessorySubtypes", "", () => d().AccessorySubtypes, r.StrMap);
+        var shield = r.Field(root, "shieldSubtypes", "", () => d().ShieldSubtypes, r.StrMap);
+        var tool = r.Field(root, "toolSubtypes", "", () => d().ToolSubtypes, r.StrMap);
+        var routes = r.Field(root, "routes", "", () => d().Routes, (n, p) =>
+        {
+            var o = r.Obj(n, p);
+            r.OnlyKnown(o, p, "shieldTypes", "toolTypes", "synonyms", "classTags", "toolTags");
+            return new HeldRoutes(r.Field(o, "shieldTypes", p, () => d().Routes.ShieldTypes, r.StrList),
+                                  r.Field(o, "toolTypes", p, () => d().Routes.ToolTypes, r.StrList),
+                                  r.Field(o, "synonyms", p, () => d().Routes.Synonyms, r.StrMap),
+                                  r.Field(o, "classTags", p, () => d().Routes.ClassTags, r.StrMap),
+                                  r.Field(o, "toolTags", p, () => d().Routes.ToolTags, r.StrMap));
+        });
+        var channels = r.Field(root, "channels", "", () => d().Channels, (n, p) => r.List(n, p, (e, ep) =>
         {
             var o = r.Obj(e, ep);
             r.OnlyKnown(o, ep, "surface", "channel", "facts", "partner", "source", "reserved");
@@ -420,10 +325,10 @@ public sealed class GearLooksConfig
         {
             SlotMap = slotMap, SlotCodes = slotCodes, WeightTags = weightTags, SubtypeWeight = subtypeWeight,
             FamilyFor = familyFor, SubtypeFamily = subtypeFamily, PreviewDefaults = preview,
-            MaterialOverrides = overrides, MaterialTokens = tokens, RecipeInputMaterial = recipeInput,
+            MaterialTokens = tokens, RecipeInputMaterial = recipeInput,
             RarityAliases = aliases, Rungs = rungs, Glint = glint, FlairTiming = timing, Glyphs = glyphs,
             GlyphMiss = glyphMiss, GlyphCaps = caps, Notch = notch, Hum = hum, AccessorySubtypes = accessory,
-            ShieldSubtypes = shield, ToolSubtypes = tool, Channels = channels, Notices = r.Notices.ToArray(),
+            ShieldSubtypes = shield, ToolSubtypes = tool, Routes = routes, Channels = channels, Notices = r.Notices.ToArray(),
         };
     }
 }
@@ -431,19 +336,63 @@ public sealed class GearLooksConfig
 /// <summary>
 /// The one load posture of the four small people configs (people spec 3.0, D54, WIS D26): read
 /// &lt;root&gt;/Definitions.JSON/&lt;file&gt;; on any failure, the built-in (the very instance) and ONE warning.
-/// Never throws: these load while the game boots, where an exception would take the world down instead of
-/// degrading to defaults that are, by test, the file's own values.
+/// Never throws on the run-time file: these load while the game boots, where an exception would take the world down
+/// instead of degrading to defaults that are, by construction, the file's own values (F0: the built-in is the shipped
+/// file as the build embedded it, <see cref="Embedded"/>). That embedded copy must itself be complete: parsed with no
+/// built-in beneath it, a missing setting there throws (request MG-S2.F0-1), which LookConfigTests catch at build time.
 /// </summary>
 internal static class LookConfigFile
 {
+    /// <summary>The manifest name of a file's embedded copy (Game1.Core.csproj's LogicalName, one per file).</summary>
+    public static string ResourceName(string fileName) => "Game1.Core.LookConfig." + fileName;
+
+    /// <summary>
+    /// The text of &lt;file&gt;'s embedded copy, or null when this assembly carries none. WHY EMBEDDED, NOT A
+    /// GENERATED C# MIRROR: the embedded bytes are the file itself, so there is no generator to drift and no second
+    /// format to review; the one parser reads both, so the copy can never be parsed differently from the file.
+    /// </summary>
+    public static string? Embedded(string fileName)
+    {
+        using var stream = typeof(LookConfigFile).Assembly.GetManifestResourceStream(ResourceName(fileName));
+        if (stream is null) return null;
+        using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
+    }
+
+    /// <summary>
+    /// A config's built-in: its embedded copy through <paramref name="parseComplete"/> (the config's own parser with
+    /// no built-in beneath it, so a missing setting throws). This is the one place a people config can throw, and
+    /// only for a defect of the BUILD - a copy missing from the assembly, or a shipped file that did not load when
+    /// the game was built - which LookConfigTests' first assertions catch before any build ships: there is no older
+    /// table left to degrade to, and inventing one is exactly the drift F0 removed.
+    /// </summary>
+    public static T ParseEmbedded<T>(string fileName, Func<string, T> parseComplete)
+    {
+        var text = Embedded(fileName)
+                   ?? throw new InvalidOperationException(
+                       $"[looks] {ResourceName(fileName)} is not embedded in Game1.Core: Game1.Core.csproj must embed " +
+                       "every people config it falls back to");
+        try
+        {
+            return parseComplete(text);
+        }
+        catch (FormatException e)
+        {
+            throw new InvalidOperationException($"[looks] the embedded copy of {fileName} does not load ({e.Message}): " +
+                                                "the build shipped a broken file", e);
+        }
+    }
+
     public static (T Config, string? Warning, IReadOnlyList<string> Notices) Load<T>(
-        string? contentRoot, string fileName, string what, T builtIn, Func<string, T> parse,
+        string? contentRoot, string fileName, string what, Func<T> builtIn, Func<string, T> parse,
         Func<T, IReadOnlyList<string>> notices) where T : class
     {
+        // The built-in is asked for only on the fallback path: a good file never needs it, so a parse of the file
+        // never waits on (or fails with) the embedded copy.
         if (contentRoot is null)
-            return (builtIn, $"[looks] no content root: {fileName} could not be located, so the built-in {what} " +
-                             "defaults are in use. They are identical to the shipped file, so nothing looks " +
-                             "different. Check GAME1_CONTENT_ROOT.", Array.Empty<string>());
+            return (builtIn(), $"[looks] no content root: {fileName} could not be located, so the embedded copy of " +
+                               $"the shipped {what} file is in use. It is that file as the game was built, so nothing " +
+                               "looks different. Check GAME1_CONTENT_ROOT.", Array.Empty<string>());
 
         var path = Path.Combine(contentRoot, "Definitions.JSON", fileName);
         try
@@ -455,9 +404,10 @@ internal static class LookConfigFile
         {
             // The notices of a file that failed are about a file that is not in use, so none are returned:
             // the warning is the whole story.
-            return (builtIn, $"[looks] {path} is missing or would not load ({e.GetType().Name}: {e.Message}), so " +
-                             $"the built-in {what} defaults are in use. They are identical to the shipped file, so " +
-                             "nothing looks different - but nothing you edit in that file takes effect either.",
+            return (builtIn(), $"[looks] {path} is missing or would not load ({e.GetType().Name}: {e.Message}), so " +
+                               $"the embedded copy of the shipped {what} file is in use. It is that file as the game " +
+                               "was built, so nothing looks different - but nothing you edit in that file takes " +
+                               "effect either.",
                     Array.Empty<string>());
         }
     }
@@ -466,16 +416,24 @@ internal static class LookConfigFile
 /// <summary>
 /// The strict reader of the four small people configs: a wrong JSON type throws a FormatException naming the
 /// file and key path (a string where a number belongs is a broken file, not a tuning choice); an unknown key,
-/// a missing setting (which takes its built-in value) and a broken rule are one notice each. One instance per
+/// a missing setting (which takes its built-in value; in the embedded copy it throws) and a broken rule are one
+/// notice each. One instance per
 /// parse, so its notice list is that file's. Keyed tables keep the file's key order, so notices come out in
 /// file order and nothing depends on hashing.
 /// </summary>
 internal sealed class LookConfigReader
 {
     private readonly string _file;
+    private readonly bool _complete;
     public readonly List<string> Notices = new();
 
-    public LookConfigReader(string file) => _file = file;
+    /// <param name="complete">True while a config's EMBEDDED copy is parsed (F0): that copy is the built-in, so
+    /// there is nothing beneath it, and a missing setting throws instead of falling back.</param>
+    public LookConfigReader(string file, bool complete = false)
+    {
+        _file = file;
+        _complete = complete;
+    }
 
     /// <summary>Prose keys, silent at every level (section 3.0): metadata, why, and anything starting with
     /// an underscore. A prose key that warned on every boot would teach everyone to ignore the notice channel,
@@ -508,13 +466,16 @@ internal sealed class LookConfigReader
     }
 
     /// <summary>A setting: read when present, else its built-in value and one notice. The built-in is the
-    /// shipped value, so a deleted line changes nothing but the notice.</summary>
-    public T Field<T>(JsonObject o, string key, string path, T builtIn, Func<JsonNode?, string, T> read)
+    /// shipped value (the embedded copy), so a deleted line changes nothing but the notice. The built-in is a
+    /// function, asked for only here, so the same parser can read the embedded copy before any built-in exists.</summary>
+    public T Field<T>(JsonObject o, string key, string path, Func<T> builtIn, Func<JsonNode?, string, T> read)
     {
         var p = Join(path, key);
         if (o.TryGetPropertyValue(key, out var n)) return read(n, p);
+        if (_complete)
+            throw new FormatException($"{_file} {p}: missing from the embedded copy, which has no built-in beneath it");
         Notices.Add($"{p}: missing, using the built-in value");
-        return builtIn;
+        return builtIn();
     }
 
     /// <summary>A key a row cannot do without (its value may be null): absent throws.</summary>

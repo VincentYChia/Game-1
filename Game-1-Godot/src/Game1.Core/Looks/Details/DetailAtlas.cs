@@ -1,9 +1,12 @@
 namespace Game1.Core.Looks;
 
 /// <summary>
-/// The detail atlas (people spec 5.12.5): the SURFACE twin of visual-rows.json - one closed vocabulary of pattern tiles,
+/// The detail atlas (people spec 5.12.5): the SURFACE twin of visual-rows.json - one vocabulary of pattern tiles,
 /// generated in Core, uploaded once as a Texture2DArray (PeopleAtlas, F2e), sampled by the people detail shader in
-/// part-surface coordinates. Foundation-owned: F1c froze the layer ids and the signatures, F2d writes the generators.
+/// part-surface coordinates. Foundation-owned: F1c froze the signatures, F2d wrote the generators. F4b (PLAN row F4b,
+/// patterns as rows): the layer ids are no longer a closed list but gear-details.json's atlas rows (PatternVocabulary),
+/// and a new layer is a CELL row drawn by the one parametric cellular generator at the end of this file, so a brocade
+/// figure or a mon is rows; the 21 layers F2d's generators draw keep their ids, order and bytes.
 ///
 /// WHY GENERATED AND NOT AUTHORED. Each texel is a pure function of (layer, x, y) from integer hashes and IEEE-exact
 /// operations only (+, -, x, /, sqrt; no MathF.Sin, Pow or Exp), and the mips are made here too, averaging the
@@ -46,8 +49,14 @@ public static class DetailAtlas
     public const int Version = 1;
     /// <summary>Each layer is <see cref="Size"/> x <see cref="Size"/> texels at mip 0.</summary>
     public const int Size = 256;
-    /// <summary>The most layers the atlas may hold (spec 5.12.5: 24 x 256^2 x 4 B x 4/3 = 8.4 MB of VRAM).</summary>
-    public const int MaxLayers = 24;
+    /// <summary>
+    /// The most layers the atlas may hold. F4b (PLAN row F4b; PLAN section 6's risk row "the atlas is pinned at 48
+    /// layers"): raised from spec 5.12.5's 24 (8.4 MB) to 48 x 349,524 B = 16,777,152 B (16.8 MB of VRAM with every mip),
+    /// because the layers are now rows (a brocade figure, a mon) and the shipped 21 left three spare. A 49th layer is a
+    /// load error of the vocabulary (PatternVocabulary.Parse), never a silent truncation, and DetailAtlasTests pins this
+    /// number in the source: widening the atlas again is a recorded decision, not a row.
+    /// </summary>
+    public const int MaxLayers = 48;
     /// <summary>A full mip chain of a 256 layer: 256, 128, ..., 1.</summary>
     public const int MipLevels = 9;
     /// <summary>The bytes of one layer with its full chain, mips concatenated from mip 0 (the layout
@@ -55,14 +64,23 @@ public static class DetailAtlas
     public const int BytesPerLayer = 349_524;
 
     /// <summary>
-    /// The layer ids in layer order, CLOSED (spec 5.12.5): every field pattern with <c>atlas: true</c> in
-    /// gear-details.json (the four mail patterns, leather grain, the cloth and felt weaves, fur strands, the three
-    /// metal finishes, wood grain) and the eight cellular ornament motifs. The <c>atlas</c> flags in the file must agree
-    /// with this list (F2a's lint); <c>plain</c>, the quilting patterns, <c>stitch.row</c> and the line motifs
-    /// (<c>line</c>, <c>doubleLine</c>, <c>hatch</c>, <c>fan</c>) are analytic and have no layer. 21 of 24 layers: three
-    /// spare, so one new cellular pattern is a row and a generator, never a re-layout.
+    /// The layer ids in layer order (spec 5.12.5). F4b (PLAN row F4b: "LayerIds read from gear-details.json patterns"):
+    /// DATA, no longer a closed list. The layers are the rows with <c>atlas: true</c> in gear-details.json, the field
+    /// patterns first and then the motifs, each in file order (PatternVocabulary), so a new motif appended to the file
+    /// appends a layer and every existing layer keeps its index and its bytes. The shipped file gives exactly the 21 ids of
+    /// the list this replaced, in its order (the four mail patterns, leather grain, the cloth and felt weaves, fur strands,
+    /// the three metal finishes, wood grain, then the eight carved motifs); <c>plain</c>, the quilting patterns,
+    /// <c>stitch.row</c> and the line motifs stay analytic and have no layer.
     /// </summary>
-    public static readonly IReadOnlyList<string> LayerIds =
+    public static IReadOnlyList<string> LayerIds => PatternVocabulary.Shipped.LayerIds;
+
+    /// <summary>
+    /// The layers this file has its OWN generator for, by id (the generators below, F2d's): the names an atlas row may
+    /// carry without a <c>cell</c>. Behaviour, not vocabulary: which of them are layers, and in which order, is the file's
+    /// (a row drops a layer by saying <c>atlas: false</c>), and every new layer is a cell row drawn by the parametric
+    /// generator, never a new name here (a seventh cell shape is a small generator in C#: PLAN section 8.4, item 3).
+    /// </summary>
+    public static readonly IReadOnlyList<string> BuiltInLayerIds =
     [
         "mail.riveted", "mail.butted", "mail.scale", "mail.lamellar",
         "leather.grain", "cloth.plain", "cloth.twill", "wool.felt", "fur.strand",
@@ -78,15 +96,87 @@ public static class DetailAtlas
     /// two (R3, FP's probe 2: a period that does not divide 256 shows a tile seam, and only a power of two keeps dividing
     /// the mip's size at every level down to 1). Every generator wraps its cells by the tile, so the tile itself is
     /// seamless whatever a cell's jitter; the strictly periodic layers are also invariant under their own translation
-    /// (tested, <c>EveryLayerPeriodDividesEveryMip</c> and <c>StrictLayersRepeatByTheirCell</c>).
+    /// (tested, <c>EveryLayerPeriodDividesEveryMip</c> and <c>StrictLayersRepeatByTheirCell</c>). F4b: a built-in layer's
+    /// cell is its generator's own constant (<see cref="BuiltInPeriods"/>); a cell row's is its <c>texels</c> (U, and one
+    /// row or two when staggered).
     /// </summary>
-    public static readonly IReadOnlyList<(int U, int V)> PeriodTexels =
+    public static IReadOnlyList<(int U, int V)> PeriodTexels => LayoutOf().Periods;
+
+    /// <summary>
+    /// Each layer's ELEMENT LATTICE, in <see cref="LayerIds"/> order: what one ELEMENT of the pattern is for the per-element
+    /// variation (F4, the owner's A3: "slight variations in color, tarnish, and texture throughout"; neighbouring rings
+    /// differ). A staggered pattern's element is not its period cell: a 4-in-1 mail period (32 x 32 texels) holds one
+    /// even-row ring and halves of two odd-row rings, and a ring's wire (radius up to 14.7) crosses every cell edge, so a
+    /// square cell steps the value through the middle of most rings (the S2.F4 review measured 133 of 153 rings split).
+    /// So the element is the generator's own OWNER of the texel - the ring, scale or plate it is drawn from - and the
+    /// shader mirrors the owner rule (PeopleShaders pd_element) in the very coordinates the atlas was sampled in. F4b: a
+    /// built-in layer names its lattice in <see cref="BuiltInElements"/>; a cell row keeps the period cell (its figures sit
+    /// inside their cell, so the cell is the figure).
+    /// </summary>
+    public static IReadOnlyList<int> ElementKinds => LayoutOf().Elements;
+
+    /// <summary>F2d's cells of the built-in generators, in <see cref="BuiltInLayerIds"/> order (each generator's own
+    /// lattice constants below, written once here).</summary>
+    private static readonly (int U, int V)[] BuiltInPeriods =
     [
         (32, 32), (32, 32), (32, 32), (16, 128),
         (16, 16), (32, 32), (64, 64), (16, 16), (8, 64),
         (32, 32), (2, 64), (2, 128), (32, 64),
         (32, 32), (16, 32), (32, 32), (32, 32), (32, 32), (32, 32), (32, 32), (64, 64),
     ];
+
+    /// <summary>F4's element lattices of the built-in generators, in <see cref="BuiltInLayerIds"/> order.</summary>
+    private static readonly int[] BuiltInElements =
+    [
+        ElementRingRiveted, ElementRingButted, ElementScale, ElementPlate,
+        ElementCell, ElementCell, ElementCell, ElementCell, ElementCell,
+        ElementCell, ElementCell, ElementCell, ElementCell,
+        ElementCell, ElementCell, ElementCell, ElementCell, ElementCell, ElementCell, ElementCell, ElementCell,
+    ];
+
+    /// <summary>The element is the layer's period cell (U x U texels): a weave's thread pair, a dimple, a bead.</summary>
+    public const int ElementCell = 0;
+    /// <summary>The element is a 4-in-1 ring (the riveted mail generator's owner).</summary>
+    public const int ElementRingRiveted = 1;
+    /// <summary>The element is a 4-in-1 ring (the butted mail generator's owner).</summary>
+    public const int ElementRingButted = 2;
+    /// <summary>The element is a scale (the scale generator's owner).</summary>
+    public const int ElementScale = 3;
+    /// <summary>The element is a lamellar plate (the lamellar generator's owner).</summary>
+    public const int ElementPlate = 4;
+
+    /// <summary>
+    /// The element of layer <paramref name="layer"/> at texel coordinates (<paramref name="x"/>, <paramref name="y"/>) (one
+    /// tile is <see cref="Size"/> texels, NOT wrapped: the lattice continues past the tile, so a ring astride the tile edge
+    /// is one element from both sides): the integer (column, row) the variation hashes. A lattice layer gives its
+    /// generator's owner, and a texel no element holds (a ring's hole, the cavity) its period cell; a cell layer gives its
+    /// period cell (floor(x / U), floor(y / U)). The CPU mirror of the shader's pd_element.
+    /// </summary>
+    public static (int C, int R) ElementOf(int layer, double x, double y)
+    {
+        var (c, r) = OwnerOf(layer, x, y);
+        if (r != NoOwner) return (c, r);
+        var u = layer >= 0 && layer < PeriodTexels.Count ? PeriodTexels[layer].U : Size;
+        return ((int)Math.Floor(x / u), (int)Math.Floor(y / u));
+    }
+
+    /// <summary>No element holds the texel (a ring's hole): not a lattice index, since a ring at (-1, -1) is real.</summary>
+    public const int NoOwner = int.MinValue;
+
+    /// <summary>The generator's own owner of a texel of a lattice layer (NoOwner in both where none, or on a cell layer): what
+    /// <see cref="ElementOf"/> must agree with on every drawn texel (the review's test).</summary>
+    public static (int C, int R) OwnerOf(int layer, double x, double y)
+    {
+        int c = NoOwner, r = NoOwner;
+        switch (layer >= 0 && layer < ElementKinds.Count ? ElementKinds[layer] : ElementCell)
+        {
+            case ElementRingRiveted: MailAt(x, y, riveted: true, out c, out r); break;
+            case ElementRingButted: MailAt(x, y, riveted: false, out c, out r); break;
+            case ElementScale: ScaleAt(x, y, out c, out r); break;
+            case ElementPlate: LamellarAt(x, y, out c, out r); break;
+        }
+        return (c, r);
+    }
 
     /// <summary>The layer index of a pattern or motif id, or -1 for an analytic one (or an unknown word).</summary>
     public static int LayerIndex(string id) => GearGrammar.IndexOf(LayerIds, id);
@@ -117,6 +207,17 @@ public static class DetailAtlas
         var layers = new byte[LayerIds.Count][];
         Parallel.For(0, layers.Length, par, i => layers[i] = BuildLayer(i));
         return layers;
+    }
+
+    /// <summary>
+    /// F4b: ONE layer of a cell, drawn by the parametric cellular generator exactly as the atlas draws a cell row (the same
+    /// texel, slope and mip code): what a test or a designer's sheet reads for a cell that is not a row of the shipped
+    /// file. The cell is validated by the row reader (PatternCells.Read), never here.
+    /// </summary>
+    public static byte[] BuildCellLayer(CellPattern cell)
+    {
+        ArgumentNullException.ThrowIfNull(cell);
+        return BuildLayer(new PreparedCell(cell).Sample);
     }
 
     /// <summary>
@@ -292,6 +393,43 @@ public static class DetailAtlas
         return Math.Min(1f, Math.Max(roughness, filtered));
     }
 
+    // ---- F4: the DOT, an analytic shape (PROPOSAL 3.2 step 6 and 4.5; review4 PLAN row F4) ---------------------------
+    //
+    // WHY ANALYTIC AND NOT A LAYER. The method's rivets are "a 'dot' ink: a disc in a role colour, with a dome normal and a
+    // dark contact ring", about 0.008 across: mostly a colour change, very thin, outside the hitbox (the owner: "add the
+    // rivets in a slight pattern, very very thin, mostly a color change if anything"). A disc is band-limited by its own
+    // formula, so it is drawn analytically (spec 5.12.5: "anything band-limited stays analytic") and costs no atlas layer.
+    // The shader's pd_analytic shape 8 and pd_dot_ring are these expressions, and PeopleShaderTermsTests holds the two
+    // constants to the text. A motif word reaches it through the pattern vocabulary (GearGrammar.Motifs, data from F3);
+    // until a word names it, nothing draws it.
+
+    /// <summary>F4: the dot's radius, as a share of its cell (one cell per period).</summary>
+    public const float DotRadius = 0.32f;
+
+    /// <summary>F4: the width of the dot's dark contact ring at its rim, as a share of its cell.</summary>
+    public const float DotRingWidth = 0.08f;
+
+    /// <summary>F4: the share of a cell the disc covers (pi R^2): what a dot field's coverage converges to where its period
+    /// is under a pixel, so the far rung keeps the rivets' mean value instead of losing or doubling it.</summary>
+    public const float DotCoverage = MathF.PI * DotRadius * DotRadius;
+
+    /// <summary>
+    /// F4: the dot at cell coordinates (<paramref name="px"/>, <paramref name="py"/>) (one cell per period, the disc at
+    /// the cell's centre), unfiltered, as the shader draws it before its footprint fade: the dome's surface gradient (a
+    /// sphere cap of radius <see cref="DotRadius"/>, its slope bounded where it meets the plate), whether the point is on
+    /// the disc (0 or 1), and the contact ring's darkness (1 at the rim, 0 a ring width away).
+    /// </summary>
+    public static (float GradX, float GradY, float Inside, float Ring) Dot(float px, float py)
+    {
+        var fx = px - MathF.Floor(px) - 0.5f;
+        var fy = py - MathF.Floor(py) - 0.5f;
+        var r = MathF.Sqrt(fx * fx + fy * fy);
+        var inside = r <= DotRadius ? 1f : 0f;
+        var cap = MathF.Max(MathF.Sqrt(MathF.Max(DotRadius * DotRadius - r * r, 0f)), 0.12f);
+        var ring = 1f - Math.Clamp(MathF.Abs(r - DotRadius) / DotRingWidth, 0f, 1f);
+        return (-fx / cap * inside, -fy / cap * inside, inside, ring);
+    }
+
     // =================================================================================================================
     // The generators
     // =================================================================================================================
@@ -306,7 +444,8 @@ public static class DetailAtlas
 
     private delegate (double H, double M) Generator(double x, double y);
 
-    private static readonly Generator[] Generators =
+    /// <summary>The built-in generators, in <see cref="BuiltInLayerIds"/> order (F2d's).</summary>
+    private static readonly Generator[] BuiltInGenerators =
     [
         (x, y) => Mail(x, y, riveted: true),
         (x, y) => Mail(x, y, riveted: false),
@@ -316,9 +455,42 @@ public static class DetailAtlas
         Pearl, Rope, RunningScroll, Interlace, Meander, Diaper, Foliate, Damask,
     ];
 
-    private static byte[] BuildLayer(int index)
+    /// <summary>The per-layer tables the vocabulary implies (generator, cell, lattice), built once per process.</summary>
+    private sealed record Layout(Generator[] Generators, IReadOnlyList<(int U, int V)> Periods, IReadOnlyList<int> Elements);
+
+    private static readonly Lazy<Layout> LayoutCopy = new(() => LayoutFor(PatternVocabulary.Shipped), LazyThreadSafetyMode.ExecutionAndPublication);
+
+    private static Layout LayoutOf() => LayoutCopy.Value;
+
+    /// <summary>The layout of a vocabulary: a built-in layer takes its generator, cell and lattice by NAME, a cell row the
+    /// parametric generator over its cell. A layer that is neither cannot reach here (the vocabulary refuses it), so the
+    /// throw is a broken invariant, never a data path.</summary>
+    private static Layout LayoutFor(PatternVocabulary v)
     {
-        var gen = Generators[index];
+        var n = v.LayerIds.Count;
+        var gens = new Generator[n];
+        var periods = new (int U, int V)[n];
+        var elements = new int[n];
+        for (var i = 0; i < n; i++)
+        {
+            if (v.LayerCells[i] is { } cell)
+            {
+                gens[i] = new PreparedCell(cell).Sample;
+                periods[i] = (cell.U, cell.V);
+                elements[i] = ElementCell;
+                continue;
+            }
+            var b = GearGrammar.IndexOf(BuiltInLayerIds, v.LayerIds[i]);
+            if (b < 0) throw new InvalidOperationException($"atlas layer '{v.LayerIds[i]}' has neither a cell nor a generator of its own");
+            (gens[i], periods[i], elements[i]) = (BuiltInGenerators[b], BuiltInPeriods[b], BuiltInElements[b]);
+        }
+        return new Layout(gens, periods, elements);
+    }
+
+    private static byte[] BuildLayer(int index) => BuildLayer(LayoutOf().Generators[index]);
+
+    private static byte[] BuildLayer(Generator gen)
+    {
         const int n = Size;
         var h = new double[n * n];
         var m = new double[n * n];
@@ -477,12 +649,19 @@ public static class DetailAtlas
     /// standing proud of the wire (a bright point on every ring, the riveted read at eye4); BUTTED (T1) it is an open
     /// joint, a cut across the wire. The holes are true cavities (h 0, mask 0): the dark under the mail shows through.
     /// </summary>
-    private static (double, double) Mail(double x, double y, bool riveted)
+    private static (double, double) Mail(double x, double y, bool riveted) => MailAt(x, y, riveted, out _, out _);
+
+    /// <summary>The mail generator with its OWNER: the ring (column, row of the 4-in-1 lattice) whose wire or rivet stands
+    /// highest at the texel, the ring the texel is drawn from; a hole has none (NoOwner in both, the caller's fallback).
+    /// <see cref="ElementOf"/> reads the same function, so the variation's element IS the drawn ring by construction.</summary>
+    private static (double, double) MailAt(double x, double y, bool riveted, out int ownC, out int ownR)
     {
         const double rowStep = 16, colStep = 32, mid = 11.5, half = 3.2;
         var row = (int)Math.Floor(y / rowStep);
         var best = 0.0;
         var mask = 0.0;
+        ownC = NoOwner;
+        ownR = NoOwner;
         for (var r = row - 2; r <= row + 2; r++)
         {
             var cy = r * rowStep + rowStep / 2;
@@ -501,7 +680,7 @@ public static class DetailAtlas
                 var z = wire > 0 ? 0.1 + (0.72 + tilt) * wire : 0;
                 if (riveted) z = Math.Max(z, 0.3 + 0.62 * head);
                 else if (dx > 0 && Math.Abs(dy) < 1.2 && wire > 0) z = 0.1 + 0.2 * wire;   // the butt joint's cut
-                if (z > best) { best = z; mask = Math.Max(wire, head) > 0.2 ? 1 : Math.Max(wire, head) / 0.2; }
+                if (z > best) { best = z; mask = Math.Max(wire, head) > 0.2 ? 1 : Math.Max(wire, head) / 0.2; ownC = c; ownR = r; }
             }
         }
         return (best, mask);
@@ -512,10 +691,16 @@ public static class DetailAtlas
     /// the row ABOVE overlaps the row below. A scale is domed across its width and stands off toward its lower edge,
     /// which is bevelled and casts a groove on the scale beneath; the grooves under the lower edges are the cavity.
     /// </summary>
-    private static (double, double) Scale(double x, double y)
+    private static (double, double) Scale(double x, double y) => ScaleAt(x, y, out _, out _);
+
+    /// <summary>The scale generator with its OWNER: the scale (column, row) that holds the texel on top; NoOwner in both where
+    /// no scale does (the caller's fallback).</summary>
+    private static (double, double) ScaleAt(double x, double y, out int ownC, out int ownR)
     {
         const double rowStep = 16, colStep = 32, radius = 16, reach = 24;
         var row = (int)Math.Floor(y / rowStep);
+        ownC = NoOwner;
+        ownR = NoOwner;
         for (var r = row - 2; r <= row + 2; r++)   // upper rows first: the first scale that holds the texel is on top
         {
             var cy = r * rowStep;
@@ -532,6 +717,8 @@ public static class DetailAtlas
                 var dome = 1 - 0.3 * (dx / radius) * (dx / radius);
                 var stand = (y - (cy - reach)) / (reach + radius);       // rises toward its lower edge
                 var bevel = edge < 2.5 ? 0.55 + 0.45 * (edge / 2.5) : 1.0;
+                ownC = c;
+                ownR = r;
                 return ((0.35 + 0.5 * stand) * dome * bevel + 0.08, 1.0);
             }
         }
@@ -544,10 +731,16 @@ public static class DetailAtlas
     /// bevelled at its foot; the gaps between plates are the cavity, and each plate carries two lacing holes near its
     /// head and foot with the lace cord running across between the plates (mask one half: cord, not plate).
     /// </summary>
-    private static (double, double) Lamellar(double x, double y)
+    private static (double, double) Lamellar(double x, double y) => LamellarAt(x, y, out _, out _);
+
+    /// <summary>The lamellar generator with its OWNER: the plate (column, row) the texel lies in, its lace and the gap at
+    /// its side included (they are the plate's own edge); NoOwner in both outside every row (the caller's fallback).</summary>
+    private static (double, double) LamellarAt(double x, double y, out int ownC, out int ownR)
     {
         const double colStep = 16, rowStep = 64, halfW = 7, overlap = 6;
         var row = (int)Math.Floor(y / rowStep);
+        ownC = NoOwner;
+        ownR = NoOwner;
         for (var r = row - 1; r <= row; r++)                         // the upper row covers the overlap
         {
             var top = r * rowStep;
@@ -555,6 +748,8 @@ public static class DetailAtlas
             if (y < top || y > foot) continue;
             var shift = (r & 1) == 0 ? 0 : colStep / 2;
             var dx = Periodic(x - shift - colStep / 2, colStep);
+            ownC = (int)Math.Floor((x - shift) / colStep);
+            ownR = r;
             var lace = Math.Abs(y - (top + 10)) < 1.3 || Math.Abs(y - (foot - 10)) < 1.3;
             if (Math.Abs(dx) > halfW) return lace ? (0.62, 0.5) : (0.12, 0.0);
             foreach (var hy in new[] { top + 10, foot - 10 })
@@ -871,5 +1066,209 @@ public static class DetailAtlas
         var fill = petals < 0 || heart < 0;
         var line = Math.Max(Math.Max(Tube(Math.Abs(petals), 1.3), Tube(Math.Abs(heart), 1.1)), Tube(frame, 1.5));
         return (fill ? 0.75 - 0.5 * line : 0.6 - 0.45 * line, fill ? 1 : line);
+    }
+
+    // ---- F4b: the parametric cellular generator (PLAN row F4b; PROPOSAL 3.2 step 6, 4.5) ----------------------------
+    //
+    // WHY ONE GENERATOR WITH SIX SHAPES. Before F4b every layer was a C# function, so the samurai brocade's flower and a
+    // mon - the owner's worked example of a figured silk ground and a stamped crest - could only be new code. A figured
+    // pattern is, in the method's words, a FIGURE on a GROUND repeated on a lattice: so the figure is a union of a few
+    // closed shapes (disc, ring, lozenge, scale, n-lobed rosette, cross), the lattice is a column pitch, a row pitch, a
+    // stagger and a hashed jitter, and the ground and figure are the texel's two materials (A = 0 and 255). Every number is
+    // a row's (gear-details.json patterns.<id>.cell or motifRows.<id>.cell, read by PatternCells), so a new brocade, diaper,
+    // scale field or crest is rows; a seventh shape is a small case below (PLAN 8.4 item 3, judged acceptable).
+    //
+    // The same exact-arithmetic rule as every generator above: +, -, x, /, sqrt, Abs, Floor, Min and Max only, integer
+    // hashes for the jitter, every cell index wrapped by the tile. A turned figure needs its turn's cosine and sine: they
+    // come from a fixed Taylor polynomial (CosSinDegrees: + and x in a fixed order, so the bytes are equal on every machine),
+    // and a rosette's lobes from the Chebyshev recurrences on the texel's own direction (cos n theta = T_n(cos theta),
+    // sin n theta = sin theta U_(n-1)(cos theta)), so no MathF.Sin or Atan2 ever reaches a byte.
+
+    /// <summary>F4b: the cell shapes a figure may name (<c>cell.figures[i].shape</c>); any other word is a load error.</summary>
+    public static readonly IReadOnlyList<string> CellShapes = ["disc", "ring", "lozenge", "scale", "rosette", "cross"];
+
+    /// <summary>F4b: how a cell's figure stands (<c>cell.relief</c>): <c>raised</c> woven or cast work, <c>carved</c>
+    /// engraving (see <see cref="CellPattern"/>).</summary>
+    public static readonly IReadOnlyList<string> CellReliefs = ["raised", "carved"];
+
+    /// <summary>
+    /// One cell row, prepared for sampling: its turns' cosines and sines, each figure's radius in texels, and how many
+    /// columns and rows round a texel can hold a figure that reaches it (from the largest figure, its offset in the cell and
+    /// the jitter), so the search is exact for every row the reader accepts and no figure is ever clipped at a cell edge.
+    /// </summary>
+    private sealed class PreparedCell
+    {
+        private readonly CellPattern _c;
+        private readonly (double Cos, double Sin, double R)[] _fig;
+        private readonly int _cols, _rows, _reachCols, _reachRows;
+        private readonly double _shift;
+
+        public PreparedCell(CellPattern c)
+        {
+            _c = c;
+            _fig = c.Figures.Select(f =>
+            {
+                var (cos, sin) = f.Turn == 0 ? (1.0, 0.0) : CosSinDegrees(f.Turn);
+                return (cos, sin, f.R * c.U);
+            }).ToArray();
+            _cols = Size / c.U;
+            _rows = Size / c.RowStep;
+            _shift = c.Stagger * c.U;
+            // The farthest a figure's edge can lie from its lattice point: its offset in the cell (up to a whole cell), its
+            // radius (a rosette's lobes and a scale stay inside r; a lozenge's major axis is r; a cross's arm is r) and the
+            // jitter (up to jitter x U either way), plus the outline groove that is drawn just outside it.
+            var reach = c.Figures.Max(f => f.R) * c.U + Math.Max(c.U, c.RowStep) + c.Jitter * c.U + c.Line + 1;
+            _reachCols = (int)Math.Ceiling(reach / c.U) + 1;
+            _reachRows = (int)Math.Ceiling(reach / c.RowStep) + 1;
+        }
+
+        /// <summary>The generator: the union distance of every figure near (x, y), through the row's relief profile.</summary>
+        public (double H, double M) Sample(double x, double y)
+        {
+            double u = _c.U, rs = _c.RowStep, jit = _c.Jitter * _c.U;
+            var row = (int)Math.Floor(y / rs);
+            var best = double.MaxValue;
+            for (var r = row - _reachRows; r <= row + _reachRows; r++)
+            {
+                var shift = (r & 1) == 0 ? 0 : _shift;
+                var col = (int)Math.Floor((x - shift) / u);
+                for (var c = col - _reachCols; c <= col + _reachCols; c++)
+                {
+                    uint wc = (uint)Wrap(c, _cols), wr = (uint)Wrap(r, _rows);
+                    var ox = c * u + shift;
+                    var oy = r * rs;
+                    if (jit > 0)
+                    {
+                        ox += jit * (2 * U01(wc, wr, _c.Salt) - 1);
+                        oy += jit * (2 * U01(wc, wr, _c.Salt + 1) - 1);
+                    }
+                    for (var f = 0; f < _fig.Length; f++)
+                    {
+                        var fig = _c.Figures[f];
+                        var (cos, sin, rad) = _fig[f];
+                        double dx = x - (ox + fig.AtU * u), dy = y - (oy + fig.AtV * rs);
+                        // The figure's own frame: turned by its turn (v down the tile, so a positive turn is clockwise on
+                        // the sheet, as every chart in the people spec reads).
+                        double lx = dx * cos + dy * sin, ly = -dx * sin + dy * cos;
+                        best = Math.Min(best, FigureDistance(fig, lx, ly, rad));
+                    }
+                }
+            }
+            return Profile(best);
+        }
+
+        /// <summary>The row's relief over the union's signed distance (negative inside a figure), in texels.</summary>
+        private (double H, double M) Profile(double sd)
+        {
+            var line = _c.Line;
+            var groove = line > 0 ? Tube(Math.Abs(sd), line) : 0;
+            if (_c.Relief == "carved")
+            {
+                // Engraving: the plate's own surface is the top, the outline a groove that falls to 0.25 on its axis, the
+                // figure's face sunk a touch so it reads cut (as Foliate's leaf), the mask on the cut work.
+                var face = sd < 0 ? 0.15 : 0;
+                return (1 - 0.75 * groove - face, Math.Max(groove, sd < 0 ? 0.6 : 0));
+            }
+            // Raised work: the figure's face is the top (1), stepping off its ground over a crisp bevel (the finishing pass's
+            // "keep crisp edges": a step of 0.35 of the rise at the very edge, then a smooth ramp a bevel wide), with an
+            // optional outline groove at the edge; the ground is the ground's own height, mask 0.
+            var g = _c.Ground;
+            var h = sd >= 0 ? g : g + (1 - g) * (0.35 + 0.65 * Smooth(-sd / _c.Bevel));
+            h -= 0.35 * (1 - g) * groove;
+            var m = sd < 0 ? 1.0 : groove;
+            return (h, m);
+        }
+    }
+
+    /// <summary>The signed distance (texels; negative inside) from a figure's own frame point (lx, ly) to its edge, for a
+    /// figure of radius <paramref name="r"/> texels. Exact for the disc, ring, lozenge and cross; for the scale the
+    /// intersection's max; for the rosette the polar radius gap over its gradient's length (a first-order distance, exact
+    /// at the lobe tips and valleys, which is where an outline is read).</summary>
+    private static double FigureDistance(CellFigure f, double lx, double ly, double r)
+    {
+        var len = Math.Sqrt(lx * lx + ly * ly);
+        double sd;
+        switch (f.Shape)
+        {
+            case "disc":
+            case "ring":
+                sd = len - r;
+                break;
+            case "lozenge":
+            {
+                // A rhombus of half-diagonals (r, w r): the exact distance (IQ's sdRhombus), in exact arithmetic.
+                double bx = r, by = f.Width * r, qx = Math.Abs(lx), qy = Math.Abs(ly);
+                var h = Math.Clamp((-2 * (qx * bx - qy * by) + (bx * bx - by * by)) / (bx * bx + by * by), -1, 1);
+                double ex = qx - 0.5 * bx * (1 - h), ey = qy - 0.5 * by * (1 + h);
+                var d = Math.Sqrt(ex * ex + ey * ey);
+                sd = qx * by + qy * bx - bx * by < 0 ? -d : d;
+                break;
+            }
+            case "scale":
+                // A disc hung from its top: everything above the share w of r over its centre is cut flat (v down), so the
+                // row above overlaps it there and its rounded lower edge is what reads.
+                sd = Math.Max(len - r, -ly - f.Width * r);
+                break;
+            case "rosette":
+            {
+                if (len < 1e-9) { sd = -r * (1 - f.LobeDepth); break; }
+                // cos and sin of n theta from the direction alone (Chebyshev): R(theta) = r (1 - depth (1 - cos n theta) / 2).
+                double c = lx / len, s = ly / len, t0 = 1, t1 = c, u0 = 1, u1 = 2 * c;
+                for (var k = 1; k < f.Lobes; k++)
+                {
+                    var t2 = 2 * c * t1 - t0;
+                    (t0, t1) = (t1, t2);
+                    if (k < f.Lobes - 1)
+                    {
+                        var u2 = 2 * c * u1 - u0;
+                        (u0, u1) = (u1, u2);
+                    }
+                }
+                var cosN = t1;                                                  // T_n(c); the reader keeps n >= 3
+                var sinN = s * u1;                                              // sin theta U_(n-1)(c)
+                var edge = r * (1 - f.LobeDepth * (1 - cosN) / 2);
+                var dEdge = -r * f.LobeDepth * f.Lobes * sinN / 2;            // d edge / d theta
+                var slope = dEdge / len;
+                sd = (len - edge) / Math.Sqrt(1 + slope * slope);
+                break;
+            }
+            default:   // cross: two bars of half-width w r and half-length r
+            {
+                var w = f.Width * r;
+                sd = Math.Min(Box(lx, ly, r, w), Box(lx, ly, w, r));
+                break;
+            }
+        }
+        // The eye: a round hole of inner x r at the figure's centre (a ring's opening, a flower's eye).
+        return f.Inner > 0 ? Math.Max(sd, f.Inner * r - len) : sd;
+    }
+
+    /// <summary>The signed distance to an axis-aligned box of half-extents (bx, by).</summary>
+    private static double Box(double px, double py, double bx, double by)
+    {
+        double qx = Math.Abs(px) - bx, qy = Math.Abs(py) - by;
+        double ox = Math.Max(qx, 0), oy = Math.Max(qy, 0);
+        return Math.Sqrt(ox * ox + oy * oy) + Math.Min(Math.Max(qx, qy), 0);
+    }
+
+    /// <summary>
+    /// The cosine and sine of an angle in degrees, from a fixed polynomial: the angle reduced to [-180, 180] (exact: a
+    /// floor and a multiply), turned to radians by one multiply, then the Taylor series of both to x^31 summed by Horner in
+    /// a fixed order. Every step is one correctly rounded IEEE operation, so the result is the same double on every
+    /// machine (MathF.Sin and Math.Sin are platform calls), and it is within 1e-15 of the true value over the range.
+    /// </summary>
+    public static (double Cos, double Sin) CosSinDegrees(double degrees)
+    {
+        var d = degrees - 360.0 * Math.Floor(degrees / 360.0 + 0.5);
+        var x = d * 0.017453292519943295;
+        var x2 = x * x;
+        double sin = 0, cos = 0;
+        // sin x = x (1 - x2/(2 3) (1 - x2/(4 5) (...))), cos x = 1 - x2/(1 2) (1 - x2/(3 4) (...)), from the innermost term.
+        for (var k = 16; k >= 1; k--)                                   // to x^31: the tail past it is under 1e-20
+        {
+            sin = 1 - x2 / ((2.0 * k) * (2.0 * k + 1)) * sin;
+            cos = 1 - x2 / ((2.0 * k - 1) * (2.0 * k)) * cos;
+        }
+        return (cos, x * sin);
     }
 }

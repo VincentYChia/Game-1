@@ -5,6 +5,16 @@ using Game1.Core.Data;
 using Game1.Godot;
 using Xunit;
 using Xunit.Abstractions;
+// The held grammar's records and loaders this suite reads for the held edge and the construction lint (WE4), aliased
+// one by one rather than importing Game1.Core.Looks whole, so its people-and-gear vocabulary cannot collide with a name
+// here.
+using ChassisRow = Game1.Core.Looks.ChassisRow;
+using GearDetailsConfig = Game1.Core.Looks.GearDetailsConfig;
+using HeldEdge = Game1.Core.Looks.HeldEdge;
+using HeldGrammar = Game1.Core.Looks.HeldGrammar;
+using HeldKey = Game1.Core.Looks.HeldKey;
+using MaterialPaletteConfig = Game1.Core.Looks.MaterialPaletteConfig;
+using WeaponModelsCatalog = Game1.Core.Looks.WeaponModelsCatalog;
 
 namespace Game1.Visual.Tests;
 
@@ -1320,6 +1330,540 @@ public class AttackRigTests
         var still = new RigStroke(0, 1, RigMount.Front, RigStrokeKind.Curve, 1f, 0f, true,
                                   0f, 0f, 0f, 0f, 0f, 0f, 0f, RigDrive.None, 0f, 0f);
         Assert.True(double.IsNaN(plan.DriveAt(still, 0.5)));
+    }
+
+    // ---- the held edge (people spec 5.14.3, D62 as amended by D146; T73, RigConstructionsHaveStations; WE4) ----------
+    //
+    // A graded sword used to shed every glyph within about 0.14 tiles of its tip (WEAPON_INTEGRATION_SPEC A.4 item 1),
+    // and D62's fixed "outer 60%" would have shed an axe's from its haft. The composed held item now says where it cuts
+    // (HeldEdge: its length and the cutting span in fractions of grip-to-tip), and AttackRig spreads the ornaments
+    // evenly BY RADIAL DISTANCE FROM THE GRIP over the part of the rig that maps onto that span, sized by the length.
+    // These cases hold the four claims that make that safe: no edge is today's rig to the bit; an edge moves only the
+    // ornament; every ornament lies inside the mapped span, evenly by radial distance; and the swing's named parts are
+    // words the held item's chassis actually has.
+
+    /// <summary>The fixture edges, one per class that sheds, from D146's own numbers (a sword cuts over 0.08-1.0 of its
+    /// length, an axe's bit over 0.80-0.95, a mace's head is a ball at the end) and the classes' shipped lengths
+    /// (weapon-parts-*.json's scale). Fixtures, not the composed items: only sword_1h is composed before WE3, and the law
+    /// is the same for every class, which is what these exercise; the composed sword_1h rides on top
+    /// (<see cref="ComposedSwordEdges"/>).</summary>
+    private static readonly (string Class, HeldEdge Edge)[] FixtureEdges =
+    {
+        ("sword_1h", new HeldEdge(0.95f, 0.08f, 1.00f)),
+        ("sword_2h", new HeldEdge(1.30f, 0.06f, 1.00f)),
+        ("axe", new HeldEdge(0.90f, 0.80f, 0.95f)),
+        ("mace", new HeldEdge(0.85f, 0.82f, 1.00f)),
+        ("hammer_2h", new HeldEdge(1.20f, 0.82f, 1.00f)),
+        ("spear", new HeldEdge(1.60f, 0.88f, 1.00f)),
+        ("staff", new HeldEdge(1.50f, 0.80f, 1.00f)),
+        // A narrow span inside a long blade: the case where "fraction of the stroke" and "radial distance" part ways
+        // most on a straight part, because the blade starts 0.10 off the grip.
+        ("sword_1h", new HeldEdge(0.95f, 0.30f, 0.55f)),
+    };
+
+    /// <summary>The shipped sword_1h composed through the held grammar at T1-T4 (WE1's rows), each with the edge the
+    /// grammar publishes (HeldAnchors.Edge): the edge WE6 will hand the rig.</summary>
+    private static IEnumerable<(string Class, HeldEdge Edge)> ComposedSwordEdges()
+    {
+        var root = Env.Root;
+        var weapons = WeaponModelsCatalog.Load(root).Config;
+        Assert.True(weapons is { GrammarAvailable: true }, weapons?.GrammarWarning ?? "weapon-models.json did not load");
+        var (details, warning, _) = GearDetailsConfig.Load(root);
+        Assert.True(details is not null, warning);
+        var palette = MaterialPaletteConfig.Load(root).Config;
+        foreach (var tier in new[] { 1, 2, 3, 4 })
+        {
+            var spec = HeldGrammar.Compose(new HeldKey("sword_1h", "sword", "one", tier, "", "", "iron", 0, false),
+                                                weapons!, details!, Env.Rows, palette);
+            Assert.True(spec.Anchors.Edge is not null, $"the composed sword_1h at T{tier} publishes no edge");
+            yield return ("sword_1h", spec.Anchors.Edge!);
+        }
+    }
+
+    /// <summary>One weapon class's plan with a held edge: BuildWeapon's own case, re-derived with the edge, so the only
+    /// difference from the edge-less plan is the argument.</summary>
+    private static RigPlan WithEdge(Case c, HeldEdge? edge, int bonus = 0)
+    {
+        var id = c.Id with { OrnamentBonus = bonus };
+        var row = Env.Rows.Resolve(new[] { "physical" });
+        return AttackRig.For(id, c.Carrier, ForceProfile.From(id, c.Carrier, AttackRig.Tuning), row,
+                             Env.Rows.ShapeFor(row.Shape), edge);
+    }
+
+    /// <summary>A stroke's sample k at u = 1 in the limb frame, through the plan's own TryLocal: the test's independent
+    /// reading of where the drawn point is.</summary>
+    private static (float X, float Y, float Z) At(RigPlan p, RigStroke s, int k)
+    {
+        Assert.True(p.TryLocal(s, k, 1.0, out var x, out var y, out var z, out _), $"sample {k} is gated off at u = 1");
+        return (x, y, z);
+    }
+
+    private static float Rho((float X, float Y, float Z) v) => MathF.Sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z);
+
+    /// <summary>The radial distance from the grip of the point at fractional place t (index t * (Count - 1)) on a stroke,
+    /// linearly between its two samples: what the renderer draws there.</summary>
+    private static float RhoAt(RigPlan p, RigStroke s, float t)
+    {
+        var f = t * (s.Count - 1);
+        var k = Math.Clamp((int)MathF.Floor(f), 0, s.Count - 2);
+        var a = f - k;
+        var p0 = At(p, s, k);
+        var p1 = At(p, s, k + 1);
+        return Rho((p0.X + (p1.X - p0.X) * a, p0.Y + (p1.Y - p0.Y) * a, p0.Z + (p1.Z - p0.Z) * a));
+    }
+
+    /// <summary>
+    /// T73's first half: WITH NO EDGE, EVERY PLAYER WEAPON RIG IS TODAY'S (T34's method, AttackRigGoldenTests.Hash, and
+    /// beyond it). The call that names <c>edge: null</c> and the call that names nothing hash equal, carry no edge
+    /// places, no edge size and no edge span, and keep the sentence, the structure key and the notice. HOW IT FAILS: a
+    /// non-null default (an <c>edge ??= ...</c> in For, the only way C# lets a record parameter default to something)
+    /// gives the ornament places, so EdgeT is no longer empty - red here and, through AnchorT and AnchorStroke, red in
+    /// T34's own table.
+    /// </summary>
+    [Fact]
+    public void WithNoEdgeEveryWeaponRigIsTodays()
+    {
+        foreach (var c in WeaponCases())
+        {
+            var named = WithEdge(c, null);
+            Assert.Equal(AttackRigGoldenTests.Hash(c.Plan), AttackRigGoldenTests.Hash(named));
+            foreach (var p in new[] { c.Plan, named })
+            {
+                Assert.False(p.Ornament.OnEdge, $"{c.Key}: an edge-less rig carries {p.Ornament.EdgeT.Length} edge places");
+                Assert.Empty(p.Ornament.EdgeT);
+                Assert.Equal(0f, p.Ornament.Size);
+                Assert.Equal(0f, p.Ornament.EdgeFrom);
+                Assert.Equal(0f, p.Ornament.EdgeTo);
+                Assert.Equal(1f, p.Ornament.AnchorT);
+            }
+            Assert.Equal(c.Plan.Sentence, named.Sentence);
+            Assert.Equal(c.Plan.StructureKey, named.StructureKey);
+            Assert.Equal(c.Plan.Notice, named.Notice);
+            Assert.DoesNotContain(" on ", c.Plan.Sentence.Split("| orn ")[^1]);
+        }
+    }
+
+    /// <summary>
+    /// THE NEW PLAN FIELDS AT THEIR DEFAULTS ON EVERY ENEMY RIG (review 2, N26). T34's hash was written before the held
+    /// edge and reads only today's ornament fields (AttackRigGoldenTests.Hash), so a regression that gave an enemy rig
+    /// edge places, an edge span or a glyph size - or a cutting part it never declared - would pass T34 untouched and
+    /// reach WE6's renderer, which draws one copy per <c>EdgeT</c> place at <c>Size</c>. This case reads those fields
+    /// directly for all 27 enemy keys with no edge: no places, a zero span, a zero size, and the cutting part only where
+    /// a shared construction marks one. Exactly two enemy keys do - humanoid_swing (the Blade construction, "blank")
+    /// and humanoid_thrust (the Lance construction, "point") - because the humanoid rows ARE the shared constructions
+    /// the player's rigs are built from (the humanoid category ships no enemy today); every creature row and
+    /// humanoid_overhead marks none. Pinning both sides means a construction that started marking a cut on a creature
+    /// row, or a humanoid row that lost its mark, is red here rather than discovered when an edge first meets it.
+    /// HOW IT FAILS: an edge defaulted inside the builder, past For's player-weapon gate (the gate strips a default
+    /// set in For, so WithNoEdgeEveryWeaponRigIsTodays is the case that sees that one), gives every enemy rig places
+    /// and a size (red on EdgeT); <c>Cuts</c> moved out of the Blade construction into the sword rows drops
+    /// humanoid_swing's mark (red on the pinned table).
+    /// </summary>
+    [Fact]
+    public void EveryEnemyRigCarriesTheEdgeFieldsAtTheirDefaults()
+    {
+        var marked = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["humanoid_swing"] = "blank",
+            ["humanoid_thrust"] = "point",
+        };
+        var cases = EnemyCases();
+        Assert.Equal(27, cases.Count);
+        var seenMarked = 0;
+        foreach (var c in cases)
+        {
+            var o = c.Plan.Ornament;
+            Assert.False(o.OnEdge, $"{c.Key}: an edge-less enemy rig carries {o.EdgeT.Length} edge places");
+            Assert.Empty(o.EdgeT);
+            Assert.Equal(0f, o.EdgeFrom);
+            Assert.Equal(0f, o.EdgeTo);
+            Assert.Equal(0f, o.Size);
+            if (marked.TryGetValue(c.Key, out var part))
+            {
+                seenMarked++;
+                Assert.True(c.Plan.CutStroke >= 0 && c.Plan.CutStroke < c.Plan.Strokes.Length,
+                            $"{c.Key}: its shared construction marks no cutting stroke (CutStroke {c.Plan.CutStroke})");
+                Assert.Equal(part, c.Plan.CutPart);
+            }
+            else
+            {
+                Assert.True(c.Plan.CutStroke == -1,
+                            $"{c.Key}: a row with no shared construction marks cutting stroke {c.Plan.CutStroke} " +
+                            $"('{c.Plan.CutPart}')");
+                Assert.Equal("", c.Plan.CutPart);
+            }
+        }
+        Assert.Equal(marked.Count, seenMarked);
+    }
+
+    /// <summary>
+    /// T73's second half: WITH AN EDGE, EVERY ORNAMENT LIES INSIDE THE MAPPED SPAN, SPREAD EVENLY BY RADIAL DISTANCE FROM
+    /// THE GRIP, on the part that cuts, sized by the length - and NOTHING ELSE MOVES. Read back independently of the
+    /// placement code: each place is turned into the point the renderer would draw (TryLocal at u = 1, linear between
+    /// samples), its distance from the grip measured, and held to the span [EdgeFrom, EdgeTo] times the item's tip
+    /// (the farthest reach of the cutting part and the primary stroke) clipped to the part's own radial range, at the
+    /// even radial steps lo + (hi - lo)(i + 0.5)/n. HOW IT FAILS: the span mapped by FRACTION OF THE STROKE instead
+    /// of radial distance (places = the fractions themselves, or the stroke parameter solved linearly) puts the axe's
+    /// glyphs off its bit's span and every blade's off the even radial steps, because the blade starts 0.10 off the
+    /// grip and the bit is an arc; a size from the tier instead of the length, or an edge that thinned the count,
+    /// re-ordered a stroke or reached the structure key, is red on its own line.
+    /// </summary>
+    [Fact]
+    public void WithAnEdgeEveryOrnamentLiesInsideTheMappedSpan()
+    {
+        var checkedPlaces = 0;
+        foreach (var (cls, edge) in FixtureEdges.Concat(ComposedSwordEdges()))
+            foreach (var bonus in new[] { 0, 1, 2 })
+            {
+                var c = BuildWeapon(cls, "edge_probe");
+                var bare = WithEdge(c, null, bonus);
+                var plan = WithEdge(c, edge, bonus);
+                var what = $"{cls} edge {edge.Length}/{edge.EdgeFrom}-{edge.EdgeTo} bonus {bonus}";
+                _out.WriteLine($"{what}: {plan.Sentence}");
+
+                // Nothing but the ornament's places and size moves: the limb, the bands, the amplitudes, the key, and
+                // the ornament's word, count and rate are the edge-less plan's (D18: grade speaks through the count).
+                Assert.Equal(bare.Samples, plan.Samples);
+                Assert.Equal(bare.Strokes, plan.Strokes);
+                Assert.Equal(bare.Bands, plan.Bands);
+                Assert.Equal(bare.StructureKey, plan.StructureKey);
+                Assert.Equal((bare.LateralK, bare.VerticalK, bare.StrokeWidthK), (plan.LateralK, plan.VerticalK, plan.StrokeWidthK));
+                Assert.Equal((bare.Ornament.Word, bare.Ornament.Count, bare.Ornament.Rate),
+                             (plan.Ornament.Word, plan.Ornament.Count, plan.Ornament.Rate));
+                Assert.True(plan.Ornament.Any, $"{what}: the class sheds nothing, so this fixture tests nothing");
+                Assert.Null(plan.Notice);
+
+                // On the part that cuts, named by the row (D146), with one place per ornament.
+                Assert.True(plan.CutStroke >= 0, $"{what}: the row declares no cutting part");
+                Assert.Equal(plan.CutStroke, plan.Ornament.AnchorStroke);
+                var orn = plan.Ornament;
+                Assert.True(orn.OnEdge, $"{what}: the edge was dropped: {plan.Notice}");
+                Assert.Equal(orn.Count, orn.EdgeT.Length);
+                Assert.Equal((edge.EdgeFrom, edge.EdgeTo), (orn.EdgeFrom, orn.EdgeTo));
+                Assert.Equal(orn.EdgeT[^1], orn.AnchorT);
+
+                // Sized by the length, and by nothing else (the bonus and the tier never enter).
+                Assert.Equal(edge.Length * AttackRig.EdgeOrnamentHalfPerLength, orn.Size, 6);
+
+                // The span, mapped by radial distance onto the item and clipped to the part.
+                var s = plan.Strokes[orn.AnchorStroke];
+                var tip = 0f;
+                var rmin = float.MaxValue;
+                var rmax = 0f;
+                for (var k = 0; k < s.Count; k++)
+                {
+                    var r = Rho(At(plan, s, k));
+                    rmin = Math.Min(rmin, r);
+                    rmax = Math.Max(rmax, r);
+                }
+                tip = rmax;
+                foreach (var ps in plan.Strokes.Where(x => x.Primary))
+                    for (var k = 0; k < ps.Count; k++) tip = Math.Max(tip, Rho(At(plan, ps, k)));
+                var lo = Math.Max(edge.EdgeFrom * tip, rmin);
+                var hi = Math.Min(edge.EdgeTo * tip, rmax);
+                Assert.True(hi - lo >= AttackRig.MinEdgeSpan, $"{what}: the fixture maps onto no span ({lo}-{hi})");
+
+                for (var i = 0; i < orn.Count; i++)
+                {
+                    var t = orn.EdgeT[i];
+                    Assert.InRange(t, 0f, 1f);
+                    var rho = RhoAt(plan, s, t);
+                    Assert.True(rho >= edge.EdgeFrom * tip - 1e-4f && rho <= edge.EdgeTo * tip + 1e-4f,
+                        $"{what}: ornament {i} at t={t} sits at radial {rho}, outside the mapped span " +
+                        $"{edge.EdgeFrom * tip}-{edge.EdgeTo * tip}");
+                    var want = lo + (hi - lo) * (i + 0.5f) / orn.Count;
+                    Assert.True(Math.Abs(rho - want) < 2e-4f,
+                        $"{what}: ornament {i} at radial {rho}, the even radial step is {want} (span {lo}-{hi})");
+                    checkedPlaces++;
+                }
+            }
+        Assert.True(checkedPlaces >= 60, $"only {checkedPlaces} places were checked");
+    }
+
+    /// <summary>
+    /// A CURVED CUTTING PART CARRIES ITS GLYPHS ON BOTH SIDES OF THE SWING LINE, and a straight one runs them grip to tip.
+    /// An axe's bit, a mace's head, a hammer's face and a staff's focus each cross one radius from the grip twice, and
+    /// the places alternate between the crossings, so a graded axe sheds from both horns rather than piling four glyphs
+    /// on the one its samples reach first (the first examination picture of this placement showed that pile). A blade
+    /// crosses each radius once: its places climb strictly outward. HOW IT FAILS: every place taken at the first
+    /// crossing (the pick ignored) leaves every glyph on one side, red; places that do not climb on a blade, red.
+    /// </summary>
+    [Fact]
+    public void ACurvedCuttingPartCarriesItsGlyphsOnBothSides()
+    {
+        foreach (var (cls, edge) in FixtureEdges.Where(f => f.Class is "axe" or "mace" or "hammer_2h" or "staff"))
+        {
+            var plan = WithEdge(BuildWeapon(cls, "edge_probe"), edge, bonus: 2);
+            var s = plan.Strokes[plan.Ornament.AnchorStroke];
+            // The lateral side of each glyph relative to the part's own centre line (the hammer's face is seated off
+            // the swing line by its offZ, so "both sides" is about the part, not about z = 0).
+            var mid = 0f;
+            for (var k = 0; k < s.Count; k++) mid += At(plan, s, k).Z / s.Count;
+            var sides = plan.Ornament.EdgeT.Select(t =>
+            {
+                var f = t * (s.Count - 1);
+                var k = Math.Clamp((int)MathF.Floor(f), 0, s.Count - 2);
+                var a = f - k;
+                return MathF.Sign(At(plan, s, k).Z + (At(plan, s, k + 1).Z - At(plan, s, k).Z) * a - mid);
+            }).ToList();
+            Assert.True(sides.Contains(1) && sides.Contains(-1),
+                $"{cls}: every glyph sits on one side of the part ({string.Join(",", sides)}) - {plan.Sentence}");
+        }
+        foreach (var cls in new[] { "sword_1h", "sword_2h", "spear" })
+        {
+            var edge = FixtureEdges.First(f => f.Class == cls).Edge;
+            var plan = WithEdge(BuildWeapon(cls, "edge_probe"), edge, bonus: 2);
+            var t = plan.Ornament.EdgeT;
+            for (var i = 1; i < t.Length; i++)
+                Assert.True(t[i] > t[i - 1], $"{cls}: the places along a straight part do not climb: {string.Join(",", t)}");
+        }
+    }
+
+    /// <summary>
+    /// A LONGER ITEM SHEDS LARGER GLYPHS, AND THE SAME ITEM THE SAME ONES (D62 as amended). The size is the length
+    /// times one shared constant, so a knife's glyphs are smaller than a greatsword's on the same rig, and two equal
+    /// edges give byte-equal plans. HOW IT FAILS: a size read from anything but the length (the tier, the class's carrier,
+    /// the count) breaks the proportion; a place that depended on anything but the edge and the rig breaks the equality.
+    /// </summary>
+    [Fact]
+    public void EdgeOrnamentsSizeWithTheItemLengthAndAreDeterministic()
+    {
+        var c = BuildWeapon("sword_1h", "edge_probe");
+        var shortItem = WithEdge(c, new HeldEdge(0.40f, 0.08f, 1.0f));
+        var longItem = WithEdge(c, new HeldEdge(1.40f, 0.08f, 1.0f));
+        Assert.Equal(1.40f / 0.40f, longItem.Ornament.Size / shortItem.Ornament.Size, 4);
+        Assert.Equal(shortItem.Ornament.EdgeT, longItem.Ornament.EdgeT);
+
+        var again = WithEdge(BuildWeapon("sword_1h", "edge_probe"), new HeldEdge(1.40f, 0.08f, 1.0f));
+        Assert.Equal(longItem.Ornament.EdgeT, again.Ornament.EdgeT);
+        Assert.Equal(longItem.Ornament.Size, again.Ornament.Size);
+        Assert.Equal(longItem.Sentence, again.Sentence);
+    }
+
+    /// <summary>
+    /// AN EDGE NEVER REACHES AN ENEMY RIG (T34's contract, held against a caller's mistake). Every one of the 27 enemy
+    /// keys handed an edge hashes equal to its edge-less self, carries no edge places, and says once what it dropped.
+    /// HOW IT FAILS: the player-weapon gate in For removed, and the enemy blades (humanoid_swing, humanoid_thrust) shed
+    /// along the edge, red on the hash.
+    /// </summary>
+    [Fact]
+    public void AnEdgeNeverReachesAnEnemyRig()
+    {
+        var edge = new HeldEdge(0.95f, 0.08f, 1.0f);
+        var n = 0;
+        foreach (var category in AttackProfileGenerator.Categories)
+            foreach (var a in AttackProfileGenerator.Generate(Probe(category, "seed_probe")))
+            {
+                // BuildEnemy's own derivation, with the edge the only difference.
+                var c = BuildEnemy(category, a, "seed_probe");
+                var row = Env.Rows.Resolve(a.Tags);
+                var handed = AttackRig.For(c.Id, c.Carrier, c.Force, row, Env.Rows.ShapeFor(row.Shape), edge);
+                Assert.Equal(AttackRigGoldenTests.Hash(c.Plan), AttackRigGoldenTests.Hash(handed));
+                Assert.False(handed.Ornament.OnEdge, $"{c.Key} shed along a held edge");
+                Assert.Equal(c.Plan.Sentence, handed.Sentence);
+                Assert.NotNull(handed.Notice);
+                Assert.Contains("only a player weapon rig takes one", handed.Notice);
+                n++;
+            }
+        Assert.Equal(27, n);
+    }
+
+    /// <summary>
+    /// IMPOSSIBLE EDGE NUMBERS ARE A MARKED FAILURE, the posture For already takes for a degenerate force profile: a NaN,
+    /// a non-positive length, an inverted or empty span and a span outside the model each draw the magenta miss and say
+    /// which. HOW IT FAILS: a clamp in place of the check would place the glyphs somewhere plausible - the defect class
+    /// this file exists to refuse - and leave IsMiss false.
+    /// </summary>
+    [Fact]
+    public void AnImpossibleEdgeIsAMarkedFailure()
+    {
+        var c = BuildWeapon("sword_1h", "edge_probe");
+        var bad = new (HeldEdge Edge, string Says)[]
+        {
+            (new HeldEdge(float.NaN, 0.08f, 1.0f), "not finite"),
+            (new HeldEdge(0.95f, float.PositiveInfinity, 1.0f), "not finite"),
+            (new HeldEdge(0f, 0.08f, 1.0f), "length is not positive"),
+            (new HeldEdge(-1f, 0.08f, 1.0f), "length is not positive"),
+            (new HeldEdge(0.95f, 0.60f, 0.40f), "empty or inverted"),
+            (new HeldEdge(0.95f, 0.50f, 0.50f), "empty or inverted"),
+            (new HeldEdge(0.95f, -0.20f, 1.0f), "leaves the model"),
+            (new HeldEdge(0.95f, 0.08f, 1.20f), "leaves the model"),
+        };
+        foreach (var (edge, says) in bad)
+        {
+            var plan = WithEdge(c, edge);
+            Assert.True(plan.IsMiss, $"edge {edge} drew as {plan.Sentence}");
+            Assert.True(plan.IgnoreColourOverride);
+            Assert.Contains(says, plan.MissReason);
+            Assert.Contains(says, AttackRig.EdgeProblem(edge));
+        }
+        // HeldGrammar rounds its fractions to 1e-4, so the tip may print a hair over 1: still the tip, never a miss.
+        Assert.False(WithEdge(c, new HeldEdge(0.95f, 0.08f, 1.0001f)).IsMiss);
+        Assert.Null(AttackRig.EdgeProblem(new HeldEdge(0.95f, 0.0f, 1.0f)));
+    }
+
+    /// <summary>
+    /// AN EDGE THE CUTTING PART CANNOT CARRY KEEPS TODAY'S ANCHOR, LOUDLY. A span that misses the part (a sword edge over
+    /// the first 5% of the item, where the rig's blade has not begun) and a part that sits on one radius from the grip
+    /// (the bow's limbs: an arc about the hand) leave nothing to spread over; spreading "evenly" over nothing would stack
+    /// every glyph on one point, which is the defect the edge was made to fix. So the plan is the edge-less plan to the
+    /// bit and carries a notice naming the part and both spans. HOW IT FAILS: the MinEdgeSpan gate removed, and the
+    /// sword's glyphs collapse onto the blade's root (a populated EdgeT), red; the notice dropped, red.
+    /// </summary>
+    [Fact]
+    public void AnEdgeTheCuttingPartCannotCarryKeepsTodaysAnchorLoudly()
+    {
+        foreach (var (cls, edge, part) in new[]
+                 {
+                     ("sword_1h", new HeldEdge(0.95f, 0.0f, 0.05f), "blank"),
+                     ("bow", new HeldEdge(1.20f, 0.10f, 0.90f), "limbs"),
+                 })
+        {
+            var c = BuildWeapon(cls, "edge_probe");
+            var plan = WithEdge(c, edge);
+            Assert.True(c.Plan.Ornament.Any, $"{cls} sheds nothing, so this case tests nothing");
+            Assert.False(plan.Ornament.OnEdge, $"{cls}: {plan.Sentence}");
+            Assert.Equal(AttackRigGoldenTests.Hash(c.Plan), AttackRigGoldenTests.Hash(plan));
+            Assert.NotNull(plan.Notice);
+            Assert.Contains($"cutting part '{part}'", plan.Notice);
+            Assert.Contains("keeps its single anchor", plan.Notice);
+        }
+
+        // A row that sheds nothing stays bare with an edge, as it does at any grade (D18): a held item cannot invent
+        // an ornament family either.
+        var dagger = WithEdge(BuildWeapon("dagger", "edge_probe"), new HeldEdge(0.40f, 0.30f, 1.0f), bonus: 2);
+        Assert.False(dagger.Ornament.Any);
+        Assert.Empty(dagger.Ornament.EdgeT);
+        Assert.Null(dagger.Notice);
+    }
+
+    // ---- the swing's parts are the held item's parts (people spec 5.14.3; T77's RigConstructionsHaveStations) ------
+
+    /// <summary>The words a chassis publishes for a construction to name: its stations, its slots, its special anchors
+    /// (with and without their kind prefix, <c>point.nock.U</c> and <c>nock.U</c>) and its root anchor.</summary>
+    private static HashSet<string> ChassisWords(ChassisRow ch)
+    {
+        var words = new HashSet<string>(StringComparer.Ordinal);
+        words.UnionWith(ch.Stations);
+        words.UnionWith(ch.Slots);
+        foreach (var a in ch.Special.Append(ch.Root.Anchor))
+        {
+            words.Add(a);
+            var dot = a.IndexOf('.');
+            if (dot > 0) words.Add(a[(dot + 1)..]);
+        }
+        return words;
+    }
+
+    /// <summary>
+    /// The construction lint for one weapon class's row against its chassis (null: the class has no held item, which
+    /// only bare hands may be): every construction the row calls has a table row and each of its requirements names a
+    /// word the chassis publishes; the part that cuts names a word the chassis publishes; a class with a held item
+    /// declares the part that cuts (D146); a class with no held item draws no construction that names a part.
+    /// </summary>
+    private static List<string> ConstructionProblems(string cls, RigPlan plan, ChassisRow? chassis)
+    {
+        var problems = new List<string>();
+        if (chassis is null)
+        {
+            foreach (var name in plan.Constructions)
+                if (AttackRig.ConstructionParts.TryGetValue(name, out var req) && req.Count > 0)
+                    problems.Add($"{cls}: has no chassis, yet its swing draws the construction {name}");
+            if (plan.CutPart.Length > 0)
+                problems.Add($"{cls}: has no chassis, yet its swing names the cutting part '{plan.CutPart}'");
+            return problems;
+        }
+        var words = ChassisWords(chassis);
+        foreach (var name in plan.Constructions)
+        {
+            if (!AttackRig.ConstructionParts.TryGetValue(name, out var req))
+            {
+                problems.Add($"{cls}: construction {name} has no AttackRig.ConstructionParts row");
+                continue;
+            }
+            foreach (var anyOf in req)
+                if (!anyOf.Any(words.Contains))
+                    problems.Add($"{cls}: construction {name} draws '{string.Join("|", anyOf)}', and chassis " +
+                                 $"'{chassis.Id}' publishes no such station, slot or anchor");
+        }
+        if (plan.CutPart.Length == 0)
+            problems.Add($"{cls}: the swing declares no cutting part, so a held edge has nothing to shed from (D146)");
+        else if (!words.Contains(plan.CutPart))
+            problems.Add($"{cls}: the swing cuts with '{plan.CutPart}', and chassis '{chassis.Id}' has no such part");
+        return problems;
+    }
+
+    /// <summary>
+    /// THE TABLE AND THE ROWS AGREE, BOTH DIRECTIONS (runs in every sandbox; the chassis half is
+    /// <see cref="RigConstructionsHaveStations"/>'s). Every construction any of the 37 rows calls has a table row (the
+    /// builder throws otherwise, which this would surface as a crash naming the row), and every table row is called by
+    /// some row, so the table cannot describe a construction nothing draws. And the lint can fail: the sword's row
+    /// against a bladed chassis with no <c>guard</c> slot, and against one whose blade slot is renamed, is red twice;
+    /// a class handed no chassis while drawing a blade is red. HOW IT FAILS: a construction renamed in the rows only
+    /// (an orphan table row), or ConstructionProblems reduced to "no problems", is red here.
+    /// </summary>
+    [Fact]
+    public void EveryConstructionHasATableRowAndTheLintCanFail()
+    {
+        var plans = EnemyCases().Concat(WeaponCases()).Select(c => c.Plan).ToList();
+        var used = plans.SelectMany(p => p.Constructions).ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(AttackRig.ConstructionParts.Keys.OrderBy(k => k, StringComparer.Ordinal),
+                     used.OrderBy(k => k, StringComparer.Ordinal));
+
+        var sword = BuildWeapon("sword_1h", "lint_probe").Plan;
+        Assert.Equal(new[] { "Blade", "Guard" }, sword.Constructions);
+        Assert.Equal("blank", sword.CutPart);
+        var weapons = WeaponModelsCatalog.Load(Env.Root).Config!;
+        var bladed = weapons.Chassis["bladed"];
+        Assert.Empty(ConstructionProblems("sword_1h", sword, bladed));
+
+        var noGuard = bladed with { Slots = bladed.Slots.Where(s => s != "guard").ToList(), Stations = bladed.Stations.Where(s => s != "guard").ToList() };
+        Assert.Single(ConstructionProblems("sword_1h", sword, noGuard), p => p.Contains("construction Guard"));
+
+        var renamed = bladed with { Slots = bladed.Slots.Select(s => s == "blank" ? "blade" : s).ToList() };
+        var two = ConstructionProblems("sword_1h", sword, renamed);
+        Assert.Equal(2, two.Count);
+        Assert.Contains(two, p => p.Contains("construction Blade"));
+        Assert.Contains(two, p => p.Contains("cuts with 'blank'"));
+
+        Assert.NotEmpty(ConstructionProblems("sword_1h", sword, null));
+        Assert.Empty(ConstructionProblems("unarmed", BuildWeapon("unarmed", "lint_probe").Plan, null));
+    }
+
+    /// <summary>
+    /// RigConstructionsHaveStations (people spec 5.14.3; T77's case, moved here by review 2 because this suite links
+    /// AttackRig.cs). Every <c>weapon:&lt;class&gt;</c> row's named constructions and its cutting part are words its
+    /// class's chassis publishes, for every class the swing table answers - so the effect and the solid object cannot
+    /// drift apart. Held=Gate: it needs every class's chassis row, which the five chassis tasks (WE3a-WE3e) author in
+    /// parallel; MB runs it. Until then only sword_1h has a class row, and every other class is red by design.
+    /// </summary>
+    [Fact]
+    [Trait(WeaponTestGates.Trait, WeaponTestGates.Gate)]
+    public void RigConstructionsHaveStations()
+    {
+        var weapons = WeaponModelsCatalog.Load(Env.Root).Config;
+        Assert.True(weapons is { GrammarAvailable: true }, weapons?.GrammarWarning ?? "weapon-models.json did not load");
+        var problems = new List<string>();
+        foreach (var c in WeaponCases())
+        {
+            var cls = c.Key[PlayerStrikes.WeaponKeyPrefix.Length..];
+            var row = weapons!.Parts!.ClassOf(cls);
+            if (row is null)
+            {
+                // Bare hands are the one class with no held item; every other class must have a class row, and one
+                // line says so rather than one per construction the swing draws.
+                if (cls == WeaponClass.Unarmed) problems.AddRange(ConstructionProblems(cls, c.Plan, null));
+                else problems.Add($"{cls}: no weapon-parts-*.json class row, so its swing has no held item to agree with");
+                continue;
+            }
+            if (!weapons.Chassis.TryGetValue(row.Chassis, out var chassis))
+            {
+                problems.Add($"{cls}: class row names chassis '{row.Chassis}', which weapon-models.json does not have");
+                continue;
+            }
+            problems.AddRange(ConstructionProblems(cls, c.Plan, chassis));
+        }
+        Assert.True(problems.Count == 0, string.Join("\n", problems));
     }
 
     /// <summary>

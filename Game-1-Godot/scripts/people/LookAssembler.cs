@@ -88,6 +88,15 @@ public abstract class PeopleMesh
     /// <summary>The recipe's rest MASS field in tiles (negative inside).</summary>
     public Func<Vector3, float> Field => _field.Value;
 
+    /// <summary>
+    /// AR2b (D130, spec 5.12.8): the inter-layer contact AO THIS mesh's vertices bake against one other piece, keyed by
+    /// <see cref="InterLayerAo.PairKey"/> (this mesh's recipe hash at the level, the other's, the level index,
+    /// InterAoVersion): one byte per vertex of this mesh at that level, combined with the piece's own AO by min at
+    /// assembly. Cached with the tapping mesh exactly as <see cref="Masks"/> are, so a village that shares a hauberk and a
+    /// cuirass bakes their crease once, and a change to either piece's recipe (its hash) can never serve a stale pair.
+    /// </summary>
+    public ConcurrentDictionary<ulong, byte[]> InterAo { get; } = new();
+
     /// <summary>The arrays at <paramref name="lod"/>, or an exception naming the LOD that was never meshed.</summary>
     public BodyArrays Lod(int lod)
         => lod is >= 0 and <= 2 && Lods[lod] is { } a
@@ -222,14 +231,74 @@ public sealed record DetailInputs(IReadOnlyList<SurfaceChart.EdgeLine> Edges, IR
 /// The people assembly's switches (spec 5.12.4, 5.12.6; review 2 RV4R2-15). <see cref="LegacyBytes"/> is F2d's
 /// legacy-bytes switch: the assembly with the finish rewrite and the channels left out, whose <c>Core.ComputeHash()</c>
 /// F2f's <c>people --legacy-bytes</c> prints (T83), so a layered look's un-rewritten bytes stay comparable.
-/// <see cref="Exposure"/> names, per mesh, the published edges Core's coverage algebra found exposed (AR2b, D177); left
-/// null, every edge a mesh publishes is exposed (a lone asset on a stand: nothing covers its edges).
+/// <see cref="Exposure"/> names, per mesh, the published edges to treat as exposed (a caller's override: a lone asset on
+/// a stand, a test's fixture); left null, a LAYERED mesh's exposure is the look's own, resolved by AR2b from Core's
+/// coverage algebra (LookAssembler.ExposedEdges, D177), and every other mesh's every published edge is exposed.
 /// </summary>
 public sealed record PeopleAssemblyOptions
 {
     public static PeopleAssemblyOptions Default { get; } = new();
     public bool LegacyBytes { get; init; }
     public Func<PeopleMesh, IReadOnlySet<string>>? Exposure { get; init; }
+
+    /// <summary>Row W3: the look's paint on the base body (<see cref="LookAssembler.SuitPaintOf"/>: the base suit inside
+    /// its coverage, the race's keep-outs left as they are), or null for none. A look with no paint layer, which is every
+    /// look while GearPath is Legacy, has none, so its bytes are unchanged; the drawing path that passes it is the one
+    /// that calls <see cref="LookAssembler.Conformal"/> (request W1-1, routed to W2).</summary>
+    public SuitPaint? Paint { get; init; }
+}
+
+/// <summary>
+/// ROW W3: a layered look's PAINT on its base body (PROPOSAL 3.2 step 2, "the base suit ... a zero-thickness repaint inside
+/// the slot's coverage ... it uses the existing per-look recolour"), level by level: for each base vertex the paint layer
+/// that holds it (the outermost by ord and ply when two do), from which <see cref="LookAssembler"/> takes its colour (the
+/// paint's surface word's colour role in its material's colourway, at the vertex's slot band, muted for a villager) and
+/// its cloth finish. A vertex no paint holds keeps the look's skin, underlayer and shoe exactly as before. Built once per
+/// look by <see cref="LookAssembler.SuitPaintOf"/>; pure data, so equal looks give equal paint and the assembly reads it
+/// like any other input.
+/// </summary>
+public sealed class SuitPaint
+{
+    internal SuitPaint(IReadOnlyList<LayerInstance> paints, int[]?[] byLevel, Color[][] colours, (byte Rough, byte Spec, byte Metal)[] finish,
+                       IReadOnlyList<IReadOnlyList<CoverCell>> covers, IReadOnlyList<string> notices)
+    {
+        Paints = paints;
+        _byLevel = byLevel;
+        _colours = colours;
+        _finish = finish;
+        Covers = covers;
+        Notices = notices;
+    }
+
+    private readonly int[]?[] _byLevel;
+    private readonly Color[][] _colours;
+    private readonly (byte Rough, byte Spec, byte Metal)[] _finish;
+
+    /// <summary>The paint layers that paint the body (stratum <c>under</c>), in canonical order.</summary>
+    public IReadOnlyList<LayerInstance> Paints { get; }
+
+    /// <summary>Each paint's coverage after the race's keep-outs (the cells it paints), in <see cref="Paints"/> order.</summary>
+    public IReadOnlyList<IReadOnlyList<CoverCell>> Covers { get; }
+
+    /// <summary>What building the paint said (a level it could not read, a colour role it could not resolve).</summary>
+    public IReadOnlyList<string> Notices { get; }
+
+    /// <summary>The index into <see cref="Paints"/> of the paint holding base vertex <paramref name="v"/> at level index
+    /// <paramref name="li"/>, or -1 (none, or a level the paint was not read at).</summary>
+    public int PaintAt(int li, int v) => li >= 0 && li < _byLevel.Length && _byLevel[li] is { } a && v >= 0 && v < a.Length ? a[v] : -1;
+
+    /// <summary>How many base vertices are painted at level index <paramref name="li"/>.</summary>
+    public int Painted(int li) => li >= 0 && li < _byLevel.Length && _byLevel[li] is { } a ? a.Count(x => x >= 0) : 0;
+
+    /// <summary>Paint <paramref name="paint"/>'s colour at slot band <paramref name="band"/> (the base body's band byte;
+    /// an unknown band reads the unbanded colour), its alpha 1.</summary>
+    public Color ColourOf(int paint, byte band)
+    {
+        var row = _colours[paint];
+        return row[band < row.Length - 1 ? band : row.Length - 1];
+    }
+
+    internal (byte Rough, byte Spec, byte Metal) FinishOf(int paint) => _finish[paint];
 }
 
 /// <summary>A base body (spec 5.1): one race, build and head, the innermost layer (0) of every look.</summary>
@@ -279,6 +348,89 @@ public sealed class PieceMesh : PeopleMesh
     public bool Muted { get; }
     public bool MasksUnder { get; }
     public bool FirstPerson { get; }
+
+    /// <summary>
+    /// AR2b: what assembly reads beside a LAYERED piece's mesh (<see cref="LookAssembler.MeshLayered"/>): its asset's
+    /// published edges as Core reads them (exposure, D177), its DETAIL parts' depths per level (the look's share
+    /// accounting, spec 13.1, and the bracket rule, spec 3.7.7) and, on an exposure-dependent edge-module piece, the edge
+    /// it dresses. Null on every revision-3 piece and on a layered piece meshed without it (no exposure, no shares).
+    /// </summary>
+    public LayeredPieceInfo? Layered { get; init; }
+
+    /// <summary>The layered composition this piece came from (its <see cref="LookPiece.Source"/>), or null.</summary>
+    public LayerInstance? Instance => Piece.Source?.Instance;
+}
+
+/// <summary>
+/// AR2b: the layered facts of one PIECE MESH that assembly reads, handed in by whoever built it (the layer builder,
+/// AR2a; the tests' fixtures): nothing here is geometry, and nothing is in the mesh's recipe or key, because every fact
+/// below is either derived from the asset's own build (its traces, its parts' ladders) or decided per look (exposure).
+/// </summary>
+public sealed record LayeredPieceInfo
+{
+    /// <summary>The asset's EDGE anchors as Core's coverage algebra reads them (AssetField.Traces): the names and
+    /// canonical samples <see cref="StrataPlacer.ExposedEdges"/> judges per look (D177). Empty: the piece publishes no
+    /// edge (every edge exposed, as for a lone asset on a stand).</summary>
+    public IReadOnlyList<EdgeTrace> Traces { get; init; } = [];
+
+    /// <summary>The DETAIL parts this mesh carries, by part id (DetailBuilder's <c>&lt;host&gt;.&lt;module&gt;.&lt;anchor&gt;...</c>
+    /// ids), each with its module and its depth ladder; a DETAIL part not listed is counted as RELIEF (a geometry module
+    /// whose builder said nothing: counted, never dropped from the count).</summary>
+    public IReadOnlyDictionary<string, DetailPartShare> DetailParts { get; init; } = new Dictionary<string, DetailPartShare>(StringComparer.Ordinal);
+
+    /// <summary>The full name of the published edge this mesh's modules dress, when the mesh is an exposure-dependent
+    /// edge-module piece (D177: its own small DETAIL piece keyed by asset, edge and exposure); null on the asset's own
+    /// pieces. Assembly draws such a piece only in a look that leaves that edge exposed.</summary>
+    public string? EdgeModuleOf { get; init; }
+
+    /// <summary>Row W1: set on a piece mesh whose drawn surface is a conformal layer's (LookAssembler.Conformal): what its
+    /// coverage mask reads. Null on every formed piece, which masks by its logical field as before.</summary>
+    internal ConformalSource? Conformal { get; init; }
+
+    /// <summary>Row W1: a conformal piece mesh's own cache key (its asset, its piece index and every level's
+    /// PieceBuilder.ConformalKey); 0 on every formed piece, which is filed under its recipe hash as before.</summary>
+    public ulong ConformalKey { get; init; }
+
+    /// <summary>
+    /// The DETAIL part shares of one host's details (DetailBuilder.DetailOut): every part of every instance, keyed by its
+    /// id, with the instance's module, its ladder (columns v, lodH, lod0, lod1, lod2, degrade steps applied) and whether
+    /// it is a bracket or signature instance (<paramref name="isBracket"/>: the idiom's <c>sil3</c> and <c>sig4</c> calls,
+    /// which count against the SIL share and never against their kind's lookCap, spec 3.7.7). Deterministic: the order
+    /// of the DetailOut is the builder's.
+    /// </summary>
+    public static IReadOnlyDictionary<string, DetailPartShare> SharesOf(DetailBuilder.DetailOut details, Func<DetailBuilder.ModuleInstance, bool>? isBracket = null)
+    {
+        ArgumentNullException.ThrowIfNull(details);
+        var map = new Dictionary<string, DetailPartShare>(StringComparer.Ordinal);
+        foreach (var i in details.Instances)
+        {
+            var share = new DetailPartShare(i.Module, i.Ladder, isBracket?.Invoke(i) ?? false);
+            foreach (var part in i.Parts)
+                if (part["id"]?.GetValue<string>() is { } id) map.TryAdd(id, share);
+        }
+        return map;
+    }
+}
+
+/// <summary>One DETAIL part's module, its depth ladder (columns v, lodH, lod0, lod1, lod2; DetailBuilder.ModuleInstance's
+/// Ladder) and whether it is a bracket or signature instance (spec 3.7.7).</summary>
+public sealed record DetailPartShare(string Module, IReadOnlyList<IReadOnlyList<string>> Ladder, bool Bracket)
+{
+    /// <summary>The depth word this part draws at a level letter ("h", "0", "1", "2"; "v" for held V and LOD-V): SIL
+    /// wins over RELIEF and crease when a cell lists several, because the share it is charged to is its outline's.</summary>
+    public string DepthAt(string level)
+    {
+        var col = level switch { "v" => 0, "h" => 1, "0" => 2, "1" => 3, "2" => 4, _ => -1 };
+        if (col < 0 || col >= Ladder.Count) return GearGrammar.DepthNone;
+        var cell = Ladder[col];
+        var sil = GearGrammar.DepthWords[(int)GearGrammar.Depth.Sil];
+        var relief = GearGrammar.DepthWords[(int)GearGrammar.Depth.Relief];
+        var crease = GearGrammar.DepthWords[(int)GearGrammar.Depth.Crease];
+        if (cell.Contains(sil)) return sil;
+        if (cell.Contains(relief)) return relief;
+        if (cell.Contains(crease)) return crease;
+        return cell.Count > 0 ? cell[0] : GearGrammar.DepthNone;
+    }
 }
 
 /// <summary>
@@ -287,7 +439,18 @@ public sealed class PieceMesh : PeopleMesh
 /// assembly keeps the inputs' vertex order, so this is a pure function of the same inputs as the mesh. Tests and W2d's
 /// layer-aware checks (T29 asks which layer a ray's first surface belongs to) read it; nothing ships it.
 /// </summary>
-public sealed record AssemblySources(int[] Mesh, int[] Vertex);
+public sealed record AssemblySources(int[] Mesh, int[] Vertex)
+{
+    /// <summary>
+    /// AR2b: the index in look.Pieces of the piece each output vertex came from (-1 for the base body). On a look whose
+    /// every piece has ONE mesh (every revision-3 look) it equals <see cref="Mesh"/>. A LAYERED piece may arrive as
+    /// several meshes (one per covered part when its asset carries subtract fans, fact 167, and its exposure-dependent
+    /// edge-module pieces, D177), drawn in a fixed order after one another; then <see cref="Mesh"/> numbers the meshes
+    /// as drawn (base -1, then the look's pieces in order, a layered piece's meshes by recipe id) and this names the
+    /// look piece they all belong to. Empty when the producer did not fill it.
+    /// </summary>
+    public int[] Piece { get; init; } = [];
+}
 
 /// <summary>
 /// THE LOOK ASSEMBLER (spec 5.3-5.5, D28, D30, D37, D71): a look's base body and worn pieces concatenated into ONE skinned
@@ -326,6 +489,28 @@ public sealed class LookAssembler
     /// mask a previous rule cut. Bump it with any change to <see cref="MaskOf"/>'s test.</summary>
     public const int MaskVersion = 1;
 
+    /// <summary>
+    /// AR2b (D117; review 2c, RV4R2-85): the version of the LAYERED masking rule, passed to <see cref="PieceBuilder.MaskKey"/>
+    /// only for a pair whose outer piece is a layered occluder (<see cref="LayeredMasker"/>), so its masks are keyed apart
+    /// from every revision-3 pair's. <see cref="MaskVersion"/>, which the composed people cache key folds in
+    /// (PeopleCacheKey, F2f), stays 1, and a legacy look's mask keys and cache key are byte for byte what they were.
+    /// Bump it with any change to <see cref="CutLayeredMask"/>'s test.
+    /// </summary>
+    public const int LayeredMaskVersion = 2;
+
+    /// <summary>
+    /// AR2b (D117, spec 3.8.7): the layer kinds whose assets MASK the strata and plies under them: every kind made only of
+    /// MASS forms whose field is exact - the conformal shell and its subtract fans (a CUT occluder: the fans are its
+    /// declared gaps, so a vertex in a cut sector is outside its field), the patch, the cop, the lames and the head shell
+    /// (RIGID occluders: t_eff = max(t_shape, t_out + delta), solid down to what they rest on) and the band. A hang, a
+    /// strap and a drape are panels and lines standing off the body (D72's flare, a strap's seats): they cover nothing
+    /// they are not hung over, and their field says nothing about what lies under them, so they never mask.
+    /// </summary>
+    public static readonly IReadOnlySet<string> LayeredMaskerKinds = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "shell", "patch", "cop", "lames", "headShell", "band",
+    };
+
     /// <summary>The band byte of a vertex no value band applies to.</summary>
     public const byte NoBand = 255;
 
@@ -343,6 +528,17 @@ public sealed class LookAssembler
     /// is a notice, never a guess.
     /// </summary>
     public GearDetailsConfig? Details { get; init; }
+
+    /// <summary>
+    /// AR2b: the layered armor's configuration (gear-layers.json; PeopleConfigs.Layers' catalog config), which the
+    /// assembly reads for a layered look only: <c>layering.maskKappa</c> (D117's kappa), <c>layering.interAo</c> (D130's
+    /// taps) and <c>budgets.lookShare</c> (spec 13.1's shares). Null: the spec's defaults (LayeringRow.Defaults,
+    /// LayerBudgets.Defaults), which equal the shipped file. A legacy look never reads it.
+    /// </summary>
+    public GearLayersConfig? Layers { get; init; }
+
+    /// <summary>The layering row in force (<see cref="Layers"/>' or the spec's defaults).</summary>
+    public LayeringRow Layering => Layers?.Layering ?? LayeringRow.Defaults;
 
     public LookAssembler(KitCatalog kit, BodyConfig cfg, MaterialPaletteConfig palette, MutedRule muted,
                          IReadOnlyDictionary<string, int> slotCodes, ParallelOptions? par = null)
@@ -390,7 +586,7 @@ public sealed class LookAssembler
             throw new InvalidOperationException($"{PeopleKit.BaseId(race, build, head)} resolved to MISS ({recipe.MissReason}); a look needs its base body");
         var (arrays, kinds, bands, eps, topology) = MeshAll(recipe, lods, _ => BaseClassifier());
         var mesh = new BaseMesh(race, build, head, recipe, Config, arrays, kinds, bands, eps);
-        if (topology is { } t) mesh.SetTopology("0", t);
+        SetTopologies(mesh, topology);
         return mesh;
     }
 
@@ -419,7 +615,31 @@ public sealed class LookAssembler
                     && kp.Forms.All(f => f.Kind is KitFormKind.Shell or KitFormKind.Band);
         var (arrays, kinds, bands, eps, topology) = MeshAll(built.Recipe, lods, _ => PieceClassifier(piece));
         var mesh = new PieceMesh(piece, muted, masks, FirstPersonOf(piece), built.Recipe, Config, arrays, kinds, bands, eps);
-        if (topology is { } t) mesh.SetTopology("0", t);
+        SetTopologies(mesh, topology);
+        return mesh;
+    }
+
+    /// <summary>
+    /// AR2b (spec 5.13.1, D117): one mesh of a LAYERED piece - one of the kit pieces its asset was built into (the layer
+    /// builder's forms through PieceBuilder: one per covered part when the asset carries subtract fans, fact 167) or one
+    /// of its exposure-dependent edge-module pieces (D177) - meshed at <paramref name="lods"/> exactly as
+    /// <see cref="MeshPiece"/> meshes a kit piece: its kind and band bytes from its parts' swatches, its facet error and
+    /// every level's topology. Whether it MASKS is the layered rule's, not the kit's: a valid recipe whose asset's layer
+    /// kind is one of <see cref="LayeredMaskerKinds"/> (an edge-module piece is DETAIL and never masks). Its first-person
+    /// cell is its slot's default (the kit holds no layered piece).
+    /// </summary>
+    public PieceMesh MeshLayered(LookPiece piece, BodyRecipe recipe, bool muted, LayeredPieceInfo? info = null,
+                                 IReadOnlyList<int>? lods = null)
+    {
+        ArgumentNullException.ThrowIfNull(piece);
+        ArgumentNullException.ThrowIfNull(recipe);
+        if (piece.Source?.Instance is not { } inst)
+            throw new ArgumentException($"piece {piece.PieceId} carries no layered composition (LookPiece.Source); mesh a revision-3 piece with MeshPiece", nameof(piece));
+        if (recipe.IsMiss) throw new InvalidOperationException($"{recipe.EnemyId} resolved to MISS ({recipe.MissReason}); a layered piece needs its recipe");
+        var masks = LayeredMaskerKinds.Contains(inst.Kind) && info?.EdgeModuleOf is null;
+        var (arrays, kinds, bands, eps, topology) = MeshAll(recipe, lods, _ => PieceClassifier(piece));
+        var mesh = new PieceMesh(piece, muted, masks, FirstPersonOf(piece), recipe, Config, arrays, kinds, bands, eps) { Layered = info };
+        SetTopologies(mesh, topology);
         return mesh;
     }
 
@@ -474,11 +694,18 @@ public sealed class LookAssembler
         => new((int[])report.VertexPart.Clone(), (int[])report.VertexSecond.Clone(), (float[])report.VertexD1.Clone(),
                (float[])report.VertexD2.Clone(), report.MassVertexCount, report.Cell);
 
-    private (BodyArrays?[], byte[]?[], byte[]?[], float[], PeopleMeshTopology?) MeshAll(
+    /// <summary>Records each meshed LOD's topology on the mesh under its level letter ("0", "1", "2").</summary>
+    private static void SetTopologies(PeopleMesh mesh, PeopleMeshTopology?[] topologies)
+    {
+        for (var l = 0; l < topologies.Length; l++)
+            if (topologies[l] is { } t) mesh.SetTopology(PeopleMesh.LevelLetters[l], t);
+    }
+
+    private (BodyArrays?[], byte[]?[], byte[]?[], float[], PeopleMeshTopology?[]) MeshAll(
         BodyRecipe recipe, IReadOnlyList<int>? lods,
         Func<BodyMesher.MeshReport, Func<int, PartDef, (byte Kind, byte Band)>> classify)
     {
-        PeopleMeshTopology? topology = null;
+        var topology = new PeopleMeshTopology?[3];
         var arrays = new BodyArrays?[3];
         var kinds = new byte[]?[3];
         var bands = new byte[]?[3];
@@ -502,8 +729,11 @@ public sealed class LookAssembler
             bands[lod] = b;
             eps[lod] = FacetError(a, field);
             // LOD0 is the one level of the three that carries people channels (spec 5.12.4); its topology is kept for
-            // the chart, which reads it lazily on the first channel assembly. LOD1 and LOD2 keep today's layout.
-            if (lod == 0) topology = TopologyOf(report);
+            // the chart, which reads it lazily on the first channel assembly. LOD1 and LOD2 keep today's layout; AR2b
+            // keeps their topology too (side data, never in the arrays or a hash): the layered masks read each level's
+            // cell (D117's kappa x cell) and the look's share accounting counts each level's MASS and DETAIL vertices by
+            // part (spec 13.1), which a level without its report could not tell apart.
+            topology[lod] = TopologyOf(report);
         }
         return (arrays, kinds, bands, eps, topology);
     }
@@ -538,6 +768,440 @@ public sealed class LookAssembler
     }
 
     // =================================================================================================================
+    // Conformal layers (row W1; PLAN review4 section 3, route (c), the owner's choice at checkpoint A)
+    // =================================================================================================================
+
+    /// <summary>
+    /// The conformal emitter's version (row W1): in every conformal surface key (<see cref="PieceBuilder.ConformalKey"/>)
+    /// and, offset by <see cref="ConformalMaskBase"/>, in every coverage mask key, so a change to ConformalLayer's surface
+    /// or to the coverage mask rule can never serve a surface or a mask the previous rule made. Bump it with any such change.
+    /// </summary>
+    public const int ConformalVersion = 4;
+
+    /// <summary>The mask-key version space of the coverage rule (<see cref="CutCoverageMask"/>): ConformalMaskBase +
+    /// <see cref="ConformalVersion"/>, far from <see cref="MaskVersion"/> (1) and <see cref="LayeredMaskVersion"/> (2), so
+    /// the three rules' keys can never meet.</summary>
+    public const int ConformalMaskBase = 1000;
+
+    private readonly ConcurrentDictionary<ulong, ConformalMesh> _conformal = new();
+
+    /// <summary>
+    /// ROW W1: the meshes of a LAYERED look with every asset ConformalLayer routes (shell, patch, band on a loft) given its
+    /// VISIBLE SURFACE from the base body's own mesh, level by level (LOD0-LOD2 and every detail level the base mesh holds),
+    /// and every layered piece that meshes nothing at a coarse level given that level from the nearest finer level that does
+    /// (request AR3-5). A look with no layered piece, which is every look of the game while GearPath is Legacy, comes back
+    /// as the SAME list object: not one byte of it is touched.
+    /// <para>WHAT STAYS. Each conformal piece mesh keeps its formed piece's recipe (the LOGICAL layer: its field is what
+    /// inter-layer AO, nothing-floats and the envelope tests read), its INK inputs, its layered info and its level recipes,
+    /// and takes its colour, finish, surface and band bytes from the formed piece's nearest non-miss vertex at that level, or
+    /// at the nearest finer level when that level meshes nothing (row W2, request W2-1 item 4; material never shapes, T3; the colourway bake of a role is W11's, request F3-3). A per-part asset keeps its per-part
+    /// pieces: each conformal triangle goes to the formed piece that shells its first corner's host part.</para>
+    /// <para>WHAT CHANGES. The drawn surface (ConformalLayer's header), and the masks it casts: BY COVERAGE
+    /// (<see cref="CutCoverageMask"/>, the W1 half of request AR2b-3), never by the logical solid, whose lattice rims punch
+    /// holes beside every exact cut (the spike's gate 5a: 576-1,031 masked base triangles at LOD0).</para>
+    /// <para>Deterministic: the bases are read in level order, the assets in look order, every surface is cached under its
+    /// <see cref="PieceBuilder.ConformalKey"/>, and every parallel loop writes disjoint slots (T18's 1-against-8 rule).</para>
+    /// </summary>
+    public IReadOnlyList<PieceMesh> Conformal(LookRecipe look, BaseMesh baseMesh, IReadOnlyList<PieceMesh> meshes, PeopleKit kit,
+                                              GearLayersCatalog layers, List<string> notices, ConformalOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(look);
+        ArgumentNullException.ThrowIfNull(baseMesh);
+        ArgumentNullException.ThrowIfNull(meshes);
+        ArgumentNullException.ThrowIfNull(kit);
+        ArgumentNullException.ThrowIfNull(layers);
+        ArgumentNullException.ThrowIfNull(notices);
+        if (look.Layered is not { } layered || meshes.All(m => m.Instance is null)) return meshes;
+        var o = options ?? new ConformalOptions();
+        var body = new LayerBody(look.Race, look.Build, look.Head);
+        var geo = LayerGeometry.Base(kit, body.Race, body.Build, body.Head);
+        var fit = layers.FitsOff ? null : layers.Config.Fit.GetValueOrDefault(look.Race);
+        var levels = Enumerable.Range(0, PeopleMesh.LevelLetters.Count)
+                               .Where(li => (li <= 2 ? baseMesh.Lods[li] is not null : baseMesh.LevelOf(PeopleMesh.LevelLetters[li]) is not null)
+                                            && baseMesh.TopologyOf(PeopleMesh.LevelLetters[li]) is not null)
+                               .ToList();
+        if (levels.Count == 0) return meshes;
+        var bases = new ConformalBase?[PeopleMesh.LevelLetters.Count];
+        ConformalBase BaseAt(int li)
+        {
+            if (bases[li] is { } b) return b;
+            var topo = baseMesh.TopologyOf(PeopleMesh.LevelLetters[li])!;
+            return bases[li] = ConformalBase.Read(kit, body, layered, baseMesh.LevelRecipe(li), baseMesh.LevelArrays(li), topo.VertexPart,
+                                                  topo.VertexSecond, topo.MassVertexCount, Config, _par);
+        }
+        // The look's placements, hashed once: every conformal t reads the stack beneath it (StrataPlacer.TClear), so a moved
+        // stratum anywhere in the look must miss every surface key.
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var stackHash = LookHash.Fnv1a64(string.Join("\n", look.Pieces.Where(p => p.Source is not null).Select(p => p.PieceId + "=" + p.Param)));
+        var routed = meshes.Where(m => m.Instance is { } i && m.Layered?.EdgeModuleOf is null && ConformalLayer.Routes(i, geo, layers.Config))
+                           .GroupBy(m => m.Instance!.PieceId, StringComparer.Ordinal)
+                           .Select(g => (Id: g.Key, Formed: g.ToList()))
+                           .ToList();
+        var replaced = new Dictionary<PieceMesh, PieceMesh>(ReferenceEqualityComparer.Instance);
+        foreach (var (assetId, formed) in routed)
+        {
+            var inst = formed[0].Instance!;
+            var cover = ConformalLayer.TrimmedCover(inst, BaseAt(levels[0]), fit, layers.Config, notices);
+            var layerHash = LookHash.Fnv1a64(string.Join("|", formed.Select(f => f.Recipe.Hash.ToString("x16", inv)))
+                                             + "|" + stackHash.ToString("x16", inv) + "|" + OptionsText(o));
+            var built = new ConformalMesh?[PeopleMesh.LevelLetters.Count];
+            var keys = new ulong[PeopleMesh.LevelLetters.Count];
+            foreach (var li in levels)
+            {
+                var key = keys[li] = PieceBuilder.ConformalKey(baseMesh.LevelRecipe(li).Hash, li, layerHash, ConformalVersion);
+                var cm = _conformal.GetOrAdd(key, _ => ConformalLayer.Build(inst, BaseAt(li), cover, o, _par));
+                foreach (var n in cm.Notices) Notice(notices, n);
+                built[li] = cm;
+            }
+            var source = new ConformalSource(inst, layered, new ConformalCover(cover), geo, BaseAt(levels[0]).Canon)
+            {
+                Surfaces = built, Kit = kit, Race = body.Race,
+            };
+            var pieces = ConformalPieces(assetId, formed, built, keys, levels, source, notices);
+            for (var k = 0; k < formed.Count; k++) replaced[formed[k]] = pieces[k];
+        }
+        var result = new List<PieceMesh>(meshes.Count);
+        foreach (var m in meshes)
+            result.Add(replaced.TryGetValue(m, out var with) ? with : m.Instance is null ? m : FilledFromFiner(m, notices));
+        return result;
+    }
+
+    /// <summary>The options as text, in the surface key (a different rim band or junction rule is a different surface).</summary>
+    private static string OptionsText(ConformalOptions o)
+        => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                         $"sub={o.Subdivide};band={o.BandEdges:R};tuck={o.TuckPlan:R};steps={o.CutSteps};drape={o.DrapeEdges:R};cut={(o.CutLine is { } c ? $"{c.Part}:{c.SEdge:R}:{c.DepthPlan:R}:{c.PeriodDeg:R}" : "-")}");
+
+    /// <summary>A notice into this call's list, and once into the assembler's set (the engine logs each once, spec 4.6).</summary>
+    private void Notice(List<string> notices, string line)
+    {
+        _noticed.TryAdd(line, 0);
+        notices.Add(line);
+    }
+
+    /// <summary>
+    /// One routed asset's conformal piece meshes, one per formed piece (header of <see cref="Conformal"/>). At each level a
+    /// piece whose share is EMPTY while a finer level's is not (request AR3-5: the LOD2 base body has no forearm vertex, so
+    /// a sleeve or bracer share meshes nothing there) takes the share of the nearest finer level that has one, said once.
+    /// </summary>
+    private List<PieceMesh> ConformalPieces(string assetId, List<PieceMesh> formed, ConformalMesh?[] built, ulong[] keys, List<int> levels,
+                                            ConformalSource source, List<string> notices)
+    {
+        // Which host parts each formed piece shells: its recipe's MASS (non-subtract) parts named <assetId>.<part>[.<more>],
+        // <part> a part of the base geometry (the longest that matches, so "arm.R" never reads as "arm"): read off the data,
+        // never a list of body words.
+        var hostNames = source.Geo.Parts.Keys.OrderByDescending(k => k.Length).ThenBy(k => k, StringComparer.Ordinal).ToArray();
+        string? HostOfPart(string id)
+        {
+            var prefix = assetId + ".";
+            if (!id.StartsWith(prefix, StringComparison.Ordinal)) return null;
+            var rest = id[prefix.Length..];
+            foreach (var cand in hostNames)
+                if (rest == cand || rest.StartsWith(cand + ".", StringComparison.Ordinal)) return cand;
+            return null;
+        }
+        var owners = formed.Select(pm => pm.Recipe.Parts.Select((pd, i) => (Host: HostOfPart(pd.Id), Index: i, pd.Op))
+                                              .Where(x => x.Host is not null && x.Op != PartOp.Subtract)
+                                              .GroupBy(x => x.Host!, StringComparer.Ordinal)
+                                              .ToDictionary(g => g.Key, g => g.First().Index, StringComparer.Ordinal)).ToList();
+        // Finest first: v, h, 0, 1, 2 (level index 4, 3, 0, 1, 2).
+        static int Fineness(int li) => li switch { 4 => 0, 3 => 1, _ => 2 + li };
+        var result = new List<PieceMesh>(formed.Count);
+        for (var k = 0; k < formed.Count; k++)
+        {
+            var f = formed[k];
+            var share = new (BodyArrays Arrays, byte[] Kinds, byte[] Bands, int[] Part)?[PeopleMesh.LevelLetters.Count];
+            foreach (var li in levels)
+            {
+                share[li] = Share(built[li]!, k, formed.Count, owners, f, li, out var from);
+                var natural = li <= 2 || f.LevelOf(PeopleMesh.LevelLetters[li]) is not null ? li : 0;
+                if (from != natural && share[li]!.Value.Arrays.Positions.Length > 0)
+                    Notice(notices, $"[conformal] {f.Piece.PieceId}: its formed level {PeopleMesh.LevelLetters[natural]} meshes nothing; level {PeopleMesh.LevelLetters[li]}'s drawn surface takes its colour from formed level {PeopleMesh.LevelLetters[from]} (request W2-1 item 4)");
+            }
+            foreach (var li in levels)
+            {
+                if (share[li]!.Value.Arrays.Positions.Length > 0) continue;
+                var finer = levels.Where(l => Fineness(l) < Fineness(li) && share[l]!.Value.Arrays.Positions.Length > 0)
+                                  .OrderByDescending(Fineness).Cast<int?>().FirstOrDefault();
+                if (finer is not { } from) continue;
+                Notice(notices, $"[conformal] {f.Piece.PieceId} ({f.Recipe.EnemyId}): level {PeopleMesh.LevelLetters[li]} meshes nothing under its coverage; drawn from level {PeopleMesh.LevelLetters[from]} (request AR3-5)");
+                share[li] = share[from];
+            }
+            var lods = new BodyArrays?[3];
+            var kinds = new byte[]?[3];
+            var bands = new byte[]?[3];
+            var eps = new float[] { float.NaN, float.NaN, float.NaN };
+            for (var li = 0; li < 3; li++)
+            {
+                if (share[li] is { } s) { lods[li] = s.Arrays; kinds[li] = s.Kinds; bands[li] = s.Bands; eps[li] = f.Epsilon[li]; }
+                else if (f.Lods[li] is not null) { lods[li] = f.Lods[li]; kinds[li] = f.Kinds[li]; bands[li] = f.Bands[li]; eps[li] = f.Epsilon[li]; }
+            }
+            // The piece's own cache key: its asset, its index among the asset's formed pieces and every level's surface key
+            // (PieceBuilder.ConformalKey), so a disk entry of a conformal piece is never filed under the formed piece's recipe
+            // hash, which it shares (the logical layer is the formed recipe).
+            var pieceKey = LookHash.Fnv1a64(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                                                          $"conformal-piece|{assetId}#{k}|{string.Join(",", levels.Select(l => keys[l].ToString("x16", System.Globalization.CultureInfo.InvariantCulture)))}"));
+            var info = (f.Layered ?? new LayeredPieceInfo()) with { Conformal = source, ConformalKey = pieceKey };
+            var mesh = new PieceMesh(f.Piece, f.Muted, f.MasksUnder, f.FirstPerson, f.Recipe, Config, lods, kinds, bands, eps) { Layered = info };
+            foreach (var li in levels)
+            {
+                var letter = PeopleMesh.LevelLetters[li];
+                var s = share[li]!.Value;
+                if (li > 2)
+                {
+                    var slot = f.LevelOf(letter);
+                    mesh.SetLevel(letter, new PeopleMesh.LevelSlot(slot?.Recipe ?? f.Recipe, s.Arrays, s.Kinds, s.Bands, slot?.Epsilon ?? f.Epsilon[0]));
+                }
+                var cell = LevelCellTiles(f, li <= 2 || f.LevelOf(letter) is not null ? li : 0);
+                var unit = f.Recipe.Unit;
+                var n = s.Arrays.Positions.Length;
+                mesh.SetTopology(letter, new PeopleMeshTopology(s.Part, Enumerable.Repeat(-1, n).ToArray(), new float[n],
+                                                                Enumerable.Repeat(float.PositiveInfinity, n).ToArray(), n,
+                                                                float.IsFinite(cell) ? cell / Math.Max(1e-6f, unit) : 0.02f));
+                // A level HANDED its inputs stays handed, an empty list included (row W2, now that the lab and the probe draw
+                // these pieces): the lab's capture rule reads "handed an empty list" apart from "never handed" by reference
+                // (PeopleLab's InkWiring), so a piece whose details want no record must not read as an unwired one.
+                var inputs = f.InputsOf(letter);
+                if (!ReferenceEquals(inputs, DetailInputs.None)) mesh.SetDetailInputs(letter, inputs.Edges, inputs.Records);
+            }
+            result.Add(mesh);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// The engine arrays (tiles) of one formed piece's share of a conformal surface: the triangles whose first corner's host
+    /// this piece shells (all of them for a lone piece; a host no piece shells goes to the first), re-indexed; colour,
+    /// finish, surface and band bytes from the formed piece's nearest vertex at the level (LOD0's when the formed piece was
+    /// not meshed at a detail level) that is neither the miss paint nor the GAP paint: a formed shell paints a cut too narrow
+    /// for its lattice in the gap surface (row W3, <c>layering.gapSurface</c>: the base suit; the miss colour before W3,
+    /// D175, request AR2a-1), and the conformal surface is cut exactly, so it must not inherit that paint (a cop's rim at
+    /// LOD1 would otherwise take the suit's near-black from the painted armpit beside it).
+    /// </summary>
+    private (BodyArrays Arrays, byte[] Kinds, byte[] Bands, int[] Part) Share(ConformalMesh cm, int pieceIndex, int pieceCount,
+                                                                             List<Dictionary<string, int>> owners, PieceMesh formed, int li,
+                                                                             out int colourLevel)
+    {
+        var sl = li <= 2 || formed.LevelOf(PeopleMesh.LevelLetters[li]) is not null ? li : 0;
+        var unit = formed.LevelRecipe(sl).Unit;
+        // ROW W2 (request W2-1 item 4, review2 N-S2-11): the colour source when the formed level meshes NOTHING. A layer built
+        // at its row's width (the belt's 0.0138 plan, row W2 removed the band's two-cell floor) is thinner than a LOD0-LOD2
+        // lattice cell, so its formed (logical) piece holds no vertex there, while its drawn surface, cut from the base body's
+        // own mesh, is present at every level. Read at that empty level, every drawn vertex took no colour at all (L0 2911,
+        // L1 1344, L2 336, Lv 17258 vertices: all of them). So the colour, finish, surface and band bytes are read from the
+        // nearest FINER formed level that holds a vertex (the LOD-H slot the drawing paths always mesh), and failing that
+        // any level that does, as ConformalPieces fills an empty SHARE from a finer one (request AR3-5). Material never
+        // shapes (T3), so a finer level's bytes are the same colour roles; W11's colourway bake (request F3-3) later replaces
+        // the nearest-vertex read altogether. The caller says so once per piece and level.
+        colourLevel = sl;
+        if (!HasVertex(formed, sl) && ColourLevelOf(formed, sl) is { } from) colourLevel = from;
+        var src = formed.LevelArrays(colourLevel);
+        var srcK = formed.LevelKinds(colourLevel);
+        var srcB = formed.LevelBands(colourLevel);
+        // One unit per build (every level's recipe is the build's), so the source's positions and the drawn ones share a
+        // scale; a level of another unit is read in this level's tiles all the same.
+        var srcScale = unit / Math.Max(1e-6f, formed.LevelRecipe(colourLevel).Unit);
+        // The level's own formed arrays keep what is not colour: the joint count and the rest record of an empty share.
+        var own = formed.LevelArrays(sl);
+        var mine = owners[pieceIndex];
+        bool Ours(string host) => pieceCount == 1 || mine.ContainsKey(host) || pieceIndex == 0 && owners.All(o => !o.ContainsKey(host));
+        var remap = new Dictionary<int, int>();
+        var order = new List<int>();
+        var tris = new List<int>();
+        for (var i = 0; i + 2 < cm.Tris.Length; i += 3)
+        {
+            if (!Ours(cm.Host[cm.Tris[i]])) continue;
+            for (var k = 0; k < 3; k++)
+            {
+                var v = cm.Tris[i + k];
+                if (!remap.TryGetValue(v, out var nv)) { nv = remap.Count; remap[v] = nv; order.Add(v); }
+                tris.Add(nv);
+            }
+        }
+        var n = order.Count;
+        var pos = new Vector3[n];
+        var nor = new Vector3[n];
+        var col = new Color[n];
+        var c0 = new byte[n * 4];
+        var c1 = new byte[n * 4];
+        var bones = new int[n * 4];
+        var weights = new float[n * 4];
+        var kinds = new byte[n];
+        var bands = new byte[n];
+        var part = new int[n];
+        // The miss paint is the configured miss colour EXACTLY (its 8-bit bytes), never a colour band: a genuine magenta or
+        // violet colour role must still bake (review rv-S2.W1).
+        var miss = LookColor.FromHex(Palette.Flair.Miss);
+        static int B8(double x) => Math.Clamp((int)Math.Round(x * 255), 0, 255);
+        bool MissPaint(Color c) => B8(c.R) == B8(miss.R) && B8(c.G) == B8(miss.G) && B8(c.B) == B8(miss.B);
+        // Row W3: the gap paint is the formed piece's own baked swatch of the gap surface word, exactly (its 8-bit bytes),
+        // so only the painted openings are left out, and a piece with no narrow cut (no such swatch) leaves out nothing.
+        Color? gap = formed.LevelRecipe(sl).Palette.TryGetValue(Layering.GapSurface, out var gsw) ? gsw.Srgb : null;
+        bool GapPaint(Color c) => gap is { } g && B8(c.R) == B8(g.R) && B8(c.G) == B8(g.G) && B8(c.B) == B8(g.B);
+        var keep = Enumerable.Range(0, src.Positions.Length)
+                             .Where(i => srcK[i] != (byte)PeopleVertexKind.Miss && !MissPaint(src.Colors[i]) && !GapPaint(src.Colors[i])).ToArray();
+        if (keep.Length == 0) keep = Enumerable.Range(0, src.Positions.Length).ToArray();
+        var grid = new ConformalNearest(keep.Select(i => src.Positions[i] * srcScale).ToArray(), 0.02f * unit);
+        var fallbackPart = mine.Count > 0 ? mine.Values.Min() : 0;
+        Parallel.For(0, n, _par, nv =>
+        {
+            var v = order[nv];
+            pos[nv] = cm.P[v] * unit;
+            nor[nv] = cm.N[v];
+            var kn = grid.Nearest(pos[nv]);
+            var near = kn >= 0 ? keep[kn] : -1;
+            if (near >= 0)
+            {
+                col[nv] = src.Colors[near];
+                for (var c = 0; c < 4; c++) { c0[nv * 4 + c] = src.Custom0[near * 4 + c]; c1[nv * 4 + c] = src.Custom1[near * 4 + c]; }
+                kinds[nv] = srcK[near];
+                bands[nv] = srcB[near];
+            }
+            for (var c = 0; c < 4; c++) { bones[nv * 4 + c] = cm.Bones[v * 4 + c]; weights[nv * 4 + c] = cm.Weights[v * 4 + c]; }
+            part[nv] = mine.TryGetValue(cm.Host[v], out var pi) ? pi : fallbackPart;
+        });
+        var bounds = BodyMesher.BoundsOf(pos);
+        var apex = n > 0 ? pos.Max(p => p.Y) : 0f;
+        var arrays = new BodyArrays
+        {
+            Positions = pos, Normals = nor, Colors = col, Custom0 = c0, Custom1 = c1, Bones = bones, Weights = weights,
+            IndicesCcw = tris.ToArray(), FlameIndicesCcw = [], Version = BodyMesher.LayoutVersion,
+            Stats = new BodyMeshStats(n, tris.Count / 3, 0, 1, 0, 0, own.Stats.Joints, 0f, 0f, 0f, Array.Empty<string>(), Array.Empty<string>()),
+            // A share the level draws no triangle of keeps the formed mesh's rest record: the support set needs a vertex.
+            Rest = n == 0 ? own.Rest : new BodyRestGeometry(apex, bounds, bounds, bounds, BodyMesher.SupportSet(pos, bones, weights, _ => true, BodyMesher.MissSupportCount), own.Rest.Rim),
+        };
+        return (arrays, kinds, bands, part);
+    }
+
+    /// <summary>Whether the formed piece holds a vertex at level <paramref name="li"/> (a detail level it was never meshed at
+    /// holds none).</summary>
+    private static bool HasVertex(PieceMesh formed, int li)
+        => li <= 2 ? formed.Lods[li] is { Positions.Length: > 0 } : formed.LevelOf(PeopleMesh.LevelLetters[li]) is { Arrays.Positions.Length: > 0 };
+
+    /// <summary>The formed level <see cref="Share"/> reads colour from when level <paramref name="li"/> holds no vertex: the
+    /// nearest finer level that holds one (v, h, 0, 1, 2 is finest first), else the nearest coarser; null when none does.</summary>
+    private static int? ColourLevelOf(PieceMesh formed, int li)
+    {
+        static int Fineness(int l) => l switch { 4 => 0, 3 => 1, _ => 2 + l };
+        var all = Enumerable.Range(0, PeopleMesh.LevelLetters.Count).Where(l => l != li && HasVertex(formed, l)).ToList();
+        var finer = all.Where(l => Fineness(l) < Fineness(li)).OrderByDescending(Fineness).Cast<int?>().FirstOrDefault();
+        return finer ?? all.Where(l => Fineness(l) > Fineness(li)).OrderBy(Fineness).Cast<int?>().FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Request AR3-5 for a layered piece the emitter does not draw (a rigid gauntlet, a bracer, an elbow or toe cop, a
+    /// lame): LOD1 or LOD2 that meshed NOTHING while a finer LOD did takes the nearest finer LOD's arrays, said once, so
+    /// the far figure keeps its forearms and hands (the read ladder's far rung: an armless knight is not the heavy
+    /// bracket). The same mesh object when nothing is empty. Fidelity first: a far level drawn at a finer level's count is
+    /// a budget line, never a cut.
+    /// </summary>
+    private PieceMesh FilledFromFiner(PieceMesh m, List<string> notices)
+    {
+        int? FromOf(int li) => m.Lods[li] is { Positions.Length: 0 }
+            ? Enumerable.Range(0, li).Reverse().Where(f => m.Lods[f] is { Positions.Length: > 0 }).Cast<int?>().FirstOrDefault()
+            : null;
+        var from = new int?[3];
+        for (var li = 1; li <= 2; li++) from[li] = FromOf(li);
+        if (from[1] is null && from[2] is null) return m;
+        var lods = (BodyArrays?[])m.Lods.Clone();
+        var kinds = (byte[]?[])m.Kinds.Clone();
+        var bands = (byte[]?[])m.Bands.Clone();
+        var eps = (float[])m.Epsilon.Clone();
+        for (var li = 1; li <= 2; li++)
+        {
+            if (from[li] is not { } f) continue;
+            Notice(notices, $"[conformal] {m.Piece.PieceId} ({m.Recipe.EnemyId}): LOD{li} meshes nothing; drawn from LOD{f} (request AR3-5)");
+            lods[li] = lods[f]; kinds[li] = kinds[f]; bands[li] = bands[f]; eps[li] = eps[f];
+        }
+        var mesh = new PieceMesh(m.Piece, m.Muted, m.MasksUnder, m.FirstPerson, m.Recipe, Config, lods, kinds, bands, eps) { Layered = m.Layered };
+        foreach (var letter in PeopleMesh.LevelLetters)
+        {
+            var li = PeopleMesh.LevelIndex(letter);
+            if (li > 2 && m.LevelOf(letter) is { } slot) mesh.SetLevel(letter, slot);
+            var topoFrom = li is 1 or 2 && from[li] is { } f ? PeopleMesh.LevelLetters[f] : letter;
+            if (m.TopologyOf(topoFrom) is { } t) mesh.SetTopology(letter, t);
+            var inputs = m.InputsOf(letter);
+            if (!ReferenceEquals(inputs, DetailInputs.None)) mesh.SetDetailInputs(letter, inputs.Edges, inputs.Records);
+        }
+        return mesh;
+    }
+
+    /// <summary>
+    /// The coverage mask (row W1, the W1 half of request AR2b-3): the triangles of <paramref name="inner"/> at level
+    /// <paramref name="li"/> that a CONFORMAL piece removes. An inner vertex is covered when, read on a part the outer
+    /// layer covers, it lies at least one inner cell INSIDE the coverage edge (so every triangle the rim could leave in
+    /// sight is kept, and depth hides it) and no farther off that part's bare surface than the outer layer's own t there
+    /// (so a hang that flares past the layer, or a piece of a lower stratum standing outside it, is never removed: what
+    /// is not under the surface stays drawn). A triangle is removed when all three corners are covered. Cached under (the
+    /// outer level recipe's hash, the level, <see cref="ConformalMaskBase"/> + <see cref="ConformalVersion"/>).
+    /// </summary>
+    internal ulong[] CutCoverageMask(PieceMesh outer, ConformalSource cs, PeopleMesh inner, int li)
+    {
+        var a = inner.LevelArrays(li);
+        var tris = TriangleList(a);
+        var bits = new ulong[(tris.Length / 3 + 63) / 64];
+        var unit = inner.LevelRecipe(li).Unit;
+        var cellTiles = LevelCellTiles(inner, li);
+        var margin = float.IsFinite(cellTiles) ? cellTiles / Math.Max(1e-6f, unit) : 0.02f;
+        // Every loft part near the vertex is read (not only the covered ones), and the reading goes through
+        // ConformalLayer.Eval, the drawn surface's own rule: its t stands on the OUTERMOST reading of the stack over every
+        // host, so the mask and the surface agree at a join (the torso and its trapezius companion read different t).
+        var parts = cs.Geo.Parts.Where(kv => kv.Value is LoftDef).Select(kv => kv.Key).OrderBy(k => k, StringComparer.Ordinal).ToArray();
+        var inside = new bool[a.Positions.Length];
+        // The BASE BODY carries its mesher parts per vertex: it is read by the SURFACE's
+        // own rule (ConformalBase.ReadingsOf), exactly the readings the conformal surface was cut on, so a vertex is masked
+        // only where the surface covers it (W1-fix measurement 12: the crotch vertices the mesher gives to the torso, past its
+        // end, were masked by the chausses through a leg reading the surface never makes, and the body opened there).
+        var topo = inner.TopologyOf(PeopleMesh.LevelLetters[li]);
+        var recipe = inner.LevelRecipe(li);
+        var exact = cs.Kit is not null && inner is BaseMesh && topo is not null && topo.VertexPart.Length == a.Positions.Length;
+        Parallel.For(0, inside.Length, _par, v =>
+        {
+            var p = a.Positions[v] / unit;
+            if (exact)
+            {
+                var er = ConformalBase.ReadingsOf(cs.Kit!, cs.Race, cs.Geo, cs.Canon, recipe, topo!.VertexPart[v],
+                                                  v < topo.VertexSecond.Length ? topo.VertexSecond[v] : -1, p);
+                if (er.Length == 0) return;
+                var ee = ConformalLayer.Eval(cs.Asset, cs.Look, cs.Cover, null, er);
+                if (ee.Host >= 0 && ee.C >= margin && er[ee.Host].DSurf <= ee.T) inside[v] = true;
+                return;
+            }
+            // Any other inner (a formed piece, a conformal share: no base part owns its vertices): the part it lies on and its joins.
+            var all = new List<ConformalBase.Reading>(4);
+            foreach (var h in parts)
+                if (cs.Reach.Near(h, p)) all.Add(ConformalBase.On(cs.Geo, cs.Canon, h, p));
+            if (all.Count == 0) return;
+            // The SURFACE's reading (W1-fix): the vertex is read on the part it lies on (the reading nearest its bare surface)
+            // and on another part only across a join of it, each through its shell host (a companion clamped, as the surface
+            // reads it), never on a neighbour across a gap: read on every part, the left chausses masked the right knee's
+            // inner face, which only the right chausses covers.
+            var own = all.OrderBy(r => Math.Abs(r.DSurf)).ThenBy(r => r.Part, StringComparer.Ordinal).First();
+            var hosts = new List<(string H, bool Companion)>(2);
+            void AddHost(string part)
+            {
+                var h = cs.Kit is null ? part : LayerGeometry.CompanionOf(cs.Kit, cs.Race, part) ?? part;
+                if (cs.Geo.Parts.TryGetValue(h, out var hd) && hd is LoftDef && hosts.All(x => x.H != h)) hosts.Add((h, h != part));
+                // ROW W2: a companion is also read on itself, unclamped, as the surface's rule reads it
+                // (ConformalBase.ReadingsOf), so a cover cell written on the companion masks what it draws over.
+                if (h != part && cs.Geo.Parts.TryGetValue(part, out var pd) && pd is LoftDef && hosts.All(x => x.H != part)) hosts.Add((part, false));
+            }
+            AddHost(own.Part);
+            foreach (var r in all)
+                if (r.Part != own.Part && (cs.Kit is null || ConformalBase.OtherSideOfAJoin(cs.Kit, cs.Race, cs.Geo, cs.Canon, own.Part, r.Part, p)))
+                    AddHost(r.Part);
+            if (hosts.Count == 0) return;
+            var rs = hosts.Select(x => ConformalBase.On(cs.Geo, cs.Canon, x.H, p, x.Companion)).ToList();
+            var e = ConformalLayer.Eval(cs.Asset, cs.Look, cs.Cover, null, rs.ToArray());
+            if (e.Host < 0 || e.C < margin) return;
+            if (rs[e.Host].DSurf <= e.T) inside[v] = true;
+        });
+        for (var t = 0; t < tris.Length / 3; t++)
+            if (inside[tris[3 * t]] && inside[tris[3 * t + 1]] && inside[tris[3 * t + 2]])
+                bits[t >> 6] |= 1UL << (t & 63);
+        return bits;
+    }
+
+    // =================================================================================================================
     // Masking (spec 5.3, D28)
     // =================================================================================================================
 
@@ -566,9 +1230,139 @@ public sealed class LookAssembler
     /// </summary>
     internal ulong[] MaskAt(PieceMesh outer, PeopleMesh inner, int li)
     {
+        // AR2b (RV4R2-85): a layered occluder's masks are cut by D117's rule and keyed under LayeredMaskVersion; every
+        // revision-3 pair keeps D28's rule under MaskVersion, so a legacy look's keys are exactly the old ones.
+        // Row W1: a conformal surface masks BY COVERAGE (CutCoverageMask), keyed in its own version space.
+        if (outer.MasksUnder && outer.Layered?.Conformal is { } conformal)
+        {
+            // Keyed on the conformal piece's own key (every level's surface key: the formed recipes, the look's stack and the
+            // options), never the formed level hash alone, which a moved stratum or a changed option would leave unchanged.
+            var coverageKey = PieceBuilder.MaskKey(outer.Layered.ConformalKey, li, ConformalMaskBase + ConformalVersion);
+            return inner.Masks.GetOrAdd(coverageKey, _ => CutCoverageMask(outer, conformal, inner, li));
+        }
+        if (LayeredMasker(outer))
+        {
+            var layeredKey = PieceBuilder.MaskKey(outer.LevelRecipe(li).Hash, li, LayeredMaskVersion);
+            return inner.Masks.GetOrAdd(layeredKey, _ => CutLayeredMask(outer, inner, li));
+        }
         var key = PieceBuilder.MaskKey(outer.LevelRecipe(li).Hash, li, MaskVersion);
         return inner.Masks.GetOrAdd(key, _ => CutMask(outer, inner, li));
     }
+
+    /// <summary>Whether <paramref name="p"/> is a LAYERED occluder: a layered piece (it carries its composition) that
+    /// masks (<see cref="MeshLayered"/>: its kind is one of <see cref="LayeredMaskerKinds"/>).</summary>
+    public static bool LayeredMasker(PieceMesh p) => p.MasksUnder && p.Instance is not null;
+
+    /// <summary>
+    /// AR2b (D117, spec 3.8.7): the triangles of <paramref name="inner"/> at level index <paramref name="li"/> that a
+    /// LAYERED occluder removes. Its field is exact - a cut shell's subtract fans are in it, so a vertex in a declared gap
+    /// (an armhole, an elbow pit, a tasset split) lies OUTSIDE it by the gap's own width, and the gap map the outfit
+    /// declares is what the mask sees - so two rules, one per level family:
+    /// <list type="bullet">
+    /// <item><b>LOD0-LOD2, the kappa-cell rule:</b> a vertex v is covered when field_P(v) &lt; 0 (inside P's mass), or when
+    ///   it lies within kappa x cell_l of P's surface AND P's surface stands within that slack OUTWARD of it, along v's own
+    ///   normal: field_P(v) &lt; kappa x cell_l and field_P(v + kappa x cell_l x n_v) &lt; 0 (kappa = layering.maskKappa,
+    ///   0.5; cell_l the level's lattice cell in tiles; n_v the inner mesh's unit normal at v). WHY ALONG THE NORMAL. The
+    ///   slack stands for the facet sag of those levels (FX-2S: 0.037 tiles on a thin shell at LOD1): an outer face that
+    ///   lies over the inner stratum can sag onto it, so a stratum step delta as thin as deltaMin (0.008 plan) would
+    ///   otherwise poke through - and that face is the one the inner normal points at. A gap's WALL stands across the
+    ///   inner surface, never over it; a slack measured in every direction would reach from the wall into the gap and
+    ///   close its margins, and where a cut is built from several subtract forms (AR2a's armhole fan: four slabs of
+    ///   half-height 0.018 plan at 0.024-0.028 spacing) the field inside their union dips to +0.004-0.008 at every joint,
+    ///   so the toy heavy's armhole lost its whole hauberk at LOD0 to the walls and the joints (the step-close pre-check,
+    ///   scratchpad/w13/appendixA/AR2b.md). Measured outward along the normal, the wall and the joints take the exact
+    ///   rule, and a gap wider than one cell (every cut is at least two cells of its level, D175, or masked out of it)
+    ///   shows its whole width, which is the read ladder's own rule.</item>
+    /// <item><b>LOD-H and LOD-V, the exact rule:</b> D28's measured test, field_P(v) &lt; -(eps_P + 0.002 x Unit): at half
+    ///   a cell and finer the facets sit on the field, so the inner stratum is removed only where it is truly inside the
+    ///   outer one, and every gap shows at the width it was cut.</item>
+    /// </list>
+    /// A triangle is removed when all three of its vertices are covered. Cached by <see cref="MaskAt"/> under (P's
+    /// level recipe hash, the level, <see cref="LayeredMaskVersion"/>). A level whose cell is unknown (a mesh read back
+    /// from the disk cache without its report, and no lattice cell on the recipe) takes the exact rule: it masks less,
+    /// never more.
+    /// </summary>
+    private ulong[] CutLayeredMask(PieceMesh outer, PeopleMesh inner, int li)
+    {
+        var a = inner.LevelArrays(li);
+        outer.LevelArrays(li);   // the outer piece must have been meshed at this level: its eps is measured on that mesh
+        var eps = outer.LevelEpsilon(li);
+        var tris = TriangleList(a);
+        var bits = new ulong[(tris.Length / 3 + 63) / 64];
+        if (!float.IsFinite(eps)) return bits;
+        var cellTiles = li <= 2 ? LevelCellTiles(outer, li) : float.NaN;
+        var field = outer.Field;
+        var inside = new bool[a.Positions.Length];
+        if (float.IsFinite(cellTiles))
+        {
+            var slack = (float)(Layering.MaskKappa * cellTiles);
+            Parallel.For(0, inside.Length, _par, v => inside[v] = CoveredWithin(field, a.Positions[v], a.Normals[v], slack));
+        }
+        else
+        {
+            var threshold = -(eps + (float)(MaskMarginPlan * outer.Recipe.Unit));
+            Parallel.For(0, inside.Length, _par, v => inside[v] = field(a.Positions[v]) < threshold);
+        }
+        for (var t = 0; t < tris.Length / 3; t++)
+            if (inside[tris[3 * t]] && inside[tris[3 * t + 1]] && inside[tris[3 * t + 2]])
+                bits[t >> 6] |= 1UL << (t & 63);
+        return bits;
+    }
+
+    /// <summary>
+    /// The kappa-cell rule's vertex test (<see cref="CutLayeredMask"/>, LOD0-LOD2): whether the occluder whose rest MASS
+    /// field is <paramref name="field"/> (tiles, negative inside) covers the inner vertex at <paramref name="p"/> with
+    /// unit normal <paramref name="n"/>: inside the field, or within <paramref name="slack"/> (kappa x cell, tiles) of
+    /// its surface with the field inside at the point <paramref name="slack"/> outward along <paramref name="n"/>. The
+    /// band test comes first so a vertex farther out than the slack never pays the second field evaluation; a vertex in
+    /// the band pays one more. Pure in its arguments, so the parallel loop and a serial recount agree bit for bit.
+    /// </summary>
+    public static bool CoveredWithin(Func<Vector3, float> field, Vector3 p, Vector3 n, float slack)
+    {
+        var f = field(p);
+        if (f < 0f) return true;
+        if (f >= slack) return false;
+        return field(p + n * slack) < 0f;
+    }
+
+    /// <summary>The lattice cell of <paramref name="mesh"/> at level index <paramref name="li"/>, in tiles: the mesher's
+    /// own cell for that level (its topology), else the recipe's piece-mode cell for an LOD, else NaN.</summary>
+    internal static float LevelCellTiles(PeopleMesh mesh, int li)
+    {
+        if (mesh.TopologyOf(PeopleMesh.LevelLetters[li]) is { } t && t.CellPlan > 0f) return t.CellPlan * mesh.LevelRecipe(li).Unit;
+        var r = mesh.LevelRecipe(li);
+        return li <= 2 && r.PieceCells is { } cells && li < cells.Length && cells[li] > 0f ? cells[li] * r.Unit : float.NaN;
+    }
+
+    /// <summary>
+    /// The pair rule (spec 5.3, extended by AR2b for D117): whether the present piece <paramref name="p"/> may mask
+    /// <paramref name="inner"/>.
+    /// <list type="bullet">
+    /// <item>A revision-3 masker (every form a shell or band) masks the base body and the revision-3 pieces of a LOWER kit
+    ///   layer, exactly as before; it never masks a layered piece, whose kit layer is a stratum order, not a kit layer
+    ///   (no comparison between the two numbers means anything).</item>
+    /// <item>A layered occluder masks the base body and every layered piece of a lower stratum, or of a lower ply of its
+    ///   own stratum (D170's order: <see cref="Above"/>); never another mesh of its own asset (the per-part pieces of one
+    ///   cuirass do not cut each other), and never a revision-3 piece (a hair, an emblem on the tabard, an accessory: the
+    ///   semantic hide rules and D183's seats decide those).</item>
+    /// </list>
+    /// </summary>
+    internal static bool CanMask(PieceMesh p, PeopleMesh inner)
+    {
+        if (!p.MasksUnder || ReferenceEquals(p, inner)) return false;
+        var innerPiece = inner as PieceMesh;
+        var under = innerPiece?.Instance;
+        if (p.Instance is not { } over) return under is null && p.Piece.Layer > (innerPiece?.Piece.Layer ?? 0);
+        if (innerPiece is null) return true;
+        return under is not null && Above(over, under);
+    }
+
+    /// <summary>
+    /// Whether layer <paramref name="l"/> lies over <paramref name="a"/>: a higher stratum order, or the same stratum at a
+    /// higher ply (D170). The one rule StrataPlacer's coverage algebra orders by (its internal <c>Above</c>, which this
+    /// assembly cannot reach): restated here, in one line, so masking, AO and exposure order the layers as Core does.
+    /// </summary>
+    public static bool Above(LayerInstance l, LayerInstance a) => l.Ord > a.Ord || l.Ord == a.Ord && l.Ply > a.Ply;
 
     private ulong[] CutMask(PieceMesh outer, PeopleMesh inner, int lod)
     {
@@ -600,6 +1394,187 @@ public sealed class LookAssembler
         => present.Where(p => p.MasksUnder && p.Piece.Layer > innerLayer);
 
     // =================================================================================================================
+    // The paint kind on the base body (row W3; PROPOSAL 3.2 step 2: the base suit)
+    // =================================================================================================================
+
+    /// <summary>The base vertex readings per base level recipe (ConformalBase.ReadingsOf over every vertex): a reading is
+    /// the body's alone, so every look on that body shares it.</summary>
+    private readonly ConcurrentDictionary<ulong, ConformalBase.Reading[][]> _baseReadings = new();
+
+    /// <summary>
+    /// ROW W3: the look's PAINT on its base body (<see cref="SuitPaint"/>), or null when the look has no paint layer in
+    /// stratum <c>under</c> (every look of the game while GearPath is Legacy). For each level the base mesh holds (and whose
+    /// topology it recorded: the readings need the mesher's per-vertex parts), every base vertex is READ as the conformal
+    /// layers read it (<see cref="ConformalBase.ReadingsOf"/>: its dominant part's host and, across a join, the other side's,
+    /// so the suit and every conformal layer agree on what a vertex is), and it is painted when a reading lies inside the
+    /// paint's coverage AFTER the race's keep-outs (<see cref="LayerKeepOuts.Trim"/> with the kit and race, the one resolver
+    /// the fans, the edges and the detail skip read, K1): a Versyn's trailers keep their own skin read. Only the body's own
+    /// regions are painted (torso, neck, arm, hand, leg, foot: never the head, an eye or a vertex no region rule reads),
+    /// and only where the coverage reaches, so a feature part, which no coverage cell names, is never painted.
+    /// <para>THE COLOUR. The paint's <c>surface</c> word is a row of material-palette.json <c>surfaceRoles</c> naming a colour
+    /// role (the suit's: <c>base</c>), resolved in the derived colourway of the paint's material exactly as the piece builder
+    /// resolves a surface word (PieceBuilder.RoleSurfaceColour), then banded by the vertex's slot band and muted for a
+    /// villager as the underlayer is. A word the palette does not hold, or a role the colourway does not colour, is drawn in
+    /// the miss colour with a notice (D21). The finish is the colour's material class row (creature-bodies.json shading):
+    /// the suit reads as matte cloth, never as skin.</para>
+    /// <para>NOT HERE. Paint in <c>worn</c> or <c>over</c> (an inlay, the mon) lies on a LAYER, not the body: one notice per
+    /// such asset, never a silent drop, until a row draws it on its host. The brocade of a heavy suit is its INK record
+    /// (<see cref="AssetField.PaintRecord"/>); drawing it on the body's chart with the ground and figure roles bound is
+    /// the finish assembly's (W11).</para>
+    /// </summary>
+    public SuitPaint? SuitPaintOf(LookRecipe look, BaseMesh baseMesh, PeopleKit kit, GearLayersCatalog layers, List<string> notices)
+    {
+        ArgumentNullException.ThrowIfNull(look);
+        ArgumentNullException.ThrowIfNull(baseMesh);
+        ArgumentNullException.ThrowIfNull(kit);
+        ArgumentNullException.ThrowIfNull(layers);
+        ArgumentNullException.ThrowIfNull(notices);
+        if (look.Layered is not { } layered) return null;
+        var all = layered.Layers.Where(StrataPlacer.IsPaint).OrderBy(l => l.Ord).ThenBy(l => l.Ply).ThenBy(l => l.PieceId, StringComparer.Ordinal).ToList();
+        var said = new List<string>();
+        foreach (var l in all.Where(l => l.Stratum != "under"))
+            said.Add($"[layers] {l.PieceId}: paint in stratum '{l.Stratum}' lies on a layer, not on the body; assembly does not draw it on its host yet (row W3, D21)");
+        var paints = all.Where(l => l.Stratum == "under").ToList();
+        if (paints.Count == 0)
+        {
+            foreach (var n in said) Notice(notices, n);
+            return null;
+        }
+        var body = new LayerBody(look.Race, look.Build, look.Head);
+        var geo = LayerGeometry.Base(kit, body.Race, body.Build, body.Head);
+        var canon = LayerGeometry.Canon(kit, body.Race, body.Build, body.Head);
+        var fit = layers.FitsOff ? null : layers.Config.Fit.GetValueOrDefault(look.Race);
+        // Each paint's coverage, cut per part by the race's keep-outs (the same per-part trim ConformalLayer.TrimmedCover
+        // makes, through the overload that resolves race features: a feature target must cut the suit as it cuts plate).
+        // The untrimmed coverage is kept beside it: a reading inside the untrimmed cells but outside the trimmed ones is one
+        // the keep-outs CUT, and a cut reading stops its vertex (below).
+        var untrimmed = new List<CoverCell>[paints.Count];
+        var covers = paints.Select((a, i) =>
+        {
+            var cells = new List<CoverCell>();
+            untrimmed[i] = [];
+            foreach (var g in a.Cover.GroupBy(c => c.Part, StringComparer.Ordinal))
+            {
+                var on = LayerGeometry.OnPart(geo, g);
+                untrimmed[i].AddRange(on);
+                cells.AddRange(geo.Parts.TryGetValue(g.Key, out var d) && d is LoftDef
+                    ? LayerKeepOuts.Trim(a, g.Key, on, fit, layers.Config, geo, canon, said, kit, body.Race) : on);
+            }
+            return (IReadOnlyList<CoverCell>)cells;
+        }).ToList();
+        // The keep-out cells themselves stop a vertex too. LayerKeepOuts.Trim cuts LOFT cells only (it pads along a loft's
+        // spline), so a cell a race feature resolves on a BLOB companion (a Versyn keep-out on deltoid.X) is never
+        // cut out of the coverage, and since row W2 reads a companion vertex on the companion itself, the suit reached it
+        // there (2 vertices, S2.W3-fix G4). The same rules Trim applies (the paint's stratum; a piece target and a 'yield'
+        // cut nothing), read by the one resolver (AssetField.KeepOutCells, K1).
+        var stops = paints.Select(a =>
+        {
+            var cells = new List<CoverCell>();
+            foreach (var k in fit?.KeepOuts ?? [])
+            {
+                if (k.Strata is { Count: > 0 } strata && !strata.Contains(a.Stratum, StringComparer.Ordinal)) continue;
+                if (k.Mode == "yield" || k.Of.StartsWith("piece:", StringComparison.Ordinal)) continue;
+                cells.AddRange(AssetField.KeepOutCells(k.Of, layers.Config, kit, body.Race, geo, canon, out _));
+            }
+            return cells;
+        }).ToList();
+        var colours = new Color[paints.Count][];
+        var finish = new (byte, byte, byte)[paints.Count];
+        for (var i = 0; i < paints.Count; i++) (colours[i], finish[i]) = PaintColour(paints[i], look.Muted, said);
+        var byLevel = new int[]?[PeopleMesh.LevelLetters.Count];
+        for (var li = 0; li < byLevel.Length; li++)
+        {
+            var letter = PeopleMesh.LevelLetters[li];
+            if (li <= 2 ? baseMesh.Lods[li] is null : baseMesh.LevelOf(letter) is null) continue;
+            if (baseMesh.TopologyOf(letter) is not { } topo)
+            {
+                said.Add($"[layers] {look.MeshKey:x16}: the base body's level {letter} carries no topology (a mesh read back from the disk cache), so its paint cannot be read there; drawn unpainted (row W3, D21)");
+                continue;
+            }
+            var recipe = baseMesh.LevelRecipe(li);
+            var arrays = baseMesh.LevelArrays(li);
+            var kinds = baseMesh.LevelKinds(li);
+            var readings = _baseReadings.GetOrAdd(recipe.Hash, _ =>
+            {
+                var n = arrays.Positions.Length;
+                var r = new ConformalBase.Reading[n][];
+                Parallel.For(0, n, _par, v => r[v] = ConformalBase.ReadingsOf(kit, body.Race, geo, canon, recipe,
+                    v < topo.VertexPart.Length ? topo.VertexPart[v] : -1, v < topo.VertexSecond.Length ? topo.VertexSecond[v] : -1,
+                    arrays.Positions[v] / recipe.Unit));
+                return r;
+            });
+            var at = new int[arrays.Positions.Length];
+            Parallel.For(0, at.Length, _par, v =>
+            {
+                at[v] = -1;
+                if (!Paintable((PeopleVertexKind)kinds[v])) return;
+                // The outermost paint holding the vertex wins (canonical order, so the last that holds it). A paint holds a
+                // vertex when one of its readings lies in the paint's trimmed coverage and NONE lies where the keep-outs cut
+                // that coverage: a keep-out is a stop for the whole vertex, not for one reading of it. Since row W2 a
+                // companion vertex (the trapezius) is also read on the companion itself (ConformalBase.ReadingsOf, request
+                // W2-1 item 3), and a race feature's cells sit on the host (the torso), so without this the suit reached
+                // into a Versyn feature's keep-out cell through the vertex's traps reading (26 vertices, S2.W3-fix G4). A reading in a keep-out
+                // cell itself (stops, above) is cut in the same way.
+                for (var i = 0; i < paints.Count; i++)
+                {
+                    var held = false;
+                    var cut = false;
+                    foreach (var rd in readings[v])
+                    {
+                        if (LayerCoverage.Contains(covers[i], rd.Part, rd.S, rd.Theta)) held = true;
+                        else if (LayerCoverage.Contains(untrimmed[i], rd.Part, rd.S, rd.Theta)) cut = true;
+                        if (LayerCoverage.Contains(stops[i], rd.Part, rd.S, rd.Theta)) cut = true;
+                    }
+                    if (held && !cut) at[v] = i;
+                }
+            });
+            byLevel[li] = at;
+        }
+        foreach (var n in said) Notice(notices, n);
+        return new SuitPaint(paints, byLevel, colours, finish, covers, said);
+    }
+
+    /// <summary>The base regions a garment may repaint (the body's own surface; never the head, an eye or an unread vertex).</summary>
+    private static bool Paintable(PeopleVertexKind k)
+        => k is PeopleVertexKind.Torso or PeopleVertexKind.Neck or PeopleVertexKind.Arm or PeopleVertexKind.Hand
+             or PeopleVertexKind.Leg or PeopleVertexKind.Foot;
+
+    /// <summary>A paint's colour per slot band (the last entry unbanded) and its material class's finish bytes.</summary>
+    private (Color[] Bands, (byte, byte, byte) Finish) PaintColour(LayerInstance paint, bool muted, List<string> notices)
+    {
+        string hex;
+        string mat;
+        if (!Palette.SurfaceRoles.TryGetValue(paint.Surface, out var row))
+        {
+            notices.Add($"[layers] {paint.PieceId}: paint surface '{paint.Surface}' is no row of material-palette.json surfaceRoles; drawn in the miss colour (D21)");
+            (hex, mat) = (Palette.Flair.Miss, "matte");
+        }
+        else if (row.Fixed is { } fixedWord)
+            (hex, mat) = fixedWord == "void" ? (Palette.Void, "matte")
+                : Palette.Fixed.TryGetValue(fixedWord, out var f) ? (f.Hex, f.Mat) : (Palette.Flair.Miss, "matte");
+        else if (row.Colour is { } role && Palette.ColourwayFor(paint.Material)[role] is { } rc && rc.Source is not ("unknown" or "miss"))
+            (hex, mat) = (rc.Albedo, rc.Mat);
+        else
+        {
+            notices.Add($"[layers] {paint.PieceId}: paint surface '{paint.Surface}' bakes colour role '{row.Colour}', which the derived colourway of '{paint.Material}' does not colour; drawn in the miss colour (D21)");
+            (hex, mat) = (Palette.Flair.Miss, "matte");
+        }
+        // D20, as the underlayer: a villager's paint is muted (its role colour is not identity).
+        if (muted) hex = RoleTints.Mute(hex, Muted);
+        var bands = new Color[Kit.VisualSlots.Count + 1];
+        for (var b = 0; b < bands.Length; b++)
+        {
+            var k = b < Kit.VisualSlots.Count && Palette.ValueBands.TryGetValue(Kit.VisualSlots[b], out var band) ? band : 1.0;
+            var c = LookColor.FromHex(hex).ScaleValue(k);
+            bands[b] = new Color((float)c.R, (float)c.G, (float)c.B, 1f);
+        }
+        if (!Enum.TryParse<MatClass>(mat, ignoreCase: true, out var mc)) mc = MatClass.Matte;
+        Config.Shading.Materials.TryGetValue(mc, out var mp);
+        mp ??= new BodyConfig.MaterialParams();
+        return (bands, (BodyMesher.Unorm8(mp.Rough), BodyMesher.Unorm8(mp.Spec), BodyMesher.Unorm8(mp.Metal)));
+    }
+
+    // =================================================================================================================
     // Assembly (spec 5.5)
     // =================================================================================================================
 
@@ -617,10 +1592,20 @@ public sealed class LookAssembler
     public BodyArrays Assemble(LookRecipe look, BaseMesh baseMesh, IReadOnlyList<PieceMesh> pieces, int lod,
                                out IReadOnlyList<string> notices, out AssemblySources sources)
     {
+        if (lod is < 0 or > 2) baseMesh.Lod(lod);   // the old message for an LOD that is not one of the three
+        return Assemble(look, baseMesh, pieces, lod, null, out notices, out sources);
+    }
+
+    /// <summary>As above with the look's <paramref name="paint"/> on the base body (row W3, <see cref="SuitPaintOf"/>), at
+    /// any LEVEL INDEX the meshes hold (0-2 the LODs, 3 LOD-H, 4 LOD-V); a null paint at LOD0-LOD2 is the overload above,
+    /// byte for byte.</summary>
+    public BodyArrays Assemble(LookRecipe look, BaseMesh baseMesh, IReadOnlyList<PieceMesh> pieces, int lod, SuitPaint? paint,
+                               out IReadOnlyList<string> notices, out AssemblySources sources)
+    {
         var ordered = InLookOrder(look, baseMesh, pieces);
         var list = new List<string>();
-        if (lod is < 0 or > 2) baseMesh.Lod(lod);   // the old message for an LOD that is not one of the three
-        var arrays = Build(look, baseMesh, ordered, ordered, lod, list, armsOnly: false, finish: true, out sources);
+        if (lod is < 0 or > 4) throw new ArgumentOutOfRangeException(nameof(lod), lod, "a people level index is 0-4");
+        var arrays = Build(look, baseMesh, ordered, ordered, lod, list, armsOnly: false, finish: true, out sources, paint);
         var budgets = Kit.Budgets.LookVerts;
         if (lod < budgets.Count && arrays.Positions.Length > budgets[lod])
             list.Add(string.Create(CultureInfo.InvariantCulture,
@@ -677,23 +1662,118 @@ public sealed class LookAssembler
         // A tiered piece's key names its tier, stratum and ply too (F2d): two layered pieces that differ only there are
         // two meshes. An untiered piece's key is exactly the old one.
         static string Key(LookPiece p) => p.Tier > 0 ? $"{p.PieceId}@{p.Material}#{p.Param}#t{p.Tier}:{p.Stratum}:{p.Ply}" : $"{p.PieceId}@{p.Material}#{p.Param}";
-        var byKey = new Dictionary<string, PieceMesh>(StringComparer.Ordinal);
-        foreach (var m in pieces) byKey.TryAdd(Key(m.Piece), m);
+        // AR2b: a LAYERED piece may arrive as several meshes (one per covered part of an asset with subtract fans, fact
+        // 167, and its edge-module pieces, D177), all built for the same look piece: every one handed in is drawn, in
+        // recipe-id order (so the hand-in order never reaches the mesh), each handed-in object once. A revision-3 piece
+        // keeps its one mesh, the first handed in, exactly as before.
+        var byKey = new Dictionary<string, List<PieceMesh>>(StringComparer.Ordinal);
+        foreach (var m in pieces)
+        {
+            if (!byKey.TryGetValue(Key(m.Piece), out var list)) byKey[Key(m.Piece)] = list = new List<PieceMesh>();
+            if (list.Count == 0 || m.Instance is not null && !list.Any(x => ReferenceEquals(x, m))) list.Add(m);
+        }
         var ordered = new List<PieceMesh>(look.Pieces.Count);
         foreach (var p in look.Pieces)
         {
-            if (!byKey.TryGetValue(Key(p), out var m))
+            // Row W3: a PAINT layer's look piece meshes nothing (LayerBuilder builds no form for it; its colour reaches the
+            // body through SuitPaintOf), so no mesh is expected for it and none is drawn.
+            if (p.Source?.Instance is { } inst && StrataPlacer.IsPaint(inst)) continue;
+            if (!byKey.TryGetValue(Key(p), out var meshes))
                 throw new ArgumentException($"no mesh was handed in for the look's piece {Key(p)}", nameof(pieces));
-            // A piece is meshed on its build's lattice and, when it reads the head, for one head (spec 5.2): its recipe id
-            // names both (PieceBuilder.RecipeId), so a piece of another build or head can never be concatenated here.
-            if (!m.Recipe.EnemyId.StartsWith($"{prefix}{look.Head}.", StringComparison.Ordinal) &&
-                !m.Recipe.EnemyId.StartsWith($"{prefix}-.", StringComparison.Ordinal))
-                throw new ArgumentException($"piece {Key(p)} was built as {m.Recipe.EnemyId}, not for the look's {look.Race}.{look.Build}.{look.Head}", nameof(pieces));
-            if (m.Muted != look.Muted)
-                throw new ArgumentException($"piece {Key(p)} was baked {(m.Muted ? "muted" : "unmuted")} but the look is {(look.Muted ? "muted" : "unmuted")} (D20, D29)", nameof(pieces));
-            ordered.Add(m);
+            var drawn = meshes.Count == 1 ? meshes : meshes.OrderBy(m => m.Recipe.EnemyId, StringComparer.Ordinal).ToList();
+            for (var i = 1; i < drawn.Count; i++)
+                if (drawn[i].Recipe.EnemyId == drawn[i - 1].Recipe.EnemyId)
+                    throw new ArgumentException($"two meshes of the look's piece {Key(p)} share the recipe id {drawn[i].Recipe.EnemyId}; a layered piece's meshes are told apart by their ids", nameof(pieces));
+            foreach (var m in drawn)
+            {
+                // A piece is meshed on its build's lattice and, when it reads the head, for one head (spec 5.2): its
+                // recipe id names both (PieceBuilder.RecipeId), so a piece of another build or head can never be
+                // concatenated here.
+                if (!m.Recipe.EnemyId.StartsWith($"{prefix}{look.Head}.", StringComparison.Ordinal) &&
+                    !m.Recipe.EnemyId.StartsWith($"{prefix}-.", StringComparison.Ordinal))
+                    throw new ArgumentException($"piece {Key(p)} was built as {m.Recipe.EnemyId}, not for the look's {look.Race}.{look.Build}.{look.Head}", nameof(pieces));
+                if (m.Muted != look.Muted)
+                    throw new ArgumentException($"piece {Key(p)} was baked {(m.Muted ? "muted" : "unmuted")} but the look is {(look.Muted ? "muted" : "unmuted")} (D20, D29)", nameof(pieces));
+                // D177: an edge-module piece is drawn only in a look that leaves its edge exposed (the exposed edges'
+                // module pieces are chosen HERE, at assembly, from Core's coverage algebra; a covered edge's piece,
+                // built for another look, is simply not drawn).
+                if (m.Layered?.EdgeModuleOf is { } edge && !EdgeIsExposed(look, m, edge)) continue;
+                ordered.Add(m);
+            }
         }
         return ordered;
+    }
+
+    /// <summary>The index in look.Pieces of the piece each drawn mesh belongs to (AssemblySources.Piece's map).</summary>
+    private static int[] PieceIndices(LookRecipe look, IReadOnlyList<PieceMesh> drawn)
+    {
+        var at = new Dictionary<LookPiece, int>();
+        for (var i = 0; i < look.Pieces.Count; i++) at.TryAdd(look.Pieces[i], i);
+        return drawn.Select(m => at.TryGetValue(m.Piece, out var i) ? i : -1).ToArray();
+    }
+
+    // =================================================================================================================
+    // AR2b: exposure, resolved at assembly (D177, spec 3.8.4, 3.8.7)
+    // =================================================================================================================
+
+    /// <summary>
+    /// The published edges of a LAYERED mesh that <paramref name="look"/> leaves exposed: Core's coverage algebra
+    /// (<see cref="StrataPlacer.ExposedEdges"/>: an edge is covered when every sample of it lies inside an upper stratum's
+    /// or upper ply's coverage) over the asset's traces (<see cref="LayeredPieceInfo.Traces"/>), against the one
+    /// <see cref="LayeredLook"/> THIS look was finished with. Null when the mesh is not layered, carries no traces, or the
+    /// look has no layered composition (the caller then treats every edge as exposed, as for a lone asset). Pure: the same
+    /// look and mesh give the same set; the mesh's chart and recipe are never read, so a helmet swap changes this set and
+    /// nothing that was meshed (T99).
+    ///
+    /// WHY THE LOOK'S, NEVER THE MESH'S. A mesh is cached by its piece's key, which carries no exposure (D177), so one
+    /// cuirass mesh serves every look that wears it - under a great helm and under none. The composition the mesh was
+    /// first built with (its piece's Source) is therefore some OTHER look's; the look being assembled is the only one that
+    /// knows what lies over the asset now, and its instance of the asset is read from it by piece id.
+    /// </summary>
+    public static IReadOnlySet<string>? ExposedEdges(LookRecipe look, PieceMesh mesh)
+    {
+        ArgumentNullException.ThrowIfNull(look);
+        ArgumentNullException.ThrowIfNull(mesh);
+        if (LookLayered(look, mesh) is not { } at || mesh.Layered is not { Traces.Count: > 0 } info) return null;
+        return new HashSet<string>(StrataPlacer.ExposedEdges(at.Instance, at.Look, info.Traces), StringComparer.Ordinal);
+    }
+
+    /// <summary>The look's own resolved layered look and its instance of the mesh's asset (by piece id), else the mesh's
+    /// own composition; null for a revision-3 mesh.</summary>
+    private static (LayeredLook Look, LayerInstance Instance)? LookLayered(LookRecipe look, PieceMesh mesh)
+    {
+        if (mesh.Instance is not { } own) return null;
+        if (look.Layered is { } layered) return (layered, layered.ByPiece(mesh.Piece.PieceId) ?? own);
+        return mesh.Piece.Source?.Look is { } first ? (first, own) : null;
+    }
+
+    private static bool EdgeIsExposed(LookRecipe look, PieceMesh module, string edge)
+    {
+        if (LookLayered(look, module) is not { } at) return true;
+        var trace = module.Layered?.Traces.FirstOrDefault(t => t.Name == edge);
+        if (trace is null) return true;   // a module piece that cannot say which edge it dresses is drawn (loud, never hidden)
+        return StrataPlacer.ExposedEdges(at.Instance, at.Look, [trace]).Count > 0;
+    }
+
+    /// <summary>
+    /// The exposure PLAN of a look (D177; T99): for every layered mesh with traces, in draw order, each published edge
+    /// and whether this look leaves it exposed. The edge-module pieces a look needs are exactly the exposed entries
+    /// (the caller builds each through LayerBuilder.EdgeModules, keyed by (asset recipe hash, edge, exposure), and hands
+    /// them back with <see cref="LayeredPieceInfo.EdgeModuleOf"/> set); a covered entry needs none. Pure, and it never
+    /// reads a mesh's geometry, so comparing the plans of two looks says which edge pieces a slot swap re-chooses and
+    /// shows it re-meshes no shell.
+    /// </summary>
+    public static IReadOnlyList<(string PieceId, string Edge, bool Exposed)> ExposurePlan(LookRecipe look, IReadOnlyList<PieceMesh> meshes)
+    {
+        ArgumentNullException.ThrowIfNull(look);
+        ArgumentNullException.ThrowIfNull(meshes);
+        var plan = new List<(string, string, bool)>();
+        foreach (var m in meshes)
+        {
+            if (m.Layered?.EdgeModuleOf is not null || ExposedEdges(look, m) is not { } exposed) continue;
+            foreach (var t in m.Layered!.Traces) plan.Add((m.Piece.PieceId, t.Name, exposed.Contains(t.Name)));
+        }
+        return plan;
     }
 
     /// <summary>
@@ -705,14 +1785,14 @@ public sealed class LookAssembler
     /// assembles byte for byte as before whatever <paramref name="finish"/> says (T83).
     /// </summary>
     private BodyArrays Build(LookRecipe look, BaseMesh baseMesh, IReadOnlyList<PieceMesh> drawn, IReadOnlyList<PieceMesh> maskers,
-                             int lod, List<string> notices, bool armsOnly, bool finish, out AssemblySources sources)
+                             int lod, List<string> notices, bool armsOnly, bool finish, out AssemblySources sources, SuitPaint? paint = null)
     {
         var baseArrays = baseMesh.LevelArrays(lod);
         var parts = new List<(PeopleMesh Mesh, PieceMesh? Piece, ulong[] Removed)>
         {
-            (baseMesh, null, Removed(baseMesh, 0, maskers, lod)),
+            (baseMesh, null, Removed(baseMesh, maskers, lod)),
         };
-        foreach (var p in drawn) parts.Add((p, p, Removed(p, p.Piece.Layer, maskers, lod)));
+        foreach (var p in drawn) parts.Add((p, p, Removed(p, maskers, lod)));
 
         var sub = Substitution(look, baseMesh.Recipe, notices);
         var slotCodeOf = new Dictionary<PieceMesh, byte>();
@@ -776,6 +1856,14 @@ public sealed class LookAssembler
         if (look.Muted && baseArrays.FlameIndicesCcw.Length > 0) baseFilm = [.. baseArrays.FlameIndicesCcw];
         var mutedFilm = new Dictionary<Color, Color>();
 
+        // AR2b (D130, spec 5.12.8): the inter-layer contact AO of a LAYERED look, at LOD-H, LOD0 and LOD1 (LOD2 skips it),
+        // with the finish (the assembly-time rewrites; the legacy-bytes switch leaves it out with them). Each mesh's own
+        // pairs, combined by min, then by min again with the AO its own recipe baked (COLOR.a): order-free. A look with
+        // no layered piece meets none of it and assembles byte for byte as before.
+        var interAo = new byte[]?[parts.Count];
+        if (finish && lod is 0 or 1 or 3 && drawn.Any(p => p.Instance is not null))
+            for (var m = 0; m < parts.Count; m++) interAo[m] = InterAoOf(parts.Select(x => x.Mesh).ToList(), m, lod);
+
         for (var m = 0; m < parts.Count; m++)
         {
             var (mesh, piece, _) = parts[m];
@@ -793,16 +1881,34 @@ public sealed class LookAssembler
                 nor[o] = a.Normals[v];
                 var c = a.Colors[v];
                 var kind = (PeopleVertexKind)kinds[v];
-                if (piece is null)
+                var painted = piece is null && paint is not null ? paint.PaintAt(lod, v) : -1;
+                if (painted >= 0)
+                {
+                    // Row W3: the base suit repaints the body inside its coverage (the keep-outs already cut out of it):
+                    // its colour role at the vertex's slot band, the baked AO kept.
+                    var pc = paint!.ColourOf(painted, bandIx[v]);
+                    c = new Color(pc.R, pc.G, pc.B, c.A);
+                }
+                else if (piece is null)
                 {
                     c = sub.Base(kind, bandIx[v], c);
                     if (baseFilm is not null && baseFilm.Contains(v)) c = MutedFilm(mutedFilm, c);
                 }
                 else if (kind == PeopleVertexKind.Hair) c = sub.HairAt(c.A);
                 else if (kind is PeopleVertexKind.Skin or PeopleVertexKind.Accent) c = sub.Feature(bandIx[v], c);
+                if (interAo[m] is { } ao && ao[v] < InterLayerAo.Open && ao[v] / 255f < c.A) c = new Color(c.R, c.G, c.B, ao[v] / 255f);
                 col[o] = c;
                 Array.Copy(a.Custom0, v * 4, c0, o * 4, 4);
                 Array.Copy(a.Custom1, v * 4, c1, o * 4, 4);
+                if (painted >= 0)
+                {
+                    // The suit's finish is its cloth class's, never the skin's: no emit, its roughness, specular and metal.
+                    var (pr, ps, pm) = paint!.FinishOf(painted);
+                    c0[o * 4] = 0;
+                    c0[o * 4 + 1] = pr;
+                    c0[o * 4 + 2] = ps;
+                    c1[o * 4 + 3] = pm;
+                }
                 Array.Copy(a.Bones, v * 4, bones, o * 4, 4);
                 Array.Copy(a.Weights, v * 4, weights, o * 4, 4);
                 // Step 4, the people layout's flair mask: the armor glint's slot code on an armor piece's body, trim and
@@ -855,7 +1961,8 @@ public sealed class LookAssembler
                                       br.HurtboxRadius > 0f ? reach / br.HurtboxRadius : 0f,
                                       clamps.Distinct(StringComparer.Ordinal).ToArray(),
                                       meshNotices.Distinct(StringComparer.Ordinal).ToArray());
-        sources = new AssemblySources(srcMesh, srcVertex);
+        var pieceOf = PieceIndices(look, drawn);
+        sources = new AssemblySources(srcMesh, srcVertex) { Piece = srcMesh.Select(m => m < 0 ? -1 : pieceOf[m]).ToArray() };
         return new BodyArrays
         {
             Positions = pos,
@@ -873,6 +1980,62 @@ public sealed class LookAssembler
         };
     }
 
+    /// <summary>
+    /// The inter-layer AO pair rule (D130, spec 5.12.8): whether <paramref name="tapper"/>'s vertices tap
+    /// <paramref name="other"/>'s field. Both directions of every pair of a different layer: an inner piece taps every
+    /// outer piece over it (the contact shade under a surcoat hem) and an outer piece taps every inner piece and the base
+    /// body under it (the dark underside of a skirt edge, a cop's rim over the mail). A revision-3 piece takes part in no
+    /// pair, so a legacy look bakes nothing; two meshes of one asset never pair (they are one surface).
+    /// </summary>
+    internal static bool AoPair(PeopleMesh tapper, PeopleMesh other)
+    {
+        if (ReferenceEquals(tapper, other)) return false;
+        if (tapper is PieceMesh { Instance: null } || other is PieceMesh { Instance: null }) return false;
+        var a = (tapper as PieceMesh)?.Instance;
+        var b = (other as PieceMesh)?.Instance;
+        if (a is null && b is null) return false;
+        if (a is null || b is null) return true;
+        return Above(a, b) || Above(b, a);
+    }
+
+    /// <summary>
+    /// Mesh <paramref name="m"/>'s inter-layer AO at level index <paramref name="li"/> against every mesh of the
+    /// assembly it pairs with (<see cref="AoPair"/>), one byte per vertex of its level arrays, the pairs combined by min;
+    /// null when it pairs with none. Each pair is baked once per (its recipe hash, the other's, the level) and cached on
+    /// the tapping mesh (<see cref="PeopleMesh.InterAo"/>), so a slot swap re-bakes only the pairs it touches.
+    /// </summary>
+    private byte[]? InterAoOf(IReadOnlyList<PeopleMesh> meshes, int m, int li)
+    {
+        var tapper = meshes[m];
+        byte[]? combined = null;
+        for (var n = 0; n < meshes.Count; n++)
+        {
+            if (!AoPair(tapper, meshes[n])) continue;
+            var pair = PairAo(tapper, meshes[n], li);
+            if (combined is null) combined = (byte[])pair.Clone();
+            else InterLayerAo.ApplyMin(combined, pair);
+        }
+        return combined;
+    }
+
+    /// <summary>One cached pair (D130): <paramref name="tapper"/>'s vertices at level index <paramref name="li"/> tapped
+    /// along their normals into <paramref name="occluder"/>'s MASS field, in the look's plan frame (layering.interAo's
+    /// heights are plan units), keyed by <see cref="InterLayerAo.PairKey"/>.</summary>
+    internal byte[] PairAo(PeopleMesh tapper, PeopleMesh occluder, int li)
+    {
+        var key = InterLayerAo.PairKey(tapper.LevelRecipe(li).Hash, occluder.LevelRecipe(li).Hash, li);
+        return tapper.InterAo.GetOrAdd(key, _ =>
+        {
+            var a = tapper.LevelArrays(li);
+            var unit = tapper.Recipe.Unit;
+            var positions = a.Positions.Select(p => p / unit).ToArray();
+            var ou = occluder.Recipe.Unit;
+            var ob = BodyMesher.BoundsOf(occluder.LevelArrays(li).Positions.Select(p => p / ou));
+            var occ = new InterLayerAo.FieldOccluder(occluder.Field, ou, ob, Config.Mesher.Sentinel);
+            return InterLayerAo.Bake(positions, a.Normals, null, [occ], Layering.InterAo, _par);
+        });
+    }
+
     private static BodyArrays WithNotices(BodyArrays a, List<string> extra)
     {
         if (extra.Count == 0) return a;
@@ -882,11 +2045,13 @@ public sealed class LookAssembler
 
     /// <summary>The union of the masks every eligible outer shell casts on one inner mesh (spec 5.3: a triangle is removed
     /// if ANY present outer shell removes it).</summary>
-    private ulong[] Removed(PeopleMesh inner, int innerLayer, IReadOnlyList<PieceMesh> maskers, int lod)
+    private ulong[] Removed(PeopleMesh inner, IReadOnlyList<PieceMesh> maskers, int lod)
     {
         var a = inner.LevelArrays(lod);
         var bits = new ulong[(TriangleCount(a) + 63) / 64];
-        foreach (var p in Maskers(maskers, innerLayer))
+        // CanMask is the pair rule (revision 3's layer test for kit pieces, D117's strata order for layered ones); on a
+        // look with no layered piece it selects exactly the shells Maskers(maskers, layer) selects, in the same order.
+        foreach (var p in maskers.Where(p => CanMask(p, inner)))
         {
             var m = MaskAt(p, inner, lod);
             for (var i = 0; i < bits.Length; i++) bits[i] |= m[i];
@@ -1243,7 +2408,7 @@ public sealed class LookAssembler
         var li = PeopleMesh.LevelIndex(level);
         var ordered = InLookOrder(look, baseMesh, pieces);
         var list = new List<string>();
-        var core = Build(look, baseMesh, ordered, ordered, li, list, armsOnly: false, finish: !options.LegacyBytes, out var sources);
+        var core = Build(look, baseMesh, ordered, ordered, li, list, armsOnly: false, finish: !options.LegacyBytes, out var sources, options.Paint);
         var budgets = Kit.Budgets.LookVerts;
         if (li <= 2 && li < budgets.Count && core.Positions.Length > budgets[li])
             list.Add(string.Create(CultureInfo.InvariantCulture,
@@ -1273,7 +2438,7 @@ public sealed class LookAssembler
         if (recipe.IsMiss) throw new InvalidOperationException($"{recipe.EnemyId} resolved to MISS ({recipe.MissReason})");
         var (arrays, kinds, bands, eps, topology) = MeshAll(recipe, null, _ => PieceClassifier(piece));
         var mesh = new PieceMesh(piece, false, false, false, recipe, Config, arrays, kinds, bands, eps);
-        if (topology is { } t) mesh.SetTopology("0", t);
+        SetTopologies(mesh, topology);
         return mesh;
     }
 
@@ -1332,7 +2497,10 @@ public sealed class LookAssembler
         var meshes = new PeopleMesh[ordered.Count + 1];
         meshes[0] = baseMesh;
         for (var i = 0; i < ordered.Count; i++) meshes[i + 1] = ordered[i];
-        return Channels(meshes, string.Create(CultureInfo.InvariantCulture, $"look {look.MeshKey:x16}"), core, sources, level, options, list);
+        // D177 (AR2b): with no exposure handed in, a layered mesh's exposure is the look's, from Core's coverage algebra
+        // (ExposedEdges); a mesh it says nothing about keeps the default (every published edge exposed).
+        return Channels(meshes, string.Create(CultureInfo.InvariantCulture, $"look {look.MeshKey:x16}"), core, sources, level, options, list,
+                        m => m is PieceMesh pm ? ExposedEdges(look, pm) : null);
     }
 
     /// <summary>
@@ -1342,7 +2510,8 @@ public sealed class LookAssembler
     /// sheet's hosts are charted exactly as a worn piece is.
     /// </summary>
     private PeopleArrays Channels(IReadOnlyList<PeopleMesh> meshes, string who, BodyArrays core, AssemblySources sources,
-                                  string level, PeopleAssemblyOptions options, List<string> list)
+                                  string level, PeopleAssemblyOptions options, List<string> list,
+                                  Func<PeopleMesh, IReadOnlySet<string>?>? lookExposure = null)
     {
         var dl = DetailLevelOf(level);
         var precision = SurfaceChart.PrecisionOf(dl)!.Value;
@@ -1356,7 +2525,7 @@ public sealed class LookAssembler
         for (var m = 0; m < meshes.Count; m++)
         {
             var ch = entries[m].Chart;
-            var exposed = options.Exposure?.Invoke(meshes[m]) ?? new HashSet<string>(ch.EdgeNames, StringComparer.Ordinal);
+            var exposed = options.Exposure?.Invoke(meshes[m]) ?? lookExposure?.Invoke(meshes[m]) ?? new HashSet<string>(ch.EdgeNames, StringComparer.Ordinal);
             z[m] = SurfaceChart.ExposedZ(ch, exposed, entries[m].CellTiles);
         }
 
@@ -1368,7 +2537,7 @@ public sealed class LookAssembler
             offsets[m] = wanted.Count;
             wanted.AddRange(meshes[m].InputsOf(level).Records);
         }
-        var cap = Math.Min(InkRegions.MaxRecords, Details?.Budgets.InkRegionsPerLook ?? InkRegions.MaxRecords);
+        var cap = RegionCap;
         var (table, degraded, over) = InkRegions.Build(wanted, cap, out var map);
         list.AddRange(degraded);
         if (over)
@@ -1650,6 +2819,393 @@ public sealed class LookAssembler
 
 
     // =================================================================================================================
+    // AR2b: the look's budget accounting, the degrade ladder's arbitration and the INK table's look half (spec 3.7.7,
+    // 13.1, 13.2; D119, D129, D176, D187; review 2b RV4R2-50, RV4R2-51; review 2c RV4R2-62, RV4R2-68; note N19)
+    // =================================================================================================================
+    //
+    // FIDELITY FIRST (D187, the owner's rule of 2026-10-16: "the absolute highest fidelity possible ... we can always
+    // downgrade later"). Every number below is a MEASUREMENT printed against its target and former gate; under the
+    // default budgets.mode "report" the arbitration computes every degrade step it WOULD take and prints it, and applies
+    // none; only "enforce" (a downgrade the owner names later) applies them. What stays a gate in either mode is what
+    // KEEPS detail: no T3 or T4 SIL module steps down, no lookCap is met by dropping a bracket or a signature, and the
+    // INK table (a data layout, not a budget) never truncates a field record and never needs an ornament step.
+
+    /// <summary>The words of the three look shares (spec 13.1), in the order the report prints them.</summary>
+    public static readonly IReadOnlyList<string> ShareWords = ["shells", "relief", "sil"];
+
+    /// <summary>
+    /// One look's assembled vertices at one level split by share (spec 13.1, D129): <see cref="Shells"/> the MASS
+    /// vertices of its layered pieces, <see cref="Relief"/> and <see cref="Sil"/> their DETAIL vertices by each part's
+    /// depth at the level (a crease counts as relief; a DETAIL part its builder did not describe counts as relief: counted,
+    /// never dropped), <see cref="Body"/> the base body's, <see cref="Legacy"/> the revision-3 pieces' (hair, emblems,
+    /// accessories, and every piece of a legacy look), <see cref="Unmeasured"/> the vertices of a layered mesh whose
+    /// level topology is unknown (a mesh read back from the disk cache). Counted after masking, before the theta-seam
+    /// split (which copies chart seams only on the channel levels).
+    /// </summary>
+    public sealed record ShareCount(string Level, int Shells, int Relief, int Sil, int Body, int Legacy, int Unmeasured)
+    {
+        public int Total => Shells + Relief + Sil + Body + Legacy + Unmeasured;
+
+        public int Of(string share) => share switch
+        {
+            "shells" => Shells, "relief" => Relief, "sil" => Sil,
+            _ => throw new ArgumentException($"'{share}' is no look share", nameof(share)),
+        };
+    }
+
+    /// <summary>
+    /// The look's vertices at <paramref name="level"/> by share (<see cref="ShareCount"/>): the assembly's own kept
+    /// vertices (the very masks it cuts), each read back to its mesh and part through the level's topology. Pure; no
+    /// rewrite, AO or channel is computed for it.
+    /// </summary>
+    public ShareCount CountShares(LookRecipe look, BaseMesh baseMesh, IReadOnlyList<PieceMesh> pieces, string level)
+    {
+        var li = PeopleMesh.LevelIndex(level);
+        var ordered = InLookOrder(look, baseMesh, pieces);
+        Build(look, baseMesh, ordered, ordered, li, new List<string>(), armsOnly: false, finish: false, out var sources);
+        int shells = 0, relief = 0, sil = 0, body = 0, legacy = 0, unmeasured = 0;
+        var silWord = GearGrammar.DepthWords[(int)GearGrammar.Depth.Sil];
+        for (var o = 0; o < sources.Mesh.Length; o++)
+        {
+            var mi = sources.Mesh[o];
+            if (mi < 0) { body++; continue; }
+            var pm = ordered[mi];
+            if (pm.Instance is null) { legacy++; continue; }
+            if (pm.TopologyOf(level) is not { } topo) { unmeasured++; continue; }
+            var v = sources.Vertex[o];
+            if (v < topo.MassVertexCount) { shells++; continue; }
+            var partId = pm.LevelRecipe(li).Parts[topo.VertexPart[v]].Id;
+            if (pm.Layered?.DetailParts.TryGetValue(partId, out var share) == true && share.DepthAt(level) == silWord) sil++;
+            else relief++;
+        }
+        return new ShareCount(level, shells, relief, sil, body, legacy, unmeasured);
+    }
+
+    /// <summary>
+    /// The budget line of spec 13.2's report-only rows: <c>&lt;row&gt; &lt;measured&gt; target=&lt;t&gt; gate=&lt;g&gt;</c>, then
+    /// <c>over-target</c> and <c>over-gate</c> when the number is over them. <c>OverGate</c> is what an "enforce" reader
+    /// turns red; under "report" the line is a flag for the step close, never a failure.
+    /// </summary>
+    public static (string Line, bool OverTarget, bool OverGate) BudgetLine(string row, long measured, long target, long gate)
+    {
+        var overT = measured > target;
+        var overG = measured > gate;
+        var line = string.Create(CultureInfo.InvariantCulture, $"{row} {measured} target={target} gate={gate}");
+        if (overT) line += " over-target";
+        if (overG) line += " over-gate";
+        return (line, overT, overG);
+    }
+
+    /// <summary>
+    /// The look's share lines (spec 13.1: at LOD0-LOD2 the target and the gate are the same number, the share), one per
+    /// share and level, each a <see cref="BudgetLine"/> named <c>[peoplebudget] look &lt;key&gt; LOD&lt;l&gt; &lt;share&gt;</c>; at
+    /// LOD-H no share is typed (budgets.lookShareH is never written, RA fix 19, and the LOD-H gate is the whole look's,
+    /// LodHBudgetTests), so each share is printed as a measurement with <c>share=unset</c>.
+    /// </summary>
+    public IReadOnlyList<(string Line, bool OverGate)> ShareReport(LookRecipe look, IReadOnlyList<ShareCount> counts)
+    {
+        ArgumentNullException.ThrowIfNull(look);
+        ArgumentNullException.ThrowIfNull(counts);
+        var shares = (Layers?.Budgets ?? LayerBudgets.Defaults).LookShare;
+        var lines = new List<(string, bool)>();
+        foreach (var c in counts)
+        {
+            var li = PeopleMesh.LevelIndex(c.Level);
+            var name = li <= 2 ? $"LOD{li}" : $"LOD-{c.Level.ToUpperInvariant()}";
+            foreach (var w in ShareWords)
+            {
+                var row = string.Create(CultureInfo.InvariantCulture, $"[peoplebudget] look {look.MeshKey:x16} {name} {w}");
+                var list = w == "shells" ? shares.Shells : w == "relief" ? shares.Relief : shares.Sil;
+                if (li <= 2 && li < list.Count)
+                {
+                    var (line, _, overGate) = BudgetLine(row, c.Of(w), list[li], list[li]);
+                    lines.Add((line, overGate));
+                }
+                else lines.Add((string.Create(CultureInfo.InvariantCulture, $"{row} {c.Of(w)} share=unset"), false));
+            }
+            if (c.Unmeasured > 0)
+                lines.Add((string.Create(CultureInfo.InvariantCulture,
+                    $"[peoplebudget] look {look.MeshKey:x16} {name} unmeasured {c.Unmeasured} (a layered mesh without its level topology: not counted by share)"), false));
+        }
+        return lines;
+    }
+
+    /// <summary>One host's details as the arbitration builds them: the placed host, its calls, and which of those calls
+    /// are the outfit idiom's bracket (<c>sil3</c>) and signature (<c>sig4</c>) calls (a subset).</summary>
+    public sealed record DetailHost(DetailBuilder.PlacedForm Host, IReadOnlyList<DetailCall> Calls, IReadOnlyList<DetailCall> Brackets);
+
+    /// <summary>
+    /// What the arbitration came to (D129, spec 3.7.7): the hosts' details as the look draws them (under "report" the
+    /// ladder as written, under "enforce" the degraded ones), every line it printed (the shares, each step taken or that
+    /// would be taken, the lookCap counts, every over line), whether it applied its steps, and the two kinds of failure:
+    /// <see cref="OverGate"/> (a share over: red only under "enforce", D187) and <see cref="DetailLost"/> (a
+    /// detail-keeping rule broken: red in either mode, D187's kept list).
+    /// </summary>
+    public sealed record Arbitration(IReadOnlyList<DetailBuilder.DetailOut> Outs, IReadOnlyList<string> Lines, bool Applied,
+                                     bool OverGate, IReadOnlyList<string> DetailLost)
+    {
+        /// <summary>T52's red under <paramref name="mode"/>: a detail lost always, an over share only when enforced.</summary>
+        public bool Fails(string mode) => DetailLost.Count > 0 || mode == DetailBudgets.Enforce && OverGate;
+    }
+
+    /// <summary>
+    /// THE ARBITRATION (D129, spec 3.7.7; AR2b): a look's details against its RELIEF and SIL shares (spec 13.1) at LOD0,
+    /// LOD1 and LOD2.
+    /// <list type="number">
+    /// <item>Every host is built with no share (the ladder as written) and its DETAIL cost per level is read per instance:
+    ///   the module row's per-instance estimate times the instance's units at each level where its depth is SIL or RELIEF
+    ///   (a crease counted as relief), so the SIL count is exactly the bracket, signature and other outline instances'
+    ///   (spec 13.1's SIL row).</item>
+    /// <item>A level whose RELIEF plus SIL is over relief + sil is shared out among the hosts in proportion to their own
+    ///   cost there (never below a host's own SIL), and each host is rebuilt with its share: the Foundation's own ladder
+    ///   runs (DetailBuilder.Build's degrade steps, in spec 3.7.7's order: back- and side-facing relief to ink, eyelets to
+    ///   ink, rivets a coarser pitch, fringe halved at LOD0, secondary rolls to the edge highlight), each step one
+    ///   <c>[details] degraded</c> line. SIL never steps (no step of the ladder touches it), so a SIL share over prints its
+    ///   overflow; its levers are an FW on its emitter, the shells' share, or an owner question (spec 3.7.7).</item>
+    /// <item>Under <paramref name="mode"/> "report" (the default, D187) the degraded builds are only READ: each step is
+    ///   printed as <c>[details] would degrade ... (report: not applied)</c> and the look keeps every host's ladder as
+    ///   written; under "enforce" the degraded builds are the look's and the steps print as taken.</item>
+    /// <item>lookCap per module kind (spec 3.7.5's last column) counts the DEGRADABLE placements only (kits, surface calls,
+    ///   children and tag rows): a bracket or signature instance never counts against it (spec 3.7.7, RV4R2-51), and is
+    ///   printed apart as never capped. Report-only (a printed count, D187).</item>
+    /// <item>Detail kept, in either mode: every SIL instance of the ladder as written is still SIL at its levels, and
+    ///   every bracket instance is still drawn (<see cref="BracketsKept"/>); a break is <c>DetailLost</c>.</item>
+    /// </list>
+    /// Pure: the same hosts, share and mode give the same lines and outputs.
+    /// </summary>
+    public static Arbitration Arbitrate(IReadOnlyList<DetailHost> hosts, LookShare share, GearDetailsConfig cfg, string mode)
+    {
+        ArgumentNullException.ThrowIfNull(hosts);
+        ArgumentNullException.ThrowIfNull(share);
+        ArgumentNullException.ThrowIfNull(cfg);
+        var lines = new List<string>();
+        var asWritten = hosts.Select(h => DetailBuilder.Build(h.Host, h.Calls, cfg, null)).ToArray();
+        var costs = asWritten.Select(o => DetailCost(o, cfg)).ToArray();
+        var over = new bool[3];
+        var overGate = false;
+        for (var l = 0; l < 3; l++)
+        {
+            var relief = costs.Sum(c => c.Relief[l]);
+            var sil = costs.Sum(c => c.Sil[l]);
+            var (rl, _, _) = BudgetLine($"[peoplebudget] details LOD{l} relief", relief, At(share.Relief, l), At(share.Relief, l));
+            var (sl, _, silOver) = BudgetLine($"[peoplebudget] details LOD{l} sil", sil, At(share.Sil, l), At(share.Sil, l));
+            lines.Add(rl);
+            lines.Add(sl);
+            if (silOver) overGate = true;
+            over[l] = relief + sil > At(share.Relief, l) + At(share.Sil, l);
+        }
+
+        var outs = asWritten;
+        var applied = false;
+        var lost = new List<string>();
+        if (over.Any(o => o))
+        {
+            var degraded = new DetailBuilder.DetailOut[hosts.Count];
+            for (var i = 0; i < hosts.Count; i++)
+            {
+                var host = i;
+                int ShareAt(int l)
+                {
+                    var own = costs[host].Relief[l] + costs[host].Sil[l];
+                    if (!over[l]) return own;
+                    var total = costs.Sum(c => c.Relief[l] + c.Sil[l]);
+                    var allow = At(share.Relief, l) + At(share.Sil, l);
+                    // The host's proportional part of the level's allowance, never below its own SIL: SIL never steps, so
+                    // a share under it could only be met by deleting outline, which the ladder never does.
+                    return Math.Max(costs[host].Sil[l], total > 0 ? (int)((long)allow * own / total) : own);
+                }
+                degraded[i] = DetailBuilder.Build(hosts[i].Host, hosts[i].Calls, cfg, new DetailBuilder.BudgetShare(ShareAt(0), ShareAt(1), ShareAt(2)));
+                foreach (var d in degraded[i].Degraded)
+                    lines.Add(mode == DetailBudgets.Enforce
+                        ? d
+                        : d.Replace("[details] degraded", "[details] would degrade", StringComparison.Ordinal) + " (report: not applied)");
+            }
+            var after = degraded.Select(o => DetailCost(o, cfg)).ToArray();
+            for (var l = 0; l < 3; l++)
+            {
+                var total = after.Sum(c => c.Relief[l] + c.Sil[l]);
+                var allow = At(share.Relief, l) + At(share.Sil, l);
+                if (total <= allow) continue;
+                overGate = true;
+                lines.Add(BudgetLine($"[peoplebudget] details LOD{l} after-ladder", total, allow, allow).Line);
+            }
+            for (var i = 0; i < hosts.Count; i++) lost.AddRange(SilKept(asWritten[i], degraded[i]));
+            if (mode == DetailBudgets.Enforce) { outs = degraded; applied = true; }
+        }
+        lines.AddRange(LookCapLines(hosts, outs, cfg));
+        for (var i = 0; i < hosts.Count; i++) lost.AddRange(BracketsKept(BracketInstances(hosts[i], cfg), outs[i]));
+        lines.AddRange(lost);
+        return new Arbitration(outs, lines, applied, overGate, lost);
+    }
+
+    private static int At(IReadOnlyList<int> list, int l) => l < list.Count ? list[l] : 0;
+
+    /// <summary>A host's DETAIL vertices per level (LOD0-LOD2) split into RELIEF (crease included) and SIL, from each
+    /// instance's depth there and its module row's per-instance estimate times its units.</summary>
+    internal static (int[] Relief, int[] Sil) DetailCost(DetailBuilder.DetailOut o, GearDetailsConfig cfg)
+    {
+        var relief = new int[3];
+        var sil = new int[3];
+        var silW = GearGrammar.DepthWords[(int)GearGrammar.Depth.Sil];
+        var relW = GearGrammar.DepthWords[(int)GearGrammar.Depth.Relief];
+        var crW = GearGrammar.DepthWords[(int)GearGrammar.Depth.Crease];
+        foreach (var i in o.Instances)
+        {
+            if (!cfg.Modules.TryGetValue(i.Module, out var row)) continue;
+            for (var l = 0; l < 3; l++)
+            {
+                var col = 2 + l;   // the ladder's columns: v, lodH, lod0, lod1, lod2
+                if (col >= i.Ladder.Count) continue;
+                var cell = i.Ladder[col];
+                var per = (l == 0 ? row.Budget.Lod0 : l == 1 ? row.Budget.Lod1 : row.Budget.Lod2) * Math.Max(1, i.Units);
+                if (cell.Contains(silW)) sil[l] += per;
+                else if (cell.Contains(relW) || cell.Contains(crW)) relief[l] += per;
+            }
+        }
+        return (relief, sil);
+    }
+
+    /// <summary>Every instance of the ladder as written that is SIL at a level of LOD0-LOD2 must still be SIL there
+    /// (spec 3.7.7: a SIL module that carries the bracket or the signature never steps down, and no step of the ladder
+    /// steps SIL); one line per instance and level that lost it.</summary>
+    internal static IReadOnlyList<string> SilKept(DetailBuilder.DetailOut before, DetailBuilder.DetailOut after)
+    {
+        var silW = GearGrammar.DepthWords[(int)GearGrammar.Depth.Sil];
+        var lost = new List<string>();
+        var afterBy = new Dictionary<string, DetailBuilder.ModuleInstance>(StringComparer.Ordinal);
+        foreach (var a in after.Instances) afterBy.TryAdd(InstanceKey(a), a);
+        foreach (var i in before.Instances)
+            for (var col = 2; col < Math.Min(5, i.Ladder.Count); col++)
+            {
+                if (!i.Ladder[col].Contains(silW)) continue;
+                if (!afterBy.TryGetValue(InstanceKey(i), out var a) || col >= a.Ladder.Count || !a.Ladder[col].Contains(silW))
+                    lost.Add($"[details] {before.HostId}: SIL {InstanceKey(i)} stepped down at LOD{col - 2} (spec 3.7.7: a SIL module never steps down; T52)");
+            }
+        return lost;
+    }
+
+    /// <summary>An instance's identity across two builds of one host: its module, variant, anchor, child depth and index.</summary>
+    internal static string InstanceKey(DetailBuilder.ModuleInstance i)
+        => string.Create(CultureInfo.InvariantCulture, $"{i.Module}.{i.Variant}@{i.Anchor}#{i.ChildDepth}.{i.Index}");
+
+    /// <summary>The bracket and signature instances of one host: its <see cref="DetailHost.Brackets"/> calls built alone on
+    /// it (placement is per call: a call's instances are the same alone as among the others), by identity.</summary>
+    public static IReadOnlyList<string> BracketInstances(DetailHost host, GearDetailsConfig cfg)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        ArgumentNullException.ThrowIfNull(cfg);
+        if (host.Brackets.Count == 0) return [];
+        return DetailBuilder.Build(host.Host, host.Brackets, cfg, null).Instances.Select(InstanceKey).Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>
+    /// The bracket rule's check (spec 3.7.7, RV4R2-51; red in either mode, D187's kept list): every bracket and signature
+    /// instance (<paramref name="brackets"/>) is drawn in <paramref name="drawn"/>. One line per missing one: a cap met by
+    /// dropping a bracket (T52's <c>cusp</c> fixture) is a detail lost, never a budget kept.
+    /// </summary>
+    public static IReadOnlyList<string> BracketsKept(IReadOnlyList<string> brackets, DetailBuilder.DetailOut drawn)
+    {
+        ArgumentNullException.ThrowIfNull(brackets);
+        ArgumentNullException.ThrowIfNull(drawn);
+        var present = drawn.Instances.Select(InstanceKey).ToHashSet(StringComparer.Ordinal);
+        return brackets.Where(b => !present.Contains(b))
+                       .Select(b => $"[details] {drawn.HostId}: bracket {b} is missing (spec 3.7.7: no cap is met by removing a bracket or a signature; T52)")
+                       .ToList();
+    }
+
+    /// <summary>The lookCap lines (report-only, D187): per module kind, the look's degradable placements against its
+    /// row's lookCap, and its bracket and signature instances apart, never capped.</summary>
+    internal static IReadOnlyList<string> LookCapLines(IReadOnlyList<DetailHost> hosts, IReadOnlyList<DetailBuilder.DetailOut> outs, GearDetailsConfig cfg)
+    {
+        var counts = new SortedDictionary<string, (int Placed, int Brackets)>(StringComparer.Ordinal);
+        for (var i = 0; i < hosts.Count; i++)
+        {
+            var brackets = BracketInstances(hosts[i], cfg).ToHashSet(StringComparer.Ordinal);
+            foreach (var inst in outs[i].Instances)
+            {
+                var c = counts.GetValueOrDefault(inst.Module);
+                counts[inst.Module] = brackets.Contains(InstanceKey(inst)) ? (c.Placed, c.Brackets + 1) : (c.Placed + 1, c.Brackets);
+            }
+        }
+        var lines = new List<string>();
+        foreach (var (module, (placed, brackets)) in counts)
+        {
+            var cap = cfg.Modules.TryGetValue(module, out var row) ? row.Budget.LookCap : 0;
+            lines.Add(string.Create(CultureInfo.InvariantCulture,
+                $"[peoplebudget] lookCap {module} {placed} cap={cap}{(placed > cap ? " over" : "")} brackets={brackets} (never capped)"));
+        }
+        return lines;
+    }
+
+    /// <summary>
+    /// The INK region table's look half (T101; D176, note N16, note N19): what one look's records came to at one level.
+    /// <see cref="FieldDrawings"/> the distinct field-pattern records (what the layers ARE: one per drawing) and
+    /// <see cref="Ornaments"/> the distinct others, as wanted; <see cref="Steps"/> the ornament steps the table took to
+    /// fit; <see cref="Records"/> its size; <see cref="LostFields"/> every wanted field record that does not draw as
+    /// itself inside the cap. <see cref="Fails"/> is N19's layout failure (FW5): a look that NEEDS an ornament step, is
+    /// over, or loses a field record is red at its test and its step close, and the table is widened (an FW) or the owner
+    /// asked, never a silent ornament step.
+    /// </summary>
+    public sealed record InkTableReport(string Level, int Wanted, int FieldDrawings, int Ornaments, int Steps, int Records, int Cap,
+                                        bool Over, IReadOnlyList<string> LostFields)
+    {
+        public bool Fails => Steps > 0 || Over || LostFields.Count > 0;
+
+        public string Line(string who)
+        {
+            var line = string.Create(CultureInfo.InvariantCulture,
+                $"[details] {who} level {Level} ink: wanted={Wanted} fields={FieldDrawings} ornaments={Ornaments} steps={Steps} records={Records} cap={Cap}");
+            if (Over) line += " over";
+            if (LostFields.Count > 0) line += string.Create(CultureInfo.InvariantCulture, $" lost-fields={LostFields.Count}");
+            return line;
+        }
+    }
+
+    /// <summary>The table a look's records build, as a function, so a test can stand JF's old truncation in for the
+    /// shipped builder and see the report go red.</summary>
+    public delegate (IReadOnlyList<InkRegion> Table, int Steps, bool Over, int[] Map) InkTableBuilder(IReadOnlyList<InkRegion> wanted, int cap);
+
+    /// <summary>The shipped table builder: InkRegions.Build (field records first, ornament steps last-first, FW1).</summary>
+    public static readonly InkTableBuilder ShippedInkTable = (wanted, cap) =>
+    {
+        var (table, degraded, over) = InkRegions.Build(wanted, cap, out var map);
+        return (table, degraded.Count, over, map);
+    };
+
+    /// <summary>The look's INK table report from its wanted records (<see cref="InkTableReport"/>).</summary>
+    public static InkTableReport InkTable(IReadOnlyList<InkRegion> wanted, int cap, string level, InkTableBuilder? build = null)
+    {
+        ArgumentNullException.ThrowIfNull(wanted);
+        var (table, steps, over, map) = (build ?? ShippedInkTable)(wanted, cap);
+        var fields = wanted.Where(InkRegions.IsFieldPattern).Distinct().Count();
+        var ornaments = wanted.Where(r => !InkRegions.IsFieldPattern(r)).Distinct().Count();
+        var lost = new List<string>();
+        for (var i = 0; i < wanted.Count; i++)
+        {
+            if (!InkRegions.IsFieldPattern(wanted[i])) continue;
+            var at = i < map.Length ? map[i] : -1;
+            if (at < 0 || at >= cap || at >= table.Count || table[at] != wanted[i])
+                lost.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"[details] level {level}: field record {i} ({wanted[i].PatternOrMotif}) does not draw as itself inside the cap {cap} (N16: a field record is never stepped, merged across drawings or truncated)"));
+        }
+        return new InkTableReport(level, wanted.Count, fields, ornaments, steps, table.Count, cap, over, lost);
+    }
+
+    /// <summary>The INK records a look wants at <paramref name="level"/>, in the order its table is built from (the base,
+    /// then each drawn mesh in look order, as the people assembly builds it), and the look's cap.</summary>
+    public (IReadOnlyList<InkRegion> Wanted, int Cap) InkWanted(LookRecipe look, BaseMesh baseMesh, IReadOnlyList<PieceMesh> pieces, string level)
+    {
+        PeopleMesh.LevelIndex(level);
+        var ordered = InLookOrder(look, baseMesh, pieces);
+        var wanted = new List<InkRegion>(baseMesh.InputsOf(level).Records);
+        foreach (var m in ordered) wanted.AddRange(m.InputsOf(level).Records);
+        return (wanted, RegionCap);
+    }
+
+    /// <summary>The look's INK region cap: budgets.inkRegionsPerLook, never above InkRegions.MaxRecords (D176).</summary>
+    public int RegionCap => Math.Min(InkRegions.MaxRecords, Details?.Budgets.InkRegionsPerLook ?? InkRegions.MaxRecords);
+
+    // =================================================================================================================
     // Key substitution (spec 5.5 step 2, D19, D20, D71)
     // =================================================================================================================
 
@@ -1749,11 +3305,18 @@ public sealed class LookAssembler
         // keyed accent on such a body takes the skin tone - an absence, not a miss (D21). An index out of the ramp is a
         // miss, shown and noticed like a bad skin index.
         var accent = look.AccentTone >= 0 ? Tone(tones?.Accent ?? Array.Empty<string>(), look.AccentTone, "accent") : skin;
+        // F3 (PLAN row F3, "the colourway in Substitution"; PROPOSAL 3.2 step 2, the base suit "uses the existing per-look
+        // recolour"): the painted shoe is the colour model's STRAP role (the leather a worn strap, a boot's sole and a
+        // buckled cuff share, request AR3-3), read from the derived colourway instead of naming the palette's leather row
+        // here. The shipped colourway's strap IS that row, so the shoe's bytes are unchanged; a colourway that re-sources
+        // the strap now re-colours the shoe with it, with no edit in this file.
         string shoe;
-        if (Palette.Materials.TryGetValue("leather", out var leather)) shoe = leather.Hex;
+        // The shoe belongs to no item, so it reads the derived colourway of the leather it is made of.
+        var strap = Palette.ColourwayFor("leather")["strap"];
+        if (strap is not null && strap.Source is not ("unknown" or "miss")) shoe = strap.Albedo;
         else
         {
-            notices.Add("[people] material-palette.json has no 'leather'; the painted shoe is drawn in the miss colour (D21)");
+            notices.Add("[people] material-palette.json's derived colourway has no strap colour; the painted shoe is drawn in the miss colour (D21)");
             shoe = Palette.Flair.Miss;
         }
         // D20: the shoe is the one substituted colour that is NOT identity, so a villager's is muted here. The underlayer

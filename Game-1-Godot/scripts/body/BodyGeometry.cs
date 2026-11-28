@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Nodes;
 using Godot;
 
 namespace Game1.Godot;
@@ -59,6 +60,48 @@ public static class BodyGeometry
         public static readonly EmitSwitches Default = new(BlobMaxDefault, SlabMaxDefault, null, null);
     }
 
+    /// <summary>
+    /// PLAN row H5: a slab's EDGE PROFILE, the section of the strip <c>bevel</c> wide where two faces meet. WHY A CHAMFER:
+    /// the thin, finished method reads information from finish, not bulk, and its exaggerated glint is "a thin bright line
+    /// on chamfers and declared edges" (PROPOSAL 3.8). A rounded edge turns its normal through the whole quarter circle,
+    /// so a light catches it only on the thin line where the half vector meets the roll; a chamfer is ONE plane across
+    /// the strip, so where it catches the light the whole facet lights at once, a band of even brightness with crisp
+    /// borders, which is what a forged or ground edge reads as at a distance.
+    /// <list type="bullet">
+    /// <item><see cref="Round"/>: the rounded box of spec 3.3 (the inner box grown by a sphere of radius bevel). The default,
+    ///   byte for byte today's.</item>
+    /// <item><see cref="Chamfer"/>: the inner box grown by an OCTAHEDRON of radius bevel (the L1 ball): the faces stay where
+    ///   they were, each edge becomes one flat 45-degree facet bevel x sqrt 2 wide, and each corner one triangle facing
+    ///   the corner's diagonal. Its emitter is always the crease-row lattice (rows at the facet's borders, so no quad
+    ///   straddles a face and a facet) with the crease normals at <see cref="ChamferCreaseDeg"/>, so every facet keeps
+    ///   its own exact normal and its borders are crisp at every level.</item>
+    /// </list>
+    /// </summary>
+    public enum SlabProfile { Round, Chamfer }
+
+    /// <summary>The profile words a slab row may name (<c>"profile"</c>, the slab parser's closed list), in
+    /// <see cref="SlabProfile"/> order.</summary>
+    public static readonly IReadOnlyList<string> SlabProfileWords = ["round", "chamfer"];
+
+    /// <summary>The profile a word names, or null for a word that is not in <see cref="SlabProfileWords"/> (the parser
+    /// turns that into a load error; a part that bypassed the parser with an unknown word is refused at its bake).</summary>
+    public static SlabProfile? SlabProfileOf(string word)
+    {
+        ArgumentNullException.ThrowIfNull(word);
+        for (var i = 0; i < SlabProfileWords.Count; i++)
+            if (SlabProfileWords[i] == word) return (SlabProfile)i;
+        return null;
+    }
+
+    /// <summary>The crease angle a chamfered slab splits its normals at (degrees). A chamfered box is planes only, so the
+    /// triangles of one facet agree to float noise (about 1e-4 degrees at a held cell) and every facet border should
+    /// split: the angle sits just above that noise, not just under the untapered box's own dihedrals (45 degrees face to
+    /// facet, 35.3 facet to corner), because a TAPER brings a face and its edge facet much closer (27 degrees on the
+    /// narrow end at taper 0.3: the S2.H5-fix measurement merged them at 30 and drew one tilted normal across both). The
+    /// untapered box splits at the same borders at either angle, so its mesh is the same. A recipe's own smaller
+    /// <see cref="EmitSwitches.CreaseDeg"/> wins (it only splits more).</summary>
+    public const float ChamferCreaseDeg = 1f;
+
     /// <summary>The DETAIL loft's station-spacing floor (plan tiles): today's literal of the spec 3.2 resample
     /// (<c>spacing = max(0.02, max(1.4 cell, 0.8 minT))</c>), kept as the default by the same rule as
     /// <see cref="BlobMaxDefault"/>: a config key would move every body at once.</summary>
@@ -103,6 +146,9 @@ public static class BodyGeometry
     /// <c>bones[part.Bone]</c> or its own Ctrl, sub-spanned [T0, T1], resampled at the spec 3.2 spacing, which
     /// depends on the cell and on whether the part is meshed as DETAIL (<paramref name="detail"/>). The
     /// resolver bakes generator hosts at cell 0, the finest spacing the formula allows, because it has no grid.
+    /// <para>PLAN row H5: a slab bakes with its own row's EDGE PROFILE (<see cref="SlabDef.Profile"/>, the opt-in chamfer;
+    /// PROPOSAL 3.7 step 7's edge rules "crisp, chamfer, roll, bead"): null is today's rounded box, every statement as it
+    /// was, which is every enemy, people and held slab until a row names a chamfer, so no mesh moves.</para>
     /// </summary>
     public static Shape Bake(PartDef part, IReadOnlyDictionary<string, BoneSpline> bones, float cell, bool detail,
                              DetailFloors? floors = null)
@@ -1622,10 +1668,18 @@ public static class BodyGeometry
         private readonly Vector3 _half;
         private readonly float _bevel;
         private readonly Aabb _bounds;
+        /// <summary>H5: the row's edge profile (<see cref="SlabDef.Profile"/>); false is the rounded box, every statement as
+        /// before.</summary>
+        private readonly bool _chamfer;
 
         public SlabPart(SlabDef d, DetailFloors? floors = null) : base(d)
         {
             _d = d;
+            // The parser admits only SlabProfileWords; a part built in code with another word is refused here, loudly, as
+            // every other malformed field of a slab is (a silent rounded box would be the plausible wrong default).
+            var profile = d.Profile is null ? SlabProfile.Round
+                : SlabProfileOf(d.Profile) ?? throw new ArgumentException($"slab '{d.Id}' names edge profile '{d.Profile}', not one of {string.Join("|", SlabProfileWords)}", nameof(d));
+            _chamfer = profile == SlabProfile.Chamfer;
             if (!d.Center.IsFinite() || !d.Half.IsFinite() || !float.IsFinite(d.Bevel) || !float.IsFinite(d.Taper))
                 throw new ArgumentException($"slab '{d.Id}' has a non-finite field", nameof(d));
             // The half-extent floor: the recipe's on a DETAIL bake (FW5, request WE2a-1), the literal 0.002 everywhere else.
@@ -1662,6 +1716,7 @@ public static class BodyGeometry
             if (!p.IsFinite()) return FarValue;
             var q = ToLocal(p);
             var h = HalfAt(q.Y);
+            if (_chamfer) return Finite(ChamferDistance(q, h));
             double dx = Math.Abs((double)q.X) - Math.Max(0.0, h.X - _bevel);
             double dy = Math.Abs((double)q.Y) - Math.Max(0.0, h.Y - _bevel);
             double dz = Math.Abs((double)q.Z) - Math.Max(0.0, h.Z - _bevel);
@@ -1669,6 +1724,67 @@ public static class BodyGeometry
             var outside = Math.Sqrt(ox * ox + oy * oy + oz * oz);
             var inside = Math.Min(Math.Max(dx, Math.Max(dy, dz)), 0.0);
             return Finite(outside + inside - _bevel);
+        }
+
+        /// <summary>
+        /// H5: the chamfered box's distance, the inner box (half extents h - bevel) grown by an octahedron of radius bevel:
+        /// a convex polytope of 26 planes, the 6 faces (normal an axis, at h), the 12 edge facets (normal (1, 1, 0) / sqrt 2,
+        /// at (hx + hy - bevel) / sqrt 2: the inner box's support plus the octahedron's, b / sqrt 2) and the 8 corner
+        /// triangles ((1, 1, 1) / sqrt 3, at (hx + hy + hz - 2 bevel) / sqrt 3), folded to the first octant by symmetry.
+        /// The largest plane distance is the exact distance inside and on the surface (what the emitter's normals, Orient
+        /// and the anchors read) and a lower bound outside, as a polytope's is. The taper reads the half extents at the
+        /// point's own height, as the rounded box does.
+        /// </summary>
+        private double ChamferDistance(Vector3 q, Vector3 h)
+        {
+            double ax = Math.Abs((double)q.X), ay = Math.Abs((double)q.Y), az = Math.Abs((double)q.Z);
+            double hx = h.X, hy = h.Y, hz = h.Z, b = _bevel;
+            const double S2 = 1.4142135623730951, S3 = 1.7320508075688772;
+            var d = Math.Max(ax - hx, Math.Max(ay - hy, az - hz));
+            d = Math.Max(d, (ax + ay - (hx + hy - b)) / S2);
+            d = Math.Max(d, (ax + az - (hx + hz - b)) / S2);
+            d = Math.Max(d, (ay + az - (hy + hz - b)) / S2);
+            return Math.Max(d, (ax + ay + az - (hx + hy + hz - 2 * b)) / S3);
+        }
+
+        /// <summary>
+        /// H5: where a lattice point (<paramref name="cube"/>, the subdivided cube's coordinates in [-1, 1]) lands on the
+        /// chamfered box, tapered or not. First on the UNTAPERED box: the inner box (half - bevel) point c the lattice point
+        /// clamps to, plus its offset o scaled to L1 length bevel (<see cref="ChamferOffset"/>), so every point of a face's
+        /// edge strip is on that edge's facet and every corner-cell point on its triangle. Then the taper: y is kept, and
+        /// the inner-box coordinate in x and z is scaled by the TAPERED inner half at the point's own final height over the
+        /// untapered one, X = c.x (h(y).x - bevel) / (half.x - bevel) + o.x (z alike). WHY THIS ORDER: the taper scales x
+        /// and z by a factor linear in y, and this map is bilinear on each quad facet and affine on each corner triangle,
+        /// so every facet stays ONE plane (the zero set of <see cref="ChamferDistance"/>, whose half extents are read at
+        /// the point's height too); reading the half extents at the lattice ROW's height instead, as the rounded box does,
+        /// bends the inner box across a facet's width (the S2.H5-fix measurement: 770 normal groups and a 28-degree
+        /// spread at taper 0.3, where the box has 26 planes). At taper 0 the scale is not applied, so the point is c + o,
+        /// the untapered chamfer's own statements. An axis whose bevel equals its half (the thinnest, after the clamp) has
+        /// no inner extent to scale and stays at the octahedron's offset.
+        /// </summary>
+        private Vector3 ChamferPoint(Vector3 cube)
+        {
+            var inner = new Vector3(MathF.Max(0f, _half.X - _bevel), MathF.Max(0f, _half.Y - _bevel), MathF.Max(0f, _half.Z - _bevel));
+            var pt = cube * _half;
+            var c = pt.Clamp(-inner, inner);
+            var o = ChamferOffset(pt - c);
+            if (_d.Taper == 0f) return c + o;
+            var y = c.Y + o.Y;
+            var h = HalfAt(y);
+            float Scaled(float ci, float hi, float i0) => i0 > 0f ? ci * (MathF.Max(0f, hi - _bevel) / i0) : ci;
+            return new Vector3(Scaled(c.X, h.X, inner.X) + o.X, y, Scaled(c.Z, h.Z, inner.Z) + o.Z);
+        }
+
+        /// <summary>
+        /// H5: where a lattice point's offset from the inner box lands on the chamfered surface: the offset scaled to L1
+        /// length bevel (the octahedron's surface), so every point of a face's edge strip lands on that edge's facet plane
+        /// and every point of a corner cell on its triangle. A zero offset (a point inside the inner box: none on the
+        /// lattice) stays on the inner box.
+        /// </summary>
+        private Vector3 ChamferOffset(Vector3 dir)
+        {
+            var l1 = MathF.Abs(dir.X) + MathF.Abs(dir.Y) + MathF.Abs(dir.Z);
+            return l1 > 1e-9f ? dir * (_bevel / l1) : Vector3.Zero;
         }
 
         public override PartLocal Local(Vector3 p)
@@ -1708,6 +1824,9 @@ public static class BodyGeometry
             var edge = 1.6f * cell;
             var n0 = edge > 0f ? Math.Clamp((int)MathF.Round(_half.Length() * 2f / edge), 3, sw.SlabMax) : sw.SlabMax;
             var n = LodRingCount(n0, ringScale, SlabLodFloor);
+            // H5: a chamfer is a facet with crisp borders by definition, so it always takes the crease-row lattice and
+            // splits at ChamferCreaseDeg (or a recipe's smaller angle); the rounded box below is untouched.
+            if (_chamfer) return EmitCrease(n, sw.CreaseDeg is { } cd && cd > 0f ? MathF.Min(cd, ChamferCreaseDeg) : ChamferCreaseDeg);
             if (sw.CreaseDeg is { } creaseDeg && creaseDeg > 0f) return EmitCrease(n, creaseDeg);
             var mb = new MeshBuild();
             var index = new Dictionary<(int, int, int), int>();
@@ -1771,7 +1890,9 @@ public static class BodyGeometry
                 var pt = cube * h;
                 var cl = pt.Clamp(-inner, inner);
                 var dir = pt - cl;
-                var q = cl + (dir.LengthSquared() > 1e-12f ? dir.Normalized() * _bevel : Vector3.Zero);
+                // H5: the chamfer places its point on its own facet plane, tapered or not (ChamferPoint); the rounded
+                // expression is today's.
+                var q = _chamfer ? ChamferPoint(cube) : cl + (dir.LengthSquared() > 1e-12f ? dir.Normalized() * _bevel : Vector3.Zero);
                 at = mb.Add(_d.Center + _r * q, PointLocal(q / _half));
                 index[(ix, iy, iz)] = at;
                 return at;
@@ -1798,7 +1919,10 @@ public static class BodyGeometry
                         }
             }
             Orient(this, mb.Mesh);
-            CreaseNormals(this, mb.Mesh, creaseDeg, gradientWhenSmooth: true);
+            // H5: a chamfered slab is planes only, so a vertex's normal is its own plane's (the area-weighted triangle
+            // normals of its group), never the finite-difference gradient, which a vertex within one step of a facet border
+            // would read as a blend of the two planes and so tilt a flat face.
+            CreaseNormals(this, mb.Mesh, creaseDeg, gradientWhenSmooth: !_chamfer);
             return mb.Mesh;
         }
     }
@@ -2814,5 +2938,505 @@ public static class BodyGeometry
         var x = i / (float)(n - 1) * (len.Length - 1);
         var k = Math.Min((int)MathF.Floor(x), len.Length - 2);
         return len[k] + (len[k + 1] - len[k]) * (x - k);
+    }
+}
+
+// =====================================================================================================================
+// THE BODY FIELD AND THE HOST VOCABULARY (VISUAL_ASSET_SYSTEM 2.4; fold-in row VS2, PLAN row F2)
+// =====================================================================================================================
+//
+// WHY. "A template publishes its body field ... derived from the built geometry, never typed in a builder", and "every
+// root publishes the host vocabulary": an L1 asset that names "every tip" or "the brow" must land on any body that has
+// one, and a body without one must say "no host", never take a silent zero or a default coordinate (VAS 2.4 items 1-3).
+// Before this row the only published facts were a people asset's own anchors (AssetField) and two landmark tables typed
+// in builder code (VAS 2.4 item 5's two defects). So this is the one publisher every body root shares:
+//   ROLES      each bone role (spine, head, arm, tail, ...) with the parts that carry it (a loft that follows a bone of
+//              the role, a blob that rides one of its joints), read from the resolved recipe;
+//   LANDMARKS  every bone's root, joints and free end on its built spline;
+//   REGIONS    every part is its role's region here; a root with a finer region table (the people's coverage regions)
+//              publishes those through its own field over this one (AssetField.PeopleField);
+//   SOCKETS    the recipe's published sockets, as resolved;
+//   HOSTS      every host word the root's map (visual-designs.json hosts._roots, DATA) sends to sites on this body.
+// It is the same type for a creature and for a people base body (both are BodyRecipes), so the two cannot drift.
+//
+// HOW AN ATTACHMENT LANDS (VAS 2.4 item 4, "attachment projects onto the host"). An attachment is (host word, u, v,
+// depth): u runs ALONG the site (its s span on a loft band, out from the axis on a blob cap), v runs ROUND it (its theta
+// band, or the cap's azimuth), both fractions in [0, 1], so a rule written once means the same place on every body; and
+// depth is a fraction of the host's own radius there (0 on the surface, positive sunk in). The point is found on the
+// part's OWN signed distance (BodyGeometry.Bake's Shape, the very function the mesher draws), by bisection along the
+// site's outward direction from the part's axis, so it sits on the drawn surface of every plan and every people to the
+// bisection's precision, never on a typed radius. The normal is that distance's gradient there.
+
+/// <summary>One place a host word lands on a body: a loft part's (s, theta) band or a blob part's cap (VAS 2.4).</summary>
+/// <param name="Word">The host word (a word of visual-designs.json <c>hosts</c>).</param>
+/// <param name="Part">The body part the site is on.</param>
+/// <param name="Side">"R", "L" or "" (an unsided site).</param>
+/// <param name="Blob">True for a blob cap, false for a loft band.</param>
+/// <param name="S0">Loft: the band's first own s. Blob: unused (0).</param>
+/// <param name="S1">Loft: the band's last own s. Blob: the cap's half-angle in degrees.</param>
+/// <param name="Th0">Loft: the band's first section angle (degrees from the section's N toward its B). Blob: unused.</param>
+/// <param name="Th1">Loft: the band's last section angle (Th1 - Th0 = 360 is all round). Blob: unused.</param>
+/// <param name="Axis">Blob: the cap's centre direction (unit, body axes). Loft: unused (zero).</param>
+public sealed record HostSite(string Word, string Part, string Side, bool Blob, double S0, double S1, double Th0, double Th1, Vector3 Axis);
+
+/// <summary>Where an attachment landed: on <paramref name="Part"/>'s drawn surface at <paramref name="P"/> (sunk by
+/// <paramref name="Depth"/> of the host radius <paramref name="Radius"/>), outward normal <paramref name="N"/>.</summary>
+public readonly record struct HostLanding(string Word, string Part, string Side, Vector3 P, Vector3 N, double Radius, double Depth);
+
+/// <summary>A published landmark: a named point of a bone, on its built spline.</summary>
+public readonly record struct BodyLandmark(string Name, string Bone, Vector3 P);
+
+/// <summary>
+/// THE ROOT MAPS (VAS 2.4 item 2: "each root maps every word to its own roles, regions, strata or anchors"), read from
+/// visual-designs.json <c>hosts._roots</c>: one map per root (<c>body</c>, every body plan; <c>person</c>, the people
+/// root), each host word to its rules. A rule is DATA in one of three forms: a loft BAND
+/// (<c>{ "role", "s": [s0, s1], "face": up|down|right|left|all, "half": deg }</c>), a blob CAP
+/// (<c>{ "role", "cap": up|front|distal, "lift": deg, "half": deg }</c>) or, on a root with a region table, a REGION
+/// (<c>{ "region": word }</c>, which AssetField.PeopleField compiles). A root with <c>"extends"</c> takes the other
+/// root's rules for every word it does not name itself. Every word must be a declared host word, every role a bone-role
+/// word, every key known: a typo is a load error, never a word that silently lands nowhere (VAS 4.12 item 2).
+/// </summary>
+public sealed class HostMap
+{
+    /// <summary>The role words a rule may name: each bone role (BoneRole, camel-cased) and <c>limb</c>, every arm and
+    /// leg role.</summary>
+    public static readonly IReadOnlyList<string> RoleWords =
+        Enum.GetValues<BoneRole>().Select(BodyField.RoleWord).Append(BodyField.LimbGroup).ToList();
+
+    /// <summary>One rule of a root's map for one word.</summary>
+    public sealed record Rule(string? Role, string? Region, double S0, double S1, string? Face, string? Cap, double Lift, double Half);
+
+    private readonly Dictionary<string, Dictionary<string, List<Rule>>> _roots = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _extends = new(StringComparer.Ordinal);
+
+    /// <summary>The declared host words (the vocabulary), in file order.</summary>
+    public IReadOnlyList<string> Words { get; }
+
+    /// <summary>The load errors (each a full sentence); a map with errors still holds every rule that parsed.</summary>
+    public IReadOnlyList<string> Errors { get; }
+
+    private HostMap(List<string> words, List<string> errors)
+    {
+        Words = words;
+        Errors = errors;
+    }
+
+    /// <summary>The roots the map declares, in file order.</summary>
+    public IEnumerable<string> Roots => _roots.Keys;
+
+    /// <summary>The rules a root sends <paramref name="word"/> to (its own, else those of the root it extends), or an
+    /// empty list.</summary>
+    public IReadOnlyList<Rule> RulesFor(string root, string word)
+    {
+        for (var r = root; r is not null; r = _extends.GetValueOrDefault(r))
+            if (_roots.TryGetValue(r, out var map) && map.TryGetValue(word, out var rules)) return rules;
+        return [];
+    }
+
+    /// <summary>The words a root maps (its own and its parent's), in vocabulary order.</summary>
+    public IReadOnlyList<string> MappedWords(string root) => Words.Where(w => RulesFor(root, w).Count > 0).ToList();
+
+    /// <summary>Reads <c>&lt;contentRoot&gt;/Definitions.JSON/visual-designs.json</c>'s host vocabulary and root maps;
+    /// an unreadable file is one error, never a throw.</summary>
+    public static HostMap Load(string contentRoot)
+    {
+        ArgumentNullException.ThrowIfNull(contentRoot);
+        var path = Path.Combine(contentRoot, "Definitions.JSON", "visual-designs.json");
+        try
+        {
+            return Parse(JsonNode.Parse(File.ReadAllText(path))?["hosts"]);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            return new HostMap([], [$"[hosts] {path} did not load: {e.Message}"]);
+        }
+    }
+
+    /// <summary>Parses a <c>hosts</c> block (its words and its <c>_roots</c>). Pure; errors are returned, never thrown.</summary>
+    public static HostMap Parse(JsonNode? hosts)
+    {
+        var words = new List<string>();
+        var errors = new List<string>();
+        var map = new HostMap(words, errors);
+        if (hosts is not JsonObject o)
+        {
+            errors.Add("[hosts] the hosts block is missing: the host vocabulary is closed, so it must be declared (VAS 2.4)");
+            return map;
+        }
+        foreach (var (w, _) in o)
+            if (!w.StartsWith('_')) words.Add(w);
+        if (o["_roots"] is not JsonObject roots)
+        {
+            errors.Add("[hosts] hosts._roots is missing: no root maps a host word, so every attachment would be 'no host'");
+            return map;
+        }
+        foreach (var (root, node) in roots)
+        {
+            if (root.StartsWith('_')) continue;
+            if (node is not JsonObject ro) { errors.Add($"[hosts] _roots.{root} is not an object"); continue; }
+            var rules = new Dictionary<string, List<Rule>>(StringComparer.Ordinal);
+            map._roots[root] = rules;
+            foreach (var (w, rn) in ro)
+            {
+                if (w.StartsWith('_')) continue;
+                if (w == "extends")
+                {
+                    if (rn is JsonValue ev && ev.TryGetValue<string>(out var parent)) map._extends[root] = parent;
+                    else errors.Add($"[hosts] _roots.{root}.extends is not a root name");
+                    continue;
+                }
+                if (!words.Contains(w)) { errors.Add($"[hosts] _roots.{root}.{w}: '{w}' is not a declared host word"); continue; }
+                if (rn is not JsonArray arr) { errors.Add($"[hosts] _roots.{root}.{w} is not a list of rules"); continue; }
+                var list = new List<Rule>();
+                foreach (var item in arr)
+                    if (ParseRule(item, $"_roots.{root}.{w}", errors) is { } r) list.Add(r);
+                rules[w] = list;
+            }
+        }
+        foreach (var (root, parent) in map._extends)
+            if (!map._roots.ContainsKey(parent)) errors.Add($"[hosts] _roots.{root} extends '{parent}', which is no root");
+        return map;
+    }
+
+    private static Rule? ParseRule(JsonNode? node, string at, List<string> errors)
+    {
+        if (node is not JsonObject r) return Fail(errors, at, "a rule is an object");
+        foreach (var (k, _) in r)
+            if (k is not ("role" or "region" or "s" or "face" or "cap" or "lift" or "half" or "_"))
+                return Fail(errors, at, $"unknown rule key '{k}'");
+        string? Str(string k) => r[k] is JsonValue v && v.TryGetValue<string>(out var x) ? x : null;
+        double? Num(string k) => r[k] is JsonValue v && v.TryGetValue<double>(out var x) && double.IsFinite(x) ? x : null;
+        var role = Str("role");
+        if (Str("region") is { } region)
+            return role is null && r["s"] is null && r["cap"] is null
+                ? new Rule(null, region, 0, 0, null, null, 0, 0)
+                : Fail(errors, at, "a region rule names its region only");
+        if (role is null || !RoleWords.Contains(role)) return Fail(errors, at, $"role '{role}' is not a role word ({string.Join(", ", RoleWords)})");
+        var half = Num("half") ?? 0;
+        if (Str("cap") is { } cap)
+        {
+            if (cap is not ("up" or "front" or "distal")) return Fail(errors, at, $"cap '{cap}' is not up, front or distal");
+            if (!(half > 0 && half <= 90)) return Fail(errors, at, "a cap needs a half-angle in (0, 90]");
+            return new Rule(role, null, 0, 0, null, cap, Num("lift") ?? 0, half);
+        }
+        if (r["s"] is not JsonArray { Count: 2 } s
+            || s[0] is not JsonValue s0v || !s0v.TryGetValue<double>(out var s0)
+            || s[1] is not JsonValue s1v || !s1v.TryGetValue<double>(out var s1)
+            || !(s0 >= 0 && s1 <= 1 && s0 <= s1))
+            return Fail(errors, at, "a band needs \"s\": [s0, s1] inside [0, 1]");
+        var face = Str("face") ?? "all";
+        if (face is not ("up" or "down" or "right" or "left" or "all")) return Fail(errors, at, $"face '{face}' is not up, down, right, left or all");
+        if (face != "all" && !(half > 0 && half <= 180)) return Fail(errors, at, "a faced band needs a half-angle in (0, 180]");
+        return new Rule(role, null, s0, s1, face, null, 0, half);
+    }
+
+    private static Rule? Fail(List<string> errors, string at, string why)
+    {
+        errors.Add($"[hosts] {at}: {why}");
+        return null;
+    }
+}
+
+/// <summary>
+/// THE BODY FIELD of one resolved body (VAS 2.4; see the section header above): its roles, landmarks, sockets and the
+/// sites of every host word its root maps, all derived from the recipe's built geometry. Pure and deterministic; the
+/// published tables never change after <see cref="Publish"/>; engine-free (Godot math types only).
+/// </summary>
+public sealed class BodyField
+{
+    /// <summary>The group word for every arm and leg role (the people's limbs, a beast's legs).</summary>
+    public const string LimbGroup = "limb";
+
+    private readonly Dictionary<string, BodyGeometry.Shape> _shapes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, BodyGeometry.BoneSpline> _splines;
+    private readonly Dictionary<string, BoneDef> _bones;
+
+    /// <summary>The recipe the field was published from.</summary>
+    public BodyRecipe Recipe { get; }
+
+    /// <summary>The root map this field's host words were read through (<c>body</c> for a creature, <c>person</c> for a
+    /// people base body).</summary>
+    public string Root { get; }
+
+    /// <summary>Each role word with the parts that carry it, in recipe order (VAS 2.4 item 1: roles).</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> Roles { get; }
+
+    /// <summary>Every bone's <c>&lt;bone&gt;.root</c>, each joint (<c>&lt;bone&gt;.&lt;k&gt;</c>) and
+    /// <c>&lt;bone&gt;.end</c>, on its built spline (VAS 2.4 item 1: landmarks), in bone order.</summary>
+    public IReadOnlyList<BodyLandmark> Landmarks { get; }
+
+    /// <summary>The recipe's sockets as resolved (VAS 2.4 item 1: sockets).</summary>
+    public IReadOnlyList<SocketBinding> Sockets => Recipe.Sockets;
+
+    /// <summary>Every host word this body has, with its sites (VAS 2.4 item 2). A word absent here is "no host".</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<HostSite>> Hosts { get; }
+
+    /// <summary>The notices of publishing (a rule this body could not apply, each a sentence).</summary>
+    public IReadOnlyList<string> Notices { get; }
+
+    private BodyField(BodyRecipe recipe, string root, Dictionary<string, BodyGeometry.BoneSpline> splines,
+                      IReadOnlyDictionary<string, IReadOnlyList<string>> roles, IReadOnlyList<BodyLandmark> landmarks,
+                      IReadOnlyDictionary<string, IReadOnlyList<HostSite>> hosts, IReadOnlyList<string> notices)
+    {
+        Recipe = recipe;
+        Root = root;
+        _splines = splines;
+        _bones = recipe.Bones.ToDictionary(b => b.Id, StringComparer.Ordinal);
+        Roles = roles;
+        Landmarks = landmarks;
+        Hosts = hosts;
+        Notices = notices;
+    }
+
+    /// <summary>A bone role as its word (camel case: <c>legFore</c>, <c>spine</c>).</summary>
+    public static string RoleWord(BoneRole role)
+    {
+        var s = role.ToString();
+        return char.ToLowerInvariant(s[0]) + s[1..];
+    }
+
+    /// <summary>Whether role word <paramref name="role"/> is <paramref name="want"/> (a role word, or
+    /// <see cref="LimbGroup"/> for any arm or leg role).</summary>
+    public static bool RoleIs(string role, string want)
+        => role == want
+           || want == LimbGroup && Enum.GetValues<BoneRole>().Any(r => (r == BoneRole.Arm || BodyRules.IsLegRole(r)) && RoleWord(r) == role);
+
+    /// <summary>
+    /// Publishes the field of <paramref name="recipe"/> through <paramref name="map"/>'s <paramref name="root"/> rules
+    /// (band and cap rules; a REGION rule needs a root with a region table, which AssetField.PeopleField applies itself,
+    /// so it is skipped here). Pure and deterministic.
+    /// </summary>
+    public static BodyField Publish(BodyRecipe recipe, HostMap map, string root)
+    {
+        ArgumentNullException.ThrowIfNull(recipe);
+        ArgumentNullException.ThrowIfNull(map);
+        ArgumentNullException.ThrowIfNull(root);
+        var splines = new Dictionary<string, BodyGeometry.BoneSpline>(StringComparer.Ordinal);
+        foreach (var b in recipe.Bones) splines[b.Id] = new BodyGeometry.BoneSpline(b.Ctrl, b.Frame, b.RmfRef);
+        var bones = recipe.Bones.ToDictionary(b => b.Id, StringComparer.Ordinal);
+
+        // ROLES: a loft that follows a bone carries the bone's role; any other part carries the role of the bone whose
+        // joint it rides (a hand blob rides arm.R.2, so it is an arm part; a head blob rides head.0).
+        var roles = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var p in recipe.Parts)
+            if (PartRole(p, bones) is { } role)
+            {
+                if (!roles.TryGetValue(role, out var list)) roles[role] = list = [];
+                list.Add(p.Id);
+            }
+
+        var landmarks = new List<BodyLandmark>();
+        foreach (var b in recipe.Bones)
+        {
+            var sp = splines[b.Id];
+            landmarks.Add(new BodyLandmark(b.Id + ".root", b.Id, sp.PointAt(0)));
+            foreach (var j in b.Joints) landmarks.Add(new BodyLandmark(BodyRules.JointId(b.Id, j), b.Id, b.Ctrl[j]));
+            landmarks.Add(new BodyLandmark(b.Id + ".end", b.Id, sp.PointAt(1)));
+        }
+
+        var hosts = new Dictionary<string, IReadOnlyList<HostSite>>(StringComparer.Ordinal);
+        var notices = new List<string>();
+        var field = new BodyField(recipe, root, splines, roles.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)kv.Value, StringComparer.Ordinal),
+                                  landmarks, hosts, notices);
+        foreach (var word in map.Words)
+        {
+            var sites = new List<HostSite>();
+            foreach (var rule in map.RulesFor(root, word))
+                if (rule.Region is null) sites.AddRange(field.SitesOf(word, rule, notices));
+            if (sites.Count > 0) hosts[word] = sites;
+        }
+        return field;
+    }
+
+    /// <summary>A copy of this field with the given words' sites replaced (an empty list removes the word): a root with a
+    /// region table publishes its region sites over the role sites (AssetField.PeopleField).</summary>
+    public BodyField WithSites(IReadOnlyDictionary<string, IReadOnlyList<HostSite>> sites)
+    {
+        ArgumentNullException.ThrowIfNull(sites);
+        var hosts = new Dictionary<string, IReadOnlyList<HostSite>>(Hosts, StringComparer.Ordinal);
+        foreach (var (w, list) in sites)
+            if (list.Count > 0) hosts[w] = list;
+            else hosts.Remove(w);
+        return new BodyField(Recipe, Root, _splines, Roles, Landmarks, hosts, Notices);
+    }
+
+    /// <summary>The role word of a part (see <see cref="Publish"/>), or null for a part on no bone or no part.</summary>
+    public string? RoleOf(string part)
+    {
+        var p = Recipe.Parts.FirstOrDefault(x => x.Id == part);
+        return p is null ? null : PartRole(p, _bones);
+    }
+
+    private static string? PartRole(PartDef p, IReadOnlyDictionary<string, BoneDef> bones)
+    {
+        if (p is LoftDef { Bone: { } bone } && bones.TryGetValue(bone, out var bd)) return RoleWord(bd.Role);
+        if (p.Rides is { } j && BodyRules.TryParseJoint(j, out var rb, out _) && bones.TryGetValue(rb, out var rd)) return RoleWord(rd.Role);
+        return null;
+    }
+
+    /// <summary>The part's baked shape (the mesher's own distance), baked once at cell 0 (the finest spacing spec 3.2
+    /// allows, as the resolver bakes a generator's host).</summary>
+    public BodyGeometry.Shape ShapeOf(string part)
+    {
+        lock (_shapes)
+        {
+            if (_shapes.TryGetValue(part, out var s)) return s;
+            var def = Recipe.Parts.FirstOrDefault(p => p.Id == part) ?? throw new ArgumentException($"'{part}' is not a part of {Recipe.EnemyId}");
+            s = BodyGeometry.Bake(def, _splines, 0f, false);
+            _shapes[part] = s;
+            return s;
+        }
+    }
+
+    private IEnumerable<HostSite> SitesOf(string word, HostMap.Rule rule, List<string> notices)
+    {
+        foreach (var p in Recipe.Parts)
+        {
+            if (p.Op == PartOp.Subtract || PartRole(p, _bones) is not { } role || !RoleIs(role, rule.Role!)) continue;
+            var side = p.Id.EndsWith(".R", StringComparison.Ordinal) ? "R" : p.Id.EndsWith(".L", StringComparison.Ordinal) ? "L" : "";
+            if (rule.Cap is { } cap)
+            {
+                if (p is not BlobDef blob) continue;
+                // A blob with no such cap (a distal cap on a blob that is not at its bone's free end) is no site of the
+                // word, so it is skipped without a notice: the deltoid ball is simply not a hand.
+                if (CapAxis(cap, rule.Lift, blob) is not { } axis) continue;
+                yield return new HostSite(word, p.Id, side, true, 0, rule.Half, 0, 0, axis);
+                continue;
+            }
+            if (p is not LoftDef || ShapeOf(p.Id) is not BodyGeometry.LoftShape loft) continue;
+            if (rule.Face == "all")
+            {
+                yield return new HostSite(word, p.Id, side, false, rule.S0, rule.S1, 0, 360, Vector3.Zero);
+                continue;
+            }
+            // The band's centre angle is the section angle of the face's body direction at the band's middle, read on the
+            // built section frame, so "up" is the top of THIS loft however its bone runs.
+            var sec = loft.SectionAt((float)((rule.S0 + rule.S1) / 2));
+            var want = rule.Face switch
+            {
+                "up" => new Vector3(0, 1, 0),
+                "down" => new Vector3(0, -1, 0),
+                "right" => new Vector3(0, 0, 1),
+                _ => new Vector3(0, 0, -1),
+            };
+            var u = want.Dot(sec.Frame.N);
+            var v = want.Dot(sec.Frame.B);
+            if (u * u + v * v < 0.01)
+            {
+                notices.Add($"[hosts] {Recipe.EnemyId}: {word} on {p.Id}: the loft runs along '{rule.Face}', so it has no such face");
+                continue;
+            }
+            var c = Math.Atan2(v, u) * 180 / Math.PI;
+            yield return new HostSite(word, p.Id, side, false, rule.S0, rule.S1, c - rule.Half, c + rule.Half, Vector3.Zero);
+        }
+    }
+
+    /// <summary>A cap's centre direction on a blob: world up; the body's front (+X) lifted <paramref name="lift"/> degrees
+    /// toward up; or DISTAL, the direction the blob's own bone runs out of its free end (a hand's fingers run on from the
+    /// forearm), read on the built spline. A distal cap exists only on a blob that rides its bone's LAST joint (the hand,
+    /// never the deltoid ball at the same arm's root). Null when the blob has no such cap.</summary>
+    private Vector3? CapAxis(string cap, double lift, BlobDef blob)
+    {
+        var l = lift * Math.PI / 180;
+        switch (cap)
+        {
+            case "up": return new Vector3(0, 1, 0);
+            case "front": return new Vector3((float)Math.Cos(l), (float)Math.Sin(l), 0).Normalized();
+        }
+        if (blob.Rides is not { } j || !BodyRules.TryParseJoint(j, out var bone, out var idx) || !_splines.TryGetValue(bone, out var sp)
+            || !_bones.TryGetValue(bone, out var bd) || bd.Joints.Length == 0 || idx != bd.Joints.Max()) return null;
+        var t = sp.FrameAt(1).T;
+        return t.LengthSquared() > 1e-9f ? t.Normalized() : null;
+    }
+
+    /// <summary>
+    /// An attachment by host word (VAS 2.4 item 3): one landing per site of <paramref name="word"/> on this body, at
+    /// (<paramref name="u"/>, <paramref name="v"/>, <paramref name="depth"/>) (see the section header); or none and one
+    /// notice, "no host", naming the body and the word, when the body has no such host. Deterministic.
+    /// </summary>
+    public IReadOnlyList<HostLanding> Land(string word, double u, double v, double depth, List<string> notices)
+    {
+        ArgumentNullException.ThrowIfNull(word);
+        ArgumentNullException.ThrowIfNull(notices);
+        if (!Hosts.TryGetValue(word, out var sites))
+        {
+            notices.Add(NoHost(Recipe.EnemyId, word));
+            return [];
+        }
+        return sites.Select(s => LandOn(s, u, v, depth)).ToList();
+    }
+
+    /// <summary>The one "no host" sentence (VAS 2.4 item 3, 4.12 item 3): the word exists in the vocabulary and this body
+    /// lacks it.</summary>
+    public static string NoHost(string body, string word) => $"[hosts] {body}: no host '{word}' on this body; nothing is attached (VAS 2.4)";
+
+    /// <summary>One site's landing (see <see cref="Land"/>).</summary>
+    public HostLanding LandOn(HostSite site, double u, double v, double depth)
+    {
+        ArgumentNullException.ThrowIfNull(site);
+        u = Math.Clamp(u, 0, 1);
+        v = Math.Clamp(v, 0, 1);
+        var shape = ShapeOf(site.Part);
+        Vector3 origin, dir;
+        if (site.Blob)
+        {
+            origin = ((BlobDef)shape.Def).Center;
+            // u: out from the cap's axis to its rim; v: the azimuth round the axis from the side nearest world up (the
+            // front, for an up cap), so (0, any v) is the cap's centre on every body. A LEFT site's azimuth runs the
+            // mirrored way: e2 = axis x e1 is a cross product, which a mirror flips, so the same v on both hands would
+            // otherwise set a ring on the left hand's opposite flank (28 degrees off its mirror on the Arval; the case
+            // BodyFieldTests.ALeftAttachmentIsTheMirrorOfTheRight). One rule means one place, mirrored, on both sides.
+            var axis = site.Axis;
+            var refv = Math.Abs(axis.Dot(new Vector3(0, 1, 0))) > 0.95f ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
+            var e1 = (refv - axis * refv.Dot(axis)).Normalized();
+            var e2 = axis.Cross(e1).Normalized();
+            var polar = u * site.S1 * Math.PI / 180;
+            var az = (site.Side == "L" ? -v : v) * 2 * Math.PI;
+            dir = (axis * (float)Math.Cos(polar) + (e1 * (float)Math.Cos(az) + e2 * (float)Math.Sin(az)) * (float)Math.Sin(polar)).Normalized();
+        }
+        else
+        {
+            var sec = ((BodyGeometry.LoftShape)shape).SectionAt((float)(site.S0 + (site.S1 - site.S0) * u));
+            // v runs round the band from its middle in the frame's own sense, except that a LEFT site runs the mirrored
+            // sense of the world (as the cap's azimuth does above): the sense of theta is the frame's handedness
+            // sign((N x B) . T), which a mirrored part's frame may or may not keep, so the left side reads it and turns it
+            // over. A right or unsided site with a right-handed frame keeps Th0 + (Th1 - Th0) v exactly.
+            var hand = sec.Frame.N.Cross(sec.Frame.B).Dot(sec.Frame.T) < 0 ? -1 : 1;
+            var sense = site.Side == "L" ? -hand : site.Side == "R" ? hand : 1;
+            var th = ((site.Th0 + site.Th1) / 2 + sense * (v - 0.5) * (site.Th1 - site.Th0)) * Math.PI / 180;
+            origin = sec.Center;
+            dir = (sec.Frame.N * (float)Math.Cos(th) + sec.Frame.B * (float)Math.Sin(th)).Normalized();
+        }
+        return Project(site.Word, site.Part, site.Side, shape, origin, dir, depth);
+    }
+
+    /// <summary>
+    /// The projection (VAS 2.4 item 4): from <paramref name="origin"/> inside the part along <paramref name="dir"/> to the
+    /// zero of the part's own distance, by bisection (48 halvings of a bracket that starts inside and ends outside), then
+    /// sunk <paramref name="depth"/> of that radius back along the ray; the normal is the distance's central-difference
+    /// gradient at the surface point. Shared with the people field, which supplies its own origin and direction.
+    /// </summary>
+    public static HostLanding Project(string word, string part, string side, BodyGeometry.Shape shape, Vector3 origin, Vector3 dir, double depth)
+    {
+        ArgumentNullException.ThrowIfNull(shape);
+        dir = dir.Normalized();
+        double lo = 0, hi = Math.Max(1e-3, shape.MaxRadius) * 4;
+        // The far end of the bracket must be outside (a loft's own end cap can lie further out than four radii along a
+        // ray that grazes it), so it is grown until it is, at most 8 doublings.
+        for (var k = 0; k < 8 && shape.Distance(origin + dir * (float)hi) < 0; k++) hi *= 2;
+        for (var i = 0; i < 48; i++)
+        {
+            var m = (lo + hi) / 2;
+            if (shape.Distance(origin + dir * (float)m) < 0) lo = m; else hi = m;
+        }
+        var r = (lo + hi) / 2;
+        var surf = origin + dir * (float)r;
+        const float h = 1e-4f;
+        var g = new Vector3(shape.Distance(surf + new Vector3(h, 0, 0)) - shape.Distance(surf - new Vector3(h, 0, 0)),
+                            shape.Distance(surf + new Vector3(0, h, 0)) - shape.Distance(surf - new Vector3(0, h, 0)),
+                            shape.Distance(surf + new Vector3(0, 0, h)) - shape.Distance(surf - new Vector3(0, 0, h)));
+        var n = g.LengthSquared() > 1e-18f ? g.Normalized() : dir;
+        var p = origin + dir * (float)(r * (1 - Math.Clamp(depth, 0, 1)));
+        return new HostLanding(word, part, side, p, n, r, depth);
     }
 }

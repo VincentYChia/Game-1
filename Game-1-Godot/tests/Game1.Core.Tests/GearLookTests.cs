@@ -21,6 +21,9 @@ internal static class LookTestKit
     {
         var db = new RecipeDatabase();
         db.LoadFromFiles(Root);
+        // F7: the installed updates' recipes too, as the game boots them (CombatWorld, GameEquipment), so the Update-1
+        // weapons read their own recipes rather than the tier default.
+        UpdateLoader.LoadAll(Root, new EquipmentDatabase(), new SkillDatabase(), new MaterialDatabase(), db, new TitleDatabase());
         return db;
     });
 
@@ -197,11 +200,11 @@ public class GearLookTests
         Assert.Equal("unknown", unknown.Pieces[0].Material);
         Assert.NotEmpty(unknown.Notices);
 
-        // An unknown material: "unknown", with a notice.
+        // F7: an item with no recipe is its tier's default material (tier 1: iron_ingot, drawn iron), with one notice.
         var noMaterial = GearLook.For(LookTestKit.Plain("zzz_tunic", "chestplate", "tunic", "light"), "chestplate", Ctx);
         Assert.Equal("light", noMaterial.Family);
-        Assert.Equal("unknown", noMaterial.Material);
-        Assert.Contains(noMaterial.Notices, n => n.Contains("unknown"));
+        Assert.Equal("iron", noMaterial.Material);
+        Assert.Single(noMaterial.Notices, n => n.Contains("has no recipe"));
 
         // An unknown enchantment effect type: the miss glyph (Tongue), never a borrowed glyph.
         var tunic = LookTestKit.Item("leather_tunic");

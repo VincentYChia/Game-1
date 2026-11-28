@@ -1,0 +1,198 @@
+{
+  "metadata": {
+    "chassis": "hafted",
+    "version": 1,
+    "created": "2026-10-13",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The hafted chassis of the held grammar: its classes (axe, mace, hammer_2h; the pickaxe and axe_tool (tools)), their forms, the traits that set one slot's kind, the part kinds with their interfaces, and its props, in normalised slot-box units. See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md sections 3.9.7.3 and 3.9.12.2.",
+    "owners": "Created EMPTY by WE0 (spec 14.1.5) so the chassis has its one file and its one owner from the first day. WE2b types the representative axe (bit, eye, haft, the throat ring's fitting.end, the edgeCover sheath); WE3b adds mace, hammer_2h, the pickaxe and axe_tool and the traits cleaving, armor_breaker and crushing. A chassis task edits only this file and its own tests (D159); a builder defect is a request to WEfix<n>, a missing shared row a request to WEdata<n> (spec 14.1.2.8).",
+    "degrade": "STRICT (CBS D20): the loader (WeaponPartsConfig, glob weapon-parts-*.json) reads only this file family. A file that will not parse, whose metadata.chassis is not the file's own suffix, whose version is not 1, or whose blocks are not objects is ONE warning and the composed held items are unavailable; the legacy held models (weapon-models.json) are unaffected. Keys named metadata or why, and any key starting with _, are prose; any other unknown key is one notice naming its file and path."
+  },
+  "why": "H9a (PLAN_DELTA rev 3, row H9a) typed the hafted chassis's game classes: the battleaxe (axe), the warhammer (hammer_2h), and the tools pickaxe and axe_tool, each routed from the item's own fields (WeaponClass's subtype words; gear-looks.json toolSubtypes), never an item id. Every number is a FRACTION of its slot's box (spec 3.9.12.3), so one kind serves every class at its own size. The haft is the root: its point.main sits on the main fist (the chassis's root x 0), 0.29 of its length below and 0.71 above, so a two-hand class's off fist lands on the haft; every head kind (bit, back, face, pick) is seated on the haft's top end (point.headSeat), overlapping it by its own interface depth, so the head is one overlap graph with the haft and nothing floats. A class's form names 'none' for the head slots it does not carry (the axe has no hammer face, the hammer no bit): the form is the subtype's proportion row, read from the item's subtype. Tier acts through finish and the outline rungs (the bit's broad and lunate rungs keep plain's mean width, so the area holds); the haft's octagonal rung is a section, never a thicker haft. THE BEVELS: every slab here writes an absolute fillet of 0.3 of its own thinnest half (a fraction of min(T, W) chosen per row), between the tier law's 0.45 at T1 and 0.15 at T4, because HeldWidenedTests.TheShippedRowsAreUntouchedByTheLaw still pins every shipped row off the opt-in bevelLaw key until H6 moves the sword_1h guards; these rows move to bevelLaw with that pin (request H9a-5). No slab here serves a guard or end-cap purpose, so the capsule lint is not reached either way.",
+  "classes": {
+    "axe": {
+      "_why": "The battleaxe (subtype battleaxe, battle_axe or axe). One hand by default and two when the item says 2H or versatile (spec 3.9.4): hilt mode at weapon-models.json's spacing 0.18, inside the haft's 0.238 reach below the fist. The bit is the dominant mass (0.15 out from the axis), the poll its counterweight, the leather edge cover its holster piece.",
+      "standard": "battleaxe", "hands": 1, "attach": "main", "twoHand": { "mode": "hilt", "spacing": 0.18 }, "length": 0.80, "styles": 6, "distance": "outline",
+      "boxes": {
+        "haft":   { "L": 0.82,  "W": 0.036, "T": 0.036 },
+        "butt":   { "L": 0.026, "W": 0.044, "T": 0.044 },
+        "throat": { "L": 0.05,  "W": 0.035, "T": 0.035 },
+        "bit":    { "L": 0.15,  "W": 0.20,  "T": 0.036 },
+        "back":   { "L": 0.06,  "W": 0.05,  "T": 0.04 }
+      },
+      "ladder": {},
+      "signature": ["bit.lunate"],
+      "surfaces": { "haft": "haft", "butt": "trim", "throat": "trim", "bit": "body", "back": "body", "sheath": "leather" }
+    },
+    "hammer_2h": {
+      "_why": "The warhammer (subtype warhammer, war_hammer, hammer, maul). Two hands by default; spaced mode at weapon-models.json's spacing 0.20. The head is a block across the haft (0.40 long, 0.14 square), the broadest object of the catalog, seated its centre 0.2 of its height above the haft's top (seated 0.4 of its height: every head seat stays inside the builder's 0.06-tile seat reach); its faces take the tier through their outline rung (flat, crowned, polygonal), never a bigger head.",
+      "standard": "warhammer", "hands": 2, "attach": "main", "twoHand": { "mode": "spaced", "spacing": 0.20 }, "length": 1.35, "styles": 6, "distance": "outline",
+      "boxes": {
+        "haft":   { "L": 1.30,  "W": 0.050, "T": 0.050 },
+        "butt":   { "L": 0.03,  "W": 0.060, "T": 0.060 },
+        "throat": { "L": 0.055, "W": 0.048, "T": 0.048 },
+        "face":   { "L": 0.14,  "W": 0.40,  "T": 0.14 }
+      },
+      "ladder": {},
+      "signature": [],
+      "surfaces": { "haft": "haft", "butt": "trim", "throat": "trim", "face": "body" }
+    },
+    "pickaxe": {
+      "_why": "The pickaxe (a tool: toolSubtypes pickaxe). One hand; its head is one arched pick through the haft's top, both points tapered.",
+      "standard": "pickaxe", "hands": 1, "attach": "main", "length": 0.80, "styles": 4, "distance": "outline",
+      "boxes": {
+        "haft":   { "L": 0.80,  "W": 0.036, "T": 0.036 },
+        "butt":   { "L": 0.026, "W": 0.044, "T": 0.044 },
+        "throat": { "L": 0.05,  "W": 0.035, "T": 0.035 },
+        "pick":   { "L": 0.44,  "W": 0.056, "T": 0.056 }
+      },
+      "ladder": {},
+      "signature": [],
+      "surfaces": { "haft": "haft", "butt": "trim", "throat": "trim", "pick": "body" }
+    },
+    "axe_tool": {
+      "_why": "The woodcutter's axe (a tool: toolSubtypes axe and axe_tool). The battleaxe's kinds at a smaller box (a 0.11 bit on a 0.76 haft); a tool is swapped in, never holstered, so its form takes no edge cover.",
+      "standard": "axe_tool", "hands": 1, "attach": "main", "length": 0.75, "styles": 4, "distance": "outline",
+      "boxes": {
+        "haft":   { "L": 0.76,  "W": 0.034, "T": 0.034 },
+        "butt":   { "L": 0.024, "W": 0.040, "T": 0.040 },
+        "throat": { "L": 0.045, "W": 0.033, "T": 0.033 },
+        "bit":    { "L": 0.11,  "W": 0.15,  "T": 0.030 },
+        "back":   { "L": 0.05,  "W": 0.044, "T": 0.036 }
+      },
+      "ladder": {},
+      "signature": [],
+      "surfaces": { "haft": "haft", "butt": "trim", "throat": "trim", "bit": "body", "back": "body" }
+    }
+  },
+  "forms": {
+    "battleaxe": { "class": "axe", "factor": 1.00, "words": ["battleaxe", "battle_axe", "axe"], "kinds": { "face": "none", "head": "none", "pick": "none" } },
+    "warhammer": { "class": "hammer_2h", "factor": 1.00, "words": ["warhammer", "war_hammer", "hammer"],
+                   "kinds": { "bit": "none", "back": "none", "head": "none", "pick": "none", "sheath": "none" } },
+    "maul":      { "class": "hammer_2h", "factor": 1.05, "words": ["maul"],
+                   "kinds": { "bit": "none", "back": "none", "head": "none", "pick": "none", "sheath": "none", "face": "crowned" },
+                   "_why": "Spec 3.9.10.1: the maul's crowned face from T1 is a FLOOR (the ladder's later faces still arrive), its business end 5% longer: a proportion row keyed on the subtype word." },
+    "pickaxe":   { "class": "pickaxe", "factor": 1.00, "kinds": { "bit": "none", "back": "none", "face": "none", "head": "none", "sheath": "none" } },
+    "axe_tool":  { "class": "axe_tool", "factor": 1.00, "words": ["axe", "axe_tool"], "kinds": { "face": "none", "head": "none", "pick": "none", "sheath": "none" } }
+  },
+  "latentForms": {},
+  "traits": {},
+  "kinds": {
+    "haft.round": {
+      "why": "The root of the hafted overlap graph (spec 3.9.6): its point.main is the item frame's origin, the main fist. One loft from the butt (0.29 L below) to the head seat (0.71 L above), tapering 0.50 to 0.44 of the box toward the head (revision 3's axe haft, 0.019 to 0.016), its ends flat: the butt cap and the head cover them. point.throat is where the langets' collar seats, just under every head.",
+      "consumes": "point.main", "seat": 0,
+      "publishes": ["point.main", "point.butt", "point.throat", "point.headSeat", "ring.throat", "path.haft"],
+      "anchors": { "point.main": [0, 0, 0], "point.butt": [-0.29, 0, 0], "point.throat": [0.66, 0, 0], "point.headSeat": [0.71, 0, 0], "ring.throat": [0.66, 0, 0] },
+      "parts": [ { "id": "haft", "kind": "loft", "ctrl": [[-0.29, 0, 0], [0.71, 0, 0]], "prof": [[0, 0.5, 0.5], [1, 0.44, 0.44]], "caps": ["flat", "flat"] } ],
+      "elaboration": 1
+    },
+    "haft.octagonal": {
+      "why": "T3 (spec 3.9.7.3): the same haft with a squarer section (superN 4, the eight-faced read of a shaved haft), never a thicker one: the half sizes are round's, so tier reads as a crisper section and the silhouette holds.",
+      "consumes": "point.main", "seat": 0,
+      "publishes": ["point.main", "point.butt", "point.throat", "point.headSeat", "ring.throat", "path.haft"],
+      "anchors": { "point.main": [0, 0, 0], "point.butt": [-0.29, 0, 0], "point.throat": [0.66, 0, 0], "point.headSeat": [0.71, 0, 0], "ring.throat": [0.66, 0, 0] },
+      "parts": [ { "id": "haft", "kind": "loft", "ctrl": [[-0.29, 0, 0], [0.71, 0, 0]], "prof": [[0, 0.5, 0.5], [1, 0.44, 0.44]], "caps": ["flat", "flat"], "superN": 4.0 } ],
+      "elaboration": 2
+    },
+    "butt.plain": {
+      "why": "A flattened knob over the haft's foot, wider than the haft so the hand stops on it; seated 0.4 of its length up the haft. A blob, never a capsule.",
+      "consumes": "point.butt", "seat": "0.4L",
+      "publishes": ["ring.butt.top"], "anchors": { "ring.butt.top": [0, 0, 0] },
+      "parts": [ { "id": "knob", "kind": "blob", "center": [-0.5, 0, 0], "radii": [0.5, 0.5, 0.5] } ],
+      "elaboration": 1
+    },
+    "butt.cap": {
+      "why": "T3 (spec 3.9.7.3): a metal cap that tapers to its foot (0.36 to 0.50 of the box: a terminal, never a constant-section capsule), its round end the item's last point.",
+      "consumes": "point.butt", "seat": "0.4L",
+      "publishes": ["ring.butt.top"], "anchors": { "ring.butt.top": [0, 0, 0] },
+      "parts": [ { "id": "cap", "kind": "loft", "ctrl": [[-1, 0, 0], [0, 0, 0]], "prof": [[0, 0.36, 0.36], [0.35, 0.48, 0.48], [1, 0.5, 0.5]], "caps": ["round", "flat"] } ],
+      "elaboration": 2
+    },
+    "throat.langets": {
+      "why": "T3 (spec 3.9.7.3): a collar under the head with four strips down the haft (an even-step echo about the item axis), each sunk 0.004 into the wood and standing about 0.0015 proud (the class's throat box is the haft there plus that film), so the wood shows between them: the held 'layer through the gap'. The collar is what seats (it holds the axis); the strips belong to it.",
+      "consumes": "point.throat", "seat": "1L",
+      "publishes": ["ring.langets"], "anchors": { "ring.langets": [-1, 0, 0] },
+      "parts": [ { "id": "collar", "kind": "loft", "ctrl": [[-1, 0, 0], [0, 0, 0]], "prof": [[0, 0.46, 0.46], [1, 0.5, 0.5]], "caps": ["flat", "flat"] },
+                 { "id": "strip", "kind": "slab", "center": [-1.75, 0, 0.42], "half": [0.75, 0.12, 0.08], "bevel": 0.024 } ],
+      "echo": { "parts": ["strip"], "count": 4 },
+      "elaboration": 2
+    },
+    "bit.plain": {
+      "why": "The axe's bit (spec 3.9.7.3; every loft that runs across the item axis names its frame reference +Y, so its section's a, the thickness, lies along the cheeks' normal and b, the height, along the haft): an eye round the haft's top (the part that seats: it holds the axis and overlaps the haft by 1.6 of the bit's thickness) and ONE tapered loft out along +z, its section thick at the eye and a thin edge at the end (a 0.42 to 0.12 of T), its height flaring from 0.28 to 0.42 of W. The blade loft is the bit's first loft, the one the edge cover is derived from.",
+      "consumes": "point.headSeat", "seat": "1.6D",
+      "publishes": ["edge.blade.L", "edge.blade.R", "face.cheek.+", "face.cheek.-", "face.back", "point.top"],
+      "anchors": { "face.cheek.+": [0, 0.5, 0.5], "face.cheek.-": [0, -0.5, 0.5], "face.back": [0, 0, -0.13], "point.top": [0.37, 0, 0] },
+      "parts": [ { "id": "blade", "kind": "loft", "ctrl": [[0, 0, -0.05], [0, 0, 1]], "prof": [[0, 0.42, 0.28], [0.3, 0.36, 0.27], [0.6, 0.28, 0.31], [0.85, 0.2, 0.38], [1, 0.12, 0.42]], "caps": ["flat", "round"], "ref": [0, 1, 0] },
+                 { "id": "eye", "kind": "blob", "center": [0, 0, 0], "radii": [0.37, 0.65, 0.13] } ],
+      "elaboration": 1
+    },
+    "bit.broad": {
+      "why": "T3 (spec 3.9.7.3): the bit's outline rung, a narrower neck and a longer edge at the same mean height (0.332 of W, plain's own), with thinner cheeks: the outline says the tier, the mass does not.",
+      "consumes": "point.headSeat", "seat": "1.6D",
+      "publishes": ["edge.blade.L", "edge.blade.R", "face.cheek.+", "face.cheek.-", "face.back", "point.top"],
+      "anchors": { "face.cheek.+": [0, 0.5, 0.5], "face.cheek.-": [0, -0.5, 0.5], "face.back": [0, 0, -0.13], "point.top": [0.37, 0, 0] },
+      "parts": [ { "id": "blade", "kind": "loft", "ctrl": [[0, 0, -0.05], [0, 0, 1]], "prof": [[0, 0.42, 0.26], [0.3, 0.34, 0.24], [0.55, 0.26, 0.29], [0.8, 0.18, 0.4], [1, 0.1, 0.47]], "caps": ["flat", "round"], "ref": [0, 1, 0] },
+                 { "id": "eye", "kind": "blob", "center": [0, 0, 0], "radii": [0.37, 0.65, 0.13] } ],
+      "elaboration": 2
+    },
+    "bit.lunate": {
+      "why": "The axe's T4 signature (spec 3.9.7.3, renamed from crescent, T54): the neck narrowed further and the edge swept long (0.56 of W), at plain's mean height again, so the crescent reads in the outline at distance and the area holds.",
+      "consumes": "point.headSeat", "seat": "1.6D",
+      "publishes": ["edge.blade.L", "edge.blade.R", "face.cheek.+", "face.cheek.-", "face.back", "point.top"],
+      "anchors": { "face.cheek.+": [0, 0.5, 0.5], "face.cheek.-": [0, -0.5, 0.5], "face.back": [0, 0, -0.13], "point.top": [0.37, 0, 0] },
+      "parts": [ { "id": "blade", "kind": "loft", "ctrl": [[0, 0, -0.05], [0, 0, 1]], "prof": [[0, 0.42, 0.23], [0.3, 0.32, 0.19], [0.55, 0.24, 0.25], [0.8, 0.16, 0.43], [1, 0.08, 0.56]], "caps": ["flat", "round"], "ref": [0, 1, 0] },
+                 { "id": "eye", "kind": "blob", "center": [0, 0, 0], "radii": [0.37, 0.65, 0.13] } ],
+      "elaboration": 3
+    },
+    "back.poll": {
+      "why": "The poll behind the eye (spec 3.9.7.3): a block reaching from 0.3 W past the axis back to 0.7 W behind it, centred on the head seat (seated half its length), its edges a fillet 0.3 of its thinnest half (the bevel note in this file's why).",
+      "consumes": "point.headSeat", "seat": "0.5L",
+      "publishes": ["face.back.end"], "anchors": { "face.back.end": [0, 0, -0.7] },
+      "parts": [ { "id": "poll", "kind": "slab", "center": [0, 0, -0.2], "half": [0.5, 0.5, 0.5], "bevel": 0.15 } ],
+      "elaboration": 1
+    },
+    "face.flat": {
+      "why": "The hammer's head (spec 3.9.7.3): one block across the haft's top, seated 0.4 of its height down over it, its edges a fillet 0.3 of its thinnest half (a machined block, never a pill; the bevel note in this file's why).",
+      "consumes": "point.headSeat", "seat": "0.4L",
+      "publishes": ["face.cheek.+", "face.cheek.-", "point.top"],
+      "anchors": { "face.cheek.+": [0, 0.5, 0], "face.cheek.-": [0, -0.5, 0], "point.top": [0.5, 0, 0] },
+      "parts": [ { "id": "head", "kind": "slab", "center": [0, 0, 0], "half": [0.5, 0.5, 0.5], "bevel": 0.15 } ],
+      "elaboration": 1
+    },
+    "face.crowned": {
+      "why": "T2 (spec 3.9.7.3): the striking faces domed. The block gives up 0.04 W at each end to a dome 0.80 of its height, so the head keeps flat's length and area (tier is the outline, never a bigger head).",
+      "consumes": "point.headSeat", "seat": "0.4L",
+      "publishes": ["face.cheek.+", "face.cheek.-", "point.top"],
+      "anchors": { "face.cheek.+": [0, 0.5, 0], "face.cheek.-": [0, -0.5, 0], "point.top": [0.5, 0, 0] },
+      "parts": [ { "id": "head", "kind": "slab", "center": [0, 0, 0], "half": [0.5, 0.5, 0.46], "bevel": 0.15 },
+                 { "id": "dome", "kind": "blob", "center": [0, 0, 0.46], "radii": [0.4, 0.4, 0.06] } ],
+      "mirror": "z",
+      "elaboration": 2
+    },
+    "face.polygonal": {
+      "why": "T3 (spec 3.9.7.3, renamed from faceted, T54): an eight-sided head, a prism along the head's length (its radius half the head's height), so the outline turns faceted at the same size, with square striking faces 0.01 W proud at both ends. The face block is listed first because it is the part the builder recovers the kind's box frame from (a facet's scalar radius cannot give three scales).",
+      "consumes": "point.headSeat", "seat": "0.4L",
+      "publishes": ["face.cheek.+", "face.cheek.-", "point.top"],
+      "anchors": { "face.cheek.+": [0, 0.5, 0], "face.cheek.-": [0, -0.5, 0], "point.top": [0.5, 0, 0] },
+      "parts": [ { "id": "face", "kind": "slab", "center": [0, 0, 0], "half": [0.3, 0.3, 0.51], "bevel": 0.09 },
+                 { "id": "head", "kind": "facet", "center": [0, 0, 0], "rot": [90, 0, 0], "sides": 8, "radius": 0.5, "halfDepth": 0.5 } ],
+      "elaboration": 3
+    },
+    "pick.single": {
+      "why": "The pickaxe's head (spec 3.9.7.3): one loft across the haft's top, full size only at the eye (s 0.44-0.56) and slender arms (0.36 of the box) tapering to a point at both ends (0.18: a terminal, never a ball), the arms drooping 0.05 of its span back toward the hand. A first look drew the old linear 0.2-1.0-0.2 profile as a spinning-top lozenge, not a pick. Seated 0.9 of its thickness: the droop lifts its centreline's low point 0.05 L, so the haft's end is still flush with the eye's top.",
+      "consumes": "point.headSeat", "seat": "0.9D",
+      "publishes": ["face.cheek.+", "face.cheek.-", "point.top"],
+      "anchors": { "face.cheek.+": [0, 0.5, 0], "face.cheek.-": [0, -0.5, 0], "point.top": [0, 0, 0] },
+      "parts": [ { "id": "pick", "kind": "loft", "ctrl": [[-0.05, 0, -0.5], [0, 0, 0], [-0.05, 0, 0.5]], "prof": [[0, 0.18, 0.18], [0.3, 0.36, 0.36], [0.44, 0.7, 0.7], [0.5, 1.0, 1.0], [0.56, 0.7, 0.7], [0.7, 0.36, 0.36], [1, 0.18, 0.18]], "caps": ["point", "point"], "ref": [0, 1, 0] } ],
+      "elaboration": 1
+    },
+    "sheath.edgeCover": {
+      "why": "D184 and spec 3.9.7.3: the axe's holster piece, a leather sleeve over the bit DERIVED from the placed bit loft (the over law, request H4-1): its own centreline and every station plus 0.004, no end and nothing past the edge, so it fits plain, broad and lunate alike with no number of its own. Shown only while the item is holstered (weapon-parts-shared.json pieces).",
+      "consumes": "point.headSeat", "seat": 0,
+      "over": { "slot": "bit", "offset": 0.004, "past": 0 },
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "body", "kind": "loft", "caps": ["flat", "round"], "ref": [0, 1, 0] } ],
+      "elaboration": 1
+    }
+  },
+  "props": {}
+}

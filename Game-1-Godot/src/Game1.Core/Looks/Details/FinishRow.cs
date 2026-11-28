@@ -62,4 +62,44 @@ public static class FinishRow
                 (float)TierQuality.Lerp(row.Raw.Spec, row.Polished.Spec, q),
                 (float)TierQuality.Lerp(row.Raw.Metal, row.Polished.Metal, q));
     }
+
+    /// <summary>
+    /// F3 (PLAN row F3, "named finish rows ... tier moves a row's parameters"; PROPOSAL 3.2 step 8, 3.4 item 7: "finish is
+    /// part of each role's identity"): the finish of a NAMED finish id at <paramref name="tier"/>, with its clearcoat. One
+    /// id space over two tables, each number in one home: material-palette.json <c>finishes</c> (polished, brushed, lacquer,
+    /// oxidized, blued, gilded, blackened) first, then gear-details.json's family rows (<c>mail</c>) and class rows
+    /// (<c>metal</c>, <c>vinyl</c>, <c>matte</c>, <c>gloss</c>, <c>crystal</c>), which keep exactly the numbers
+    /// <see cref="For(string, int, GearDetailsConfig)"/> gives (so a role whose finish is its class reads what assembly
+    /// writes today). The tier moves the row by the same exact-ended lerp; the clearcoat of a named row holds at every tier
+    /// (lacquer coats a T1 piece too: PROPOSAL 4.5), and a class or family row has none. An id in neither table throws: an
+    /// unfinished surface is a load-time gap, never a plausible default.
+    /// </summary>
+    public static (float Rough, float Spec, float Metal, float Clearcoat) ForNamed(string finish, int tier, MaterialPaletteConfig palette,
+                                                                                   GearDetailsConfig cfg)
+    {
+        ArgumentNullException.ThrowIfNull(finish);
+        ArgumentNullException.ThrowIfNull(palette);
+        ArgumentNullException.ThrowIfNull(cfg);
+        var q = TierQuality.Q(tier);
+        if (palette.Finishes.TryGetValue(finish, out var named))
+            return ((float)TierQuality.Lerp(named.Raw.Rough, named.Polished.Rough, q),
+                    (float)TierQuality.Lerp(named.Raw.Spec, named.Polished.Spec, q),
+                    (float)TierQuality.Lerp(named.Raw.Metal, named.Polished.Metal, q), (float)named.Clearcoat);
+        if (cfg.FinishByFamily.ContainsKey(finish) || cfg.Finish.ContainsKey(finish))
+        {
+            var (r, s, m) = cfg.FinishByFamily.ContainsKey(finish) ? For("metal", tier, cfg, finish) : For(finish, tier, cfg);
+            return (r, s, m, 0f);
+        }
+        throw new KeyNotFoundException($"no finish row '{finish}' (material-palette.json finishes has " +
+                                       $"{string.Join(", ", palette.Finishes.Keys.OrderBy(k => k, StringComparer.Ordinal))}; gear-details.json " +
+                                       $"finish and finishByFamily have {string.Join(", ", cfg.Finish.Keys.Concat(cfg.FinishByFamily.Keys).OrderBy(k => k, StringComparer.Ordinal))}); " +
+                                       "an unfinished surface is a load-time gap, never a plausible default");
+    }
+
+    /// <summary>F3: every finish id <see cref="ForNamed"/> resolves, ordinal-sorted: the palette's named rows, the family
+    /// rows and the class rows. Two tables naming one id is a lint failure
+    /// (ColourModelTests.TheNamedFinishRowsShareOneIdSpaceWithTheClassRows): an id must mean one row.</summary>
+    public static IReadOnlyList<string> Ids(MaterialPaletteConfig palette, GearDetailsConfig cfg)
+        => palette.Finishes.Keys.Concat(cfg.FinishByFamily.Keys).Concat(cfg.Finish.Keys).Distinct(StringComparer.Ordinal)
+                  .OrderBy(k => k, StringComparer.Ordinal).ToList();
 }

@@ -1,0 +1,13 @@
+sword_1h/shortsword T1 iron two [] sign=crescent style=0 struct=0xa4f1f649
+  core     grip.round r1 ON point.main: L=0.210 (two) point.hilt@0.055
+  core     blank.leaf r1 ON face.root seat 0.004: L=0.662 (0.72x0.92x1.00) W=0.093 T=0.011 sec=2.6 distal=0.80 crease=none
+  core     point.standard r1 ON point.tip: start=0.82 tip=0.129W
+  fittings guard.bar r1 ON point.hilt seat 0.004: L=0.024
+  fittings pommel.sphere r1 ON point.pommelSeat seat 0.2R: L=0.060
+  fittings sheath.scabbard r1 OVER blank +0.004 past 0.020: L=0.687 (blank 0.667+0.020) W=0.105 T=0.019 sec=2.6 surface=strap
+  bindings wrap.plain r1 ON path.grip
+             + w.wrap(plain) ALONG path.grip pitch=0.012 motif="hatch" ink=true
+  surface  edge.grind r1 ON edge.blade.*
+             + w.bevel(grind) ALONG edge.blade.* ink=true ink.edge none
+  sign crescent: stamp(line) OVER face.flat.* on blank s 0.02-0.08 R 0.016
+  finish metal r1: rough 0.58 spec 0.40 metal 0.85

@@ -259,6 +259,8 @@ public partial class PeopleLab : Node3D
         if (Drawn().Any(x => x.UsesLibrary))
         {
             if (!PeopleLibrary.Available) { Refuse($"the people library is unavailable: {PeopleLibrary.Warning}"); return false; }
+            // The library's one context, the modifier catalog (LookContext.Mods, VS2m) included: every set's
+            // WithPaths copy carries it, so a lab figure resolves against the very catalog the game's looks do.
             _ctx = PeopleLibrary.Context;
         }
         return true;

@@ -1,0 +1,228 @@
+{
+  "metadata": {
+    "chassis": "pole",
+    "version": 1,
+    "created": "2026-10-13",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The pole chassis of the held grammar: its classes (spear, staff; fishing_rod (tool); the whip presentation class (D181)) and their forms, the traits that set one slot's kind, the part kinds with their interfaces, and its props (prop.pitchfork, prop.broom: each a row of the props block, never a class row), in normalised slot-box units. See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md sections 3.9.7.4 and 3.9.12.2.",
+    "owners": "Created EMPTY by WE0 (spec 14.1.5) so the chassis has its one file and its one owner from the first day. WE2b types the representative spear and the staff's focus as the generic sign kind; WE3c adds the rest, the trait reach and the bounded per-word sign overrides (signs, D185). A chassis task edits only this file and its own tests (D159); a builder defect is a request to WEfix<n>, a missing shared row a request to WEdata<n> (spec 14.1.2.8).",
+    "degrade": "STRICT (CBS D20): the loader (WeaponPartsConfig, glob weapon-parts-*.json) reads only this file family. A file that will not parse, whose metadata.chassis is not the file's own suffix, whose version is not 1, or whose blocks are not objects is ONE warning and the composed held items are unavailable; the legacy held models (weapon-models.json) are unaffected. Keys named metadata or why, and any key starting with _, are prose; any other unknown key is one notice naming its file and path."
+  },
+  "why": "H9b (PLAN_DELTA rev 3, row H9b) typed the pole chassis's game classes: the spear, the staff and the tool fishing_rod, each routed from the item's own fields (WeaponClass's subtype words spear, pike, polearm, staff, battle_staff, arcane_staff; gear-looks.json toolSubtypes fishing_rod), never an item id. Every number is a FRACTION of its slot's box (spec 3.9.12.3: x of L, y of T, z of W; a centreline isotropically by L), so one kind serves every class at its own size. The shaft is the root: its point.main sits on the main fist, 0.359 of its length below and 0.641 above, so a two-hand class's off fist (spaced 0.45 and 0.40) lands on the shaft; every head kind (point, focus, cage) is seated on the shaft's top end (point.headSeat), overlapping it by its own interface depth, and the socket is a sleeve over the shaft's last box length, so the head is one overlap graph with the shaft and nothing floats. A class's form names 'none' for the slots it does not carry: the form is the subtype's proportion row (the pike 1.10 with the lanceolate point from T1, the battle staff's ferrule and the arcane staff's cup from T1, the rod's own tapered shaft), read from the item's subtype. Tier acts through finish and the outline rungs at the same mean size (the lanceolate point keeps the leaf's area, the octagonal shaft is a section, never a thicker shaft); the business end (the shaft) takes the shared length row. THE BEVELS are absolute fillets of 0.3 of each slab's thinnest half, as the hafted rows (request H9a-5 item 3). THE CHASSIS LADDER (weapon-models.json) starts socket, cage, guides and cork at 'none', so a form's 'none' there is only a T1 floor and the T2+ kind reaches a class with no box for it (drawn as nothing, with one notice): request H9b-1.",
+  "classes": {
+    "spear": {
+      "_why": "The spear (subtype spear, pike or polearm), length 2.10 (D11). Two hands by default (weapon-models.json defaultHands), spaced at 0.45, the off fist on the shaft 0.25 above the butt. The point is the dominant mass; the socket (T2+) carries the cartouche; the butt takes a ferrule, then a spike at T4.",
+      "standard": "spear", "hands": 2, "attach": "main", "twoHand": { "mode": "spaced", "spacing": 0.45 }, "length": 2.10, "styles": 6, "distance": "outline",
+      "boxes": {
+        "shaft":  { "L": 1.95, "W": 0.032, "T": 0.032 },
+        "butt":   { "L": 0.04, "W": 0.036, "T": 0.036 },
+        "socket": { "L": 0.05, "W": 0.038, "T": 0.038 },
+        "point":  { "L": 0.15, "W": 0.09,  "T": 0.016 }
+      },
+      "ladder": {},
+      "signature": ["point.partisan"],
+      "surfaces": { "shaft": "haft", "butt": "trim", "socket": "trim", "point": "body" }
+    },
+    "staff": {
+      "_why": "The staff (subtype staff, battle_staff or arcane_staff), length 1.75 (D11). Two hands by default, spaced at 0.40. Its business end is the FOCUS, the generic sign kind (D185): the item's own sign word's profile raised into a lens on a collar over the shaft's top, so the focus, the stamp and the swing read one source; the cage (cup, prongs, the lunate frame) is the tier's elaboration round it. THE CROWN READS AT DISTANCE: the focus's lens is 0.15 across (W and T; the lens radius scales by them, its length by L), so the staff's silhouette differs from the spear's leaf by 30% in width at T1 (T6's distinctness rule; the read ladder's first rung: a round crown against a point), and the cage's box keeps its old ratio to the lens (0.175 = 0.15 x 0.15/0.13 rounded), so the cup, the prongs and the lunate frame sit where they sat round the old lens.",
+      "standard": "staff", "hands": 2, "attach": "main", "twoHand": { "mode": "spaced", "spacing": 0.40 }, "length": 1.75, "styles": 6, "distance": "outline",
+      "boxes": {
+        "shaft":  { "L": 1.60, "W": 0.040, "T": 0.040 },
+        "butt":   { "L": 0.04, "W": 0.046, "T": 0.046 },
+        "socket": { "L": 0.05, "W": 0.048, "T": 0.048 },
+        "focus":  { "L": 0.13, "W": 0.15,  "T": 0.15 },
+        "cage":   { "L": 0.175, "W": 0.175, "T": 0.175 }
+      },
+      "ladder": {},
+      "signature": ["cage.lunate"],
+      "surfaces": { "shaft": "body", "butt": "trim", "socket": "trim", "focus": "body", "cage": "trim" }
+    },
+    "fishing_rod": {
+      "_why": "The fishing rod (a tool: toolSubtypes fishing_rod), length 1.60. One hand; a tool has no hum. The rod tapers 0.012 to 0.004 (its own shaft kind, named by its form); the reel hangs under the fist; the guides, the tip ferrule and the thin cork grip are the tier's elaboration; the signature is a carved butt; its two departure cells take the staff's cage off (the chassis ladder brings it from T2). The guides' box is one tile on every axis, so their numbers read as tiles.",
+      "standard": "fishing_rod", "hands": 1, "attach": "main", "length": 1.60, "styles": 4, "distance": "thin",
+      "boxes": {
+        "shaft":  { "L": 1.60, "W": 0.024, "T": 0.024 },
+        "butt":   { "L": 0.04, "W": 0.060, "T": 0.060 },
+        "socket": { "L": 0.02, "W": 0.014, "T": 0.014 },
+        "reel":   { "L": 0.05, "W": 0.05,  "T": 0.04 },
+        "guides": { "L": 1.0,  "W": 1.0,   "T": 1.0 },
+        "cork":   { "L": 0.20, "W": 0.027, "T": 0.027 }
+      },
+      "ladder": { "cage": { "2": "none", "3": "none" } },
+      "signature": ["butt.carved"],
+      "surfaces": { "shaft": "body", "butt": "trim", "socket": "trim", "reel": "trim", "guides": "trim", "cork": "grip" }
+    }
+  },
+  "forms": {
+    "spear":        { "class": "spear", "factor": 1.00, "words": ["spear"],
+                      "kinds": { "point": "leaf", "focus": "none", "cage": "none", "guides": "none", "reel": "none", "cork": "none", "tines": "none", "bristles": "none", "lash": "none" } },
+    "pike":         { "class": "spear", "factor": 1.10, "words": ["pike", "polearm"],
+                      "kinds": { "point": "lanceolate", "focus": "none", "cage": "none", "guides": "none", "reel": "none", "cork": "none", "tines": "none", "bristles": "none", "lash": "none" },
+                      "_why": "Spec 3.9.10.1: the pike's lanceolate point from T1 is a FLOOR (the signature still arrives at T4), its business end 10% longer: a proportion row keyed on the subtype word." },
+    "staff":        { "class": "staff", "factor": 1.00, "words": ["staff"],
+                      "kinds": { "point": "none", "guides": "none", "reel": "none", "cork": "none", "tines": "none", "bristles": "none", "lash": "none" } },
+    "battle_staff": { "class": "staff", "factor": 1.00, "words": ["battle_staff"],
+                      "kinds": { "butt": "ferrule", "point": "none", "guides": "none", "reel": "none", "cork": "none", "tines": "none", "bristles": "none", "lash": "none" },
+                      "_why": "Spec 3.9.10.1: a battle staff's metal-shod foot from T1 (a floor)." },
+    "arcane_staff": { "class": "staff", "factor": 1.00, "words": ["arcane_staff"],
+                      "kinds": { "cage": "collar", "point": "none", "guides": "none", "reel": "none", "cork": "none", "tines": "none", "bristles": "none", "lash": "none" },
+                      "_why": "Spec 3.9.10.1: an arcane staff's cup round the focus from T1 (a floor)." },
+    "fishing_rod":  { "class": "fishing_rod", "factor": 1.00, "words": ["fishing_rod"],
+                      "kinds": { "shaft": "rod", "point": "none", "focus": "none", "tines": "none", "bristles": "none", "lash": "none" },
+                      "_why": "The rod's own tapered shaft at every tier; its cage is taken off by two departure cells of its class (T2 and T3; T4's signature cell keeps T3's), the spec's idiom where it fits the three-cell cap." }
+  },
+  "latentForms": {},
+  "traits": {},
+  "kinds": {
+    "shaft.round": {
+      "why": "The root of the pole overlap graph (spec 3.9.6): its point.main is the item frame's origin, the main fist. One loft from the butt (0.359 L below) to the head seat (0.641 L above), tapering 0.50 to 0.44 of the box over its upper two thirds, its ends flat: the butt and the head cover them.",
+      "consumes": "point.main", "seat": 0,
+      "publishes": ["point.main", "point.butt", "point.headSeat", "path.shaft"],
+      "anchors": { "point.main": [0, 0, 0], "point.butt": [-0.359, 0, 0], "point.headSeat": [0.641, 0, 0] },
+      "parts": [ { "id": "shaft", "kind": "loft", "ctrl": [[-0.359, 0, 0], [0.641, 0, 0]], "prof": [[0, 0.5, 0.5], [0.36, 0.5, 0.5], [1, 0.44, 0.44]], "caps": ["flat", "flat"] } ],
+      "elaboration": 1
+    },
+    "shaft.octagonal": {
+      "why": "T3 (spec 3.9.7.4): the same shaft with a squarer section (superN 4, the read of a shaved eight-faced shaft), never a thicker one: a squarer section's shoulders stand out of the round one's, so its half sizes are 0.94 of round's and its silhouette across the shaft stays the round shaft's (measured: at the same half sizes the T4 spear read about one pixel wider at eye8, G6).",
+      "consumes": "point.main", "seat": 0,
+      "publishes": ["point.main", "point.butt", "point.headSeat", "path.shaft"],
+      "anchors": { "point.main": [0, 0, 0], "point.butt": [-0.359, 0, 0], "point.headSeat": [0.641, 0, 0] },
+      "parts": [ { "id": "shaft", "kind": "loft", "ctrl": [[-0.359, 0, 0], [0.641, 0, 0]], "prof": [[0, 0.47, 0.47], [0.36, 0.47, 0.47], [1, 0.414, 0.414]], "caps": ["flat", "flat"], "superN": 4.0 } ],
+      "elaboration": 2
+    },
+    "shaft.rod": {
+      "why": "The fishing rod's own shaft (its form's kind, absent from the shaft ladder, so it serves every tier): 0.156 L below the fist and 0.844 above, full section over the handle (to s 0.1) and tapering to 0.17 of the box at its round tip (0.012 to 0.004 tiles, spec 3.9.7.4). Tier reads on the rod as finish and its fittings, never a thicker rod.",
+      "consumes": "point.main", "seat": 0,
+      "publishes": ["point.main", "point.butt", "point.headSeat", "path.shaft"],
+      "anchors": { "point.main": [0, 0, 0], "point.butt": [-0.156, 0, 0], "point.headSeat": [0.844, 0, 0] },
+      "parts": [ { "id": "shaft", "kind": "loft", "ctrl": [[-0.156, 0, 0], [0.844, 0, 0]], "prof": [[0, 0.5, 0.5], [0.1, 0.5, 0.5], [1, 0.17, 0.17]], "caps": ["flat", "round"] } ],
+      "elaboration": 1
+    },
+    "butt.plain": {
+      "why": "A flattened knob over the shaft's foot, wider than the shaft so the hand stops on it; seated 0.4 of its length up the shaft. A blob, never a capsule.",
+      "consumes": "point.butt", "seat": "0.4L",
+      "publishes": ["ring.butt.top"], "anchors": { "ring.butt.top": [0, 0, 0] },
+      "parts": [ { "id": "knob", "kind": "blob", "center": [-0.5, 0, 0], "radii": [0.5, 0.5, 0.5] } ],
+      "elaboration": 1
+    },
+    "butt.ferrule": {
+      "why": "T2 (spec 3.9.7.4): a metal ferrule over the shaft's foot that tapers to it (0.36 to 0.50 of the box: a terminal, never a constant-section capsule), ending in a crisp FLAT shoe at the plain knob's own extent (1.0 of the box): a round or point cap reaches min(a, b) of its end section PAST the last station (BodyGeometry's caps, which the seat never sees: HeldGrammar.XBounds reads the ctrl), so a round end here grew the whole item 0.36 of the butt's width at T2, past the shared length row (T6's own-length rule: tier lengthens the business end only).",
+      "consumes": "point.butt", "seat": "0.4L",
+      "publishes": ["ring.butt.top"], "anchors": { "ring.butt.top": [0, 0, 0] },
+      "parts": [ { "id": "ferrule", "kind": "loft", "ctrl": [[-1, 0, 0], [0, 0, 0]], "prof": [[0, 0.36, 0.36], [0.35, 0.48, 0.48], [1, 0.5, 0.5]], "caps": ["flat", "flat"] } ],
+      "elaboration": 2
+    },
+    "butt.pointed": {
+      "why": "T4 (spec 3.9.7.4, renamed from spike, T54): the ferrule drawn to a short spike inside the plain knob's extent (1.0 of the box, its point cap reaching only 0.06 of the butt's width past it): the outline sharpens, neither the mass nor the length grows (T6's own-length rule; the old 1.4 grew the whole item 0.4 of the box at T4).",
+      "consumes": "point.butt", "seat": "0.4L",
+      "publishes": ["ring.butt.top"], "anchors": { "ring.butt.top": [0, 0, 0] },
+      "parts": [ { "id": "spike", "kind": "loft", "ctrl": [[-1, 0, 0], [0, 0, 0]], "prof": [[0, 0.06, 0.06], [0.5, 0.36, 0.36], [0.8, 0.47, 0.47], [1, 0.5, 0.5]], "caps": ["point", "flat"] } ],
+      "elaboration": 3
+    },
+    "butt.carved": {
+      "why": "The fishing rod's T4 signature (spec 3.9.7.4: a carved butt): a pear-shaped knob with a squarer section (superN 3, the faceted read of carving) inside the plain knob's outline (its widest 0.44 of the box against the plain blob's 0.5: a squarer section fills more of its box), ending in a flat turned foot at the plain knob's extent (a round end reached 0.26 of the butt's width past it and grew the rod past the shared length row at T4).",
+      "consumes": "point.butt", "seat": "0.4L",
+      "publishes": ["ring.butt.top"], "anchors": { "ring.butt.top": [0, 0, 0] },
+      "parts": [ { "id": "knob", "kind": "loft", "ctrl": [[-1, 0, 0], [0, 0, 0]], "prof": [[0, 0.26, 0.26], [0.3, 0.44, 0.44], [0.7, 0.38, 0.38], [1, 0.32, 0.32]], "caps": ["flat", "flat"], "superN": 3.0 } ],
+      "elaboration": 4
+    },
+    "socket.ferrule": {
+      "why": "T2 (spec 3.9.7.4): a metal sleeve over the shaft's last box length, seated its whole length (the shaft's top is inside it), its top ring the ornament border and its faces the cartouche.",
+      "consumes": "point.headSeat", "seat": "1L",
+      "publishes": ["ring.socket.top"], "anchors": { "ring.socket.top": [0, 0, 0] },
+      "parts": [ { "id": "sleeve", "kind": "loft", "ctrl": [[-1, 0, 0], [0, 0, 0]], "prof": [[0, 0.5, 0.5], [1, 0.46, 0.46]], "caps": ["flat", "flat"] } ],
+      "elaboration": 1
+    },
+    "socket.collared": {
+      "why": "T3 (spec 3.9.7.4): the sleeve with two raised collars (rolls at 0.12 and 0.88 of its length, 0.1 of the box proud): elaboration on the same sleeve, never a longer one.",
+      "consumes": "point.headSeat", "seat": "1L",
+      "publishes": ["ring.socket.top"], "anchors": { "ring.socket.top": [0, 0, 0] },
+      "parts": [ { "id": "sleeve", "kind": "loft", "ctrl": [[-1, 0, 0], [0, 0, 0]], "prof": [[0, 0.5, 0.5], [0.12, 0.6, 0.6], [0.24, 0.5, 0.5], [0.76, 0.48, 0.48], [0.88, 0.58, 0.58], [1, 0.48, 0.48]], "caps": ["flat", "flat"] } ],
+      "elaboration": 2
+    },
+    "point.leaf": {
+      "why": "The spear's head (spec 3.9.7.4, T1): one loft from a round neck over the shaft's top (1.0 of T thick, 0.18 of W wide: the shaft's own section, seated 0.1 of its length down over it) to a flat leaf blade, its shoulder at s 0.35 (0.5 of W: 0.09 across) and a long straight taper to its point, a terminal (0.06 x 0.04 of the box). LOOKED at near (checkpoints/people/S2.H9b/1/spear_heads_near_T1-T4_lab_mutation2.png): widest at mid-length, the leaf read as a plump almond, a bubble shape; the early shoulder and the long taper read as a blade.",
+      "consumes": "point.headSeat", "seat": "0.1L",
+      "publishes": ["point.tip", "edge.blade.L", "edge.blade.R"], "anchors": { "point.tip": [1, 0, 0] },
+      "parts": [ { "id": "blade", "kind": "loft", "ctrl": [[0, 0, 0], [1, 0, 0]], "prof": [[0, 1.0, 0.18], [0.14, 0.9, 0.24], [0.35, 0.5, 0.5], [0.6, 0.38, 0.38], [0.82, 0.24, 0.21], [1, 0.06, 0.04]], "caps": ["flat", "point"] } ],
+      "elaboration": 1
+    },
+    "point.lanceolate": {
+      "why": "T3 (spec 3.9.7.4): the outline rung, the leaf's own length and narrower (its widest 0.36 of W at s 0.4 against the leaf's 0.5 at s 0.35, a lance against a leaf: the sheet's T71 read the old 0.44 as the leaf again), thinner over the blade, so the long taper reads as a slimmer, longer point while the item's length holds (the old 1.12 of the box grew the whole spear past the shared length row at T3-T4: T6's own-length rule, tier lengthens the business end only): the outline says the tier, the mass does not.",
+      "consumes": "point.headSeat", "seat": "0.1L",
+      "publishes": ["point.tip", "edge.blade.L", "edge.blade.R"], "anchors": { "point.tip": [1, 0, 0] },
+      "parts": [ { "id": "blade", "kind": "loft", "ctrl": [[0, 0, 0], [1, 0, 0]], "prof": [[0, 1.0, 0.18], [0.14, 0.9, 0.22], [0.4, 0.46, 0.36], [0.65, 0.36, 0.31], [0.86, 0.22, 0.17], [1, 0.05, 0.03]], "caps": ["flat", "point"] } ],
+      "elaboration": 2
+    },
+    "point.partisan": {
+      "why": "The spear's T4 signature (spec 3.9.7.4): the lanceolate blade with two small side lugs at its root (mirrored across the blade's flat), so the partisan reads in the outline at distance while the area holds within the finish band.",
+      "consumes": "point.headSeat", "seat": "0.1L",
+      "publishes": ["point.tip", "edge.blade.L", "edge.blade.R"], "anchors": { "point.tip": [1, 0, 0] },
+      "parts": [ { "id": "blade", "kind": "loft", "ctrl": [[0, 0, 0], [1, 0, 0]], "prof": [[0, 1.0, 0.18], [0.14, 0.9, 0.22], [0.4, 0.46, 0.36], [0.65, 0.36, 0.31], [0.86, 0.22, 0.17], [1, 0.05, 0.03]], "caps": ["flat", "point"] },
+                 { "id": "lug", "kind": "slab", "center": [0.22, 0, 0.36], "half": [0.05, 0.3, 0.16], "bevel": 0.09 } ],
+      "mirror": "z",
+      "elaboration": 3
+    },
+    "focus.sign": {
+      "why": "The staff's focus, the generic sign kind (D185; spec 3.9.7.4): a collar over the shaft's top (the kind's fittable part, listed first: a facet's scalar radius cannot give the box frame its three scales) and the LENS, a facet marked sign, which the held builder rebuilds from the item's own sign word's profile (visual-rows.json shapes), so the focus, the stamp and the swing read one source. The lens sits on the collar, its radius half the box (0.065, today's focus) and its half depth 0.2 of it; seated 0.1 of its length.",
+      "consumes": "point.headSeat", "seat": "0.1L",
+      "publishes": ["point.tip"], "anchors": { "point.tip": [1, 0, 0] },
+      "parts": [ { "id": "collar", "kind": "slab", "center": [-0.02, 0, 0], "half": [0.08, 0.16, 0.16], "bevel": 0.05 },
+                 { "id": "lens", "kind": "facet", "center": [0.5, 0, 0], "sides": 6, "radius": 0.5, "halfDepth": 0.2, "sign": true } ],
+      "elaboration": 1
+    },
+    "cage.collar": {
+      "why": "T2 (spec 3.9.7.4): a flared cup under the focus, from the shaft's top (0.17 of the box) out to 0.34 at 0.2 of its length above the head seat, holding the lens from below; seated 0.08 of its length down over the shaft.",
+      "consumes": "point.headSeat", "seat": "0.08L",
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "cup", "kind": "loft", "ctrl": [[-0.08, 0, 0], [0.2, 0, 0]], "prof": [[0, 0.17, 0.17], [0.5, 0.24, 0.24], [1, 0.34, 0.34]], "caps": ["flat", "flat"] } ],
+      "elaboration": 1
+    },
+    "cage.prongs": {
+      "why": "T3 (spec 3.9.7.4): the cup and three wire prongs rising from its rim round the lens (at 90, 210 and 330 degrees about the shaft), tapering 0.08 to 0.04 of the box to round tips that close over the lens: thin wire, elaboration, never mass. The tips stop at 0.76 of the cage's box (with their round caps, at the lens's own top), so the claws grip the lens and never stand above the focus: a prong reaching past it grew the T3 staff past the shared length row (T6's own-length rule).",
+      "consumes": "point.headSeat", "seat": "0.08L",
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "cup", "kind": "loft", "ctrl": [[-0.08, 0, 0], [0.2, 0, 0]], "prof": [[0, 0.17, 0.17], [0.5, 0.24, 0.24], [1, 0.34, 0.34]], "caps": ["flat", "flat"] },
+                 { "id": "prong.0", "kind": "loft", "ctrl": [[0.15, 0, 0.3], [0.45, 0, 0.5], [0.76, 0, 0.26]], "prof": [[0, 0.08, 0.08], [1, 0.04, 0.04]], "caps": ["flat", "round"] },
+                 { "id": "prong.1", "kind": "loft", "ctrl": [[0.15, -0.26, -0.15], [0.45, -0.433, -0.25], [0.76, -0.225, -0.13]], "prof": [[0, 0.08, 0.08], [1, 0.04, 0.04]], "caps": ["flat", "round"] },
+                 { "id": "prong.2", "kind": "loft", "ctrl": [[0.15, 0.26, -0.15], [0.45, 0.433, -0.25], [0.76, 0.225, -0.13]], "prof": [[0, 0.08, 0.08], [1, 0.04, 0.04]], "caps": ["flat", "round"] } ],
+      "elaboration": 2
+    },
+    "cage.lunate": {
+      "why": "The staff's T4 signature (spec 3.9.7.4, renamed from crescent, T54): the cup and a thin crescent framing the lens in its own plane, open at the top (from 50 to 310 degrees about the lens's centre, radius 0.47 of the box: just outside the lens), tapering to round tips, so the frame reads at distance and adds only a thin line outside the lens. It runs across the item axis, so it names its frame reference +Y (request H9a-3).",
+      "consumes": "point.headSeat", "seat": "0.08L",
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "cup", "kind": "loft", "ctrl": [[-0.08, 0, 0], [0.2, 0, 0]], "prof": [[0, 0.17, 0.17], [0.5, 0.24, 0.24], [1, 0.34, 0.34]], "caps": ["flat", "flat"] },
+                 { "id": "crescent", "kind": "loft", "ctrl": [[0.735, 0, 0.36], [0.198, 0, 0.407], [-0.037, 0, 0], [0.198, 0, -0.407], [0.735, 0, -0.36]], "prof": [[0, 0.03, 0.03], [0.5, 0.06, 0.06], [1, 0.03, 0.03]], "caps": ["round", "round"], "ref": [0, 1, 0] } ],
+      "elaboration": 3
+    },
+    "reel.reel": {
+      "why": "The rod's reel (spec 3.9.7.4, today's): a collar round the rod under the fist (seated half its length each side of point.main), a stem down from it and the spool, a disk 0.24 of the box thin, hanging below: each part overlaps the one above it.",
+      "consumes": "point.main", "seat": "0.5L",
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "seat", "kind": "loft", "ctrl": [[-0.5, 0, 0], [0.5, 0, 0]], "prof": [[0, 0.36, 0.36], [1, 0.36, 0.36]], "caps": ["flat", "flat"] },
+                 { "id": "stem", "kind": "slab", "center": [0, -0.65, 0], "half": [0.25, 0.35, 0.12], "bevel": 0.06 },
+                 { "id": "spool", "kind": "blob", "center": [0, -1.45, 0], "radii": [0.5, 0.5, 0.24] } ],
+      "elaboration": 1
+    },
+    "guides.ring": {
+      "why": "T2 (spec 3.9.7.4): the line guides, five small rings under the rod at 0.30, 0.55, 0.78, 0.98 and 1.16 tiles, each sunk about 0.0015 into the rod's tapered underside, and the winding at the fist (the part on the axis, seated 0.01) that places them. The box is one tile, so every number here is tiles.",
+      "consumes": "point.main", "seat": 0.01,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "winding", "kind": "loft", "ctrl": [[0, 0, 0], [0.03, 0, 0]], "prof": [[0, 0.0135, 0.0135], [1, 0.0135, 0.0135]], "caps": ["flat", "flat"] },
+                 { "id": "guide.0", "kind": "blob", "center": [0.31, -0.0128, 0], "radii": [0.003, 0.0045, 0.0035] },
+                 { "id": "guide.1", "kind": "blob", "center": [0.56, -0.0114, 0], "radii": [0.003, 0.0045, 0.0035] },
+                 { "id": "guide.2", "kind": "blob", "center": [0.79, -0.0101, 0], "radii": [0.003, 0.0045, 0.0035] },
+                 { "id": "guide.3", "kind": "blob", "center": [0.99, -0.0090, 0], "radii": [0.0028, 0.0042, 0.0032] },
+                 { "id": "guide.4", "kind": "blob", "center": [1.17, -0.0080, 0], "radii": [0.0026, 0.0040, 0.0030] } ],
+      "elaboration": 1
+    },
+    "cork.cork": {
+      "why": "T3 (spec 3.9.7.4): the rod's grip, a thin cork sleeve from 0.08 below the fist to 0.12 above it, only 0.0015 proud of the rod (finish and colour, never a fat handle), seated 0.4 of its length behind point.main.",
+      "consumes": "point.main", "seat": "0.4L",
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "grip", "kind": "loft", "ctrl": [[0, 0, 0], [1, 0, 0]], "prof": [[0, 0.46, 0.46], [0.1, 0.5, 0.5], [0.9, 0.48, 0.48], [1, 0.44, 0.44]], "caps": ["flat", "flat"] } ],
+      "elaboration": 2
+    }
+  },
+  "props": {}
+}

@@ -44,12 +44,21 @@ public static class GearGrammar
     // ---- layer kinds (spec 3.8.3) ------------------------------------------------------------------------------
 
     /// <summary>
-    /// The nine layer kinds: the generators that form every stratum (spec 3.8.3). Each compiles to the existing kit
-    /// forms (SH, PN, BD, L, CUT; fact 123), so no new SDF primitive and no new PartKind exist and MesherVersion stays
+    /// The ten layer kinds: the generators that form every stratum (spec 3.8.3). The first nine compile to the existing
+    /// kit forms (SH, PN, BD, L, CUT; fact 123), so no new SDF primitive and no new PartKind exist and MesherVersion stays
     /// 1. <c>strap</c> here is the LAYER kind (a trim strap through seats); the <c>strap</c> MODULE (a buckle's frame,
     /// a keeper) is a different vocabulary, <see cref="ModuleKinds"/>, and the two never share a lookup.
+    /// <para>THE TENTH, <see cref="PaintKind"/> (row W3; PROPOSAL 3.2 step 2 and its fourth primitive): a layer with NO
+    /// geometry, a coverage mask with a colour role (its <c>surface</c> word) and an optional pattern. It compiles to no
+    /// form at all, so it adds 0 vertices and 0 to every stack (StrataPlacer leaves it out of the stack and the hide
+    /// rule), and assembly paints it on the surface beneath (LookAssembler.SuitPaint: the base suit on the body). It is
+    /// appended, so no shipped kind's index moves.</para>
     /// </summary>
-    public static readonly IReadOnlyList<string> LayerKinds = ["shell", "patch", "cop", "lames", "hang", "headShell", "band", "strap", "drape"];
+    public static readonly IReadOnlyList<string> LayerKinds = ["shell", "patch", "cop", "lames", "hang", "headShell", "band", "strap", "drape", "paint"];
+
+    /// <summary>The paint kind's word (see <see cref="LayerKinds"/>): the one kind every reader of "does this layer
+    /// have thickness or a mesh" must ask about, so it is named once.</summary>
+    public const string PaintKind = "paint";
 
     /// <summary>
     /// The strata each layer kind may form (spec 3.8.3's "Strata" column, with review 2's D183 folded in). A cop is
@@ -64,6 +73,11 @@ public static class GearGrammar
     /// <c>worn</c> here the loader would refuse a shipped archetype. The pack's STRAPS are not a worn strap: they are
     /// <c>trim.strap.X</c> assets (3.8.19.2), stratum <c>trim</c>, so <c>strap</c> stays trim-only and 3.8.2's
     /// "the pack: patch and strap" names the two archetypes the pack is drawn with, not a worn strap kind.
+    ///
+    /// WHERE PAINT GOES. <c>under</c> is the base suit (the near-black cloth that shows in every gap, PROPOSAL 3.2 step 2;
+    /// <c>under</c> had no kind before W3), and <c>worn</c> and <c>over</c> hold paint laid on a surface above it (the
+    /// gold plate, the mon, a decal: PROPOSAL 3.2's table, "inlays"). Never a body, mail, rigid or trim stratum: those
+    /// strata ARE their geometry, and a painted mail ring or plate would be a mesh the paint kind promises not to make.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> LayerKindStrata =
         new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
@@ -77,6 +91,7 @@ public static class GearGrammar
             ["band"] = ["trim"],
             ["strap"] = ["trim"],
             ["drape"] = ["over"],
+            [PaintKind] = ["under", "worn", "over"],
         };
 
     // ---- module kinds (spec 3.7.5) -----------------------------------------------------------------------------
@@ -222,9 +237,33 @@ public static class GearGrammar
     /// file's <c>silMinPlan</c> (spec 3.7.10's <c>modules</c> row).</summary>
     public const string DepthByDepth = "byDepth";
 
-    /// <summary>Every word a ladder cell may hold (D173): the five depths, <c>none</c> and <c>byDepth</c>. A cell may
-    /// also be a LIST of these (<c>["crease", "ink"]</c>: the held bevel is geometry and its highlight at once).</summary>
-    public static readonly IReadOnlyList<string> LadderWords = ["sil", "relief", "ink", "finish", "crease", DepthNone, DepthByDepth];
+    /// <summary>
+    /// W9 (the approved method, PROPOSAL rev 2 section 3.9; plan section 3): <c>film</c> is INK WITH A HEIGHT PROFILE - a
+    /// detail that used to stand as relief (a rivet, a roll, a strap, a quilt rib, a stone) drawn per pixel as colour plus
+    /// the normal and cavity of its shape (the people detail shader's pattern gradient and cavity terms), outside the
+    /// hitbox, never geometry. A paint form like <c>ink</c>: it draws only where a level carries a surface chart (worn
+    /// LOD-H, LOD-V and LOD0; held V and LOD0, D168), so the reader refuses it at <c>lod1</c> and <c>lod2</c>.
+    /// </summary>
+    public const string DepthFilm = "film";
+
+    /// <summary>
+    /// W9: <c>tint</c> is the far form of a painted detail at a level that carries NO surface chart (LOD1 and LOD2,
+    /// D168): its records are baked into the covered vertices' colour, weighted by coverage, so a rivet row, a quilt or a
+    /// role colour keeps its presence as colour where no per-pixel record can draw (plan section 3: "paint, inlays, role
+    /// colours and patterned fields bake into the vertex colours"). The chartless levels' word only: the reader refuses
+    /// it at <c>v</c>, <c>lodH</c> and <c>lod0</c>, which draw the records themselves.
+    /// </summary>
+    public const string DepthTint = "tint";
+
+    /// <summary>Every word a ladder cell may hold (D173): the five depths, <c>none</c>, <c>byDepth</c>, and W9's paint
+    /// forms <c>film</c> and <c>tint</c> (appended, so no earlier word moves its place). A cell may also be a LIST of
+    /// these (<c>["crease", "ink"]</c>: the held bevel is geometry and its highlight at once).</summary>
+    public static readonly IReadOnlyList<string> LadderWords = ["sil", "relief", "ink", "finish", "crease", DepthNone, DepthByDepth, DepthFilm, DepthTint];
+
+    /// <summary>The ladder columns that carry a surface chart (D168: worn LOD-H/LOD-V read <c>lodH</c>; held V reads
+    /// <c>v</c>; both read <c>lod0</c>): the only columns a paint word (<c>ink</c>, <c>film</c>) may name, and the
+    /// columns <c>tint</c> may never name (W9).</summary>
+    public static bool IsChartColumn(string column) => column is "v" or "lodH" or "lod0";
 
     /// <summary>
     /// The six meshed levels (spec 5.12.1): held V (the viewmodel item, 0.004 tiles), LOD-H (people close, cell / 2),
@@ -275,18 +314,26 @@ public static class GearGrammar
     // ---- roles (spec 3.7.4; RV4R-48) ---------------------------------------------------------------------------
 
     /// <summary>
-    /// The nine surface roles: where a surface's albedo comes from. <c>body</c> the material (D18); <c>trim</c> the
-    /// material at trimValue 0.78; <c>grip</c> the fixed grip leather; <c>haft</c> the haft wood; <c>void</c> the
-    /// fixed dark of breaths and slits; <c>leather</c> the palette's leather; <c>thread</c>, <c>fur_dark</c> and
-    /// <c>fur_light</c> the fixed identity swatches of material-palette.json's <c>fixed</c> block. No role adds a
-    /// second hue to an item (D18); <c>hum</c> is a REGION a held chassis publishes, never a role.
+    /// The surface roles: where a surface's albedo comes from. F3 (PLAN row F3, "roles ... move to data"; PROPOSAL 4.3):
+    /// the vocabulary and its meaning are now material-palette.json's <c>surfaceRoles</c> table, in file order (index 0,
+    /// <c>body</c>, is the default role a held part falls to), read from the copy the build embeds (F0), so a new surface
+    /// word is a row, never an edit here. Each row names the COLOUR ROLE it bakes from (body the field, trim the trim, grip
+    /// and leather the strap, haft the haft; MaterialPaletteConfig.ColourwayFor resolves them) or the fixed identity
+    /// colour it draws (void, thread, fur_dark, fur_light). The old rule "no role adds a second hue to an item" (D18) is
+    /// RETIRED (the owner's A1; PROPOSAL 3.4: one reference chest uses at least seven materials): a look has as many hues
+    /// as its roles. <c>hum</c> is still a REGION a held chassis publishes, never a role. The nine words code switches on
+    /// (body, trim, grip, haft, void, leather, thread, fur_dark, fur_light) must stay rows: ColourModelTests
+    /// .TheSurfaceRolesAreData holds it. A grip is the strap role (the palette's leather), the same colour the held path
+    /// bakes every grip in (HeldBuilder's GripMaterial), so the word has one colour on worn and held pieces alike; the held
+    /// path does not read this table yet (ColourRoleBakeTests.EverySurfaceWordBakesFromTheColourModel pins the two equal).
     /// </summary>
-    public static readonly IReadOnlyList<string> SurfaceRoles =
-        ["body", "trim", "grip", "haft", "void", "leather", "thread", "fur_dark", "fur_light"];
+    public static IReadOnlyList<string> SurfaceRoles => MaterialPaletteConfig.BuiltIn.SurfaceRoleWords;
 
-    /// <summary>The glint mask of a surface role (spec 3.7.4): 1 on <c>body</c> and <c>trim</c>, 0 on every other
-    /// role, so the grade's moving band never runs over a grip, a haft, a slit or a cloth binding.</summary>
-    public static bool GlintMask(string surfaceRole) => surfaceRole is "body" or "trim";
+    /// <summary>The glint mask of a surface role (spec 3.7.4): its row's <c>glint</c> (true on <c>body</c> and
+    /// <c>trim</c>, false on every other shipped role), so the grade's moving band never runs over a grip, a haft, a slit or
+    /// a cloth binding. F3: read from the role's row, so a new role says whether it glints.</summary>
+    public static bool GlintMask(string surfaceRole)
+        => MaterialPaletteConfig.BuiltIn.SurfaceRoles.TryGetValue(surfaceRole, out var row) && row.Glint;
 
     /// <summary>
     /// The seven ink roles: the VALUE factors INK applies (spec 3.7.4). <c>ink.dark</c> (niello, x0.55),
@@ -309,39 +356,42 @@ public static class GearGrammar
     public static readonly IReadOnlyList<string> InkRegionKinds = ["border", "band", "field"];
 
     /// <summary>
-    /// The 17 field patterns, CLOSED (spec 3.7.6): what a stratum's surface IS. A field's pattern is its asset's
-    /// <c>pattern</c> key alone, by default the surface ladder of its material family at its tier. The cellular ones
-    /// are layers of the detail atlas (DetailAtlas.LayerIds); <c>plain</c>, the quilting channels and the stitch row
-    /// are analytic.
+    /// The field patterns (spec 3.7.6): what a stratum's surface IS. A field's pattern is its asset's <c>pattern</c> key
+    /// alone, by default the surface ladder of its material family at its tier. The cellular ones are layers of the detail
+    /// atlas (DetailAtlas.LayerIds); <c>plain</c>, the quilting channels and the stitch row are analytic.
+    ///
+    /// F4b (PLAN row F4b; request F3-1): DATA, no longer a closed C# list. The words are gear-details.json's
+    /// <c>patterns</c> rows in file order, read once per process (PatternVocabulary.Shipped), and their order IS the
+    /// shader's pattern code (InkRegions.PatternCode), so every reader - the loaders' word checks, the shader's tables, the
+    /// INK packer - sees one list. The shipped 17 are the same words in the same order as the list this replaced.
     /// </summary>
-    public static readonly IReadOnlyList<string> FieldPatterns =
-    [
-        "plain", "mail.riveted", "mail.butted", "mail.scale", "mail.lamellar", "quilt.channel", "quilt.diamond",
-        "leather.grain", "cloth.plain", "cloth.twill", "wool.felt", "fur.strand", "metal.planished", "metal.ground",
-        "metal.brushed", "wood.grain", "stitch.row",
-    ];
+    public static IReadOnlyList<string> FieldPatterns => PatternVocabulary.Shipped.FieldPatterns;
 
     /// <summary>
-    /// The 12 ornament motifs of engraving and inlay, CLOSED (spec 3.7.6): seven borders, four fields and one radial.
-    /// Disjoint, case-insensitively, from every glyph, emblem shape, element shape word and sibling word (T54): a carved
-    /// chevron would read as a damage enchantment. Extensions add none (spec 3.7.10).
+    /// The ornament motifs of engraving and inlay (spec 3.7.6): the shipped twelve are seven borders, four fields and one
+    /// radial. Disjoint, case-insensitively, from every glyph, emblem shape, element shape word and sibling word (T54): a
+    /// carved chevron would read as a damage enchantment. Extensions add none (spec 3.7.10): a motif is the shared file's.
+    ///
+    /// F4b (request F3-1): DATA. The words are gear-details.json's <c>motifs</c> list (the shader's code order: append a
+    /// new motif, so no existing code moves) and what each IS is its <c>motifRows</c> row, so a brocade figure or a mon is
+    /// rows. The builders that name a motif by its index (DetailBuilder's <c>Motifs[0]</c> for the line, <c>[11]</c> for
+    /// the fan) keep reading the shipped first twelve, which an appended motif never moves; naming them is W9's.
     /// </summary>
-    public static readonly IReadOnlyList<string> Motifs =
-    [
-        "line", "doubleLine", "pearl", "rope", "runningScroll", "interlace", "meander",
-        "diaper", "hatch", "foliate", "damask",
-        "fan",
-    ];
+    public static IReadOnlyList<string> Motifs => PatternVocabulary.Shipped.Motifs;
 
-    /// <summary>Where a motif is drawn (spec 3.7.6): along a border or band, over a field, or radially round a point.</summary>
+    /// <summary>Where a motif is drawn (spec 3.7.6): along a border or band, over a field, or radially round a point.
+    /// Ordinal = index in PatternCells.FamilyWords (<c>border</c>, <c>field</c>, <c>radial</c>), the words a motif row's
+    /// <c>family</c> takes.</summary>
     public enum MotifFamily { Border, Field, Radial }
 
-    /// <summary>The family of a motif, or null for a word that is not one of the twelve.</summary>
+    /// <summary>The family of a motif, or null for a word that is not a motif. F4b: the motif's own row says it (its
+    /// <c>motifRows.&lt;id&gt;.family</c>); until F4b it was the motif's index range in the C# list, so a new motif could
+    /// not say where it is drawn.</summary>
     public static MotifFamily? MotifFamilyOf(string motif)
     {
-        var i = IndexOf(Motifs, motif);
-        if (i < 0) return null;
-        return i < 7 ? MotifFamily.Border : i < 11 ? MotifFamily.Field : MotifFamily.Radial;
+        var v = PatternVocabulary.Shipped;
+        var i = IndexOf(v.Motifs, motif);
+        return i < 0 ? null : v.MotifFamilies[i];
     }
 
     // ---- the tier law (spec 3.7.8; D120) -----------------------------------------------------------------------

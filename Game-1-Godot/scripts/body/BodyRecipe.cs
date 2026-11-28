@@ -165,7 +165,22 @@ public sealed record SlabDef(string Id, PartKind Kind, Fuse Fuse, PartOp Op, str
                              string Swatch, RegionRule[] Regions, string? Rides, string? Bone, float Sway,
                              bool KeepLod2, bool Skirt, string? Module, float PieceHash, string Group,
                              Vector3 Center, Vector3 Half, Quaternion Rot, float Bevel, float Taper)
-    : PartDef(Id, Kind, Fuse, Op, JoinPart, JoinK, Swatch, Regions, Rides, Bone, Sway, KeepLod2, Skirt, Module, PieceHash, Group);
+    : PartDef(Id, Kind, Fuse, Op, JoinPart, JoinK, Swatch, Regions, Rides, Bone, Sway, KeepLod2, Skirt, Module, PieceHash, Group)
+{
+    /// <summary>
+    /// ADDED BY PLAN ROW H5 (request H5-1; the thin, finished method's edge rules, PROPOSAL 3.7 step 7 "crisp, chamfer,
+    /// roll, bead"): the slab's EDGE PROFILE, a word of <see cref="BodyGeometry.SlabProfileWords"/> other than the default,
+    /// or null, the default, for today's rounded box. WHY A ROW AND NOT A CALLER'S ARGUMENT: a new edge style is DATA (one
+    /// plate-chamfer edit changes every plate edge that names it, the D5 drill), so a guard, a plate or a cross names it in
+    /// its own part row and <see cref="BodyGeometry.Bake"/>
+    /// reads it here. The loader writes null for an absent key AND for the spelled-out default ("round"), so a row that
+    /// says what it already was is the same part, text and cache key. Init-only and outside the positional list for the
+    /// reason <see cref="PartDef.Lods"/> gives (no constructor, `with` or positional census moves; `with` carries it, so
+    /// the mirror and the generator's placement keep it); it reaches the canonical text only when set, so no enemy, people
+    /// or held text or hash moves (T16).
+    /// </summary>
+    public string? Profile { get; init; }
+}
 
 public sealed record FacetDef(string Id, PartKind Kind, Fuse Fuse, PartOp Op, string? JoinPart, float JoinK,
                               string Swatch, RegionRule[] Regions, string? Rides, string? Bone, float Sway,
@@ -804,7 +819,7 @@ public static class BodyRules
             case BodyConfig.SlabSpec s:
                 return new SlabDef(s.Id, PartKind.Slab, s.Fuse, s.Op, s.JoinPart, s.JoinK, s.Swatch, regions, s.Rides, null,
                                    s.Sway, s.Lod2, s.Skirt, s.Module, 0f, "",
-                                   s.Center, s.Half, EulerDegrees(s.Rot), s.Bevel, s.Taper);
+                                   s.Center, s.Half, EulerDegrees(s.Rot), s.Bevel, s.Taper) { Profile = s.Profile };
 
             case BodyConfig.FacetSpec f:
                 return new FacetDef(f.Id, PartKind.Facet, f.Fuse, f.Op, f.JoinPart, f.JoinK, f.Swatch, regions, f.Rides, null,
@@ -1074,6 +1089,10 @@ file static class Canon
             case SlabDef s:
                 f.Add(("Bevel", Num(s.Bevel))); f.Add(("Center", V3(s.Center))); f.Add(("Half", V3(s.Half)));
                 f.Add(("Rot", Q(s.Rot))); f.Add(("Taper", Num(s.Taper)));
+                // H5 (request H5-1): the edge profile, by the Lods rule: a key ONLY when set, so every slab that names
+                // none (every enemy, people and held slab today) keeps its object, its recipe text and its hash (T16),
+                // and a chamfered slab is a different recipe, so no cache can hand it the rounded mesh.
+                if (s.Profile is { } profile) f.Add(("Profile", Str(profile)));
                 break;
             case FacetDef c:
                 f.Add(("Center", V3(c.Center))); f.Add(("HalfDepth", Num(c.HalfDepth))); f.Add(("Jitter", Num(c.Jitter)));

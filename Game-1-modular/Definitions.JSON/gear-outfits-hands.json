@@ -1,0 +1,11 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "created": "2026-10-13",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The layered outfits of the gauntlets slot: each outfit names which shared archetypes of gear-layers.json cover which body regions at its weight, with placement keys only; the archetypes own the geometry, the idioms own every edge and module, material owns colour. Outfits only: no archetype is defined here (D171). See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md sections 3.8.9 and 3.8.18.",
+    "status": "Scaffold (task AR0): the slot is claimed and has no outfit yet, so it draws the revision-3 kit."
+  },
+  "outfits": {
+    "gauntlets": {}
+  }
+}

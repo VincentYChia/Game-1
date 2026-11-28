@@ -527,6 +527,10 @@ public sealed class BodyConfig
         public float Bevel = 0.02f;
         public float Taper;
         public Vector3 Rot;                        // Euler degrees
+        /// <summary>PLAN row H5 (request H5-1): JSON <c>profile</c>, the edge profile, a word of
+        /// <see cref="BodyGeometry.SlabProfileWords"/>; null (the key absent, or the default "round" spelled out) is
+        /// today's rounded box. See <see cref="SlabDef.Profile"/>.</summary>
+        public string? Profile;
     }
 
     /// <summary>An n-gon prism with optional pyramid tips (JSON tip [top, bottom]).</summary>
@@ -3302,6 +3306,16 @@ public sealed class BodyConfig
                     if (F(o, "bevel") is { } bev) sl.Bevel = bev;
                     if (F(o, "taper") is { } tap) sl.Taper = tap;
                     if (V3(o, "rot") is { } sr) sl.Rot = sr;
+                    // H5 (request H5-1): the edge profile. A closed word list, so a misspelt or unbuilt profile is a load
+                    // error (D21), never a silent rounded box that looks almost right; the default spelled out reads as
+                    // null, so "profile": "round" is the same part, text and cache key as no key (T16). A "set" patch
+                    // reads it here too, so it can turn a chamfer back to the default.
+                    if (S(o, "profile") is { } pw)
+                    {
+                        if (BodyGeometry.SlabProfileOf(pw) is not { } pf)
+                            o.E.Fail($"{o.At("profile")} '{pw}' is not one of {string.Join("|", BodyGeometry.SlabProfileWords)} (PLAN row H5)");
+                        else sl.Profile = pf == BodyGeometry.SlabProfile.Round ? null : pw;
+                    }
                     break;
 
                 case FacetSpec f:

@@ -38,6 +38,17 @@ public static partial class NpcLook
     /// is the placeholder in <c>unknown</c>, pose class <c>unarmed</c>, and one notice (D21: misses loud).</summary>
     private static HeldLook HeldProp(string where, string propId, string role, LookContext ctx, List<string> notices)
     {
+        if (ctx.HeldPath == HeldPathMode.Composed && ComposableFor(propId, ctx) is { } why && why.Length == 0
+            && ctx.Weapons.Parts!.PropOf(propId) is { } row)
+        {
+            // The composed prop (spec 3.9.7.4, 3.9.7.6; WE1): configuration, never an item, so it names its own hand and
+            // material (DAT-11) and composes at step 1 with no traits, no sign and style 0, muted (a villager's).
+            var p = new HeldLook(where, propId, 1, 0, row.Material, "", "one", where == "off", "prop")
+            {
+                Grammar = ctx.Weapons.GrammarVersion, Form = "", GripSpan = HeldGrammar.GripSpanOne, Traits = "", Sign = "",
+            };
+            return WithCanon(p, ctx, notices);
+        }
         if (ctx.Weapons.Props.TryGetValue(propId, out var prop) && prop.InvalidReason is null)
             return new HeldLook(where, propId, 1, 0, prop.Material, "", "one", where == "off", "prop");
         notices.Add($"[looks] role '{role}': held prop '{propId}' is not in weapon-models.json props; drawn as the placeholder");
@@ -50,7 +61,10 @@ public static partial class NpcLook
     private static HeldLook HeldClass(string hand, PresetHeld h, string variantKey, string role, LookContext ctx, List<string> notices)
     {
         var family = h.Class;
-        if (!ctx.Weapons.Families.TryGetValue(family, out var hf) || hf.InvalidReason is not null)
+        // H3: a class with no legacy model composes on the composed path from its class row (WeaponModelLook.Drawable);
+        // a legacy row that is invalid still refuses, because the legacy path would draw it.
+        var legacyRow = ctx.Weapons.Families.TryGetValue(family, out var hf) ? hf : null;
+        if (legacyRow is { InvalidReason: not null } || (legacyRow is null && !WeaponModelLook.Drawable(family, ctx)))
         {
             notices.Add($"[looks] role '{role}': held class '{family}' has no model in weapon-models.json; drawn as the placeholder");
             return new HeldLook(hand, "placeholder", 1, 0, "unknown", "", "one", hand == "off", "unarmed");
@@ -62,6 +76,48 @@ public static partial class NpcLook
             notices.Add($"[looks] role '{role}': held material '{h.Material}' is not a palette key; drawn as 'unknown'");
         // No item: the grip follows the class's default hands (a villager holds a spear in both, a sword in one).
         var grip = WeaponModelLook.GripOf("default", family, hand != "off", ctx);
-        return new HeldLook(hand, family, step, variant, material, "", grip, family == "bow" || hand == "off", family);
+        var look = new HeldLook(hand, family, step, variant, material, "", grip, family == "bow" || hand == "off", family);
+        if (ctx.HeldPath != HeldPathMode.Composed) return look;
+        var why = ComposableFor(family, ctx);
+        if (why is null) return look;
+        if (why.Length > 0)
+        {
+            notices.Add($"[looks] role '{role}': {why}; held class '{family}' drawn with the legacy model");
+            return look;
+        }
+        // The composed preset (spec 4.9.1, D152; RV4R2-11): a preset has no item, so its form is the class's standard
+        // form, its grip span the class's default hands, no traits, no sign (fact 150), style 0, muted.
+        var cls = ctx.Weapons.Parts!.ClassOf(family)!;
+        var two = hand != "off" && cls.Hands == 2;
+        var composedGrip = WeaponModelLook.ComposedGrip(two, cls, ctx.Weapons.Parts);
+        var composed = look with
+        {
+            // The attach side is the class row's (H3), never a family word.
+            AttachLeft = cls.Attach == "off" || hand == "off",
+            Variant = 0, Grip = composedGrip, Grammar = ctx.Weapons.GrammarVersion, Form = cls.Standard,
+            GripSpan = HeldGrammar.GripSpanOf("default", cls.Hands), Traits = "", Sign = "",
+        };
+        return WithCanon(composed, ctx, notices);
+    }
+
+    /// <summary>
+    /// Whether a held family composes on the grammar path (WE1, behind HeldPath): null when the grammar has no row for it
+    /// yet (the legacy model, silently: the strangler's ordinary case for a family a later task types), "" when it
+    /// composes, else why it cannot (the grammar refused, no detail library), which the caller prints once.
+    /// </summary>
+    private static string? ComposableFor(string family, LookContext ctx)
+    {
+        var w = ctx.Weapons;
+        if (!w.GrammarAvailable) return $"the composed held path is unavailable ({w.GrammarWarning ?? "no held grammar"})";
+        if (ctx.Details is null) return "the composed held path needs the detail library in the look context";
+        return w.Parts!.ClassOf(family) is not null || w.Parts.PropOf(family) is not null ? "" : null;
+    }
+
+    /// <summary>The composed look with its canonical text's hash (HeldLook.Canon), composed muted (a villager's).</summary>
+    private static HeldLook WithCanon(HeldLook look, LookContext ctx, List<string> notices)
+    {
+        var spec = HeldGrammar.Compose(HeldGrammar.KeyOf(look, muted: true), ctx.Weapons, ctx.Details!, ctx.Rows, ctx.Palette);
+        notices.AddRange(spec.Notices);
+        return look with { Canon = LookHash.Fnv1a64(spec.CanonicalText).ToString("x16", System.Globalization.CultureInfo.InvariantCulture) };
     }
 }

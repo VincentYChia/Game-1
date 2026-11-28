@@ -1,0 +1,59 @@
+{
+  "_why": "IT7's loom drill (PLAN 5 and 6: 'A loom station: one template, 4 tier rows, one placement row'). ROWS ONLY: each block below is added, key by key, to the shipped file it names, and nothing else changes - no C#, no shipped row edited. The loom's four tier rungs are the placed chassis's shared ladder (weapon-models.json chassis.station: rough at T1, strap at T2, plate at T3, gilt trim and glow at T4), so the template writes no tier row of its own and still takes all four. The four content records are synthetic test data (the content JSON is read only): a weaving station at T1-T4, written the way items-smithing-2.JSON writes a station.",
+  "weapon-parts-station.json": {
+    "classes": {
+      "loom": {
+        "_why": "A weaving station: a footing plank, a frame of two uprights with a foot rail, a breast beam and a top beam, and a sheet of warp threads between the beams.",
+        "standard": "loom", "hands": 1, "attach": "main", "length": 1.22, "styles": 1, "distance": "outline",
+        "boxes": {
+          "plinth":  { "L": 0.04,  "W": 0.70,  "T": 1.30 },
+          "body":    { "L": 1.10,  "W": 0.50,  "T": 1.20 },
+          "fixture": { "L": 0.62,  "W": 0.02,  "T": 0.90 },
+          "bands":   { "L": 0.06,  "W": 0.12,  "T": 0.30 },
+          "inlay":   { "L": 0.06,  "W": 0.016, "T": 0.40 },
+          "trim":    { "L": 0.012, "W": 0.66,  "T": 1.26 },
+          "emitter": { "L": 0.08,  "W": 0.08,  "T": 0.08 }
+        },
+        "ladder": {},
+        "signature": [],
+        "surfaces": { "plinth": "stone", "body": "haft", "fixture": "cord", "bands": "accentMetal", "inlay": "gem", "trim": "accentMetal", "emitter": "emitter" }
+      }
+    },
+    "forms": {
+      "loom": { "class": "loom", "factor": 1.00, "words": ["loom"], "kinds": { "body": "frame", "fixture": "warp" } }
+    },
+    "kinds": {
+      "body.frame": {
+        "why": "The loom's frame: two uprights, a foot rail and the two beams on the item axis (the seat lines of the warp, the strap, the plate and the glow).",
+        "consumes": "point.deck", "seat": 0.004,
+        "publishes": ["point.band", "point.front", "point.crown", "point.hob", "point.peak"],
+        "anchors": { "point.band": [0.27, 0, 0], "point.front": [0.91, 0, 0.095], "point.crown": [1, 0, 0], "point.hob": [0.35, 0, 0], "point.peak": [1, 0.3, 0] },
+        "parts": [ { "id": "upright.L", "kind": "slab", "center": [0.5, -0.45, 0], "half": [0.5, 0.05, 0.5], "bevelLaw": 1.0 },
+                   { "id": "upright.R", "kind": "slab", "center": [0.5, 0.45, 0], "half": [0.5, 0.05, 0.5], "bevelLaw": 1.0 },
+                   { "id": "rail", "kind": "slab", "center": [0.03, 0, 0], "half": [0.03, 0.45, 0.2], "bevelLaw": 1.0 },
+                   { "id": "beam.low", "kind": "slab", "center": [0.3, 0, 0], "half": [0.05, 0.45, 0.1], "bevelLaw": 1.0 },
+                   { "id": "beam.top", "kind": "slab", "center": [0.95, 0, 0], "half": [0.05, 0.45, 0.1], "bevelLaw": 1.0 } ],
+        "elaboration": 1
+      },
+      "fixture.warp": {
+        "why": "The warp: a thin sheet of threads from the breast beam up into the top beam.",
+        "consumes": "point.hob", "seat": 0.01,
+        "publishes": [], "anchors": {},
+        "parts": [ { "id": "warp", "kind": "slab", "center": [0.5, 0, 0], "half": [0.5, 0.5, 0.5] } ],
+        "elaboration": 1
+      }
+    }
+  },
+  "station-looks.json": {
+    "routes.subtypes": { "loom": "loom", "weaving": "loom" },
+    "routes.types": { "weaving": "loom" },
+    "templates": { "loom": { "footprint": { "width": 1.30, "depth": 0.70, "height": 1.22 } } },
+    "placements.columns": [ { "type": "weaving", "x": 12 } ]
+  },
+  "content": [
+    { "itemId": "loom_t1", "category": "station", "type": "weaving", "subtype": "loom", "tier": 1, "rarity": "common", "metadata": { "tags": ["station", "weaving", "starter"] } },
+    { "itemId": "loom_t2", "category": "station", "type": "weaving", "subtype": "loom", "tier": 2, "rarity": "uncommon", "metadata": { "tags": ["station", "weaving", "standard"] } },
+    { "itemId": "loom_t3", "category": "station", "type": "weaving", "subtype": "loom", "tier": 3, "rarity": "rare", "metadata": { "tags": ["station", "weaving", "master"] } },
+    { "itemId": "loom_t4", "category": "station", "type": "weaving", "subtype": "loom", "tier": 4, "rarity": "epic", "metadata": { "tags": ["station", "weaving", "legendary"] } }
+  ]
+}

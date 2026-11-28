@@ -45,6 +45,66 @@ internal static class DetailFixture
         return cfg!;
     });
 
+    /// <summary>
+    /// W9 (request W9-2 item 2): the shipped library with the PRE-W9 ladders of the modules that stood as relief at LOD-H
+    /// and LOD0 before W9 painted them (film), and the rivet's pre-W9 head radius (rOverPitch 0.28): rivet relief, relief,
+    /// byDepth; roll and strap relief, relief, relief; setting relief at every chart level; a.quilt and a.segment relief at
+    /// LOD-H and LOD0, a.lace relief at LOD-H. Each keeps W9's far rung (tint, the word the reader asks for at LOD1).
+    /// WHY: the cases that test the builder's MECHANICS (seating, keep-outs, joints, degrade, budgets, edge kits, the
+    /// bake) need a vehicle WITH GEOMETRY, and the shipped rivet, roll and strap were that vehicle; under W9 they draw none.
+    /// This keeps each case testing its own law on the same vehicle, the rows overridden in memory on a fresh load, so the
+    /// shipped library (and every case that reads it) is untouched.
+    /// </summary>
+    internal static readonly Lazy<GearDetailsConfig> ReliefLib = new(() => WithRelief(LoadFresh()));
+
+    /// <summary>A fresh load of the shipped library (its own instance, which <see cref="WithRelief"/> may edit).</summary>
+    internal static GearDetailsConfig LoadFresh()
+    {
+        var (cfg, warning, notices) = GearDetailsConfig.Load(Env.Root);
+        Assert.True(cfg is not null, $"gear-details*.json did not load: {warning}; {string.Join("; ", notices)}");
+        return cfg!;
+    }
+
+    /// <summary>The pre-W9 relief ladders (v, lodH, lod0, lod1, lod2) of <see cref="ReliefLib"/>, by module.</summary>
+    internal static readonly IReadOnlyDictionary<string, string[]> ReliefLadders = new Dictionary<string, string[]>(StringComparer.Ordinal)
+    {
+        ["rivet"] = ["relief", "relief", "byDepth", "tint", "none"],
+        ["roll"] = ["relief", "relief", "relief", "tint", "none"],
+        ["strap"] = ["relief", "relief", "relief", "tint", "none"],
+        ["setting"] = ["relief", "relief", "relief", "none", "none"],
+        ["a.quilt"] = ["none", "relief", "relief", "tint", "none"],
+        ["a.lace"] = ["none", "relief", "film", "none", "none"],
+        ["a.segment"] = ["none", "relief", "relief", "tint", "none"],
+    };
+
+    /// <summary>
+    /// <paramref name="cfg"/> (a library of the caller's own, never the shared <see cref="Lib"/>) with
+    /// <see cref="ReliefLadders"/> written over its rows and the rivet's worn rOverPitch at its pre-W9 0.28, in place.
+    /// The owner's dated stop-gap (QUESTIONS 10 (b)) caps the shipped rivet, roll and strap at the mesher floor through
+    /// their worn blocks' reliefMax; the pre-W9 relief form had no cap, so the key is dropped from every row written here,
+    /// and each mechanism case keeps the heights its law was written against.
+    /// </summary>
+    internal static GearDetailsConfig WithRelief(GearDetailsConfig cfg)
+    {
+        var modules = (Dictionary<string, ModuleRow>)cfg.Modules;
+        foreach (var (id, l) in ReliefLadders)
+            if (modules.TryGetValue(id, out var row))
+            {
+                var uncapped = row.Worn;
+                if (uncapped is not null && uncapped.ContainsKey(DetailBuilder.ReliefMaxKey))
+                {
+                    uncapped = (JsonObject)uncapped.DeepClone();
+                    uncapped.Remove(DetailBuilder.ReliefMaxKey);
+                }
+                modules[id] = row with { Depth = new DepthLadder([l[0]], [l[1]], [l[2]], [l[3]], [l[4]]), Worn = uncapped };
+            }
+        var rivet = modules["rivet"];
+        var worn = (JsonObject)rivet.Worn!.DeepClone();
+        worn["rOverPitch"] = 0.28;
+        modules["rivet"] = rivet with { Worn = worn };
+        return cfg;
+    }
+
     /// <summary>The shipped creature-body config, whose ParsePart every DETAIL part must pass (spec 5.2).</summary>
     internal static readonly Lazy<BodyConfig> Body = new(() =>
     {
@@ -677,8 +737,13 @@ public class DetailBuilderTests
                             // A run that paints anywhere it is built draws at least one INK record (a dot row, a band, a
                             // border); a chart-less record would have been a notice above.
                             // ink.bright is the players' and T4's only (C6): below T4 its absence is the law, not a miss.
+                            // W9 (rv-S2.W9 finding 1): the records a paint ladder WRITES are the drawn ones (o.Ink, chart
+                            // levels) and the baked ones (each instance's Tint, LOD1/LOD2). A module that is relief at every
+                            // chart level and tints at LOD1 (the plate's ridges) keeps its records in Tint alone, by design,
+                            // so a write is missed only when both lists are empty.
                             var gated = o.Instances.All(i => GearGrammar.PlayerOnlyInkRoles.Contains(i.Role)) && tier < GearGrammar.MaxTier;
-                            if (o.Instances.Any(i => DetailBuilder.HasInk(i.Ladder, host.Block)) && o.Ink.Count == 0 && !gated
+                            var written = o.Ink.Count + o.Instances.Sum(i => i.Tint.Count);
+                            if (o.Instances.Any(i => DetailBuilder.HasInk(i.Ladder, host.Block)) && written == 0 && !gated
                                 && o.SkippedByKeepOut == 0)
                                 failures.Add($"{where}: INK on its ladder but no INK record");
                             // The mesher honours the mask level by level (D175): one representative per (host, module,
@@ -971,6 +1036,10 @@ public class DetailBuilderTests
     [Trait(PeopleTestGates.Trait, PeopleTestGates.Gate)]
     public void ReliefSeatsOnItsSurface()
     {
+        // W9: the shipped rivet, roll and setting paint at LOD0 (rivet and roll stand only the stop-gap's capped relief
+        // at LOD-H, QUESTIONS 10 (b)); the seat law is tested on their relief form (DetailFixture.ReliefLib, request
+        // W9-2 item 2).
+        var Lib = DetailFixture.ReliefLib.Value;
         foreach (var id in DetailFixture.HostIds)
         {
             var truth = DetailFixture.Seat(id);
@@ -1108,13 +1177,15 @@ public class DetailBuilderTests
     /// its row, 0.08 of the pitch at most) meets the chest glyph reserve (s 0.62-0.74, theta -40..40, grown by each
     /// stud's head radius R). Which studs it takes is worked out here from the free grid's own positions on the 0.16
     /// cylinder (theta = atan2(z, x), s = 0.40 + y), independently of the builder's canonical samples; those are
-    /// skipped and counted, the grid's one painted record (its LOD1 dot field over the face) is cut round the reserve,
-    /// one more, and no placed stud was moved off its slot to dodge it.
+    /// skipped and counted, the grid's one far record (its LOD1 dot field over the face, the TINT the bake reads since
+    /// W9) is cut round the reserve, one more, and no placed stud was moved off its slot to dodge it. W9: on its relief
+    /// form and pre-W9 head radius (DetailFixture.ReliefLib, request W9-2 item 2), the vehicle this count was worked on.
     /// </summary>
     [Fact]
     [Trait(PeopleTestGates.Trait, PeopleTestGates.Gate)]
     public void KeepOutsAreSkippedAndCounted()
     {
+        var Lib = DetailFixture.ReliefLib.Value;
         var host = DetailFixture.Host("fix.shell.span", 2);
         var o = DetailBuilder.Build(host, [DetailFixture.Call(host.Id, "rivet", "stud", "face.outer")], Lib, null);
         Assert.Empty(o.Notices);
@@ -1204,6 +1275,8 @@ public class DetailBuilderTests
     [Trait(PeopleTestGates.Trait, PeopleTestGates.Gate)]
     public void ASparseLineIsCutAtTheReserve()
     {
+        // W9: the strap's relief form, the vehicle whose control points this case reads (DetailFixture.ReliefLib).
+        var Lib = DetailFixture.ReliefLib.Value;
         var id = "fix.shell.span";
         var host = DetailFixture.Host(id, 2);
         var (grid, _) = DetailFixture.Shape(DetailFixture.Row(id));
@@ -1253,6 +1326,8 @@ public class DetailBuilderTests
     [Trait(PeopleTestGates.Trait, PeopleTestGates.Gate)]
     public void AGeometryInstanceThatRidesNoJointIsSaid()
     {
+        // W9: a rivet row that IS geometry at LOD-H and LOD0, its relief form (DetailFixture.ReliefLib).
+        var Lib = DetailFixture.ReliefLib.Value;
         var id = "fix.plate.slab";
         var host = DetailFixture.Host(id, 3);
         var rivets = DetailFixture.Call(id, "rivet", "dome", "edge.lower");
@@ -1924,6 +1999,9 @@ public class DetailBuilderTests
     [Trait(PeopleTestGates.Trait, PeopleTestGates.Gate)]
     public void DegradeStepsDownNeverDeletes()
     {
+        // W9: the degrade ladder steps RELIEF to INK, so it is tested on the relief forms its numbers were worked on
+        // (DetailFixture.ReliefLib, request W9-2 item 2).
+        var Lib = DetailFixture.ReliefLib.Value;
         var id = "fix.plate.slab";
         var host = DetailFixture.Host(id, 4);
         var calls = new List<DetailCall>();
@@ -2071,6 +2149,10 @@ public class DetailBuilderTests
         {
             var cfg = LoadMerged(root, toy, dropWord: null, out var warning, out var notices);
             Assert.True(cfg is not null, $"the toy library did not load: {warning}; {string.Join("; ", notices)}");
+            // W9: the toy rivet head is a rivet ROW, which paints at LOD0 since W9 (at LOD-H the stop-gap's capped
+            // relief, QUESTIONS 10 (b)); its relief form is what this
+            // case builds from rows alone (DetailFixture.WithRelief over the merged library, request W9-2 item 2).
+            cfg = DetailFixture.WithRelief(cfg!);
             foreach (var (m, w) in new[] { ("edgeProfile", "toyOgee"), ("rivet", "toyKnurl"), ("crest", "toyFinial") })
                 Assert.Contains(w, cfg!.Modules[m].VariantWords);
 

@@ -27,32 +27,35 @@ public class WeaponModelLookTests
     private static LookContext Ctx => LookTestKit.Shipped.Value;
 
     /// <summary>id, hand, family, PoseClass, AttachLeft, Grip, material, focus - with the off hand empty.</summary>
+    // F7: Material is what each item's RECIPE says (its top field input, else the palette's fieldFallback), never its
+    // id: fire_crystal_staff is its mithril, composite_longbow its ash planks, steel_pickaxe its ironwood (its recipe has
+    // no steel), and the etherion of the T4 weapons draws the adamantine swatch until etherion has its own.
     public static readonly (string Id, string Hand, string Family, string Pose, bool Left, string Grip, string Material, string Focus)[] Typed =
     {
         ("iron_shortsword", "main", "sword_1h", "sword_1h", false, "hilt:-0.12", "iron", ""),
         ("steel_longsword", "main", "sword_1h", "sword_1h", false, "hilt:-0.12", "steel", ""),
-        ("blood_reaver", "main", "sword_1h", "sword_1h", false, "one", "steel", ""),
-        ("inferno_blade", "main", "sword_2h", "sword_2h", false, "hilt:-0.14", "steel", ""),
+        ("blood_reaver", "main", "sword_1h", "sword_1h", false, "one", "adamantine", ""),
+        ("inferno_blade", "main", "sword_2h", "sword_2h", false, "hilt:-0.14", "adamantine", ""),
         ("copper_dagger", "main", "dagger", "dagger", false, "one", "copper", ""),
         ("mithril_dagger", "main", "dagger", "dagger", false, "one", "mithril", ""),
         ("steel_battleaxe", "main", "axe", "axe", false, "hilt:-0.18", "steel", ""),
         ("iron_warhammer", "main", "hammer_2h", "hammer_2h", false, "spaced:-0.20", "iron", ""),
-        ("frostbite_hammer", "main", "hammer_2h", "hammer_2h", false, "spaced:-0.20", "iron", ""),
+        ("frostbite_hammer", "main", "hammer_2h", "hammer_2h", false, "spaced:-0.20", "crystal", ""),
         ("copper_spear", "main", "spear", "spear", false, "spaced:-0.45", "copper", ""),
-        ("void_piercer", "main", "spear", "spear", false, "spaced:-0.45", "steel", ""),
-        ("fire_crystal_staff", "main", "staff", "staff", false, "spaced:-0.40", "wood_dark", "jagged"),
+        ("void_piercer", "main", "spear", "spear", false, "spaced:-0.45", "adamantine", ""),
+        ("fire_crystal_staff", "main", "staff", "staff", false, "spaced:-0.40", "mithril", "jagged"),
         // D12: the bow is held in the LEFT hand.
-        ("composite_longbow", "main", "bow", "bow", true, "bow", "wood_dark", ""),
+        ("composite_longbow", "main", "bow", "bow", true, "bow", "wood_light", ""),
         ("pine_shortbow", "main", "bow", "bow", true, "bow", "wood_light", ""),
         // D50: a main-hand shield is drawn on the left and the right fist swings unarmed, as the sim does.
         ("iron_round_shield", "main", "buckler", "unarmed", true, "one", "iron", ""),
         // D21: the whip is claimed and unresolved, swings bare hands, and draws the marked stick.
-        ("lightning_chain_whip", "main", "placeholder", "unarmed", false, "one", "leather", ""),
+        ("lightning_chain_whip", "main", "placeholder", "unarmed", false, "one", "adamantine", ""),
         // A main-hand tool: its own model, swung with the tool poses.
-        ("bamboo_fishing_rod", "main", "fishing_rod", "toolSwing", false, "one", "bamboo", ""),
-        ("reinforced_fishing_rod", "main", "fishing_rod", "toolSwing", false, "one", "wood_light", ""),
+        ("bamboo_fishing_rod", "main", "fishing_rod", "toolSwing", false, "one", "copper", ""),
+        ("reinforced_fishing_rod", "main", "fishing_rod", "toolSwing", false, "one", "steel", ""),
         ("mithril_fishing_rod", "main", "fishing_rod", "toolSwing", false, "one", "mithril", ""),
-        ("worldtree_fishing_rod", "main", "fishing_rod", "toolSwing", false, "one", "wood_dark", ""),
+        ("worldtree_fishing_rod", "main", "fishing_rod", "toolSwing", false, "one", "adamantine", ""),
         ("steel_sickle", "main", "sickle", "toolSwing", false, "one", "steel", ""),
         // The gathering tools, swapped into the main hand while gathering (D50).
         ("copper_axe", "tool", "axe_tool", "tool", false, "one", "copper", ""),
@@ -61,7 +64,7 @@ public class WeaponModelLookTests
         ("mithril_axe", "tool", "axe_tool", "tool", false, "one", "mithril", ""),
         ("copper_pickaxe", "tool", "pickaxe", "tool", false, "one", "copper", ""),
         ("iron_pickaxe", "tool", "pickaxe", "tool", false, "one", "iron", ""),
-        ("steel_pickaxe", "tool", "pickaxe", "tool", false, "one", "steel", ""),
+        ("steel_pickaxe", "tool", "pickaxe", "tool", false, "one", "wood_dark", ""),
         ("mithril_pickaxe", "tool", "pickaxe", "tool", false, "one", "mithril", ""),
     };
 

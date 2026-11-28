@@ -1,4 +1,6 @@
 using System.Text;
+using System.Text.Json.Nodes;
+using Game1.Core.Looks.Modifiers;
 using Game1.Godot;
 using Godot;
 using Xunit;
@@ -30,7 +32,13 @@ namespace Game1.Visual.Tests;
 /// and REVISION 4'S ENTRIES (spec 5.12.1, 5.12.9): a one-level file (a LOD-H variant under its own recipe hash) round-trips
 /// with its mesher topology and keeps only the masks that fit it, a three-LOD file keeps topology per level, a ragged entry
 /// or a topology of the wrong length or cell is never written, and a topology part index below the -1 sentinel is refused
-/// on read.
+/// on read;
+/// and THE MODIFIER STACK'S FILES (FOLD_IN 3.3 item 5, task VS2m): visual-designs.json and the visual-modifiers*.json family
+/// are registry rows (the catalog's own file-name constants), so editing ONE SHARED FAMILY'S BASE in the shipped
+/// visual-designs.json - a value the catalog really reads - moves the key, and restoring it brings the key back
+/// (EditingASharedFamilysBaseMovesThePeopleKey); and PeopleLibrary.Context loads the catalog into the one context
+/// (TheLibrarysContextLoadsTheCatalog, a source pin: the library is engine-bound; the engine self-test's mods=loaded word
+/// is its run-time half).
 ///
 /// Mutations that turn this file red (each run in F2f, see its records): drop a registry row (EveryRegisteredFileMovesTheKey);
 /// sort a family by anything but ordinal name (GatherGivesTheRegistryOrder); hash the bytes without their length or
@@ -51,9 +59,12 @@ public class PeopleCacheKeyTests
         "gear-details.json", "gear-details.armor.json", "gear-details.weapons.json", "gear-layers.json",
         "gear-outfits-head.json", "gear-outfits-chest.json", "gear-fit-versyn.json", "gear-fit-arval.json",
         "weapon-parts-bladed.json", "weapon-parts-hafted.json",
+        "visual-designs.json", "visual-modifiers.json", "visual-modifiers-elements.json",
     ];
 
-    private static readonly string[] IgnoredFiles = ["weapon-fx.json", "hostiles-1.JSON", "gear-outfits-chest.json.bak"];
+    // A backup of a modifier file is ignored like any other backup: the family's suffix is ".json".
+    private static readonly string[] IgnoredFiles = ["weapon-fx.json", "hostiles-1.JSON", "gear-outfits-chest.json.bak",
+                                                     "visual-modifiers.json.bak"];
 
     private const ulong Body = 0x0123456789ABCDEFUL;
     private const ulong Atlas = 0xFEDCBA9876543210UL;
@@ -118,12 +129,18 @@ public class PeopleCacheKeyTests
             "gear-outfits-chest.json", "gear-outfits-head.json",
             "gear-fit-arval.json", "gear-fit-versyn.json",
             "weapon-parts-bladed.json", "weapon-parts-hafted.json",
+            "visual-designs.json",
+            "visual-modifiers-elements.json", "visual-modifiers.json",
         }, names);
         Assert.Equal(new[]
         {
             "humanoid-kit.json", "weapon-models.json", "material-palette.json", "gear-looks.json", "gear-details*.json",
             "gear-layers.json", "gear-outfits-*.json", "gear-fit-*.json", "weapon-parts-*.json",
+            "visual-designs.json", "visual-modifiers*.json",
         }, PeopleCacheKey.Registry);
+        // The stack's rows are the catalog's own names, so the key and the loader cannot drift apart (VS2m).
+        Assert.Contains(ModifierCatalog.DesignsFile, PeopleCacheKey.Registry);
+        Assert.Contains(ModifierCatalog.ModifiersGlob, PeopleCacheKey.Registry);
         // No family covers another row's file, and no family member is an exact row's name: each file enters once.
         foreach (var file in FixtureFiles)
             Assert.Single(PeopleCacheKey.Registry, row => PeopleCacheKey.Matches(row, file));
@@ -163,7 +180,8 @@ public class PeopleCacheKeyTests
     [Fact]
     public void AddingOrRemovingAFamilyMemberMovesTheKey()
     {
-        foreach (var added in new[] { "gear-outfits-legs.json", "gear-fit-nerrus.json", "weapon-parts-flail.json", "gear-details.extra.json" })
+        foreach (var added in new[] { "gear-outfits-legs.json", "gear-fit-nerrus.json", "weapon-parts-flail.json", "gear-details.extra.json",
+                                      "visual-modifiers-held.json" })
         {
             using var fx = new Fixture();
             var basis = fx.Key();
@@ -200,10 +218,78 @@ public class PeopleCacheKeyTests
         Assert.True(fx.Key() != missing, "the layer grammar appearing must move the key");
         // No root at all: every exact row missing, every family empty, a key of its own, and never a throw.
         var none = PeopleCacheKey.Gather(null);
-        Assert.Equal(new[] { "humanoid-kit.json", "weapon-models.json", "material-palette.json", "gear-looks.json", "gear-layers.json" },
+        Assert.Equal(new[] { "humanoid-kit.json", "weapon-models.json", "material-palette.json", "gear-looks.json", "gear-layers.json",
+                             "visual-designs.json" },
                      none.Select(e => e.Name));
         Assert.All(none, e => Assert.Empty(e.Bytes));
         Assert.Equal(none.Select(e => e.Name), PeopleCacheKey.Gather(Path.Combine(fx.Root.FullName, "no-such-root")).Select(e => e.Name));
+    }
+
+    /// <summary>
+    /// VS2m's T27-style case (FOLD_IN 3.3 item 5): a content root holding the SHIPPED visual-designs.json and
+    /// visual-modifiers*.json; one shared family's parameter base edited (the first family whose owner is "shared", its
+    /// first numeric base, plus a quarter); the catalog loaded from the edited root must read the new base (so the edit is
+    /// a value the stack really uses, never noise in a comment) and the people key must move; restoring the file brings
+    /// the key back. Red when the registry drops visual-designs.json.
+    /// </summary>
+    [Fact]
+    public void EditingASharedFamilysBaseMovesThePeopleKey()
+    {
+        var shipped = Path.Combine(Env.Root, "Definitions.JSON");
+        var stackFiles = new[] { ModifierCatalog.DesignsFile }
+            .Concat(Directory.GetFiles(shipped, ModifierCatalog.ModifiersGlob).Select(Path.GetFileName).OfType<string>())
+            .OrderBy(n => n, StringComparer.Ordinal).ToList();
+        Assert.Contains(ModifierCatalog.ModifiersFile, stackFiles);
+        using var fx = new Fixture(FixtureFiles.Where(f => !f.StartsWith("visual-", StringComparison.Ordinal)));
+        foreach (var f in stackFiles) File.Copy(Path.Combine(shipped, f), fx.PathOf(f));
+        var basis = fx.Key();
+        var loaded = ModifierCatalog.Load(fx.Root.FullName, Env.Rows);
+        Assert.True(loaded.Errors.Count == 0, string.Join(" | ", loaded.Errors));
+
+        var designsPath = fx.PathOf(ModifierCatalog.DesignsFile);
+        var original = File.ReadAllBytes(designsPath);
+        var json = JsonNode.Parse(Encoding.UTF8.GetString(original))!;
+        var (family, param) = json["families"]!.AsObject()
+            .Where(kv => (string?)kv.Value!["owner"] == "shared")
+            .SelectMany(kv => kv.Value!["params"]!.AsObject()
+                .Where(p => p.Value!["base"] is JsonValue v && v.TryGetValue<double>(out _))
+                .Select(p => (kv.Key, p.Key)))
+            .First();
+        var before = json["families"]![family]!["params"]![param]!["base"]!.GetValue<double>();
+        Assert.Equal((double?)before, loaded.Families[family].Params[param].Base);
+        json["families"]![family]!["params"]![param]!["base"] = before + 0.25;
+        File.WriteAllText(designsPath, json.ToJsonString(), new UTF8Encoding(false));
+
+        var edited = ModifierCatalog.Load(fx.Root.FullName, Env.Rows);
+        Assert.Empty(edited.Errors);
+        Assert.Equal((double?)(before + 0.25), edited.Families[family].Params[param].Base);
+        Assert.True(fx.Key() != basis, $"editing the shared family {family}'s {param} base must move the people key");
+        File.WriteAllBytes(designsPath, original);
+        Assert.Equal(basis, fx.Key());
+    }
+
+    /// <summary>
+    /// VS2m: PeopleLibrary.Context (Open) loads the modifier catalog into the one context the game and the lab read, over
+    /// the context's own visual rows, and prints its notices. A source pin, because the library is engine-bound (fact 73)
+    /// and no xunit project can link it; LookContextTests holds the engine-free half (the catalog reaching AsPlayer) and
+    /// the engine cache self-test's <c>mods=loaded</c> word the run-time one.
+    /// </summary>
+    [Fact]
+    public void TheLibrarysContextLoadsTheCatalog()
+    {
+        var path = Path.Combine(BodyTestGates.GodotRoot, "scripts", "people", "godot", "PeopleLibrary.cs");
+        Assert.True(File.Exists(path), $"no PeopleLibrary.cs at {path}");
+        var src = File.ReadAllText(path);
+        var open = src.IndexOf("private static State Open()", StringComparison.Ordinal);
+        Assert.True(open >= 0, "PeopleLibrary.Open is gone");
+        var body = src[open..src.IndexOf("return st;", open, StringComparison.Ordinal)];
+        var load = body.IndexOf("LookContext.LoadMods(root, VisualTheme.Rows)", StringComparison.Ordinal);
+        var carry = body.IndexOf("ctx = ctx.WithMods(mods);", StringComparison.Ordinal);
+        var state = body.IndexOf("new State(cfg, ctx,", StringComparison.Ordinal);
+        Assert.True(load >= 0 && carry > load && state > carry,
+                    "Open must load the catalog, set it on the context, and only then build the State from that context");
+        Assert.Contains("foreach (var n in modsNotices) Notice(st, n);", body, StringComparison.Ordinal);
+        Assert.Contains("mods={mods}", src, StringComparison.Ordinal);   // the self-test reports it
     }
 
     [Fact]

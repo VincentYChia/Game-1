@@ -269,7 +269,9 @@ public class GearDetailsConfigTests
         // Q3's one substitutive row, per family.
         var surfaces = new Dictionary<string, string[]>
         {
-            ["metal"] = ["metal.planished", "metal.ground", "metal.brushed", "plain"],
+            // H6 (request H6-1): T4 metal stays metal.brushed, the finest grain; a T4 reads by finish and effects, and a
+            // bare plain field at the top rung would read as LESS worked than T3.
+            ["metal"] = ["metal.planished", "metal.ground", "metal.brushed", "metal.brushed"],
             ["mail"] = ["mail.butted", "mail.riveted", "mail.riveted", "mail.riveted"],
             ["leather"] = ["leather.grain", "leather.grain", "leather.grain", "leather.grain"],
             ["cloth"] = ["cloth.plain", "cloth.plain", "cloth.twill", "cloth.twill"],
@@ -301,29 +303,30 @@ public class GearDetailsConfigTests
         Assert.Equal(GearGrammar.Motifs, c.Motifs);
 
         // The ten shared modules in the one schema (D173): bind, ladder, axes, variant words in file order, both size
-        // blocks' keys, budget, role.
+        // blocks' keys, budget, role. Rivet, roll and strap stand relief at lodH and carry a worn reliefMax: the owner's
+        // DATED STOP-GAP of 2026-11-28 (QUESTIONS 10 (b), review2 N-S2-24 (3)) until W11 makes film draw, when both go.
         var modules = new (string Id, string Bind, string Ladder, string Axes, string Variants, string Worn, string Held, int[] Budget, string Role)[]
         {
-            ("rivet", "edge seam point path face", "relief relief byDepth ink none", "density precision sharpness",
-             "dome flat pyramid point rosette eyelet breath stud boss", "pitch1 rOverPitch inset reliefMin", "R reliefMin pitch1", [65, 0, 0, 96], "trim"),
-            ("roll", "edge ring", "relief relief relief ink none", "sharpness", "round flat roped double",
-             "d proudMin stationPlan stationTurnDeg", "d proudMin", [11, 0, 0, 10], "trim"),
-            ("ridge", "face point seam path", "relief relief relief ink none", "density sharpness", "medial flute comb meridian",
+            ("rivet", "edge seam point path face", "relief relief film tint none", "density precision sharpness",
+             "dome flat pyramid point rosette eyelet breath stud boss", "pitch1 rOverPitch inset reliefMin reliefMax", "R reliefMin pitch1", [65, 0, 0, 96], "trim"),
+            ("roll", "edge ring", "relief relief film tint none", "sharpness", "round flat roped double",
+             "d proudMin stationPlan stationTurnDeg reliefMax", "d proudMin", [11, 0, 0, 10], "trim"),
+            ("ridge", "face point seam path", "relief relief relief tint none", "density sharpness", "medial flute comb meridian",
              "fluteHeight combHeight pitch1", "proud", [160, 0, 0, 24], "body"),
             ("edgeProfile", "edge", "byDepth byDepth byDepth byDepth byDepth", "sharpness",
              "scallop cusp dag vandyke crenel undulate pinked", "shellPitchMin panelPitch taper silDepthMin", "silDepthMin", [252, 132, 132, 4], "body"),
             ("engrave", "edge ring seam face point path", "ink ink ink none none", "ornament density", "border band field radial",
              "borderPeriod fieldPeriod line inset roughAdd", "line period inset roughAdd", [0, 0, 0, 0], "ink.dark"),
             ("inlay", "face point", "relief ink ink none none", "ornament", "niello bright", "", "wire", [0, 0, 0, 0], "ink.dark"),
-            ("strap", "seam ring point path", "relief relief relief ink none", "elaboration",
-             "strap buckle.square buckle.D buckle.double buckle.oval chape keeper", "width thick holePitch", "width thick", [51, 0, 0, 8], "leather"),
+            ("strap", "seam ring point path", "relief relief film tint none", "elaboration",
+             "strap buckle.square buckle.D buckle.double buckle.oval chape keeper", "width thick holePitch reliefMax", "width thick", [51, 0, 0, 8], "leather"),
             ("stitch", "edge seam path", "ink ink ink none none", "sharpness precision", "row quilt", "dash inset", "dash inset", [0, 0, 0, 0], "ink.dark"),
             // FW3a: the crest reads precision too (its repeated copies jitter by the precision row at T1, exact at T4, as
             // a rivet row does), and both size blocks carry the copies' spacing in copy footprints.
             ("crest", "point edge path", "sil sil sil sil sil", "sharpness precision",
              "comb point finial.bead finial.scroll finial.acorn haute plume horn gadling spur cheekplate nasal liripipe wing",
-             "rootIn repeatPitch1", "rootIn beadR silLod1Min repeatPitch1", [101, 47, 47, 12], "body"),
-            ("setting", "point", "relief relief relief none none", "elaboration", "bezel cabochon", "", "rMin", [52, 0, 0, 4], "trim"),
+             "rootIn repeatPitch1 sizeOfHost", "rootIn beadR silLod1Min repeatPitch1", [101, 47, 47, 12], "body"),
+            ("setting", "point", "relief film film none none", "elaboration", "bezel cabochon", "", "rMin", [52, 0, 0, 4], "trim"),
         };
         // FW2: the ten SHARED modules by the loader's owner (the a. and w. modules are AR1a's and WE1's to type), and each
         // one's OWN variant words: an extension appends only prefixed words to a shared module (D182, the
@@ -579,7 +582,7 @@ public class GearDetailsConfigTests
         {
           "metadata": { "purpose": "fixture" },
           "modules": {
-            "a.mail":   { "bind": ["edge"], "depth": { "v": "none", "lodH": "ink", "lod0": "ink", "lod1": "ink", "lod2": "none" }, "axes": ["elaboration"],
+            "a.mail":   { "bind": ["edge"], "depth": { "v": "none", "lodH": "ink", "lod0": "ink", "lod1": "tint", "lod2": "none" }, "axes": ["elaboration"],
                           "variants": { "rowEdge": { "rows": 2 } }, "params": { "worn": { "rows": 2 } },
                           "budget": { "perInstance": [0, 0, 0], "lookCap": 0 }, "role": "ink.lift" },
             "a.fringe": { "bind": ["edge"], "depth": { "v": "none", "lodH": "sil", "lod0": "sil", "lod1": "sil", "lod2": "sil" }, "axes": ["density", "precision"],
@@ -703,6 +706,8 @@ public class GearDetailsConfigTests
         "motifReserved", "variantGlyph", "variantShapeWord", "extensionVariantReserved",
         "tierNoAxis", "tierNotAnAxis", "extensionRepeatsSharedTier", "moduleAxisNoRow", "rungNotMonotone",
         "moduleNoLadder", "moduleLadderColumnMissing",
+        "ladderInkAtLod1", "ladderFilmAtLod2", "ladderArmorInkAtLod1", "ladderHeldFilmAtLod1", "ladderHeldInkAtLod1",
+        "ladderTintAtLod0", "ladderTintAtV",
         "extensionNoPrefix", "extensionWrongPrefix", "sharedWithPrefix", "extensionTierNoPrefix",
         "paletteKeyNoRow", "rowNamesNoPaletteKey", "familyNotPacked", "surfaceFamilyNotPacked",
         "moduleVariantsRedefinesShared", "moduleVariantsUnprefixed",
@@ -754,9 +759,20 @@ public class GearDetailsConfigTests
             // A module with no LOD ladder (D173, D175).
             ["moduleNoLadder"] = ("gear-details.json", () => With(shared: f => Module(f, "ridge").Remove("depth")), "a module with no LOD ladder"),
             ["moduleLadderColumnMissing"] = ("gear-details.json", () => With(shared: f => Module(f, "rivet")["depth"]!.AsObject().Remove("lod2")), "a module with no LOD ladder"),
+            // W9 (the plan's lint table: "a detail rung that says ink at a level without a chart is a load error"; D168):
+            // LOD1 and LOD2 carry no surface chart, so ink or film there is refused in every file (the held file too: its
+            // w.wrap and w.lamination write tint at lod1 since request W9-3, review2 N-S2-16 (5), and its exemption is
+            // gone), and tint, the chartless levels' form, is refused at the chart levels.
+            ["ladderInkAtLod1"] = ("gear-details.json", () => With(shared: f => Module(f, "rivet")["depth"]!["lod1"] = "ink"), "a level with no surface chart (D168) cannot draw INK"),
+            ["ladderFilmAtLod2"] = ("gear-details.json", () => With(shared: f => Module(f, "roll")["depth"]!["lod2"] = new JsonArray("relief", "film")), "a level with no surface chart (D168) cannot draw INK"),
+            ["ladderArmorInkAtLod1"] = ("gear-details.armor.json", () => With(armor: f => Module(f, "a.quilt")["depth"]!["lod1"] = "ink"), "a level with no surface chart (D168) cannot draw INK"),
+            ["ladderHeldInkAtLod1"] = ("gear-details.weapons.json", () => With(weapons: f => Module(f, "w.wrap")["depth"]!["lod1"] = "ink"), "a level with no surface chart (D168) cannot draw INK"),
+            ["ladderHeldFilmAtLod1"] = ("gear-details.weapons.json", () => With(weapons: f => Module(f, "w.fuller")["depth"]!["lod1"] = "film"), "a level with no surface chart (D168) cannot draw INK"),
+            ["ladderTintAtLod0"] = ("gear-details.json", () => With(shared: f => Module(f, "strap")["depth"]!["lod0"] = "tint"), "'tint' is the chartless levels' form"),
+            ["ladderTintAtV"] = ("gear-details.weapons.json", () => With(weapons: f => Module(f, "w.fuller")["depth"]!["v"] = "tint"), "'tint' is the chartless levels' form"),
             // Namespaces (spec 3.7.10): an extension row carries its prefix, a shared row none.
             ["extensionNoPrefix"] = ("gear-details.armor.json", () => With(armor: f => f["modules"] = J("""
-                { "mail": { "bind": ["edge"], "depth": { "v": "none", "lodH": "ink", "lod0": "ink", "lod1": "ink", "lod2": "none" }, "axes": ["elaboration"],
+                { "mail": { "bind": ["edge"], "depth": { "v": "none", "lodH": "ink", "lod0": "ink", "lod1": "tint", "lod2": "none" }, "axes": ["elaboration"],
                             "variants": { "rowEdge": {} }, "params": { "worn": {} }, "budget": { "perInstance": [0, 0, 0], "lookCap": 0 }, "role": "ink.lift" } }
                 """)), "carries no 'a.' prefix"),
             ["extensionWrongPrefix"] = ("gear-details.weapons.json", () => With(weapons: f => f["trimKits"] = J("""

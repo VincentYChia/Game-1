@@ -1270,4 +1270,59 @@ public class BodyGeometryTests
         Assert.Empty(none.Parts);
         Assert.Contains(none.Notices, n => n.Contains("0 of 6", StringComparison.Ordinal));
     }
+
+    // ---- the body field (VAS 2.4; fold-in VS2, PLAN F2) -----------------------------------------------------------
+
+    /// <summary>
+    /// An attachment by host word lands on the drawn surface and its depth sinks it by a fraction of the host radius,
+    /// stated here without the publisher's arithmetic: on a sphere head of radius 0.1 at (0, 1.1, 0), the centre of an
+    /// "up" cap is the sphere's top (0, 1.2, 0) with the normal straight up, and half sunk it is (0, 1.15, 0); a tail
+    /// loft's tip band lands at distance 0 from the tail's own distance function; a word whose rule names a role this
+    /// body lacks (an arm's finger) is one "no host" notice and no landing; the landmarks are every bone's root, joints
+    /// and end.
+    /// </summary>
+    [Fact]
+    public void AHostWordLandsOnTheDrawnSurfaceAndDepthSinksIt()
+    {
+        var head = new BoneDef("head", BoneRole.Head, null, 0, [V(0f, 1f), V(0f, 1.2f)], [0], FrameMode.Sagittal, V(1f, 0f), null, null, null);
+        var tail = new BoneDef("tail", BoneRole.Tail, null, 0, [V(0f, .5f), V(-.5f, .5f)], [0], FrameMode.Sagittal, V(0f, 1f), null, null, null);
+        var skull = Blob("skull", V(0f, 1.1f), V(.1f, .1f, .1f)) with { Rides = "head.0" };
+        var tailLoft = BoneLoft("tailLoft", tail, [new(0f, .05f, .05f), new(1f, .05f, .05f)], (0f, 1f));
+        var recipe = new BodyRecipe { EnemyId = "fixture.field", Bones = [head, tail], Parts = [skull, tailLoft] };
+        var map = HostMap.Parse(System.Text.Json.Nodes.JsonNode.Parse("""
+        { "crown": "top", "tip": "free end", "finger": "ring line",
+          "_roots": { "body": {
+            "crown":  [ { "role": "head", "cap": "up", "half": 30 } ],
+            "tip":    [ { "role": "tail", "s": [0.9, 1.0], "face": "all" } ],
+            "finger": [ { "role": "arm", "cap": "distal", "half": 40 } ] } } }
+        """));
+        Assert.Empty(map.Errors);
+        var f = BodyField.Publish(recipe, map, "body");
+        Assert.Equal(new[] { "crown", "tip" }, f.Hosts.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
+        Assert.Equal(new[] { "head.root", "head.0", "head.end", "tail.root", "tail.0", "tail.end" }, f.Landmarks.Select(l => l.Name).ToArray());
+        Assert.Equal("head", f.RoleOf("skull"));
+        Assert.Equal("tail", f.RoleOf("tailLoft"));
+
+        var notices = new List<string>();
+        var top = Assert.Single(f.Land("crown", 0, 0, 0, notices));
+        Assert.True((top.P - V(0f, 1.2f)).Length() < 1e-4f, $"the cap's centre landed at {top.P}, not the sphere's top");
+        Assert.True(top.N.Dot(V(0f, 1f)) > 0.999f, $"the normal at the top is {top.N}");
+        Assert.Equal(.1, top.Radius, 4);
+        var sunk = Assert.Single(f.Land("crown", 0, 0, 0.5, notices));
+        Assert.True((sunk.P - V(0f, 1.15f)).Length() < 1e-4f, $"half sunk landed at {sunk.P}");
+        var rim = Assert.Single(f.Land("crown", 1, 0.25, 0, notices));
+        Assert.True(Math.Abs((rim.P - V(0f, 1.1f)).Length() - .1f) < 1e-4f, $"the cap's rim point {rim.P} is off the sphere");
+        Assert.InRange(Mathf.RadToDeg(MathF.Acos((rim.P - V(0f, 1.1f)).Normalized().Dot(V(0f, 1f)))), 30f - 0.05f, 30f + 0.05f);
+
+        var shape = BodyGeometry.Bake(tailLoft, new Dictionary<string, BoneSpline>(StringComparer.Ordinal) { ["tail"] = new(tail.Ctrl, tail.Frame, tail.RmfRef) }, 0f, false);
+        foreach (var (u, v) in new[] { (0.0, 0.0), (0.5, 0.3), (1.0, 0.75) })
+        {
+            var x = Assert.Single(f.Land("tip", u, v, 0, notices));
+            Assert.True(Math.Abs(shape.Distance(x.P)) < 1e-4f, $"tip at ({u}, {v}) is {shape.Distance(x.P)} off the tail's surface");
+            Assert.True(x.P.X < -.44f, $"tip at ({u}, {v}) is not near the tail's free end: {x.P}");
+        }
+        Assert.Empty(notices);
+        Assert.Empty(f.Land("finger", 0, 0, 0, notices));
+        Assert.Contains("no host 'finger'", Assert.Single(notices), StringComparison.Ordinal);
+    }
 }

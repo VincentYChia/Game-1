@@ -923,9 +923,12 @@ public class LookAssemblerTests
     /// to 64 (review-2 note N16), so 576 more zero floats are hashed; no vertex byte of this look moved (its pieces are
     /// untiered and it wants no records). Retyped by FW5w (2026-10-31) from its sandbox's suite run for the same reason:
     /// the table grew from 64 records to 252 (review-2 note N19), so 2,256 more zero floats are hashed; no vertex byte of
-    /// this look moved.</summary>
-    private const ulong PeopleHashLod0 = 0xD58AE4113481D731UL;
-    private const ulong PeopleHashLodH = 0x987902CAC8BB4B24UL;
+    /// this look moved. Retyped by F8 (2026-11-15, requests AR2b-1 and FW5-3) from its sandbox's suite run: the seam split
+    /// now MOVES a vertex every corner of which crosses the seam instead of copying it into an orphan, so this look's split
+    /// carries fewer vertices and those moved vertices' u one wrap higher; every drawn triangle reads the same u as before.
+    /// The pair is the one FW5w-fix measured for the same move on the Foundation tree (request FW5-3 item 2).</summary>
+    private const ulong PeopleHashLod0 = 0x4337064ECE51EA84UL;
+    private const ulong PeopleHashLodH = 0xBE8B72A88BB6C10CUL;
 
     [Fact]
     public void PeopleHashIsTypedAndThreadFree()
@@ -1663,5 +1666,174 @@ public class LookAssemblerTests
                 _out.WriteLine($"solteria.{head} LOD{lod}: {film} film vertices {swatch} -> villager {mutedHex}; {other} other base vertices unchanged");
             }
         }
+    }
+
+    // ==================================================================================================================
+    // AR2b (spec 14.1.4): the layered assembly - several meshes for one layered piece, exposure resolved at assembly
+    // (T99, D177), the edge-module pieces chosen by it, and the sources' piece map. The looks are LayeredLooks' (real
+    // Core compositions over AR1a's toy outfits; stand-in geometry, LayerMaskingTests.cs says why).
+    // Mutations (scratchpad/w13/appendixA/AR2b.md): exposure read from the mesh's own composition instead of the look's
+    // (C1: ExposureIsAssembly and the edge-module case go red); nothing exposed, so no edge-module piece is chosen (B2).
+    // ==================================================================================================================
+
+    private static IReadOnlyList<LookPiece> ToyHeavy(params string[] slots)
+        => LayeredLooks.Finished(LayeredLooks.Catalog(), slots.Select(s => (s, "heavy", 3)).ToArray());
+
+    private static LookPiece AssetOf(IReadOnlyList<LookPiece> pieces, string assetId)
+        => pieces.Single(p => p.Source?.Instance.AssetId == assetId);
+
+    /// <summary>A trace (Core's view of a published edge) whose samples are the centres of <paramref name="cover"/>'s
+    /// cells: an edge that lies wholly under whatever asset that coverage is, as an aventail's or a cuff's would.</summary>
+    private static EdgeTrace TraceUnder(string name, string cls, IReadOnlyList<CoverCell> cover)
+        => new(name, cls, cover.Take(4).Select(c => (c.Part, (c.S0 + c.S1) / 2, (c.Th0 + c.Th1) / 2)).ToList());
+
+    [Fact]
+    public void ExposureIsAssembly()
+    {
+        // T99 (D177): swapping the helmet and the gauntlets on a heavy T3 chest builds no chest-shell piece (the chest
+        // pieces' keys, which carry no exposure, are equal in every look), re-charts nothing and re-bakes no shell AO pair;
+        // only the affected edges change their exposure, and CUSTOM2.z follows it.
+        var full = ToyHeavy("chestplate", "helmet", "gauntlets");
+        var bare = ToyHeavy("chestplate");
+        var chestKeys = (IReadOnlyList<LookPiece> ps) => ps.Where(p => p.EquipSlot == "chestplate" || p.PieceId.StartsWith("chestplate.", StringComparison.Ordinal))
+                                                          .Select(p => p.KeyText()).OrderBy(k => k, StringComparer.Ordinal).ToList();
+        Assert.Equal(chestKeys(bare), chestKeys(full));
+
+        var helm = AssetOf(full, "rigid.greathelm").Source!.Instance;
+        // The right bracer (arm.R 0.52-1.00): the hauberk's sleeve ends at 0.55, so its cuff lies under the gauntlets' bracer.
+        var gauntlet = AssetOf(full, "rigid.bracer.R").Source!.Instance;
+        // Each fixture edge samples only cells the bare chest leaves open (the chest's own upper strata cover parts of the
+        // neck and arm), so what covers it in the full look is the helmet or the gauntlet alone.
+        var bareLayered = AssetOf(bare, "mail.hauberk").Source!.Look!;
+        var bareHauberk = bareLayered.ByPiece(AssetOf(bare, "mail.hauberk").PieceId)!;
+        IReadOnlyList<CoverCell> OpenInBare(IReadOnlyList<CoverCell> cover)
+            => cover.Where(c => StrataPlacer.ExposedEdges(bareHauberk, bareLayered,
+                   [new EdgeTrace("probe", "lead", [(c.Part, (c.S0 + c.S1) / 2, (c.Th0 + c.Th1) / 2)])]).Count > 0).ToList();
+        var collar = TraceUnder("edge.collar", "collar", OpenInBare(helm.Cover));
+        var cuff = TraceUnder("edge.cuff.R", "cuff", OpenInBare(gauntlet.Cover));
+        Assert.NotEmpty(collar.Samples);
+        Assert.NotEmpty(cuff.Samples);
+        var hem = new EdgeTrace("edge.hem", "hem", [("leg.R", 0.9, 0.0), ("leg.L", 0.9, 0.0)]);   // nothing in these looks reaches the shins
+        var info = new LayeredPieceInfo { Traces = [collar, cuff, hem] };
+
+        var asm = LayeredLooks.Assembler();
+        var bm = LayeredLooks.Base(asm, levelH: false, 0);
+        var hauberkFull = AssetOf(full, "mail.hauberk");
+        var cuirassFull = AssetOf(full, "rigid.cuirass");
+        var hauberk = asm.MeshLayered(hauberkFull, LayeredLooks.StandIn("mail.torso"), false, info, [0]);
+        // The cuirass stands in as the front breastplate (plate.breast), so the hauberk shows round it and its edges' bytes
+        // are drawn (a whole-torso stand-in would mask the hauberk away and leave nothing to compare).
+        var cuirass = asm.MeshLayered(cuirassFull, LayeredLooks.StandIn("plate.breast"), false, lods: [0]);
+        // The hauberk's edges as the publisher hands them to the chart (polylines in the mesh's frame, named as the traces
+        // are): each a line through the stand-in's own vertices in a band at one height, in angle order, so every edge
+        // runs ON the surface and its vertices nearby read a distance inside the clamp.
+        var pos = hauberk.Lod(0).Positions;
+        var (minY, maxY) = (pos.Min(p => p.Y), pos.Max(p => p.Y));
+        var (cx, cz) = (pos.Average(p => p.X), pos.Average(p => p.Z));
+        Vector3[] Ring(float f)
+        {
+            var y = minY + f * (maxY - minY);
+            return pos.Where(p => Math.Abs(p.Y - y) < 0.02f * (maxY - minY)).OrderBy(p => MathF.Atan2(p.Z - cz, p.X - cx)).ToArray();
+        }
+        hauberk.SetDetailInputs("0", [new SurfaceChart.EdgeLine("edge.collar", "collar", Ring(0.92f)), new SurfaceChart.EdgeLine("edge.cuff.R", "cuff", Ring(0.7f)),
+                                      new SurfaceChart.EdgeLine("edge.hem", "hem", Ring(0.05f))], []);
+
+        // The two looks wear the same two chest meshes; only the other slots differ.
+        var lookFull = LayeredLooks.Look([hauberkFull, cuirassFull]);
+        Assert.NotNull(lookFull.Layered);
+        Assert.Contains(lookFull.Layered!.Layers, l => l.AssetId == "rigid.greathelm");
+        var lookBare = LayeredLooks.Look([AssetOf(bare, "mail.hauberk"), AssetOf(bare, "rigid.cuirass")]);
+        Assert.DoesNotContain(lookBare.Layered!.Layers, l => l.AssetId == "rigid.greathelm");
+
+        var planFull = LookAssembler.ExposurePlan(lookFull, [hauberk, cuirass]);
+        var planBare = LookAssembler.ExposurePlan(lookBare, [hauberk, cuirass]);
+        foreach (var e in planFull) _out.WriteLine($"full: {e.PieceId} {e.Edge} exposed={e.Exposed}");
+        foreach (var e in planBare) _out.WriteLine($"bare: {e.PieceId} {e.Edge} exposed={e.Exposed}");
+        Assert.Equal([("edge.collar", false), ("edge.cuff.R", false), ("edge.hem", true)], planFull.Select(e => (e.Edge, e.Exposed)).ToList());
+        Assert.Equal([("edge.collar", true), ("edge.cuff.R", true), ("edge.hem", true)], planBare.Select(e => (e.Edge, e.Exposed)).ToList());
+
+        var a = asm.AssemblePeople(lookFull, bm, [hauberk, cuirass], "0", out _);
+        var chart = asm.ChartOf(hauberk, "0");
+        var pairs = hauberk.InterAo.Count + cuirass.InterAo.Count + bm.InterAo.Count;
+        var masks = bm.Masks.Count + hauberk.Masks.Count;
+        var b = asm.AssemblePeople(lookBare, bm, [hauberk, cuirass], "0", out _);
+        Assert.Same(chart, asm.ChartOf(hauberk, "0"));                                            // re-charted nothing
+        Assert.Equal(pairs, hauberk.InterAo.Count + cuirass.InterAo.Count + bm.InterAo.Count);   // re-baked no AO pair
+        Assert.Equal(masks, bm.Masks.Count + hauberk.Masks.Count);                               // re-cut no mask
+        Assert.Equal(a.Core.ComputeHash(), b.Core.ComputeHash());                                  // the core bytes are the same
+        asm.Assemble(lookFull, bm, [hauberk, cuirass], 0, out _, out var drawn);
+        _out.WriteLine($"hauberk vertices drawn: {drawn.Mesh.Count(m => m == 0)}");
+        Assert.True(drawn.Mesh.Count(m => m == 0) > 0, "the fixture draws the hauberk somewhere");
+        Assert.NotEqual(a.Custom2, b.Custom2);                                                     // CUSTOM2.z follows the exposure
+        int moved = 0;
+        for (var o = 0; o < a.Core.Positions.Length; o++)
+            if (SurfaceChart.ReadC2(a.Custom2, SurfaceChart.ChannelPrecision.Half, o, 2) != SurfaceChart.ReadC2(b.Custom2, SurfaceChart.ChannelPrecision.Half, o, 2)) moved++;
+        _out.WriteLine($"CUSTOM2.z moved on {moved} of {a.Core.Positions.Length} vertices");
+        Assert.True(moved > 0);
+    }
+
+    /// <summary>T99's edge-module half (Armor=Gate: the edge-module key is AR2a's LayerBuilder.EdgeModuleKey): the pieces a
+    /// look needs are its plan's exposed entries, keyed by (asset recipe hash, edge, exposure) only, so between the two
+    /// looks only the covered edges' keys change, and the chest asset's own key never does.</summary>
+    [Fact]
+    [Trait(ArmorTestGates.Trait, ArmorTestGates.Gate)]
+    public void OnlyTheAffectedEdgesChooseNewModulePieces()
+    {
+        var full = ToyHeavy("chestplate", "helmet", "gauntlets");
+        var bare = ToyHeavy("chestplate");
+        var helm = AssetOf(full, "rigid.greathelm").Source!.Instance;
+        var info = new LayeredPieceInfo { Traces = [TraceUnder("edge.collar", "collar", helm.Cover), new EdgeTrace("edge.hem", "hem", [("leg.R", 0.9, 0.0)])] };
+        var asm = LayeredLooks.Assembler();
+        var hauberk = asm.MeshLayered(AssetOf(full, "mail.hauberk"), LayeredLooks.StandIn("mail.torso"), false, info, [0]);
+        IReadOnlyList<string> Keys(IReadOnlyList<LookPiece> ps)
+            => LookAssembler.ExposurePlan(LayeredLooks.Look([AssetOf(ps, "mail.hauberk")]), [hauberk])
+                            .Select(e => LayerBuilder.EdgeModuleKey(hauberk.Recipe.Hash, e.Edge, e.Exposed)).ToList();
+        var kf = Keys(full);
+        var kb = Keys(bare);
+        Assert.NotEqual(kf[0], kb[0]);   // the collar: covered under the great helm, exposed without it
+        Assert.Equal(kf[1], kb[1]);      // the hem: exposed in both, one piece shared
+    }
+
+    [Fact]
+    public void ALayeredPieceDrawsEveryMeshInIdOrderAndOneEdgeModuleWhereExposed()
+    {
+        var full = ToyHeavy("chestplate", "helmet");
+        var bare = ToyHeavy("chestplate");
+        var cuirassFull = AssetOf(full, "rigid.cuirass");
+        var asm = LayeredLooks.Assembler();
+        var bm = LayeredLooks.Base(asm, levelH: false, 0);
+        // One cuirass as two meshes (one per covered part, fact 167): drawn whatever order they come in, in id order.
+        var torso = asm.MeshLayered(cuirassFull, LayeredLooks.StandIn("plate.torso"), false, lods: [0]);
+        var breast = asm.MeshLayered(cuirassFull, LayeredLooks.StandIn("plate.breast"), false, lods: [0]);
+        var look = LayeredLooks.Look([cuirassFull]);
+        var ab = asm.Assemble(look, bm, [torso, breast], 0, out _, out var sab);
+        var ba = asm.Assemble(look, bm, [breast, torso], 0, out _, out var sba);
+        Assert.Equal(ab.ComputeHash(), ba.ComputeHash());
+        Assert.Equal(sab.Mesh, sba.Mesh);
+        Assert.Equal(new[] { -1, 0, 1 }, sab.Mesh.Distinct().OrderBy(m => m).ToArray());
+        Assert.Equal(new[] { -1, 0 }, sab.Piece.Distinct().OrderBy(m => m).ToArray());   // both meshes are look piece 0
+        Assert.Throws<ArgumentException>(() => asm.Assemble(look, bm, [torso, asm.MeshLayered(cuirassFull, LayeredLooks.StandIn("plate.torso"), false, lods: [0])], 0));
+
+        // An edge-module piece (D177) on the hauberk's collar: drawn bare-necked, not under the great helm.
+        var helm = AssetOf(full, "rigid.greathelm").Source!.Instance;
+        var collar = TraceUnder("edge.collar", "collar", helm.Cover);
+        var hauberkFull = AssetOf(full, "mail.hauberk");
+        var module = asm.MeshLayered(hauberkFull, LayeredLooks.StandIn("plate.gorget"), false,
+                                     new LayeredPieceInfo { Traces = [collar], EdgeModuleOf = "edge.collar" }, [0]);
+        var shell = asm.MeshLayered(hauberkFull, LayeredLooks.StandIn("mail.torso"), false, lods: [0]);
+        var under = asm.Assemble(LayeredLooks.Look([hauberkFull]), bm, [shell, module], 0, out _, out var su);
+        var exposed = asm.Assemble(LayeredLooks.Look([AssetOf(bare, "mail.hauberk")]), bm, [shell, module], 0, out _, out var se);
+        _out.WriteLine($"collar module drawn: under the great helm {su.Mesh.Max()} meshes, bare-necked {se.Mesh.Max()}");
+        Assert.Equal(0, su.Mesh.Max());   // the shell only
+        Assert.Equal(1, se.Mesh.Max());   // the shell and the collar's module piece
+        Assert.True(exposed.Positions.Length > under.Positions.Length);
+    }
+
+    [Fact]
+    public void ALegacyLooksSourcesNameItsPiecesAsBefore()
+    {
+        var look = PlayerLookOf(Dress(("chestplate", "heavy", 3), ("gauntlets", "light", 1)));
+        Shipped.Value.Assemble(look, BaseOf(look.Build, look.Head), MeshesOf(look), 0, out _, out var s);
+        Assert.Equal(s.Mesh, s.Piece);
     }
 }

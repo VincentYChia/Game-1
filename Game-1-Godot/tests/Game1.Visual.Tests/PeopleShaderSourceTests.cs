@@ -268,12 +268,19 @@ public class PeopleShaderSourceTests
     /// edge sheen (spec 16 #77, metal at night) lives in people_ground, the one function every lit variant ends with, so
     /// LOD1 and LOD2 keep the moonlit edge the detail levels draw and polished plate does not go flat at the swap. The
     /// addition is sheen_light, sheen_shape and the sheen lines of people_ground (GroundProblems holds them); Glyph is
-    /// unchanged.</summary>
+    /// unchanged.
+    /// F4 (review4 PLAN row F4, "reflection clamp in people_ground") re-pinned the same three ONCE more, on purpose (FW4w's
+    /// pins were 0b0b265a..., c58a3ea9..., 27f52fbd...): the stylized reflection clamp (the owner's checkpoint-A decision 3)
+    /// is a second RADIANCE line in GroundFragment, which every lit variant ends with, so LOD1 and LOD2 clamp a polished
+    /// plate exactly as the detail levels do and it does not pop brighter at the 20-tile swap. The addition is refl_clamp
+    /// and people_clamp in PeopleUniforms, the clamp line in GroundFragment and `float people_exempt = 0.0;` in both
+    /// overrides; refl_clamp defaults to off (x 0, the early return), so a lite variant draws as before
+    /// (PeopleShaderTermsTests holds the guard); Glyph is unchanged.</summary>
     private static readonly (string Code, string Sha)[] LiteShas =
     {
-        ("PeopleSolidCode", "0b0b265ae739245ac866ecec5e0c4e80e8e803ec5de16c48cc1aedfcaf8125b5"),
-        ("PeopleDitherCode", "c58a3ea9267580503ca4e5f9d2b335da930cdb11ac37df3d42f383f8dc8bdcbf"),
-        ("PeopleHeldCode", "27f52fbdefb95c34a4ae26ede2b99d0138c7de7b6b93b8f959ec751d0c3a8890"),
+        ("PeopleSolidCode", "6219cc9474db3977f807e918690c1ac167b1844c84089252d3b65a0ea133b48c"),
+        ("PeopleDitherCode", "34d38a98d26a4e5557d965000735310aac35ec0d174ddbcfd3f215b963e734da"),
+        ("PeopleHeldCode", "331c07ced5cf0966aca68f8caa123f00c5163e27325d7555b8822040f8114810"),
         ("GlyphCode", "54cc7078980b6154ce6ea110aa8cd54d4a81370626f2fba3e6d2b9d7a3c45573"),
     };
 
@@ -498,7 +505,7 @@ public class PeopleShaderSourceTests
     private static readonly string[] ChartUvSamples =
     {
         "vec3(pd_uv / pd_period, pd_pr.x)", "vec2 pd_p = pd_uv / pd_period;",
-        "vec3(pd_uv / max(pd_b1.w, 1e-4) * pattern_scale[pd_bpc], pd_bpr.x)", "vec2 pd_bp = pd_uv / max(pd_b1.w, 1e-4);",
+        "vec3(pd_uv / max(pd_b1.w, 1e-4) * pattern_scale[pd_bpc].x, pd_bpr.x)", "vec2 pd_bp = pd_uv / max(pd_b1.w, 1e-4);",
     };
 
     /// <summary>
@@ -612,10 +619,14 @@ public class PeopleShaderSourceTests
         Assert.Contains(red, p => p.Contains("PD_INK_VEC4S", StringComparison.Ordinal));
         Assert.Contains(red, p => p.Contains("PD_SHAPE_LAST", StringComparison.Ordinal));
         // F2b-3: the border pass reads the record's surface code (its fourth float of the third vec4) and draws the swatch.
+        // F4 (PLAN row F4): the swatch is the look's role table's row (FW1's three fixed roles are its first rows), sized
+        // by PD_ROLES (LookFinish.MaxRoles), its finish from the slot the role names.
         var detail = all["PeopleDetailCode"];
-        Assert.Contains("uniform vec4 ink_surface[3];", detail, StringComparison.Ordinal);
+        Assert.Contains("uniform vec4 role_table[PD_ROLES];", detail, StringComparison.Ordinal);
         Assert.Contains("int pd_bs = int(pd_b2.w + 0.5);", detail, StringComparison.Ordinal);
-        Assert.Contains("pd_surf = ink_surface[clamp(pd_bs - 1, 0, 2)].rgb;", detail, StringComparison.Ordinal);
+        Assert.Contains("vec4 pd_role = role_table[clamp(pd_bs - 1, 0, PD_ROLE_LAST)];", detail, StringComparison.Ordinal);
+        Assert.Contains("pd_surf = pd_role.rgb;", detail, StringComparison.Ordinal);
+        Assert.Contains($"uniform vec4 role_table[{Game1.Core.Looks.LookFinish.MaxRoles}];", Game1.Core.Looks.InkRegions.ComposeShader(detail, 26), StringComparison.Ordinal);
     }
 
     // ---- FW5: the detail material's uniform block under Vulkan's guaranteed range (review-2 note N19) -----------------
@@ -672,7 +683,14 @@ public class PeopleShaderSourceTests
                .Replace(Game1.Core.Looks.InkRegions.TokInkRecords, records.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
                .Replace(Game1.Core.Looks.InkRegions.TokInkMiss, Game1.Core.Looks.InkRegions.MissByte.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
                .Replace(Game1.Core.Looks.InkRegions.TokShapeVec4s, "52", StringComparison.Ordinal)
-               .Replace(Game1.Core.Looks.InkRegions.TokShapeLast, "25", StringComparison.Ordinal);
+               .Replace(Game1.Core.Looks.InkRegions.TokShapeLast, "25", StringComparison.Ordinal)
+               // F4: the pattern, role and finish tables at their one source each, as ComposeShader writes them.
+               .Replace(Game1.Core.Looks.InkRegions.TokPatternLast, (Game1.Core.Looks.InkRegions.PatternCount - 1).ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+               .Replace(Game1.Core.Looks.InkRegions.TokPatterns, Game1.Core.Looks.InkRegions.PatternCount.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+               .Replace(Game1.Core.Looks.InkRegions.TokRoleLast, (Game1.Core.Looks.LookFinish.MaxRoles - 1).ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+               .Replace(Game1.Core.Looks.InkRegions.TokRoles, Game1.Core.Looks.LookFinish.MaxRoles.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+               .Replace(Game1.Core.Looks.InkRegions.TokFinishVec4s, (Game1.Core.Looks.LookFinish.MaxSlots * Game1.Core.Looks.LookFinish.Vec4sPerSlot).ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+               .Replace(Game1.Core.Looks.InkRegions.TokFinishLast, (Game1.Core.Looks.LookFinish.MaxSlots - 1).ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
 
     /// <summary>
     /// FW5 (review-2 note N19 item 1, the probe; RV4R2-62): every detail variant's material uniform block, with the INK

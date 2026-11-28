@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Game1.Core.Looks;
+using Godot;
 
 namespace Game1.Godot;
 
@@ -24,6 +25,11 @@ public partial class PeopleLab
         sets.Add(new LabSet { Name = "materials", Owner = owner, InAll = true, UsesLibrary = true, Figures = MaterialsSet });
         foreach (var name in new[] { "fam", "famlite", "mat" })
             sets.ViewSet(name, owner, (height, turnDist) => ArmorViews(name, height, turnDist), record: true);
+        // AR4h (spec 12.1, 14.1.4 AR4h): the layered sets, each a stage of its own (see LayersStage), superseding the
+        // pending names PeopleLab.cs holds for them. Not in "all": a whole-lab capture stays the figure sets', and these
+        // need a content root that holds layered outfits.
+        sets.Add(new LabSet { Name = "layers", Owner = LayersOwner, UsesLibrary = true, InAll = false, Filter = LayersFilter, Stage = () => LayersStage(slice: false) });
+        sets.Add(new LabSet { Name = "slice-armor", Owner = LayersOwner, UsesLibrary = true, InAll = false, Filter = LayersFilter, Stage = () => LayersStage(slice: true) });
     }
 
     /// <summary>W2c: one family worn by a families- or materials-set figure: its equipment slot, family, step (1-4) and
@@ -217,5 +223,1111 @@ public partial class PeopleLab
                 };
             default: throw new ArgumentException($"no armor view set '{set}'");
         }
+    }
+
+    // =================================================================================================================
+    // The layered sets: `layers` and `slice-armor` (AR4h; spec 12.1, 14.1.4 AR4h; FOLD 5.3 phase 0)
+    // =================================================================================================================
+    //
+    // WHAT THEY DRAW. Every figure here wears LAYERED armor (GearPath Layered, D157): each slot's outfit composed by
+    // GearLook.For on the layered path from a D66 preview item in steel, finished with the race's own pieces through
+    // ComposeLook (the stage's one composition, so the race, splay and hide rules are a preview's). `layers` is the
+    // per-outfit set (every outfit of every slot at tiers 1-4, the gaps, the seated views, the fit lineup, the exploded
+    // strata, the noon / dusk / night strip, the mail readability row, the Nerrus `--fit none` row and the first-person
+    // arm rows); `slice-armor` is CP1's armor slice: the head-to-toe figure (every outfit id that outfits all five armor
+    // slots) at T1-T4 on Planoman and on a Nerrus with `--fit none`, with the same gaps, exploded strata, strip and rows.
+    //
+    // HOW THEY ARE DRAWN, AND WHY NOT THROUGH THE FIGURE LOOP. The people path (PeopleLibrary) meshes revision-3 kit pieces
+    // only until the armor cut-over (AR8): a layered piece reaching it is the marked placeholder. So each figure is built
+    // here (LayeredBuildOf: every layered asset through LayerBuilder, its details, its exposed edges' modules and
+    // PieceBuilder, exactly the test bench's chain on the look's own placement; request AR4h-1 asks the people path for it)
+    // and drawn on a PersonBody that wears the figure's BARE look (the same race, build, head and splay, so the same base
+    // body, rig, Skin and rest pose): once the body is posed, its mesh is swapped for the layered look's mesh at the
+    // view's level and given the look's own detail material (its INK table), exactly what PersonBody.ApplySurfaceMaterial
+    // would hand it. The body is never ticked again, so its own LOD logic never swaps the mesh back. Each set is a Stage
+    // (PeopleLab.cs's hook for a capture with its own loop) and writes one record per figure into metrics_raw.json under
+    // its set's name, which people_sheet_armor.py reads.
+    //
+    // THE CONTENT. The sets read the layered outfits of the content root the lab runs on. The shipped outfit files are
+    // scaffolds until AR3, so the sets refuse, naming why, on a root with none; AR4h captures them on a scratch root that
+    // holds AR1a's toy outfits (w19/AR4h/toyroot), and SC-AR3 captures the slice on the merged AR3 rows.
+
+    private const string LayersOwner = "PeopleLab.Armor.cs (AR4h)";
+
+    /// <summary>The sections a `layers:` or `slice-armor:` filter may name (any other token names an outfit id).</summary>
+    private static readonly string[] LayerSections = { "strips", "gaps", "seated", "lineup", "exploded", "tod", "mail", "nerrus", "fp" };
+
+    /// <summary>The material a layered figure's "item" outfits are drawn in: steel, FW3b's dressed figures' metal, so the
+    /// mail readability row is measured against FW3b's numbers on the same material (an outfit row naming its own base
+    /// material, robes' cloth, keeps it: OutfitMaterial).</summary>
+    private const string LayersMaterial = "steel";
+
+    /// <summary>The marked material (FW3b's): a palette key no row defines, drawn as the miss swatch, far from steel and
+    /// every shadow of it, so the pixels a layer owns are the ones that change when that layer alone wears it.</summary>
+    private const string MarkedMaterial = "unknown";
+
+    /// <summary>The armor slots in dressing order (spec 3.8.19.2's groups).</summary>
+    private static readonly string[] LayersSlots = { "chestplate", "helmet", "gauntlets", "leggings", "boots" };
+
+    /// <summary>The noon / dusk / night strip's day fractions (DayNightCycle's keys; review 2c, RV4R2-69).</summary>
+    private static readonly (string Name, float Fraction)[] StripTimes = { ("noon", 0.50f), ("dusk", 0.77f), ("night", 0.00f) };
+
+    /// <summary>
+    /// FW3b's dressed-figure numbers (FW3-4, w13/appendixA/FW3b; spec 14.1.4 AR4h): mail against plate on the legacy
+    /// dressed figures read 28.9-35.8 luma apart and CIELAB dE 16.8-18.4. The layered row is FLAGGED below the low end of
+    /// either (a flag, never a gate: the owner judges "the mail is not really visible" on the figure the build ships).
+    /// </summary>
+    private const double Fw3bMailGapLuma = 28.9, Fw3bMailDe = 16.8;
+
+    /// <summary>The views the mail readability row reads (FW3b's DressedViews at 8 and 14 tiles: the eye and the game
+    /// camera).</summary>
+    private static readonly (string Name, float Yaw, float Pitch, float Fov, float Dist, bool Eye)[] MailViews =
+    {
+        ("eye8", 0f, 0f, 0f, 8f, true), ("eye8_tq", 45f, 0f, 0f, 8f, true), ("eye14", 0f, 0f, 0f, 14f, true),
+        ("game8", 20f, -18.3f, 72f, 8f, false), ("game14", 20f, -18.3f, 72f, 14f, false),
+    };
+
+    /// <summary>`layers:&lt;tokens&gt;` and `slice-armor:&lt;tokens&gt;`: comma-separated section names and outfit ids, each a
+    /// lowercase word, checked before anything loads; whether an outfit id exists is checked by the stage, which has the
+    /// catalog.</summary>
+    private static string? LayersFilter(string? filter)
+    {
+        if (filter is null) return null;
+        foreach (var t in filter.Split(','))
+            if (t.Length == 0 || !t.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '.' or '_' or '-'))
+                return $"'{t}' is not a section ({string.Join("|", LayerSections)}) or an outfit id (lowercase words, comma-separated)";
+        return null;
+    }
+
+    /// <summary>One worn slot of a layered figure.</summary>
+    private sealed record LayerWear(string Slot, string Outfit, int Tier);
+
+    /// <summary>
+    /// A layered figure's worn gear (the figure hook's input, F2e): each slot's outfit composed by GearLook.For on the
+    /// layered path over <paramref name="layers"/> (the library's catalog, or its WithoutFits twin for the K1 rows) from
+    /// D66's preview item <c>preview:&lt;slot&gt;:&lt;outfit&gt;:&lt;tier&gt;:steel</c>, for the figure's race. A slot that
+    /// does not compose layered is an exception naming it: a figure that silently fell back to the revision-3 family
+    /// would be measured as a layered one. The chest's splay replaces the bare one.
+    /// </summary>
+    private static Func<LookContext, WornGear> LayeredWorn(IReadOnlyList<LayerWear> wear, GearLayersCatalog layers, string race)
+        => ctx =>
+        {
+            var lctx = ctx.WithPaths(GearPathMode.Layered, HeldPathMode.Legacy, ctx.Details, layers);
+            var pieces = new List<LookPiece>();
+            float? splay = null;
+            foreach (var w in wear)
+            {
+                var r = GearLook.For(PreviewItem(w, OutfitMaterial(layers, w.Slot, w.Outfit)), w.Slot, lctx, race);
+                if (!r.Layered)
+                    throw new InvalidOperationException($"{w.Slot}.{w.Outfit} T{w.Tier} did not compose on the layered path: {string.Join("; ", r.Notices)}");
+                pieces.AddRange(r.Pieces);
+                if (w.Slot == "chestplate") splay = r.ArmSplayDeg;
+            }
+            return new WornGear(pieces, splay);
+        };
+
+    /// <summary>D66's preview item for one worn slot (the probe's LayeredWear builds the same id): the outfit, the tier and
+    /// the material named outright, so no item id draws a variant.</summary>
+    private static Game1.Core.Data.EquipmentItem PreviewItem(LayerWear w, string material) => new()
+    {
+        ItemId = $"preview:{w.Slot}:{w.Outfit}:{w.Tier}:{material}", Name = $"Preview {w.Outfit} (T{w.Tier} {material})",
+        Tier = w.Tier, Rarity = "common", Slot = w.Slot, Defense = 0, ItemType = "armor", Subtype = w.Outfit, Tags = new List<string>(),
+    };
+
+    /// <summary>The material a preview of an outfit is drawn in (D66's rule, as the probe's Preview reads a family's): the
+    /// outfit row's own base material, or steel where the row names the item's ("item"), so robes are cloth and plate is
+    /// steel, FW3b's dressed figures' metal.</summary>
+    internal static string OutfitMaterial(GearLayersCatalog layers, string slot, string outfit)
+        => layers.Config.Outfits.TryGetValue(slot, out var rows) && rows.TryGetValue(outfit, out var row) && row.BaseMaterial != "item"
+            ? row.BaseMaterial : LayersMaterial;
+
+    /// <summary>One layered look built for the lab: its meshes, its assembled levels and what the record prints.</summary>
+    private sealed class LayeredBuild
+    {
+        public required LookRecipe Look;
+        public required BaseMesh Base;
+        public required List<PieceMesh> Meshes;
+        /// <summary>LOD0 (with the people channels when they assembled), LOD1, LOD2.</summary>
+        public required PeopleArrays Lod0;
+        public required BodyArrays Lod1, Lod2;
+        public PeopleArrays? LodH;
+        public required float[] Ink;
+        public required double Ms;
+        public required List<string> Notices;
+        public required int Assets;
+        /// <summary>The close rung's counts (PROPOSAL 3.9), filled by LayeredMeshesOf.</summary>
+        public required CloseTally Close;
+        /// <summary>Whether the INK inputs reached the meshes (the capture rule's INK clause), read off the built meshes.</summary>
+        public required InkWiring Wiring;
+        public ArrayMesh[]? Uploaded;
+        public ArrayMesh? UploadedH;
+        public ShaderMaterial? Material;
+    }
+
+    private LookAssembler? _layAsm;
+    private PieceBuilder? _layBuilder;
+
+    /// <summary>The layered assembler (the detail library and the layered config on it, as LayerMaskingTests' bench and the
+    /// probe's layered list build theirs) and the piece builder, made once per run.</summary>
+    private (LookAssembler Asm, PieceBuilder Builder) LayeredTools(GearLayersCatalog layers, GearDetailsConfig details)
+    {
+        if (_layAsm is null || _layBuilder is null)
+        {
+            var configs = PeopleConfigs.Current;
+            _layAsm = new LookAssembler(_kitCatalog, _cfg, _palette, configs.Npc.Muted, configs.Gear.SlotCodes, _par) { Details = details, Layers = layers.Config };
+            _layBuilder = new PieceBuilder(_kit, _palette, configs.Npc.Muted);
+        }
+        return (_layAsm, _layBuilder);
+    }
+
+    /// <summary>
+    /// Every piece mesh of a look, the layered ones included, meshed at LOD0-LOD2 and, when <paramref name="level"/> is
+    /// given, at that detail level too: the one layered meshing chain (LayeredMeshing.MeshesOf, row W0, request AR4h-1),
+    /// the very function the headless probe's layered [peoplehash] list (Program.People.Armor.cs, LayeredMeshes) and the
+    /// test bench call, so the hash lines it prints are of the bytes these figures draw by construction, not by two
+    /// copies staying in step (until W0 this file held its own copy of the chain and of its AssetInk). The surface
+    /// inputs (FIN-0's lab half, PROPOSAL rev 2 4.4: the edge polylines and every INK record the asset's details and
+    /// exposed edge kits want, at LOD0 and at the level built) are handed by that chain, so a layered figure here always
+    /// draws its INK; InkWiring still reads the clause off the built meshes.
+    /// </summary>
+    private List<PieceMesh> LayeredMeshesOf(LookRecipe look, GearLayersCatalog layers, GearDetailsConfig details, LevelVariant? level,
+                                            List<string> notices, out int assets, CloseTally? tally = null)
+    {
+        var (asm, builder) = LayeredTools(layers, details);
+        return LayeredMeshing.MeshesOf(look, asm, builder, _kit, layers, details, level, notices, out assets, tally is null ? null : tally.Add);
+    }
+
+    /// <summary>
+    /// THE CLOSE RUNG'S COUNTS OF ONE LOOK (PROPOSAL rev 2, 3.9: "for the same look, at eye8, the new build must have at
+    /// least today's count of INK and film records"; AR4h records them, REPORTED, not yet a gate): the INK records handed
+    /// to the asset pieces (by region kind) and every placed module instance's depth at the lod0 and lodH ladder columns
+    /// (a cell's deepest word). The record adds the records that survive LOD0's assembly (eye8 draws LOD0; eye4 LOD-H).
+    /// FILM is 0: no film form exists yet (FIN-2 and the R4 shader terms bring it), and the record says so, so today's
+    /// baseline reads as "no film", never as a missing column. The probe's CloseTally prints the same counts.
+    /// </summary>
+    private sealed class CloseTally
+    {
+        public int Inputs { get; private set; }
+        public int Modules { get; private set; }
+        private readonly SortedDictionary<string, int> _kinds = new(StringComparer.Ordinal);
+        private readonly SortedDictionary<string, int> _lod0 = new(StringComparer.Ordinal);
+        private readonly SortedDictionary<string, int> _lodH = new(StringComparer.Ordinal);
+
+        /// <summary>The depth words, deepest first (T82's ranking: a cell holding several reads its deepest).</summary>
+        private static readonly string[] Words = { "sil", "relief", "crease", "ink", "finish", "none" };
+
+        public void Add(IEnumerable<InkRegion> ink, IEnumerable<DetailBuilder.ModuleInstance> instances)
+        {
+            foreach (var r in ink)
+            {
+                Inputs++;
+                _kinds[r.Kind] = _kinds.GetValueOrDefault(r.Kind) + 1;
+            }
+            foreach (var i in instances)
+            {
+                Modules++;
+                // The ladder's columns are v, lodH, lod0, lod1, lod2 (GearGrammar.LadderColumns).
+                Bump(_lodH, Deepest(i.Ladder.Count > 1 ? i.Ladder[1] : Array.Empty<string>()));
+                Bump(_lod0, Deepest(i.Ladder.Count > 2 ? i.Ladder[2] : Array.Empty<string>()));
+            }
+        }
+
+        private static void Bump(SortedDictionary<string, int> d, string w) => d[w] = d.GetValueOrDefault(w) + 1;
+
+        private static string Deepest(IReadOnlyList<string> cell)
+        {
+            foreach (var w in Words)
+                if (cell.Contains(w)) return w;
+            return cell.Contains(GearGrammar.DepthByDepth) ? "relief" : "none";
+        }
+
+        private static JsonObject Depths(SortedDictionary<string, int> d)
+        {
+            var o = new JsonObject();
+            foreach (var w in Words) o[w] = d.GetValueOrDefault(w);
+            return o;
+        }
+
+        /// <summary>The record's <c>close</c> object; <paramref name="assembled"/> is LOD0's assembled region count.</summary>
+        public JsonObject Json(int assembled)
+        {
+            var kinds = new JsonObject();
+            foreach (var k in GearGrammar.InkRegionKinds) kinds[k] = _kinds.GetValueOrDefault(k);
+            return new JsonObject
+            {
+                ["inkInputs"] = Inputs, ["inkKinds"] = kinds, ["assembledLod0"] = assembled, ["film"] = 0,
+                ["filmNote"] = "no film form until FIN-2", ["modules"] = Modules, ["lod0"] = Depths(_lod0), ["lodH"] = Depths(_lodH),
+            };
+        }
+    }
+
+    /// <summary>
+    /// THE CAPTURE RULE'S INK CLAUSE, READ OFF THE BUILT MESHES (PROPOSAL rev 2 4.8; review rv-AR4h finding 1). Capture L1's
+    /// defect was a lab chain that never called PeopleMesh.SetDetailInputs, so its figures drew no INK at all; a record
+    /// that wrote a constant "inkWired: true" could never catch that defect coming back. So the clause is DERIVED from what
+    /// the meshes hold after LayeredMeshesOf, never from the call site: <see cref="Pieces"/> counts every layered piece
+    /// (an asset piece or an edge-module piece; a revision-3 piece takes no inputs), <see cref="Wired"/> those that hold
+    /// inputs at every level the build meshed (PeopleMesh.InputsOf returns the shared DetailInputs.None for a level never
+    /// handed any, so a reference compare tells "handed an empty list" from "never handed"), <see cref="Handed"/> the
+    /// INK records those pieces hold at LOD0 (summed per piece: an asset's records go to each of its pieces), and
+    /// <see cref="Wanted"/> the records the assets' details asked for (LayeredMeshing.InkOf's count, CloseTally.Inputs, computed
+    /// before any hand-over). The figure is wired when every layered piece holds its inputs and, if the details want
+    /// any record, at least one record arrived; the sheet's capture_evidence refuses it otherwise.
+    /// </summary>
+    private sealed record InkWiring(int Pieces, int Wired, int Handed, int Wanted)
+    {
+        public bool Ok => Wired == Pieces && (Wanted == 0 || Handed > 0);
+
+        public static InkWiring Of(IReadOnlyList<PieceMesh> meshes, IReadOnlyList<string> levels, int wanted)
+        {
+            var layered = meshes.Where(m => m.Layered is not null).ToList();
+            var wired = layered.Where(m => levels.All(l => !ReferenceEquals(m.InputsOf(l), DetailInputs.None))).ToList();
+            return new InkWiring(layered.Count, wired.Count, wired.Sum(m => m.InputsOf("0").Records.Count), wanted);
+        }
+
+        /// <summary>The record's fields beside the shader names (the counts, so a refusal can say how far it fell short).</summary>
+        public void WriteTo(JsonObject shader)
+        {
+            shader["inkWired"] = Ok;
+            shader["inkPieces"] = Pieces;
+            shader["inkPiecesWired"] = Wired;
+            shader["inkRecordsHanded"] = Handed;
+            shader["inkRecordsWanted"] = Wanted;
+        }
+    }
+
+    /// <summary>
+    /// A layered look built for drawing: the base body (and its LOD-H variant when <paramref name="withH"/>), every piece
+    /// mesh, LOD0 with the people channels (AssemblePeople "0", as PeopleLibrary.AssembleLod0), LOD1 and LOD2 (Assemble, as
+    /// AssembleLite) and LOD-H (AssemblePeople "h", as BuildLookH), the INK table from LOD0's regions. Timed whole (the
+    /// record's build ms is a measurement, never a determinism claim).
+    /// </summary>
+    private LayeredBuild LayeredBuildOf(LookRecipe look, GearLayersCatalog layers, GearDetailsConfig details, bool withH)
+    {
+        // A look the run built moments ago (the strips' head-to-toe T4 is the mail row's and the strip's figure too) is
+        // served from the run's small cache by its MeshKey, when the cached build holds every level asked for: a layered
+        // T4 figure costs minutes to build (the probe's [peoplepiece] lines), and the same key is the same bytes.
+        if (_layCache.FirstOrDefault(c => c.Look.MeshKey == look.MeshKey && (c.LodH is not null || !withH)) is { } hit)
+            return hit;
+        var built = BuildLayeredFresh(look, layers, details, withH);
+        _layCache.Add(built);
+        if (_layCache.Count > LayCacheSize) _layCache.RemoveAt(0);
+        return built;
+    }
+
+    /// <summary>How many built looks the run keeps (oldest dropped first): enough for one head-to-toe tier's four mail
+    /// twins and its strip figure, small enough that the run never holds more than a few large looks.</summary>
+    private const int LayCacheSize = 6;
+
+    private readonly List<LayeredBuild> _layCache = new();
+
+    private LayeredBuild BuildLayeredFresh(LookRecipe look, GearLayersCatalog layers, GearDetailsConfig details, bool withH)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var (asm, _) = LayeredTools(layers, details);
+        var notices = new List<string>(look.Notices);
+        var level = withH ? LevelVariant.For(GearGrammar.DetailLevel.LodH, details.Levels) : null;
+        var close = new CloseTally();
+        var meshes = LayeredMeshesOf(look, layers, details, level, notices, out var assets, close);
+        var bm = asm.MeshBase(_kit, look.Race, look.Build, look.Head);
+        if (level is not null) asm.MeshLevel(bm, "h", _kit.BaseRecipe(look.Race, look.Build, look.Head, level));
+        // ROW W2 (request W1-1 / W2-1 item 1, review2 N-S2-11): the figure draws the CONFORMAL visible surface of every layer
+        // its kind row puts on the conformal path (ConformalLayer.Routes), cut from this base body's own mesh at every level
+        // it holds, and not the formed (lattice) solid, which stays the logical layer. After the base is meshed (its LOD-H
+        // too, so the emitter builds that level) and before any assembly, as ConformalLayerTests' bench calls it; a look
+        // with no layered piece comes back as the same list, so the lab's legacy figures are untouched.
+        meshes = asm.Conformal(look, bm, meshes, _kit, layers, notices).ToList();
+        var lod0 = asm.AssemblePeople(look, bm, meshes, "0", out var n0);
+        var lod1 = asm.Assemble(look, bm, meshes, 1, out var n1);
+        var lod2 = asm.Assemble(look, bm, meshes, 2, out var n2);
+        PeopleArrays? lodH = null;
+        if (level is not null)
+        {
+            lodH = asm.AssemblePeople(look, bm, meshes, "h", out var nh);
+            notices.AddRange(nh);
+        }
+        notices.AddRange(n0.Concat(n1).Concat(n2));
+        return new LayeredBuild
+        {
+            Look = look, Base = bm, Meshes = meshes, Lod0 = lod0, Lod1 = lod1, Lod2 = lod2, LodH = lodH,
+            Ink = lod0.Regions.Count == 0 ? [] : InkRegions.Pack(lod0.Regions), Ms = sw.Elapsed.TotalMilliseconds,
+            Notices = notices, Assets = assets, Close = close,
+            Wiring = InkWiring.Of(meshes, level is null ? new[] { "0" } : new[] { "0", level.Letter.ToString() }, close.Inputs),
+        };
+    }
+
+    /// <summary>The build's engine meshes (main thread), made once: LOD0 with its channels (ToDetailLookMesh, falling back
+    /// to the lite mesh exactly as PeopleLibrary.Lod0Mesh does), LOD1 and LOD2 lite, LOD-H with its channels; and the
+    /// look's detail material (PersonBody.DetailMaterialFor's arguments: its INK table, bright ink for an unmuted look,
+    /// tiles per worn plan unit = the base's Unit x the race's gearScale).</summary>
+    private void Upload(LayeredBuild b, List<string> notices)
+    {
+        if (b.Uploaded is not null) return;
+        ArrayMesh lod0;
+        try { lod0 = PeopleAssets.ToDetailLookMesh(b.Lod0); }
+        catch (Exception e)
+        {
+            notices.Add($"[layers] {b.Look.MeshKey:x16} LOD0 channels could not be uploaded ({e.GetType().Name}: {e.Message}); drawn lite");
+            lod0 = PeopleAssets.ToLookMesh(b.Lod0.Core);
+        }
+        b.Uploaded = [lod0, PeopleAssets.ToLookMesh(b.Lod1), PeopleAssets.ToLookMesh(b.Lod2)];
+        if (b.LodH is { } h)
+        {
+            try { b.UploadedH = PeopleAssets.ToDetailLookMesh(h); }
+            catch (Exception e) { notices.Add($"[layers] {b.Look.MeshKey:x16} LOD-H could not be uploaded ({e.GetType().Name}: {e.Message}); LOD0 drawn"); }
+        }
+        var gearScale = _kitCatalog.Races.TryGetValue(b.Look.Race, out var race) ? race.GearScale : 1.0;
+        var muted = b.Look.Muted ? (_ctx?.Npc ?? NpcLooksConfig.BuiltIn).Muted : null;
+        b.Material = PeopleShaders.DetailAvailable
+            ? PeopleShaders.DetailInstance(b.Ink, false, brightInk: !b.Look.Muted, wornUnitTiles: (float)(b.Base.Recipe.Unit * gearScale), muted: muted)
+            : null;
+    }
+
+    /// <summary>
+    /// Draws <paramref name="b"/> on the posed bare body at <paramref name="level"/> (0-2, or 3 for LOD-H, LOD0 when the
+    /// build has none): the mesh swapped, the look's detail material on a mesh with channels (PersonBody's rule, spec
+    /// 5.12.7), the lite PeopleSolid otherwise, the span uniform from the look's own assembled apex, and a cull box grown
+    /// from the assembled rest so a crest or a pauldron is never culled.
+    /// </summary>
+    private static void ShowLayered(RaceBody body, LayeredBuild b, int level)
+    {
+        var mi = body.Body.MeshInstance!;
+        var mesh = level == 3 ? b.UploadedH ?? b.Uploaded![0] : b.Uploaded![Math.Clamp(level, 0, 2)];
+        mi.Mesh = mesh;
+        mi.SetSurfaceOverrideMaterial(0, PeopleAssets.HasDetailChannels(mesh) && PeopleShaders.DetailAvailable ? b.Material : null);
+        mi.SetInstanceShaderParameter(PeopleShaders.PSpan, b.Lod0.Core.Rest.ApexY);
+        var bounds = b.Lod0.Core.Rest.Bounds;
+        mi.CustomAabb = new Aabb(bounds.Position - Vector3.One * 0.5f, bounds.Size + Vector3.One);
+    }
+
+    /// <summary>The level a view draws: LOD-H at eye4 (the close rows, D178's hTiles), LOD1 from 28 tiles (T51), else LOD0.</summary>
+    private static int LayerLevelOf(View v) => v.Name.StartsWith("eye4", StringComparison.Ordinal) || v.Name.StartsWith("seat", StringComparison.Ordinal) ? 3
+                                          : v.Dist >= 28f ? 1 : 0;
+
+    /// <summary>
+    /// The tier strips' cameras (spec 12.1 layers: eye4, eye8, eye14 and game14, front, three-quarter and back; high14;
+    /// the turntable; and, for T51, game28 and eye28 at LOD1), with <paramref name="seated"/> adding the seated sheet's
+    /// two views (eye4 from the side, and from below the shoulder). The gap close-ups are cut by the sheet from the eye4
+    /// and eye8 shots at the joints' projections (the record carries them).
+    /// </summary>
+    private static List<View> StripViews(float height, bool seated)
+    {
+        var eye = VerticalFov(EyeFovH);
+        var v = new List<View>();
+        v.AddRange(ExamineSides.Select(s => Eye4(s.Name, s.Yaw)));
+        v.AddRange(ExamineSides.Select(s => new View($"eye8_{s.Name}", s.Yaw, 0f, eye, 8f, true)));
+        v.AddRange(ExamineSides.Select(s => new View($"eye14_{s.Name}", s.Yaw, 0f, eye, 14f, true)));
+        v.AddRange(ExamineSides.Select(s => new View($"game14_{s.Name}", s.Yaw, -18.3f, 72f, 14f, false)));
+        v.Add(new View("game14", 20f, -18.3f, 72f, 14f, false));
+        v.Add(new View("high14", 20f, -55f, 72f, 14f, false));
+        v.Add(new View("game28", 20f, -18.3f, 72f, 28f, false));
+        v.Add(new View("eye28", 0f, 0f, eye, 28f, true));
+        v.AddRange(TurnYaws.Select(y => new View($"turn_{y:000}", y, -8f, 60f, 2.6f * height, false)));
+        if (seated)
+        {
+            v.Add(new View("seat_side", 90f, 0f, eye, 4f, true));
+            v.Add(new View("seat_below", 30f, 25f, 60f, 2.2f, false));
+        }
+        return v;
+    }
+
+    /// <summary>The fit lineup's and the K1 rows' cameras (spec 12.1: game14 and eye14, front, three-quarter, side and
+    /// back; eye8 for the K1 row's close read).</summary>
+    private static List<View> LineupViews(bool close)
+    {
+        var eye = VerticalFov(EyeFovH);
+        var sides = new (string Name, float Yaw)[] { ("front", 0f), ("tq", 45f), ("side", 90f), ("back", 180f) };
+        var v = sides.Select(s => new View($"game14_{s.Name}", s.Yaw, -18.3f, 72f, 14f, false))
+                     .Concat(sides.Select(s => new View($"eye14_{s.Name}", s.Yaw, 0f, eye, 14f, true))).ToList();
+        if (close) v.AddRange(ExamineSides.Select(s => new View($"eye8_{s.Name}", s.Yaw, 0f, eye, 8f, true)));
+        return v;
+    }
+
+    /// <summary>Where a view aims: the turntable at 0.45 of the figure's height (as the races set), the seated views at
+    /// the shoulder line, every other orbit view at RaceTargetY; eye views look level from EyeHeight whatever this is.</summary>
+    private static Vector3 LayerTarget(View v, float top)
+        => new(0f, v.Name.StartsWith("turn_", StringComparison.Ordinal) ? 0.45f * top
+                   : v.Name.StartsWith("seat", StringComparison.Ordinal) ? 0.80f * top : RaceTargetY, 0f);
+
+    /// <summary>One figure of a layered set: its id, group, race, build, wear, catalog (fits on or off) and cameras.</summary>
+    private sealed record LayerFig(string Id, string Group, string Race, IReadOnlyList<LayerWear> Wear, GearLayersCatalog Layers,
+                                   IReadOnlyList<View> Views, bool LevelH, bool FitsOff);
+
+    /// <summary>The figure's look: ComposeLook on a preview figure of its race (bald, the race's default features) wearing
+    /// the layered gear, so the race's replacements, hide rules and splay are a preview's.</summary>
+    private LookRecipe LayeredLook(LayerFig f, IReadOnlyDictionary<string, string>? material = null)
+    {
+        var fig = Fig(f.Id, f.Group, f.Race) with { Set = "layers", GearPath = GearPathMode.Layered, Worn = LayeredWorn(f.Wear, f.Layers, f.Race) };
+        var look = ComposeLook(fig);
+        if (material is null) return look;
+        // The marked twin (the mail readability row): the same look with every piece of the named strata in the marked
+        // material. Only RGB changes (a material moves no triangle and no placement), so the pixels that change between
+        // the two pictures are exactly that stratum's visible pixels.
+        return CopyLook(look, look.Pieces.Select(p => material.TryGetValue(p.Stratum, out var m) ? p with { Material = m } : p).ToList());
+    }
+
+    /// <summary>A look with its pieces replaced and every other field kept (LookRecipe is a class, not a record).</summary>
+    private static LookRecipe CopyLook(LookRecipe l, IReadOnlyList<LookPiece> pieces) => new()
+    {
+        KitVersion = l.KitVersion, Race = l.Race, Build = l.Build, Head = l.Head, SkinTone = l.SkinTone, AccentTone = l.AccentTone,
+        WingOutDeg = l.WingOutDeg, WingBackDeg = l.WingBackDeg, HairTone = l.HairTone, UnderlayerTint = l.UnderlayerTint,
+        Muted = l.Muted, ArmSplayDeg = l.ArmSplayDeg, Pieces = pieces, Held = l.Held, Flair = l.Flair, Mark = l.Mark,
+        DevMarker = l.DevMarker, Notices = l.Notices,
+    };
+
+    /// <summary>The bare body a layered look is drawn on: the look's race pieces only (no equipment slot), the same race,
+    /// build, head and splay, so PeopleLibrary builds the same base body, rig and Skin and the solver poses the same
+    /// rest.</summary>
+    private static LookRecipe BareOf(LookRecipe l) => CopyLook(l, l.Pieces.Where(p => p.EquipSlot.Length == 0).ToList());
+
+    /// <summary>Each worn outfit's composed sentence (ArmorSentence.Sentence, the armor-dump's, D126) and its structure
+    /// key text, one string per outfit.</summary>
+    private static List<string> SentencesOf(LookRecipe look, GearLayersCatalog layers, GearDetailsConfig details)
+        => look.Layered is not { } l ? new List<string>()
+           : l.Outfits.Select(o => ArmorSentence.Sentence(o, l, layers.Config, details, look.Build)).ToList();
+
+    /// <summary>
+    /// Spawns the bare body of <paramref name="look"/>, waits for it and poses it at rest (the races set's five ticks at
+    /// LOD0), then hides its nameplate. Null, with the error added, when the body never became Ready.
+    /// </summary>
+    private async Task<RaceBody?> PosedBare(string id, LookRecipe look, List<string> errors)
+    {
+        var fig = Fig(id, "layers", look.Race, look.Build, look.Head) with { Set = "layers" };
+        var body = SpawnRace(fig, BareOf(look), Vector3.Zero);
+        if (!await WaitReady(new[] { body }))
+        {
+            errors.Add($"[layers] {id}: the bare body never became Ready (see the [people] warnings)");
+            body.Root.QueueFree();
+            return null;
+        }
+        for (var t = 0; t < RestTicks; t++) TickRace(body, LodPoseDistance[0]);
+        body.Body.NameplateText = "";
+        return body;
+    }
+
+    /// <summary>
+    /// One layered figure captured: composed, built, drawn on its posed bare body, each view in colour and (for every view
+    /// but the turntable and the close rows) as a mask, into <c>&lt;shot&gt;/&lt;set&gt;/&lt;id&gt;/</c>; its record carries
+    /// the wear, the sentences, the look key, the vertices per level, the build ms, the INK record count, the joints and
+    /// each view's projection (joints, ground, pixel scale), so the sheet crops regions and gaps and scales by the record.
+    /// Returns the build (for the sections that reuse it) or null on a failure, which is in <paramref name="errors"/>.
+    /// </summary>
+    private async Task<LayeredBuild?> CaptureLayered(string set, LayerFig f, GearDetailsConfig details, List<string> errors,
+                                                     bool masks = true)
+    {
+        var dir = Path.Combine(_shotDir, set, f.Id);
+        Directory.CreateDirectory(dir);
+        var rec = new JsonObject
+        {
+            ["set"] = set, ["group"] = f.Group, ["race"] = f.Race, ["fitsOff"] = f.FitsOff, ["material"] = string.Join(",", f.Wear.Select(w => OutfitMaterial(f.Layers, w.Slot, w.Outfit)).Distinct()),
+            ["wear"] = new JsonArray(f.Wear.Select(w => (JsonNode?)new JsonObject { ["slot"] = w.Slot, ["outfit"] = w.Outfit, ["tier"] = w.Tier }).ToArray()),
+        };
+        var recErrors = new JsonArray();
+        rec["errors"] = recErrors;
+        _rawFigures[$"{set}:{f.Id}"] = rec;
+        LayeredBuild b;
+        try
+        {
+            b = LayeredBuildOf(LayeredLook(f), f.Layers, details, f.LevelH);
+        }
+        catch (Exception e)
+        {
+            var msg = $"[layers] {f.Id}: not built: {e.GetType().Name}: {e.Message}";
+            errors.Add(msg);
+            Line(recErrors, msg);
+            return null;
+        }
+        var look = b.Look;
+        rec["build"] = look.Build;
+        rec["head"] = look.Head;
+        rec["meshKey"] = look.MeshKey.ToString("x16");
+        rec["sentences"] = new JsonArray(SentencesOf(look, f.Layers, details).Select(s => (JsonNode?)s).ToArray());
+        rec["verts"] = new JsonArray(b.Lod0.Core.Positions.Length, b.Lod1.Positions.Length, b.Lod2.Positions.Length, b.LodH?.Core.Positions.Length ?? 0);
+        rec["buildMs"] = Num(b.Ms);
+        rec["inkRecords"] = b.Lod0.Regions.Count;
+        rec["close"] = b.Close.Json(b.Lod0.Regions.Count);
+        rec["assets"] = b.Assets;
+        rec["pieces"] = new JsonArray(look.Pieces.Select(p => (JsonNode?)(p.PieceId + (p.Stratum.Length > 0 ? $"@{p.Stratum}.t{p.Tier}" : ""))).ToArray());
+        rec["notices"] = new JsonArray(b.Notices.Distinct(StringComparer.Ordinal).Where(n => !n.StartsWith("[body]", StringComparison.Ordinal))
+                                         .Select(n => (JsonNode?)n).ToArray());
+        var body = await PosedBare(f.Id, look, errors);
+        if (body is null) return b;
+        try
+        {
+            var notices = new List<string>();
+            Upload(b, notices);
+            foreach (var n in notices) Line(recErrors, n);
+            // THE CAPTURE RULE (PROPOSAL rev 2 4.8): a picture is evidence of a look only when it was drawn through the real
+            // people shader with the INK inputs wired. The record names the shader each level drew with, so the sheet
+            // refuses a figure that fell back to the lite material (no detail channels uploaded) instead of showing it,
+            // and carries the INK clause as InkWiring read it off the built meshes (with its counts), so a chain that
+            // stops handing the inputs is refused too.
+            var shader = new JsonObject
+            {
+                ["lod0"] = b.Material is not null && PeopleAssets.HasDetailChannels(b.Uploaded![0]) ? "people-detail" : "lite",
+                ["lodH"] = b.UploadedH is { } uh && b.Material is not null && PeopleAssets.HasDetailChannels(uh) ? "people-detail" : "none",
+            };
+            b.Wiring.WriteTo(shader);
+            rec["shader"] = shader;
+            var top = b.Lod0.Core.Rest.Bounds.End.Y - body.Body.Asset!.Rig.Crouch;
+            rec["apex"] = Num(b.Lod0.Core.Rest.ApexY);
+            rec["joints"] = JointsJson(body);
+            rec["crown"] = Num(RaceTree.HitOf(_ctx!.Kit, f.Race, look.Build).Height);
+            var proj = new JsonObject();
+            var shots = new JsonArray();
+            var levels = new JsonObject();
+            _day?.SetFraction(NoonFraction);
+            SetMaskModeRace(false, new[] { body });
+            foreach (var v in f.Views)
+            {
+                var level = LayerLevelOf(v);
+                ShowLayered(body, b, level);
+                Aim(LayerTarget(v, top), v);
+                proj[v.Name] = ProjectRace(body, RaceTree.HitOf(_ctx!.Kit, f.Race, look.Build).Height);
+                levels[v.Name] = level == 3 && b.UploadedH is null ? 0 : level;
+                await Shot(Path.Combine(dir, v.Name + ".png"));
+                shots.Add((JsonNode?)v.Name);
+            }
+            if (masks)
+            {
+                SetMaskModeRace(true, new[] { body });
+                foreach (var v in f.Views.Where(v => !v.Name.StartsWith("turn_", StringComparison.Ordinal) && !v.Name.StartsWith("eye4", StringComparison.Ordinal)
+                                                     && !v.Name.StartsWith("seat", StringComparison.Ordinal)))
+                {
+                    ShowLayered(body, b, LayerLevelOf(v));
+                    Aim(LayerTarget(v, top), v);
+                    await Shot(Path.Combine(dir, "mask_" + v.Name + ".png"));
+                    shots.Add((JsonNode?)("mask_" + v.Name));
+                }
+                SetMaskModeRace(false, new[] { body });
+            }
+            rec["proj"] = proj;
+            rec["levels"] = levels;
+            rec["shots"] = shots;
+            GD.Print($"[layers] {set} {f.Id}: key={look.MeshKey:x16} verts={b.Lod0.Core.Positions.Length}/{b.Lod1.Positions.Length}/{b.Lod2.Positions.Length}/{b.LodH?.Core.Positions.Length ?? 0} ink={b.Lod0.Regions.Count} build={b.Ms:0}ms");
+        }
+        finally
+        {
+            body.Root.Visible = false;
+            body.Root.QueueFree();
+            await Frames(2);
+        }
+        return b;
+    }
+
+    /// <summary>
+    /// The stage of both sets. Reads the library's layered catalog and detail library, refuses a root with no layered
+    /// outfit (naming why), takes the filter's sections and outfit ids, then runs each section in turn and returns every
+    /// error (a figure that did not build, a body that never became Ready). The day is reset to noon after every
+    /// section that moved it.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> LayersStage(bool slice)
+    {
+        var set = slice ? "slice-armor" : "layers";
+        var errors = new List<string>();
+        var layers = _ctx?.Layers as GearLayersCatalog;
+        var details = _ctx?.Details;
+        if (layers is null || details is null)
+        {
+            errors.Add($"[layers] {set} needs the layered config and the detail library (layers {(layers is null ? "absent" : "loaded")}, details {(details is null ? "absent" : "loaded")})");
+            return errors;
+        }
+        var outfits = layers.Config.Outfits;
+        if (outfits.Sum(kv => kv.Value.Count) == 0)
+        {
+            errors.Add($"[layers] {set}: the content root ({_root}) holds no layered outfit (the shipped gear-outfits files are scaffolds until AR3); " +
+                       "run it on a root that holds outfits (AR4h's w19/AR4h/toyroot holds AR1a's toy outfits)");
+            return errors;
+        }
+        var tokens = _setFilter?.Split(',') ?? Array.Empty<string>();
+        var sections = tokens.Where(t => LayerSections.Contains(t)).ToHashSet(StringComparer.Ordinal);
+        var only = tokens.Where(t => !LayerSections.Contains(t)).ToHashSet(StringComparer.Ordinal);
+        var known = outfits.Values.SelectMany(v => v.Keys).ToHashSet(StringComparer.Ordinal);
+        foreach (var t in only.Where(t => !known.Contains(t)))
+            errors.Add($"[layers] {set}: '{t}' is neither a section ({string.Join("|", LayerSections)}) nor an outfit id of this root ({string.Join(", ", known.OrderBy(x => x, StringComparer.Ordinal))})");
+        if (errors.Count > 0) return errors;
+        bool On(string section) => sections.Count == 0 || sections.Contains(section);
+        bool Wanted(string outfit) => only.Count == 0 || only.Contains(outfit);
+        if (PeopleShaders.DetailAvailable) PeopleShaders.ConfigureDetails(details);
+        var dir = Path.Combine(_shotDir, set);
+        Directory.CreateDirectory(dir);
+        // The head-to-toe figures: every outfit id that outfits all five armor slots (the slice's heavy figure), in
+        // ordinal order. The per-slot figures: every (slot, outfit) of the catalog, slots in dressing order.
+        var full = known.Where(o => LayersSlots.All(s => outfits.TryGetValue(s, out var row) && row.ContainsKey(o)) && Wanted(o))
+                        .OrderBy(o => o, StringComparer.Ordinal).ToList();
+        var perSlot = LayersSlots.Where(outfits.ContainsKey)
+                                 .SelectMany(s => outfits[s].Keys.Where(Wanted).OrderBy(o => o, StringComparer.Ordinal).Select(o => (Slot: s, Outfit: o)))
+                                 .ToList();
+        IReadOnlyList<LayerWear> FullWear(string outfit, int tier) => LayersSlots.Select(s => new LayerWear(s, outfit, tier)).ToList();
+        var height = 1.70f;
+        var nerrus = _kitCatalog.Races.ContainsKey("nerrus") ? "nerrus" : null;
+        var k1 = layers.WithoutFits();
+        var meta = new JsonObject
+        {
+            ["set"] = set, ["root"] = _root, ["material"] = LayersMaterial, ["full"] = new JsonArray(full.Select(o => (JsonNode?)o).ToArray()),
+            ["perSlot"] = new JsonArray(perSlot.Select(x => (JsonNode?)$"{x.Slot}.{x.Outfit}").ToArray()),
+            ["sections"] = new JsonArray(LayerSections.Where(On).Select(s => (JsonNode?)s).ToArray()),
+        };
+        try
+        {
+            // 1. THE TIER STRIPS (and the seated views and the gap close-ups' source shots).
+            if (On("strips") || On("gaps") || On("seated"))
+            {
+                var figs = new List<LayerFig>();
+                if (!slice)
+                    foreach (var (slot, outfit) in perSlot)
+                        for (var tier = 1; tier <= 4; tier++)
+                            figs.Add(new LayerFig($"{slot}.{outfit}.t{tier}", "strip", KitCatalog.Planoman, new[] { new LayerWear(slot, outfit, tier) },
+                                                  layers, StripViews(height, seated: slot == "chestplate" && tier is 1 or 4), true, false));
+                foreach (var outfit in full)
+                    for (var tier = 1; tier <= 4; tier++)
+                        figs.Add(new LayerFig($"full.{outfit}.t{tier}", "full", KitCatalog.Planoman, FullWear(outfit, tier), layers,
+                                              StripViews(height, seated: false), true, false));
+                foreach (var f in figs) await CaptureLayered(set, f, details, errors);
+            }
+            // 2. THE K1 ROW: the head-to-toe figure on a Nerrus standard build with `--fit none` (no race gear data).
+            if (On("nerrus") && nerrus is not null)
+                foreach (var outfit in full)
+                    for (var tier = 1; tier <= 4; tier++)
+                        await CaptureLayered(set, new LayerFig($"nerrus.fitnone.{outfit}.t{tier}", "k1", nerrus, FullWear(outfit, tier), k1,
+                                                                LineupViews(close: true), false, true), details, errors);
+            // 3. THE FIT LINEUP (layers only): every outfit at step 3 on every people.
+            if (!slice && On("lineup"))
+                foreach (var race in new[] { KitCatalog.Planoman }.Concat(_kitCatalog.Races.Where(kv => kv.Value.InvalidReason is null && kv.Key != KitCatalog.Planoman).Select(kv => kv.Key)))
+                    foreach (var (slot, outfit) in perSlot)
+                        await CaptureLayered(set, new LayerFig($"lineup.{race}.{slot}.{outfit}", "lineup", race, new[] { new LayerWear(slot, outfit, 3) },
+                                                                layers, LineupViews(close: false), false, false), details, errors);
+            // 4. THE EXPLODED STRATA at T3, with each frame's sentence.
+            if (On("exploded"))
+            {
+                var subjects = (slice ? new List<(string Id, IReadOnlyList<LayerWear> Wear)>()
+                                      : perSlot.Select(x => ($"{x.Slot}.{x.Outfit}", (IReadOnlyList<LayerWear>)new[] { new LayerWear(x.Slot, x.Outfit, 3) })).ToList())
+                               .Concat(full.Select(o => ($"full.{o}", FullWear(o, 3)))).ToList();
+                foreach (var (id, wear) in subjects) await Exploded(set, id, wear, layers, details, errors);
+            }
+            // 5. THE MAIL READABILITY ROW (T1-T4, inter-layer AO on and off) and THE NOON / DUSK / NIGHT STRIP (T4).
+            if (On("mail") || On("tod"))
+                foreach (var outfit in full)
+                    await MailAndStrip(set, outfit, FullWear, layers, details, On("mail"), On("tod"), errors);
+            // 6. THE FIRST-PERSON ARM ROWS (stand-ins until I2): the head-to-toe figure at T1 and T4, and (layers) every
+            // gauntlets and chest outfit at T1 and T4.
+            if (On("fp"))
+            {
+                var subjects = full.SelectMany(o => new[] { 1, 4 }.Select(t => ($"fp.full.{o}.t{t}", FullWear(o, t)))).ToList();
+                if (!slice)
+                    subjects.AddRange(perSlot.Where(x => x.Slot is "gauntlets" or "chestplate")
+                                             .SelectMany(x => new[] { 1, 4 }.Select(t => ($"fp.{x.Slot}.{x.Outfit}.t{t}", (IReadOnlyList<LayerWear>)new[] { new LayerWear(x.Slot, x.Outfit, t) }))));
+                foreach (var (id, wear) in subjects) await ArmRows(set, id, wear, layers, details, errors);
+            }
+        }
+        finally
+        {
+            _day?.SetFraction(NoonFraction);
+            PeopleShaders.HoldEdgeSheen(null);
+            _vp!.Size = new Vector2I(Px, Px);
+            SetMaskMode(false, null);
+        }
+        meta["errors"] = new JsonArray(errors.Select(e => (JsonNode?)e).ToArray());
+        File.WriteAllText(Path.Combine(dir, "stage.json"), meta.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        return errors;
+    }
+
+    /// <summary>
+    /// The exploded strata (spec 12.1 layers): the T3 figure built once, then drawn with its strata added one by one in
+    /// stack order (each stratum word the look wears: soft; + mail; + rigid; + over; + trim; + worn), each frame the
+    /// same meshes (so every asset stands exactly where the whole stack placed it) assembled over the pieces worn so far,
+    /// at eye8 three-quarter and eye4 front, with the frame's piece list; the record carries the outfit sentences, so
+    /// the sheet names the shared assets each frame adds.
+    /// </summary>
+    private async Task Exploded(string set, string id, IReadOnlyList<LayerWear> wear, GearLayersCatalog layers, GearDetailsConfig details,
+                                List<string> errors)
+    {
+        var fid = $"exploded.{id}";
+        var dir = Path.Combine(_shotDir, set, fid);
+        Directory.CreateDirectory(dir);
+        var rec = new JsonObject { ["set"] = set, ["group"] = "exploded", ["race"] = KitCatalog.Planoman };
+        var recErrors = new JsonArray();
+        rec["errors"] = recErrors;
+        _rawFigures[$"{set}:{fid}"] = rec;
+        LayeredBuild b;
+        var f = new LayerFig(fid, "exploded", KitCatalog.Planoman, wear, layers, Array.Empty<View>(), false, false);
+        try { b = LayeredBuildOf(LayeredLook(f), layers, details, withH: false); }
+        catch (Exception e)
+        {
+            var msg = $"[layers] {fid}: not built: {e.GetType().Name}: {e.Message}";
+            errors.Add(msg);
+            Line(recErrors, msg);
+            return;
+        }
+        rec["sentences"] = new JsonArray(SentencesOf(b.Look, layers, details).Select(s => (JsonNode?)s).ToArray());
+        var body = await PosedBare(fid, b.Look, errors);
+        if (body is null) return;
+        var (asm, _) = LayeredTools(layers, details);
+        var strata = layers.Config.Strata.Values.OrderBy(s => s.Ord).Select(s => s.Word)
+                           .Where(w => b.Look.Pieces.Any(p => p.Stratum == w)).ToList();
+        var frames = new JsonArray();
+        var eye = VerticalFov(EyeFovH);
+        var views = new[] { new View("eye8_tq", 45f, 0f, eye, 8f, true), Eye4("front", 0f) };
+        try
+        {
+            var top = b.Lod0.Core.Rest.Bounds.End.Y - body.Body.Asset!.Rig.Crouch;
+            for (var k = 0; k < strata.Count; k++)
+            {
+                var shown = strata.Take(k + 1).ToHashSet(StringComparer.Ordinal);
+                var look = CopyLook(b.Look, b.Look.Pieces.Where(p => p.Source is null || shown.Contains(p.Stratum)).ToList());
+                var arrays = asm.AssemblePeople(look, b.Base, b.Meshes, "0", out _);
+                var frame = new LayeredBuild
+                {
+                    Look = look, Base = b.Base, Meshes = b.Meshes, Lod0 = arrays, Lod1 = b.Lod1, Lod2 = b.Lod2, LodH = null,
+                    Ink = arrays.Regions.Count == 0 ? [] : InkRegions.Pack(arrays.Regions), Ms = 0, Notices = new List<string>(), Assets = b.Assets, Close = b.Close,
+                    Wiring = b.Wiring,
+                };
+                Upload(frame, new List<string>());
+                var name = $"{k + 1}_{strata[k]}";
+                foreach (var v in views)
+                {
+                    ShowLayered(body, frame, 0);
+                    Aim(LayerTarget(v, top), v);
+                    await Shot(Path.Combine(dir, $"{name}_{v.Name}.png"));
+                }
+                frames.Add((JsonNode?)new JsonObject
+                {
+                    ["name"] = name, ["strata"] = new JsonArray(shown.OrderBy(s => layers.Config.Strata[s].Ord).Select(s => (JsonNode?)s).ToArray()),
+                    ["pieces"] = new JsonArray(look.Pieces.Where(p => p.Source is not null).Select(p => (JsonNode?)p.PieceId).ToArray()),
+                    ["views"] = new JsonArray(views.Select(v => (JsonNode?)v.Name).ToArray()),
+                });
+            }
+        }
+        finally
+        {
+            body.Root.Visible = false;
+            body.Root.QueueFree();
+            await Frames(2);
+        }
+        rec["frames"] = frames;
+        GD.Print($"[layers] {set} {fid}: {frames.Count} frames ({string.Join(" + ", strata)})");
+    }
+
+    /// <summary>
+    /// The mail readability row and the noon / dusk / night strip of one head-to-toe outfit (review 2c, RV4R2-65 and -69).
+    /// At each tier 1-4 the figure is built four times on one pose and one camera: as drawn (A), with its mail stratum
+    /// marked (B), its rigid stratum marked (C) and its soft stratum marked (D); FW3b's LayerContrast then reads mail
+    /// against plate from A, B, C and mail against soft from A, B, D (a pixel is a layer's where only that layer's marked
+    /// picture differs from A), in every MailViews camera, with the inter-layer AO on and then held OFF (every pair's baked
+    /// byte replaced by open for one LOD0 assembly, then restored, so the AO's own share of the read is the difference),
+    /// and each row is flagged below FW3b's dressed-figure numbers. At T4 the same A, B, C are drawn at noon, dusk and night
+    /// at eye8 and game14 (the strip, three columns by two rows, and the mail row at each time), the edge sheen and the
+    /// ground reflection as the game draws them.
+    /// </summary>
+    private async Task MailAndStrip(string set, string outfit, Func<string, int, IReadOnlyList<LayerWear>> fullWear, GearLayersCatalog layers,
+                                    GearDetailsConfig details, bool mail, bool strip, List<string> errors)
+    {
+        var fid = $"mail.{outfit}";
+        var dir = Path.Combine(_shotDir, set, fid);
+        Directory.CreateDirectory(dir);
+        var rec = new JsonObject
+        {
+            ["set"] = set, ["group"] = "mail", ["outfit"] = outfit, ["race"] = KitCatalog.Planoman,
+            ["fw3b"] = new JsonObject { ["lumaGapMin"] = Fw3bMailGapLuma, ["dEMin"] = Fw3bMailDe, ["source"] = "FW3b's dressed figures (FW3-4): 28.9-35.8 luma, dE 16.8-18.4" },
+        };
+        var recErrors = new JsonArray();
+        rec["errors"] = recErrors;
+        _rawFigures[$"{set}:{fid}"] = rec;
+        var rows = new JsonArray();
+        var timeRows = new JsonArray();
+        var eye = VerticalFov(EyeFovH);
+        var marks = new (string Tag, string? Stratum)[] { ("a", null), ("mail", "mail"), ("plate", "rigid"), ("soft", "soft") };
+        foreach (var tier in mail ? new[] { 1, 2, 3, 4 } : new[] { 4 })
+        {
+            if (!mail && !strip) break;
+            var f = new LayerFig($"{fid}.t{tier}", "mail", KitCatalog.Planoman, fullWear(outfit, tier), layers, Array.Empty<View>(), false, false);
+            var builds = new LayeredBuild[marks.Length];
+            try
+            {
+                for (var k = 0; k < marks.Length; k++)
+                    builds[k] = LayeredBuildOf(LayeredLook(f, marks[k].Stratum is { } s ? new Dictionary<string, string> { [s] = MarkedMaterial } : null),
+                                               layers, details, withH: false);
+            }
+            catch (Exception e)
+            {
+                var msg = $"[layers] {f.Id}: not built: {e.GetType().Name}: {e.Message}";
+                errors.Add(msg);
+                Line(recErrors, msg);
+                continue;
+            }
+            var body = await PosedBare(f.Id, builds[0].Look, errors);
+            if (body is null) continue;
+            try
+            {
+                foreach (var b in builds) Upload(b, new List<string>());
+                var top = builds[0].Lod0.Core.Rest.Bounds.End.Y - body.Body.Asset!.Rig.Crouch;
+                async Task<Image[]> Four((string Name, float Yaw, float Pitch, float Fov, float Dist, bool Eye) mv, string? save)
+                {
+                    var v = new View(mv.Name, mv.Yaw, mv.Pitch, mv.Fov > 0f ? mv.Fov : eye, mv.Dist, mv.Eye);
+                    var imgs = new Image[builds.Length];
+                    for (var k = 0; k < builds.Length; k++)
+                    {
+                        ShowLayered(body, builds[k], 0);
+                        Aim(new Vector3(0f, mv.Eye ? EyeHeight : 0.62f * top, 0f), v);
+                        await Frames(2);
+                        imgs[k] = await Shot(k == 0 && save is not null ? Path.Combine(dir, save) : null);
+                        imgs[k].Convert(Image.Format.Rgba8);
+                    }
+                    return imgs;
+                }
+                if (mail)
+                {
+                    _day?.SetFraction(NoonFraction);
+                    foreach (var ao in new[] { true, false })
+                    {
+                        var held = new List<(PeopleMesh Mesh, ulong Key, byte[] Bytes)>();
+                        if (!ao)
+                        {
+                            // AO held off: every cached pair byte array of every build's meshes replaced by open, LOD0
+                            // re-assembled and re-uploaded; the arrays go back after the shots.
+                            foreach (var b in builds)
+                            {
+                                foreach (var m in b.Meshes.Cast<PeopleMesh>().Append(b.Base))
+                                    foreach (var (key, bytes) in m.InterAo.ToArray())
+                                    {
+                                        held.Add((m, key, bytes));
+                                        var open = new byte[bytes.Length];
+                                        Array.Fill(open, InterLayerAo.Open);
+                                        m.InterAo[key] = open;
+                                    }
+                                var (asm, _) = LayeredTools(layers, details);
+                                var off = asm.AssemblePeople(b.Look, b.Base, b.Meshes, "0", out _);
+                                b.Uploaded![0] = PeopleAssets.ToDetailLookMesh(off);
+                            }
+                        }
+                        foreach (var mv in MailViews)
+                        {
+                            var imgs = await Four(mv, $"t{tier}_{mv.Name}{(ao ? "" : "_aooff")}.png");
+                            var plate = LayerContrast(imgs[0], imgs[1], imgs[2]);
+                            var soft = LayerContrast(imgs[0], imgs[1], imgs[3]);
+                            var gap = plate["lumaGap"]!.GetValue<double>();
+                            var dE = plate["dE"]!.GetValue<double>();
+                            var flag = plate["mailPx"]!.GetValue<int>() == 0 ? "NO MAIL VISIBLE"
+                                     : Math.Abs(gap) < Fw3bMailGapLuma || dE < Fw3bMailDe ? "BELOW FW3b" : "ok";
+                            rows.Add((JsonNode?)new JsonObject
+                            {
+                                ["tier"] = tier, ["view"] = mv.Name, ["ao"] = ao, ["plate"] = plate, ["soft"] = soft, ["flag"] = flag,
+                            });
+                            GD.Print($"[layers] mail {outfit} t{tier} {mv.Name} ao={(ao ? "on" : "off")}: mail {plate["mailPx"]} px luma {plate["mailLuma"]} vs plate {plate["platePx"]} px luma {plate["plateLuma"]} gap {gap} dE {dE}; vs soft dE {soft["dE"]} [{flag}]");
+                        }
+                        foreach (var (m, key, bytes) in held) m.InterAo[key] = bytes;
+                        if (!ao)
+                            foreach (var b in builds)
+                            {
+                                var (asm, _) = LayeredTools(layers, details);
+                                b.Uploaded![0] = PeopleAssets.ToDetailLookMesh(asm.AssemblePeople(b.Look, b.Base, b.Meshes, "0", out _));
+                            }
+                    }
+                }
+                if (strip && tier == 4)
+                {
+                    var stripViews = MailViews.Where(v => v.Name is "eye8" or "game14").ToArray();
+                    var img = Image.CreateEmpty(Px / 2 * StripTimes.Length, Px / 2 * stripViews.Length, false, Image.Format.Rgba8);
+                    for (var ti = 0; ti < StripTimes.Length; ti++)
+                    {
+                        var (time, frac) = StripTimes[ti];
+                        _day?.SetFraction(frac);
+                        await Frames(3);
+                        for (var vi = 0; vi < stripViews.Length; vi++)
+                        {
+                            var imgs = await Four(stripViews[vi], $"tod_{time}_{stripViews[vi].Name}.png");
+                            Blit(img, imgs[0], ti, vi);
+                            var plate = LayerContrast(imgs[0], imgs[1], imgs[2]);
+                            timeRows.Add((JsonNode?)new JsonObject
+                            {
+                                ["time"] = time, ["fraction"] = frac, ["view"] = stripViews[vi].Name, ["plate"] = plate,
+                                ["figureLuma"] = Math.Round(FigureLuma(imgs[0], imgs[1], imgs[2], imgs[3]), 2),
+                            });
+                        }
+                    }
+                    _day?.SetFraction(NoonFraction);
+                    await Frames(3);
+                    img.SavePng(Path.Combine(dir, "tod_strip.png"));
+                    rec["strip"] = "tod_strip.png: columns noon, dusk, night; rows eye8 (front), game14; the T4 figure as drawn";
+                }
+            }
+            finally
+            {
+                body.Root.Visible = false;
+                body.Root.QueueFree();
+                _day?.SetFraction(NoonFraction);
+                await Frames(2);
+            }
+        }
+        rec["rows"] = rows;
+        rec["times"] = timeRows;
+    }
+
+    /// <summary>The mean luma (0-255) of the pixels any of the three marked twins moves (mail, plate and soft together): the
+    /// armor's own pixels in <paramref name="a"/>, the strip's "does it glow at night" number, read beside the ground.</summary>
+    private static double FigureLuma(Image a, Image mail, Image plate, Image soft)
+    {
+        double sum = 0;
+        var n = 0;
+        for (var y = 0; y < a.GetHeight(); y++)
+            for (var x = 0; x < a.GetWidth(); x++)
+            {
+                var c = a.GetPixel(x, y);
+                bool Diff(Image o) { var d = o.GetPixel(x, y); return Math.Max(Math.Abs(d.R - c.R), Math.Max(Math.Abs(d.G - c.G), Math.Abs(d.B - c.B))) > 0.06f; }
+                if (!Diff(mail) && !Diff(plate) && !Diff(soft)) continue;
+                sum += Luma(c);
+                n++;
+            }
+        return n == 0 ? 0 : sum / n;
+    }
+
+    /// <summary>The arm chain joints of the right arm (the first-person forearm: D37's arm subset, the right hand holds).</summary>
+    private static readonly string[] RightArm = { "arm.R.0", "arm.R.1", "arm.R.2", "hand.R" };
+
+    /// <summary>
+    /// The first-person arm rows (spec 12.1 layers; review 2b, RV4R2-55; CP1's picture 11), STAND-INS UNTIL I2 (the
+    /// viewmodel and LOD-V's arm selection arrive at I1, and I2 re-renders these rows): the figure's right arm cut from
+    /// (a) the LOD-H look (the triangles whose three vertices are weighted most to the right arm chain, D37's rule over
+    /// the whole look, masked among all its pieces) and (b) a PROBE LOD-V build (F2c's .v maker at levels.vArmCellDiv:
+    /// the base and the arm's own pieces, those whose first-person cell shows, meshed at V and assembled among
+    /// themselves, then cut the same way), each with its vertex count and build ms, framed as first person would see
+    /// its own forearm: 0.42 tiles from the forearm's middle toward the head, the eye lens (90 h) in first person's 16:9
+    /// frame. The record says "stand-in until I2" on every row.
+    /// </summary>
+    private async Task ArmRows(string set, string id, IReadOnlyList<LayerWear> wear, GearLayersCatalog layers, GearDetailsConfig details,
+                               List<string> errors)
+    {
+        var dir = Path.Combine(_shotDir, set, id);
+        Directory.CreateDirectory(dir);
+        var rec = new JsonObject
+        {
+            ["set"] = set, ["group"] = "fp", ["race"] = KitCatalog.Planoman, ["label"] = "stand-in until I2",
+            ["wear"] = new JsonArray(wear.Select(w => (JsonNode?)new JsonObject { ["slot"] = w.Slot, ["outfit"] = w.Outfit, ["tier"] = w.Tier }).ToArray()),
+        };
+        var recErrors = new JsonArray();
+        rec["errors"] = recErrors;
+        _rawFigures[$"{set}:{id}"] = rec;
+        var f = new LayerFig(id, "fp", KitCatalog.Planoman, wear, layers, Array.Empty<View>(), true, false);
+        LayeredBuild b;
+        try { b = LayeredBuildOf(LayeredLook(f), layers, details, withH: true); }
+        catch (Exception e)
+        {
+            var msg = $"[layers] {id}: not built: {e.GetType().Name}: {e.Message}";
+            errors.Add(msg);
+            Line(recErrors, msg);
+            return;
+        }
+        var body = await PosedBare(id, b.Look, errors);
+        if (body is null) return;
+        try
+        {
+            Upload(b, new List<string>());
+            var arm = RightArm.Select(j => body.Body.Asset!.Rig.JointIds.ToList().IndexOf(j)).Where(j => j >= 0).ToHashSet();
+            var rows = new JsonArray();
+            // (a) the LOD-H look's arm subset.
+            var hArrays = b.LodH ?? b.Lod0;
+            var hMesh = ArmCut(hArrays, arm, out var hVerts);
+            rows.Add((JsonNode?)new JsonObject { ["row"] = "lodh", ["verts"] = hVerts, ["lookVerts"] = hArrays.Core.Positions.Length, ["buildMs"] = Num(b.Ms), ["label"] = "LOD-H look, arm triangles (stand-in until I2)" });
+            // (b) the probe LOD-V build of the arm's own pieces.
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            PeopleArrays? v = null;
+            try
+            {
+                var (asm, _) = LayeredTools(layers, details);
+                var variant = LevelVariant.For(GearGrammar.DetailLevel.LodV, details.Levels);
+                var armLook = CopyLook(b.Look, b.Look.Pieces.Where(p => b.Meshes.Any(m => ReferenceEquals(m.Piece, p) && m.FirstPerson)).ToList());
+                var notices = new List<string>();
+                var meshes = LayeredMeshesOf(armLook, layers, details, variant, notices, out _);
+                var bm = asm.MeshBase(_kit, armLook.Race, armLook.Build, armLook.Head);
+                asm.MeshLevel(bm, "v", _kit.BaseRecipe(armLook.Race, armLook.Build, armLook.Head, variant));
+                // The arm's own pieces draw their conformal surface at LOD-V too (row W2; as the figure's build above).
+                meshes = asm.Conformal(armLook, bm, meshes, _kit, layers, notices).ToList();
+                v = asm.AssemblePeople(armLook, bm, meshes, "v", out _);
+            }
+            catch (Exception e)
+            {
+                Line(recErrors, $"[layers] {id}: the probe LOD-V build failed: {e.GetType().Name}: {e.Message}");
+            }
+            var vMs = sw.Elapsed.TotalMilliseconds;
+            ArrayMesh? vMesh = null;
+            var vVerts = 0;
+            if (v is not null)
+            {
+                vMesh = ArmCut(v, arm, out vVerts);
+                rows.Add((JsonNode?)new JsonObject { ["row"] = "lodv", ["verts"] = vVerts, ["lookVerts"] = v.Core.Positions.Length, ["buildMs"] = Num(vMs), ["cellDiv"] = details.Levels.VArmCellDiv, ["label"] = "probe LOD-V build of the arm's pieces (F2c's .v maker; stand-in until I2)" });
+            }
+            // The camera: first person's eye looking at its own forearm, 0.42 tiles out (fp42), in the 16:9 frame.
+            var w = JointWorld(body);
+            var ids = body.Body.Asset!.Rig.JointIds.ToList();
+            var elbow = w[ids.IndexOf("arm.R.1")];
+            var wrist = w[ids.IndexOf("arm.R.2")];
+            var head = w[ids.IndexOf("head.0")];
+            var mid = (elbow + wrist) * 0.5f;
+            var toward = (head - mid).Normalized();
+            _vp!.Size = new Vector2I(ItemPxW, Px);
+            _cam.Fov = VerticalFov(EyeFovH);
+            _cam.Position = mid + toward * 0.42f;
+            _cam.LookAt(mid, Vector3.Up);
+            var mi = body.Body.MeshInstance!;
+            foreach (var (name, mesh, material) in new (string, ArrayMesh?, ShaderMaterial?)[] { ("lodh", hMesh, b.Material), ("lodv", vMesh, null) })
+            {
+                if (mesh is null) continue;
+                mi.Mesh = mesh;
+                mi.SetSurfaceOverrideMaterial(0, PeopleShaders.DetailAvailable ? material ?? b.Material : null);
+                await Shot(Path.Combine(dir, $"fp42_{name}.png"));
+            }
+            _vp.Size = new Vector2I(Px, Px);
+            rec["rows"] = rows;
+            GD.Print($"[layers] {set} {id}: fp42 stand-ins: LOD-H arm {hVerts} verts (build {b.Ms:0} ms); probe LOD-V arm {vVerts} verts (build {vMs:0} ms)");
+        }
+        finally
+        {
+            _vp!.Size = new Vector2I(Px, Px);
+            body.Root.Visible = false;
+            body.Root.QueueFree();
+            await Frames(2);
+        }
+    }
+
+    /// <summary>The triangles of <paramref name="a"/> whose three vertices are each weighted most to a joint of
+    /// <paramref name="joints"/> (D37's subset rule, RegionMesh's), uploaded with the people channels when it carries
+    /// them; <paramref name="verts"/> counts the vertices those triangles use.</summary>
+    private static ArrayMesh ArmCut(PeopleArrays a, IReadOnlySet<int> joints, out int verts)
+    {
+        var core = a.Core;
+        var n = core.Positions.Length;
+        var k = n == 0 ? 4 : core.Bones.Length / n;
+        var inArm = new bool[n];
+        for (var v = 0; v < n; v++)
+        {
+            var best = -1;
+            var w = -1f;
+            for (var i = 0; i < k; i++)
+                if (core.Weights[v * k + i] > w) { w = core.Weights[v * k + i]; best = core.Bones[v * k + i]; }
+            inArm[v] = joints.Contains(best);
+        }
+        int[] Keep(int[] tris)
+        {
+            var kept = new List<int>();
+            for (var t = 0; t + 2 < tris.Length; t += 3)
+                if (inArm[tris[t]] && inArm[tris[t + 1]] && inArm[tris[t + 2]]) kept.AddRange(new[] { tris[t], tris[t + 1], tris[t + 2] });
+            return kept.ToArray();
+        }
+        var solid = Keep(core.IndicesCcw);
+        verts = solid.Distinct().Count();
+        // The cut keeps every vertex (unreferenced ones draw nothing), so the people channels stay aligned with Core.
+        var cut = new PeopleArrays
+        {
+            Core = new BodyArrays
+            {
+                Positions = core.Positions, Normals = core.Normals, Colors = core.Colors, Custom0 = core.Custom0, Custom1 = core.Custom1,
+                Bones = core.Bones, Weights = core.Weights, IndicesCcw = solid, FlameIndicesCcw = Keep(core.FlameIndicesCcw),
+                Version = core.Version, Stats = core.Stats, Rest = core.Rest,
+            },
+            Custom2 = a.Custom2, Custom3 = a.Custom3, Uv = a.Uv, Uv2 = a.Uv2,
+            Tangent = a.Tangent, Regions = a.Regions, Level = a.Level,
+        };
+        try { return PeopleAssets.ToDetailLookMesh(cut); }
+        catch (Exception) { return PeopleAssets.ToLookMesh(cut.Core); }
     }
 }

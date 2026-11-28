@@ -15,12 +15,15 @@ namespace Game1.Core.Tests;
 /// KitCatalogTests' and WeaponModelsCatalogTests', task W0d.)
 ///
 /// What these hold, and the mutation that turns each red:
-/// - Each file and its built-in copy are one table: <c>XDefaultsEqualTheFile</c> compares every public field,
-///   recursively (change one value in either the file or the built-in block: red; the in-test fixture
-///   <see cref="TheComparerSeesOneChangedValue"/> changes one nested value per file and must see it).
+/// - F0 (C3): each built-in IS the shipped file as the build embedded it (Game1.Core.csproj), so a new row in a
+///   file needs no C#. <c>XDefaultsEqualTheFile</c> holds "the embedded copy equals the file" and compares every
+///   public field, recursively (edit the file without rebuilding: red; the fixtures
+///   <see cref="TheEmbeddedCopyLintSeesAFileThatDiffers"/> and <see cref="TheComparerSeesOneChangedValue"/> add a
+///   row or change one nested value per file and must see it); <see cref="EveryConfigIsEmbeddedAndItsBuiltInIsThatCopy"/>
+///   holds the four resources and that no hand-typed table hides behind a built-in.
 /// - The shipped files carry zero notices (add an unknown key to a shipped file: red).
 /// - A missing file, a missing root, a broken file and a wrong-typed value are ONE warning and the built-in
-///   instance, and nothing throws (make LookConfigFile.Load rethrow: red).
+///   instance - the embedded copy - and nothing throws (make LookConfigFile.Load rethrow: red).
 /// - An unknown key is one notice naming its path; metadata, why and _ keys are silent at every level (make
 ///   LookConfigReader.IsProse drop the underscore rule: red).
 /// - The rung words are the one vocabularies (add a word to rungs.rarity, or a word to weapon-fx.json
@@ -62,8 +65,34 @@ public class LookConfigTests
 
     // ---- the file and the built-in ----------------------------------------------------------------
 
+    /// <summary>The manifest name Game1.Core.csproj gives a file's embedded copy (its LogicalName).</summary>
+    internal static string ResourceName(string file) => "Game1.Core.LookConfig." + file;
+
+    /// <summary>The text of a file's embedded copy, read straight from Game1.Core's manifest: the same bytes
+    /// <c>BuiltIn</c> parses, seen without going through the code under test.</summary>
+    internal static string EmbeddedText(string file)
+    {
+        using var stream = typeof(GearLooksConfig).Assembly.GetManifestResourceStream(ResourceName(file))
+                           ?? throw new InvalidOperationException(ResourceName(file) + " is not embedded in Game1.Core");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    /// <summary>
+    /// F0's lint, "the embedded copy equals the file": every field of the embedded copy against the same field of
+    /// <paramref name="fileJson"/>, both through the config's one parser. Compared as parsed configs, not bytes, on
+    /// purpose: prose keys (metadata, why, "_") are never read, so a prose edit made after the last build changes
+    /// nothing a player or a fallback could see. Empty is green; each line names the field that drifted.
+    /// </summary>
+    internal static List<string> EmbeddedDiff(Kind k, string fileJson)
+        => ConfigDiff.Of(k.Parse(EmbeddedText(k.File)), k.Parse(fileJson));
+
     private static void AssertDefaultsEqualTheFile(Kind k)
     {
+        // F0: the embedded copy (the built-in's source) equals the shipped file. Red when the file was edited after
+        // the assembly was built, or when the build embedded some other file: either way the fallback a broken
+        // content root would draw is no longer the file.
+        Assert.Empty(EmbeddedDiff(k, File.ReadAllText(ShippedPath(k.File))));
         // Parse the file directly as well as through Load: Load answers the built-in on ANY failure, so a broken
         // file would make "Load equals BuiltIn" pass for the wrong reason. Parse throws instead.
         var parsed = k.Parse(File.ReadAllText(ShippedPath(k.File)));
@@ -82,6 +111,59 @@ public class LookConfigTests
     [Fact] public void NpcLooksDefaultsEqualTheFile() => AssertDefaultsEqualTheFile(Kinds["npc"]);
     [Fact] public void MaterialPaletteDefaultsEqualTheFile() => AssertDefaultsEqualTheFile(Kinds["palette"]);
     [Fact] public void ViewmodelDefaultsEqualTheFile() => AssertDefaultsEqualTheFile(Kinds["viewmodel"]);
+
+    /// <summary>
+    /// F0: Game1.Core embeds exactly the four people configs, and each built-in IS its embedded copy parsed (no
+    /// hand-typed table left to differ from it). Mutation: drop one EmbeddedResource line from Game1.Core.csproj
+    /// (red: the name is missing, and that config's BuiltIn throws), or put a hand-typed table back behind BuiltIn
+    /// and change one value in it (red: the diff names it).
+    /// </summary>
+    [Fact]
+    public void EveryConfigIsEmbeddedAndItsBuiltInIsThatCopy()
+    {
+        var names = typeof(GearLooksConfig).Assembly.GetManifestResourceNames()
+                                           .Where(n => n.StartsWith("Game1.Core.LookConfig.", StringComparison.Ordinal))
+                                           .OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        Assert.Equal(Kinds.Values.Select(k => ResourceName(k.File)).OrderBy(n => n, StringComparer.Ordinal), names);
+        foreach (var (id, k) in Kinds)
+        {
+            var diffs = ConfigDiff.Of(k.Parse(EmbeddedText(k.File)), k.BuiltIn);
+            Assert.True(diffs.Count == 0, id + ": " + string.Join("; ", diffs));
+        }
+    }
+
+    /// <summary>
+    /// F0's fixture: the embedded-copy lint FAILS when the file and the copy differ. Each row edits the shipped file
+    /// in memory the way a data drill would - a new row with no C# (as C3's probe added a toolSubtypes.shovel row and a
+    /// materials.etherion row) or one changed value - and the lint must name exactly that field. A lint that
+    /// compared the copy with itself, or skipped keyed tables, would pass all of these. The new row is named
+    /// f0_fixture_row, a word no data drill will ship, so repeating the probe in the file leaves this green.
+    /// </summary>
+    [Theory]
+    [InlineData("gear", "toolSubtypes", "f0_fixture_row", "ToolSubtypes[f0_fixture_row]: absent vs present")]
+    [InlineData("palette", "materials", "f0_fixture_row", "Materials[f0_fixture_row]: absent vs present")]
+    [InlineData("viewmodel", "offhand", "f0_fixture_row", "Offhand[f0_fixture_row]: absent vs present")]
+    [InlineData("npc", "gestures.work", "f0_fixture_row", "Gestures.Work[f0_fixture_row]: absent vs present")]
+    [InlineData("gear", "", "flairTiming.humHz", "FlairTiming.HumHz:")]
+    [InlineData("npc", "", "tint.value", "Tint.Value:")]
+    public void TheEmbeddedCopyLintSeesAFileThatDiffers(string kind, string table, string row, string expected)
+    {
+        var k = Kinds[kind];
+        var json = ShippedJson(k.File);
+        if (table.Length == 0)
+        {
+            Mutate(json, row);
+        }
+        else
+        {
+            JsonNode t = json;
+            foreach (var part in table.Split('.')) t = t[part]!;
+            // A row of the same shape as the table's first row (a copy), so the edit is well typed and must be SEEN.
+            var first = t.AsObject().First(kv => !kv.Key.StartsWith('_')).Value!;
+            t.AsObject()[row] = first.DeepClone();
+        }
+        Assert.StartsWith(expected, Assert.Single(EmbeddedDiff(k, json.ToJsonString())));
+    }
 
     /// <summary>The fixture that shows the defaults tests can fail: one value changed deep in each file is a
     /// named difference. A comparer that skipped nested records or dictionaries would pass a wrong default.</summary>
@@ -169,7 +251,10 @@ public class LookConfigTests
             {
                 var (cfg, warning, notices) = k.Load(root);
                 Assert.Same(k.BuiltIn, cfg);
+                // F0: the fallback IS the embedded copy of the shipped file, and the warning says so.
+                Assert.Empty(ConfigDiff.Of(k.Parse(EmbeddedText(k.File)), cfg));
                 Assert.False(string.IsNullOrWhiteSpace(warning), why + ": no warning");
+                Assert.Contains("embedded copy", warning!);
                 Assert.DoesNotContain("\n", warning!);   // ONE warning, one line
                 Assert.Empty(notices);
             }

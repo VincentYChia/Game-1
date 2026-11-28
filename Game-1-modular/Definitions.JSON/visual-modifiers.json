@@ -1,0 +1,731 @@
+{
+  "metadata": {
+    "version": "1.2",
+    "created": "2026-10-31",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The modifier stack's settings and its global, domain, category, tier, grade, role, material, descriptor, status and state rows (Game-1-Godot/docs/VISUAL_ASSET_SYSTEM.md section 4; FOLD_IN 3.2). Element rows and compound pairs live in visual-modifiers-elements.json, domain-only rows in visual-modifiers-<domain>.json; the loader reads every visual-modifiers*.json. Read by Game1.Core.Looks.Modifiers.ModifierCatalog only.",
+    "why": "A modifier adds or multiplies (the owner's '(base + all additions) x all multipliers'); toward and the post-multiplier floor and cap carry today's element lean, saturation floor and villager cap exactly, and are put to the owner at CP1 (VAS 4.3). No row sets a value (R6). towardMax keeps the summed toward weight of one stage below a full replacement; the rider factor keeps a rider below the primary (VAS 4.2).",
+    "rows": "The first rows (VS1b; PROPOSAL 3.5, 4.6): tier on finish, shape and close presence (t2, t3, t4 and the inlay), weight on bulk and flare, the villager mute and the seed on variation.phase; F5 adds grade.glimmer (rarity and craft quality move glimmer alone, PLAN_DELTA F5) and gives the seed and the mute the six item colour roles (request P0-3-3 item 1). Domain-only rows live in their domain's file: the armor thinness row in visual-modifiers-armor.json, held rows in visual-modifiers-held.json; element and status-word rows in visual-modifiers-elements.json. Every item row pins its domain (the `item` group of visual-designs.json) or, for the seed, its colour roles, so no creature, person or effect key moves until its own domain task writes its rows. The numbers are first values; VS5 tunes them on the finish board.",
+    "grades": "The one grade vocabulary for all gear (VAS 3.5): the craft-quality and rarity ladders, combined by the law qualityFirst (the quality word when the item has one, else the rarity; D4). gear-looks.json rungs and weapon-fx.json grades stay the legacy readers' input until VS5 and VS9 move their readers here; until then the duplicate is migration state the conformance audit counts.",
+    "descriptors": "words: each descriptor word maps to rows, a handle or an alias (none yet). physique: the words a descriptor row may use on bulk (VAS 4.6; none yet). ignored: hostile behaviour and progression words, classified so provenance prints them as deliberately moving nothing, pending the owner (FOLD_IN 7 Q3).",
+    "values": "towardMax and riderFactor are first values, tuned in VS5 against the equivalence fixtures and the look pages.",
+    "inheritBase": "VAS 4.3 item 5's base rule: a neutral swatch takes the primary element's hue, an emissive one its hue and saturation. It is the palette mechanism VAS 4.10 moves into config, so it is declared here and is false until the task that writes the palette pass as rows switches it on with them; while false, wiring a domain stays inert (FOLD_IN 3.6 step 1). Whenever it changes a colour, the colour is printed in the canonical text, so no key without a mods segment ever hides it.",
+    "bans": "The domain bans (VS1b): VAS 4.6's one kind table narrowed, as data, inside the item domains (the `item` group: armor, held, placed, vessel, stock), for PROPOSAL 3.5's 'never' column: element never moves an item's bulk, tier and grade never its base colour, weight never colours, and the seed moves only variation.phase. A row that pins its domain is refused at load; any other row is refused per entity in the fold, where the domain is known. A ban never widens the table.",
+    "bounds": "villager.saturation and villager.sparkle belong to the role scope. The saturation cap is npc-looks.json's mute rule (0.55, capped at 0.45) written as a row; npc-looks.json stays RoleTints' input until VS2m moves the people reader to the stack, migration state the conformance audit counts (like the grade vocabulary)."
+  },
+  "towardMax": 0.75,
+  "riderFactor": 0.6,
+  "inheritBase": false,
+  "bounds": {
+    "villager.saturation": {
+      "scope": "role",
+      "value": 0.45
+    },
+    "villager.sparkle": {
+      "scope": "role",
+      "value": 0.0
+    }
+  },
+  "bans": {
+    "items.element.bulk": {
+      "domains": "item",
+      "by": [
+        "element"
+      ],
+      "kinds": [
+        "bulk"
+      ],
+      "why": "element moves an item's film, accent and lacquer hue, glimmer and small presence effects, never its bulk (PROPOSAL 3.5); a frost beast's mane may still thicken: the ban binds items only"
+    },
+    "items.tier.baseColour": {
+      "domains": "item",
+      "by": [
+        "tier",
+        "grade"
+      ],
+      "params": [
+        "hue",
+        "saturation",
+        "value",
+        "rgb"
+      ],
+      "why": "tier and grade move finish, film and effects; an item's base colour is its material's and its colourway's (A2, PROPOSAL 3.4 item 8)"
+    },
+    "items.weight.colour": {
+      "domains": "item",
+      "by": [
+        "weight"
+      ],
+      "kinds": [
+        "colour"
+      ],
+      "why": "weight reads from coverage, flare and outline; it never colours (PROPOSAL 3.5)"
+    },
+    "items.seed.phaseOnly": {
+      "domains": "item",
+      "by": [
+        "seed"
+      ],
+      "kinds": [
+        "shape",
+        "bulk",
+        "hitBearing",
+        "structure",
+        "flair",
+        "detail",
+        "colour",
+        "finish",
+        "emission",
+        "overlay",
+        "pose"
+      ],
+      "why": "on an item the seed decides which links are darker (variation.phase) and nothing else; the amount is finish, moved by tier, material and role (PROPOSAL 3.5)"
+    }
+  },
+  "grades": {
+    "law": "qualityFirst",
+    "steps": 4,
+    "quality": {
+      "Normal": 0,
+      "Fine": 1,
+      "Superior": 2,
+      "Masterwork": 3,
+      "Legendary": 4
+    },
+    "rarity": {
+      "common": 0,
+      "uncommon": 1,
+      "rare": 2,
+      "epic": 3,
+      "legendary": 4,
+      "mythic": 4
+    },
+    "aliases": {
+      "mythical": "mythic"
+    }
+  },
+  "descriptors": {
+    "words": {},
+    "physique": [],
+    "ignored": [
+      "aggressive",
+      "passive",
+      "docile",
+      "territorial",
+      "boss",
+      "starter",
+      "mid-game",
+      "end-game"
+    ]
+  },
+  "rows": {
+    "grade.glimmer": {
+      "why": "Rarity is read in glimmer alone (PLAN_DELTA F5: 'rarity moves glimmer only'; PROPOSAL 3.5: grade moves glimmer and sparkle density, flair on players). The grade's progress (the shared vocabulary above, qualityFirst: the craft quality when the item has one, else its rarity; common 0 to legendary 1) adds a little edge glimmer and a few static sparkles on the hard roles and the set stone. Tier stays the main carrier (0.8 of edge glimmer at T4 against this row's 0.15 at legendary), so a common T4 still out-polishes a legendary T1. Never shape, structure, bulk, film or colour: the kind table and the item bans hold it. The animated sparkle (glimmer.sparkleFlair) is players' flair (PROPOSAL 3.5, 8.2 Q4), which an item's own fields cannot tell, so this row leaves it to the player's adapter.",
+      "when": {
+        "domain": "item"
+      },
+      "strength": "grade",
+      "effects": [
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "field",
+              "second",
+              "accentMetal",
+              "mail.rings",
+              "gem"
+            ]
+          },
+          "param": "glimmer.strength",
+          "add": 0.15
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "field",
+              "second",
+              "accentMetal",
+              "mail.rings",
+              "gem"
+            ]
+          },
+          "param": "glimmer.sparkleDensity",
+          "add": 0.25
+        }
+      ]
+    },
+    "role.villager.mute": {
+      "why": "Villagers' gear is the same parts, muted (VAS 4.2 role; PROPOSAL 3.4 item 10, 3.5): RoleTints' saturation x0.55 capped at 0.45 in the role stage, no animated sparkle on any colour role (the eleven and the six item roles, so a villager's ring stone never sparkles either; request P0-3-3 item 1) and no flair.",
+      "when": {
+        "domain": "item",
+        "role": "villager"
+      },
+      "effects": [
+        {
+          "layer": "L3",
+          "select": {
+            "swatchClass": [
+              "neutral",
+              "saturated"
+            ]
+          },
+          "param": "saturation",
+          "stage": "role",
+          "mul": 0.55
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatchClass": [
+              "neutral",
+              "saturated"
+            ]
+          },
+          "param": "saturation",
+          "stage": "role",
+          "cap": {
+            "bound": "villager.saturation"
+          }
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "base",
+              "field",
+              "second",
+              "cord",
+              "accentMetal",
+              "trim",
+              "tie",
+              "brocade.ground",
+              "brocade.figure",
+              "mail.ground",
+              "mail.rings",
+              "glass",
+              "liquid",
+              "gem",
+              "emitter",
+              "stone",
+              "plaque"
+            ]
+          },
+          "param": "glimmer.sparkleFlair",
+          "cap": {
+            "bound": "villager.sparkle"
+          }
+        },
+        {
+          "layer": "L2",
+          "select": {
+            "purpose": "ornament"
+          },
+          "param": "presence",
+          "mul": 0
+        }
+      ]
+    },
+    "seed.variation": {
+      "why": "The seed decides WHICH elements the variation darkens (variation.phase, jitter kind), never how much (A3; PROPOSAL 3.5). A seed-only row (it tests only `has`, which adds no scope) because a jitter parameter takes the seed and nothing else; it fires only on an item that uses the shared colour roles: the armor lane's eleven and the six item roles (glass, liquid, gem, emitter, stone, plaque; request P0-3-3 item 1), so a set stone or a glowing core gets its phase like a plate does.",
+      "when": {
+        "has": {
+          "swatch": [
+            "base",
+            "field",
+            "second",
+            "cord",
+            "accentMetal",
+            "trim",
+            "tie",
+            "brocade.ground",
+            "brocade.figure",
+            "mail.ground",
+            "mail.rings",
+            "glass",
+            "liquid",
+            "gem",
+            "emitter",
+            "stone",
+            "plaque"
+          ]
+        }
+      },
+      "effects": [
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "base",
+              "field",
+              "second",
+              "cord",
+              "accentMetal",
+              "trim",
+              "tie",
+              "brocade.ground",
+              "brocade.figure",
+              "mail.ground",
+              "mail.rings",
+              "glass",
+              "liquid",
+              "gem",
+              "emitter",
+              "stone",
+              "plaque"
+            ]
+          },
+          "param": "variation.phase",
+          "add": {
+            "seed": "variation",
+            "range": [
+              0.0,
+              1.0
+            ]
+          }
+        }
+      ]
+    },
+    "tier.finish.t2": {
+      "why": "Tier is quality, read in finish: from T2 the hard roles polish (roughness 0.6 -> 0.45 on a 0.6 material), tarnish recedes (0.6 -> 0.35), the variation narrows (x0.75, never zero), a faint edge glimmer appears and the bevels narrow toward a crisp edge (0.45 -> 0.35 of the thin half). PROPOSAL 3.5's table; never bulk, never base colour.",
+      "when": {
+        "domain": "item"
+      },
+      "strength": "atTier:2",
+      "effects": [
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "field",
+              "second",
+              "accentMetal",
+              "mail.rings"
+            ]
+          },
+          "param": "finish.roughness",
+          "mul": 0.75
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "field",
+              "second",
+              "accentMetal",
+              "mail.rings"
+            ]
+          },
+          "param": "wear.tarnish",
+          "mul": 0.583333
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "base",
+              "field",
+              "second",
+              "cord",
+              "accentMetal",
+              "trim",
+              "tie",
+              "brocade.ground",
+              "brocade.figure",
+              "mail.ground",
+              "mail.rings"
+            ]
+          },
+          "param": "variation.amount",
+          "mul": 0.75
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "field",
+              "second",
+              "accentMetal",
+              "mail.rings"
+            ]
+          },
+          "param": "glimmer.strength",
+          "add": 0.2
+        },
+        {
+          "layer": "L1",
+          "select": {
+            "purpose": [
+              "offset-plate",
+              "cop",
+              "lames",
+              "splints",
+              "cascade",
+              "tiles",
+              "head-shell",
+              "guard",
+              "end-cap",
+              "blade"
+            ]
+          },
+          "param": "bevel",
+          "mul": 0.777778
+        }
+      ]
+    },
+    "tier.finish.t3": {
+      "why": "From T3 (the T3-T4 bracket): roughness to 0.3, tarnish to 0.15, variation x0.5 of T1, a glimmer line, bevels to 0.25 of the thin half, and one rung up the cut-line and terminal ladders (straight, then notched, then scalloped): the bracket reads in the outline, never in bulk (PROPOSAL 3.6).",
+      "when": {
+        "domain": "item"
+      },
+      "strength": "atTier:3",
+      "effects": [
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "field",
+              "second",
+              "accentMetal",
+              "mail.rings"
+            ]
+          },
+          "param": "finish.roughness",
+          "mul": 0.666667
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "field",
+              "second",
+              "accentMetal",
+              "mail.rings"
+            ]
+          },
+          "param": "wear.tarnish",
+          "mul": 0.428571
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "base",
+              "field",
+              "second",
+              "cord",
+              "accentMetal",
+              "trim",
+              "tie",
+              "brocade.ground",
+              "brocade.figure",
+              "mail.ground",
+              "mail.rings"
+            ]
+          },
+          "param": "variation.amount",
+          "mul": 0.666667
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "field",
+              "second",
+              "accentMetal",
+              "mail.rings"
+            ]
+          },
+          "param": "glimmer.strength",
+          "add": 0.4
+        },
+        {
+          "layer": "L1",
+          "select": {
+            "purpose": [
+              "offset-plate",
+              "cop",
+              "lames",
+              "splints",
+              "cascade",
+              "tiles",
+              "head-shell",
+              "guard",
+              "end-cap",
+              "blade"
+            ]
+          },
+          "param": "bevel",
+          "mul": 0.714286
+        },
+        {
+          "layer": "L1",
+          "select": {
+            "purpose": [
+              "offset-plate",
+              "cop",
+              "lames",
+              "cascade",
+              "tiles",
+              "drape",
+              "head-shell"
+            ]
+          },
+          "param": "cutLine",
+          "add": 1
+        },
+        {
+          "layer": "L1",
+          "select": {
+            "purpose": [
+              "guard",
+              "end-cap"
+            ]
+          },
+          "param": "terminal",
+          "add": 1
+        }
+      ]
+    },
+    "tier.finish.t4": {
+      "why": "T4: roughness to 0.12, tarnish to 0.05, variation x0.4 of T1 (never zero, A3), a glimmer line with static sparkles, the temper film on fittings and edges (the owner's blue-ish T4 longsword, A2), bevels to 0.15 of the thin half, and one more rung up the cut-line and terminal ladders.",
+      "when": {
+        "domain": "item"
+      },
+      "strength": "atTier:4",
+      "effects": [
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "field",
+              "second",
+              "accentMetal",
+              "mail.rings"
+            ]
+          },
+          "param": "finish.roughness",
+          "mul": 0.4
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "field",
+              "second",
+              "accentMetal",
+              "mail.rings"
+            ]
+          },
+          "param": "wear.tarnish",
+          "mul": 0.333333
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "base",
+              "field",
+              "second",
+              "cord",
+              "accentMetal",
+              "trim",
+              "tie",
+              "brocade.ground",
+              "brocade.figure",
+              "mail.ground",
+              "mail.rings"
+            ]
+          },
+          "param": "variation.amount",
+          "mul": 0.8
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "field",
+              "second",
+              "accentMetal",
+              "mail.rings"
+            ]
+          },
+          "param": "glimmer.strength",
+          "add": 0.2
+        },
+        {
+          "layer": "L1",
+          "select": {
+            "purpose": [
+              "offset-plate",
+              "cop",
+              "lames",
+              "splints",
+              "cascade",
+              "tiles",
+              "head-shell",
+              "guard",
+              "end-cap",
+              "blade"
+            ]
+          },
+          "param": "bevel",
+          "mul": 0.6
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "field",
+              "second",
+              "accentMetal",
+              "mail.rings"
+            ]
+          },
+          "param": "glimmer.sparkleDensity",
+          "add": 0.5
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": "accentMetal"
+          },
+          "param": "film.strength",
+          "add": 0.35
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "host": "edge"
+          },
+          "param": "film.strength",
+          "add": 0.35
+        },
+        {
+          "layer": "L1",
+          "select": {
+            "purpose": [
+              "offset-plate",
+              "cop",
+              "lames",
+              "cascade",
+              "tiles",
+              "drape",
+              "head-shell"
+            ]
+          },
+          "param": "cutLine",
+          "add": 1
+        },
+        {
+          "layer": "L1",
+          "select": {
+            "purpose": [
+              "guard",
+              "end-cap"
+            ]
+          },
+          "param": "terminal",
+          "add": 1
+        }
+      ]
+    },
+    "tier.inlay": {
+      "why": "The inlay from T3 (PROPOSAL 3.5): a template's plaque, declared at presence 0, is drawn from T3. Tier moves its presence only where the fold allows it (a rung, or a family that reads mid or close, inside the template's envelope); with no plaque on the template it is a 'no host' line, never a guessed design.",
+      "when": {
+        "domain": "item"
+      },
+      "strength": "atTier:3",
+      "effects": [
+        {
+          "layer": "L2",
+          "select": {
+            "purpose": "plaque"
+          },
+          "param": "presence",
+          "add": 1
+        }
+      ]
+    },
+    "weight.heavy": {
+      "why": "Heavy reads from coverage and outline (PROPOSAL 3.6): a little more step on the plates, and the hanging cascades flare wider and hang longer. Bulk at the weight scope, never at tier.",
+      "when": {
+        "weight": "heavy"
+      },
+      "effects": [
+        {
+          "layer": "L1",
+          "select": {
+            "purpose": [
+              "offset-plate",
+              "cop",
+              "lames",
+              "splints",
+              "cascade",
+              "tiles",
+              "head-shell"
+            ]
+          },
+          "param": "step",
+          "mul": 1.25
+        },
+        {
+          "layer": "L1",
+          "select": {
+            "purpose": "cascade"
+          },
+          "param": "flare",
+          "mul": 1.3
+        },
+        {
+          "layer": "L1",
+          "select": {
+            "purpose": "cascade"
+          },
+          "param": "length",
+          "mul": 1.15
+        }
+      ]
+    },
+    "weight.light": {
+      "why": "Light keeps the body's own outline (PROPOSAL 3.6): thinner steps, and any cascade a light outfit declares hangs closer and shorter. Medium is the families' own design.",
+      "when": {
+        "weight": "light"
+      },
+      "effects": [
+        {
+          "layer": "L1",
+          "select": {
+            "purpose": [
+              "offset-plate",
+              "cop",
+              "lames",
+              "splints",
+              "cascade",
+              "tiles",
+              "head-shell"
+            ]
+          },
+          "param": "step",
+          "mul": 0.8
+        },
+        {
+          "layer": "L1",
+          "select": {
+            "purpose": "cascade"
+          },
+          "param": "flare",
+          "mul": 0.7
+        },
+        {
+          "layer": "L1",
+          "select": {
+            "purpose": "cascade"
+          },
+          "param": "length",
+          "mul": 0.85
+        }
+      ]
+    }
+  }
+}

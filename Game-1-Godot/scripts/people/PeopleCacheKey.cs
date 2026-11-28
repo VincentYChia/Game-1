@@ -39,6 +39,14 @@ namespace Game1.Godot;
 /// THE NAME IS HASHED (F2f's one addition to the spec's "length + bytes"): a glob family's member is identified by its
 /// name (a fit file's race, a part file's chassis, an outfit file's slot), so renaming gear-fit-nerrus.json to
 /// gear-fit-arval.json with the same bytes changes what is built and must move the key; with bytes alone it would not.
+///
+/// ROW W1 (the conformal layers): NOTHING IS ADDED TO THIS STREAM, by design. A conformal piece mesh shares its formed
+/// piece's recipe (the solid stays the logical layer), so it can never be filed under that recipe hash: its entry is filed
+/// under its own key (LayeredPieceInfo.ConformalKey, made from PieceBuilder.ConformalKey at every level: the base level's
+/// recipe hash, the layer's hash and LookAssembler.ConformalVersion). The emitter's version therefore already reaches every
+/// conformal file name, the gear files it reads already reach this key through the registry, and the composed key of a
+/// legacy look (every look of the game while GearPath is Legacy) stays byte for byte what it was, so no legacy cache file
+/// is invalidated by W1.
 /// </summary>
 public static class PeopleCacheKey
 {
@@ -50,11 +58,20 @@ public static class PeopleCacheKey
     /// (one <c>*</c>), all under <c>Definitions.JSON/</c>. Exact rows always enter (a missing file as length 0, so a row
     /// that comes or goes moves the key); a family enters each member, sorted by name (ordinal), and none when it has no
     /// member yet. weapon-fx.json is not here: it styles strikes and trails, never a people mesh.
+    ///
+    /// THE MODIFIER STACK'S FILES (FOLD_IN 3.3 item 5, task VS2m): visual-designs.json (the shared design families, the
+    /// purposes, hosts and surface parameters) and the visual-modifiers*.json family (the rows), the very files
+    /// <c>ModifierCatalog.Load</c> reads into the session's <c>LookContext.Mods</c> - so the two lists cannot drift, the
+    /// names are the catalog's own constants. Every look the people build is resolved against that catalog once the
+    /// adapters wire (VS3a, VS3h), and a shared family's base moves every look that wears it without touching any gear
+    /// file, so without these rows an edited base would serve the old meshes from disk. They go LAST, after the gear
+    /// files, so the order of every row before them (and the documented stream) is unchanged.
     /// </summary>
     public static readonly IReadOnlyList<string> Registry =
     [
         "humanoid-kit.json", "weapon-models.json", "material-palette.json", "gear-looks.json", "gear-details*.json",
         "gear-layers.json", "gear-outfits-*.json", "gear-fit-*.json", "weapon-parts-*.json",
+        Game1.Core.Looks.Modifiers.ModifierCatalog.DesignsFile, Game1.Core.Looks.Modifiers.ModifierCatalog.ModifiersGlob,
     ];
 
     /// <summary>One registry entry: a file name (no directory) and its canonical bytes (CRLF folded to LF, as

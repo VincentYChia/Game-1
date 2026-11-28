@@ -1,0 +1,37 @@
+sword_1h/longsword T4 adamantine one [bleed,lifesteal] sign=droplet style=6 struct=0x2854fe10
+  core     grip.round r4 ON point.main: L=0.165 (one) point.hilt@0.055
+             + fitting.end@ring.grip.top: roll(roped) ALONG ring.grip.top superN=2.0 aspect=1.0 motif="rope"
+             + fitting.end@ring.grip.top: engrave(band) ALONG ring.grip.top motif="line" region="band"
+             + fitting.end@ring.grip.top: engrave(band) ALONG ring.grip.top motif="rope" role="ink.bright" region="band"
+             + fitting.end@ring.grip.bottom: roll(roped) ALONG ring.grip.bottom superN=2.0 aspect=1.0 motif="rope"
+             + fitting.end@ring.grip.bottom: engrave(band) ALONG ring.grip.bottom motif="line" region="band"
+             + fitting.end@ring.grip.bottom: engrave(band) ALONG ring.grip.bottom motif="rope" role="ink.bright" region="band"
+  core     blank.taper r4 ON face.root seat 0.004: L=0.809 (0.72x1.06x1.06) W=0.093 T=0.008 sec=1.15 distal=0.40 crease=ridge+edges
+  core     point.standard r4 ON point.tip: start=0.62 tip=0.043W
+  fittings guard.lunate r4 ON point.hilt seat 0.004: L=0.024 terminal=0
+             + crest(finial.scroll) AT point.quillon.* along="repeat"
+  fittings ricasso.marked r4 ON face.root seat 0.004: L=0.030
+             + roll(roped) ALONG edge.cartouche superN=2.0 aspect=1.0 motif="rope"
+  fittings pommel.crowned r4 ON point.pommelSeat seat 0.2R: L=0.060 echo x6
+             + roll(flat) ALONG ring.pommel.top superN=3.5 aspect=0.5
+             + setting(cabochon) AT point.pommel.face
+  fittings sheath.scabbard r4 OVER blank +0.004 past 0.020: L=0.831 (blank 0.811+0.020) W=0.101 T=0.016 sec=2.0 surface=strap
+             + fitting.end@ring.sheath.locket: roll(roped) ALONG ring.sheath.locket superN=2.0 aspect=1.0 motif="rope"
+             + fitting.end@ring.sheath.locket: engrave(band) ALONG ring.sheath.locket motif="line" region="band"
+             + fitting.end@ring.sheath.locket: engrave(band) ALONG ring.sheath.locket motif="rope" role="ink.bright" region="band"
+             + fitting.end@ring.sheath.chape: roll(roped) ALONG ring.sheath.chape superN=2.0 aspect=1.0 motif="rope"
+             + fitting.end@ring.sheath.chape: engrave(band) ALONG ring.sheath.chape motif="line" region="band"
+             + fitting.end@ring.sheath.chape: engrave(band) ALONG ring.sheath.chape motif="rope" role="ink.bright" region="band"
+  bindings wrap.wire r4 ON path.grip
+             + w.wrap(wire) ALONG path.grip pitch=0.003 turks=true
+  surface  edge.honed r4 ON edge.blade.*
+             + w.bevel(honed) ALONG edge.blade.* facets=2 honedLine=true ink.edge 0.003 x1.30
+             + w.serration(teeth) ALONG edge.blade.* s=[0.55,0.85]
+  surface  fuller.channel r4 ON path.spine
+             + w.fuller(channel) ALONG path.spine s=[0.06,0.62] w=0.35 count=1 deep=true
+  ornament border: engrave(border, line, ink.mid) ALONG edge.blade.* inset 0.004
+  ornament band: engrave(band, rope, ink.low) OVER face.flat.* s 0.08-0.28
+  ornament field: engrave(field, damask, ink.low) OVER face.flat.* s 0.08-0.28
+  ornament border: engrave(border, line, ink.bright) ALONG edge.blade.* inset 0.004
+  sign droplet: stamp(brightcut) OVER face.flat.* on blank s 0.02-0.08 R 0.016
+  finish metal r4: rough 0.24 spec 0.64 metal 1.00

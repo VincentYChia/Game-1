@@ -6,4 +6,15 @@
     <RootNamespace>Game1.Core</RootNamespace>
     <!-- Pure game logic: NO Godot reference, ever. Testable via dotnet test. -->
   </PropertyGroup>
+  <ItemGroup>
+    <!-- F0 (C3): the four small people configs' fallback copies ARE the shipped files, embedded at build time, so a new
+         row in any of them (a tool subtype, a material, a hold, a role preset) needs no C# twin. Each config's BuiltIn
+         parses its embedded copy (LookConfigFile.Embedded); LookConfigTests holds "the embedded copy equals the file".
+         A missing file is a build error here (MSB3552), which is the right place for it: a build without its fallback
+         copy would have nothing to degrade to. The LogicalName is the lookup key, independent of folders. -->
+    <EmbeddedResource Include="..\..\..\Game-1-modular\Definitions.JSON\gear-looks.json" LogicalName="Game1.Core.LookConfig.gear-looks.json" Link="Looks\Embedded\gear-looks.json" />
+    <EmbeddedResource Include="..\..\..\Game-1-modular\Definitions.JSON\material-palette.json" LogicalName="Game1.Core.LookConfig.material-palette.json" Link="Looks\Embedded\material-palette.json" />
+    <EmbeddedResource Include="..\..\..\Game-1-modular\Definitions.JSON\viewmodel.json" LogicalName="Game1.Core.LookConfig.viewmodel.json" Link="Looks\Embedded\viewmodel.json" />
+    <EmbeddedResource Include="..\..\..\Game-1-modular\Definitions.JSON\npc-looks.json" LogicalName="Game1.Core.LookConfig.npc-looks.json" Link="Looks\Embedded\npc-looks.json" />
+  </ItemGroup>
 </Project>

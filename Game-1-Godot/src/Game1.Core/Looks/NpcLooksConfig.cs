@@ -62,8 +62,8 @@ public sealed record RaceRule(string Source, string Default);
 /// what each role wears as a formula, how villagers vary, the role tints, the muted transform, emblems and
 /// gestures. It names no NPC and reads no name or id (NpcLookTests, T28, holds that against every npc_id).
 ///
-/// THE POSTURE is gear-looks.json's (D54): <see cref="BuiltIn"/> equals the shipped file field for field
-/// (LookConfigTests.NpcLooksDefaultsEqualTheFile); a missing or broken file is the built-in plus one warning;
+/// THE POSTURE is gear-looks.json's (D54): <see cref="BuiltIn"/> is the shipped file as the build embedded it
+/// (F0; LookConfigTests.NpcLooksDefaultsEqualTheFile); a missing or broken file is the built-in plus one warning;
 /// wrong types throw from <see cref="Parse"/>; unknown keys, missing settings and broken rules are one notice
 /// each.
 /// </summary>
@@ -99,120 +99,43 @@ public sealed class NpcLooksConfig
     /// shipped file.</summary>
     public IReadOnlyList<string> Notices { get; init; } = Array.Empty<string>();
 
-    // ---- the built-in copy -------------------------------------------------------------------------
+    // ---- the built-in copy --------------------------------------------------------------------------
 
-    /// <summary>Identical to the shipped npc-looks.json. Edit both or neither.</summary>
-    public static NpcLooksConfig BuiltIn { get; } = MakeBuiltIn();
+    /// <summary>The shipped npc-looks.json AS THE BUILD EMBEDDED IT (F0, C3), parsed by <see cref="Parse(string)"/>'s
+    /// own code on first use: there is no hand-typed twin, so a new row in the file is the built-in's row too after the
+    /// next build, with no C# edit. LookConfigTests holds "the embedded copy equals the file". Two WHYs the old table
+    /// carried, now the file's own rows: the tag rule lists every word of the WES DESCRIPTIVE_TAGS allow-list (fact
+    /// 60), each with a role or null, so a generated NPC never falls through by omission; and canTeach is not mapped,
+    /// because teaching says nothing about what someone wears.</summary>
+    public static NpcLooksConfig BuiltIn => EmbeddedCopy.Value;
 
-    private static Dictionary<string, string?> Roles(params (string Value, string? Role)[] rows)
-    {
-        var d = new Dictionary<string, string?>(StringComparer.Ordinal);
-        foreach (var (v, role) in rows) d[v] = role;
-        return d;
-    }
-
-    private static Dictionary<string, T> Table<T>(params (string Key, T Value)[] rows)
-    {
-        var d = new Dictionary<string, T>(StringComparer.Ordinal);
-        foreach (var (k, v) in rows) d[k] = v;
-        return d;
-    }
-
-    private static RolePreset Preset(int variants, (string Slot, PresetSlot Row)[] slots,
-                                     (string Hand, PresetHeld Row)[]? held = null,
-                                     (string Where, string Prop)[]? props = null, bool emblem = false)
-        => new(null, variants, emblem, Table(slots), Table(held ?? Array.Empty<(string, PresetHeld)>()),
-               Table(props ?? Array.Empty<(string, string)>()));
-
-    private static PresetSlot Slot(string?[] pick, int step, string material) => new(pick, step, material);
-
-    private static NpcLooksConfig MakeBuiltIn()
-    {
-        var resident = Preset(4, new[] { ("chestplate", Slot(new[] { "light", null }, 1, "leather")) });
-        return new NpcLooksConfig
-        {
-            RoleRules = new[]
-            {
-                new RoleRule("settlementRole", null, Roles(("Keeper", "keeper"), ("Merchant", "merchant"),
-                    ("Guard", "guard"), ("Resident", "resident"), ("Crowd", "crowd"), ("Farmer", "farmer"))),
-                new RoleRule("templateName", null, Roles(("Villager", "resident"), ("Farmer", "farmer"),
-                    ("Guard", "guard"), ("Merchant", "merchant"), ("Scholar", "scholar"))),
-                // Every word of the WES DESCRIPTIVE_TAGS allow-list (fact 60), with a role or null, so a
-                // generated NPC never falls through by omission.
-                new RoleRule("tag", null, Roles(("combat", "guard"), ("trainer", "guard"), ("veteran", null),
-                    ("trader", "merchant"), ("vendor", "merchant"), ("mentor", "scholar"), ("scholar", "scholar"),
-                    ("lorekeeper", "scholar"), ("ranger", "guard"), ("smith", "keeper"), ("alchemist", "keeper"),
-                    ("fisher", "resident"), ("miner", "resident"), ("forester", "resident"), ("questgiver", null),
-                    ("recluse", "resident"), ("drifter", "resident"), ("starter", null), ("mid-game", null),
-                    ("end-game", null), ("essential", null), ("optional", null), ("tutorial", null),
-                    ("humanoid", null), ("fenfolk", null), ("drowned", null), ("moor-born", null),
-                    ("hubtown-born", null))),
-                new RoleRule("titleWord", null, Roles(("sage", "scholar"), ("mentor", "scholar"),
-                    ("scholar", "scholar"), ("elder", "scholar"), ("trader", "merchant"), ("merchant", "merchant"),
-                    ("instructor", "guard"), ("captain", "guard"), ("guard", "guard"), ("farmer", "farmer"),
-                    ("keeper", "keeper"))),
-                // canTeach is not mapped: teaching says nothing about what someone wears.
-                new RoleRule("service", "ordinal", Roles(("canTrade", "merchant"), ("canRepair", "keeper"))),
-            },
-            FallbackRole = "resident",
-            Presets = Table(
-                ("resident", resident),
-                ("crowd", resident with { Same = "resident" }),
-                ("farmer", Preset(4,
-                    new[] { ("chestplate", Slot(new[] { "light" }, 1, "leather")),
-                            ("boots", Slot(new[] { "light" }, 1, "leather")) },
-                    props: new[] { ("HEAD", "prop.strawhat"), ("main", "prop.pitchfork") })),
-                ("guard", Preset(4,
-                    new[] { ("chestplate", Slot(new[] { "medium" }, 2, "iron")),
-                            ("helmet", Slot(new[] { "medium" }, 1, "iron")),
-                            ("leggings", Slot(new[] { "light" }, 1, "leather")),
-                            ("boots", Slot(new[] { "medium" }, 1, "leather")) },
-                    held: new[] { ("main", new PresetHeld("spear", 1, "iron")) }, emblem: true)),
-                ("merchant", Preset(4,
-                    new[] { ("chestplate", Slot(new[] { "light" }, 1, "leather")) },
-                    props: new[] { ("BACK", "prop.pack"), ("off", "prop.ledger") })),
-                ("keeper", Preset(4,
-                    new[] { ("chestplate", Slot(new[] { "light" }, 1, "cloth")) },
-                    props: new[] { ("TORSO", "prop.apron"), ("HEAD", "prop.softcap"), ("main", "prop.broom") })),
-                ("scholar", Preset(4,
-                    new[] { ("chestplate", Slot(new[] { "robes" }, 1, "cloth")),
-                            ("helmet", Slot(new[] { "robes", null }, 1, "cloth")) },
-                    props: new[] { ("off", "prop.book") }))),
-            StepBonus = new StepBonus(Table(("veteran", 1)), 3),
-            Tint = new TintRule("villageTemplates", "village-config.JSON", 0.42,
-                                Table(("crowd", "#7A6E5E"), ("keeper", "#76604E"))),
-            Variation = new VariationRule("weighted", "uniform", "uniform",
-                                          Table(("none", 0.6), ("short", 0.25), ("full", 0.15)), "uniform", "uniform"),
-            Muted = new MutedRule(0.55, 0.45, 0.0),
-            Emblems = new EmblemRule(new[] { "circle", "triangle", "square", "diamond", "star", "cross", "crescent", "chevron" },
-                                     new[] { "", "frontier" }, new[] { "nations", "factions" }),
-            Gestures = new GestureRule(
-                Table(("farmer", "hoe"), ("keeper", "stand"), ("merchant", "ledger"), ("guard", "stand"),
-                      ("scholar", "read"), ("resident", "stand"), ("crowd", "stand")),
-                new[] { "wave", "point", "nod", "hoe", "hammer", "ledger", "read", "salute", "stand" }),
-            DevMarker = new DevMarkerRule("PEOPLE_DEV_MARKERS", "#FF00FF"),
-            Race = new RaceRule(RaceSource, KitCatalog.Planoman),
-        };
-    }
+    private static readonly Lazy<NpcLooksConfig> EmbeddedCopy =
+        new(() => LookConfigFile.ParseEmbedded(FileName, json => Parse(json, null)));
 
     // ---- loading -----------------------------------------------------------------------------------
 
     /// <summary>Loads &lt;contentRoot&gt;/Definitions.JSON/npc-looks.json. Never throws, never null: on any
     /// failure <see cref="BuiltIn"/> (the very instance) plus one warning.</summary>
     public static (NpcLooksConfig Config, string? Warning, IReadOnlyList<string> Notices) Load(string? contentRoot)
-        => LookConfigFile.Load(contentRoot, FileName, "NPC looks", BuiltIn, Parse, c => c.Notices);
+        => LookConfigFile.Load(contentRoot, FileName, "NPC looks", () => BuiltIn, Parse, c => c.Notices);
 
     /// <summary>Strict on types: throws FormatException naming the key path. Everything else is a notice on
     /// the result.</summary>
-    public static NpcLooksConfig Parse(string json)
+    public static NpcLooksConfig Parse(string json) => Parse(json, () => BuiltIn);
+
+    /// <summary>The one parser of the file and of its embedded copy. <paramref name="builtIn"/> is asked for only
+    /// when a setting is missing; it is null while the embedded copy itself is parsed (<see cref="BuiltIn"/>), and
+    /// the reader is then COMPLETE: a missing setting throws, because there is nothing beneath that copy to
+    /// fall back to.</summary>
+    private static NpcLooksConfig Parse(string json, Func<NpcLooksConfig>? builtIn)
     {
-        var r = new LookConfigReader(FileName);
+        var r = new LookConfigReader(FileName, complete: builtIn is null);
         var root = r.Root(json);
-        var d = BuiltIn;
+        NpcLooksConfig d() => builtIn!();
         r.OnlyKnown(root, "", "roleRules", "fallbackRole", "presets", "stepBonus", "tint", "variation", "muted",
                     "emblems", "gestures", "devMarker", "race");
 
-        var rules = r.Field(root, "roleRules", "", d.RoleRules, (n, p) =>
+        var rules = r.Field(root, "roleRules", "", () => d().RoleRules, (n, p) =>
         {
             var list = new List<RoleRule>();
             foreach (var rule in r.List(n, p, (e, ep) =>
@@ -235,70 +158,70 @@ public sealed class NpcLooksConfig
             }
             return (IReadOnlyList<RoleRule>)list;
         });
-        var fallback = r.Field(root, "fallbackRole", "", d.FallbackRole, r.Str);
-        var presets = r.Field(root, "presets", "", d.Presets, (n, p) => ReadPresets(r, n, p, fallback));
-        var stepBonus = r.Field(root, "stepBonus", "", d.StepBonus, (n, p) =>
+        var fallback = r.Field(root, "fallbackRole", "", () => d().FallbackRole, r.Str);
+        var presets = r.Field(root, "presets", "", () => d().Presets, (n, p) => ReadPresets(r, n, p, fallback));
+        var stepBonus = r.Field(root, "stepBonus", "", () => d().StepBonus, (n, p) =>
         {
             var o = r.Obj(n, p);
             r.OnlyKnown(o, p, "tags", "max");
-            return new StepBonus(r.Field(o, "tags", p, d.StepBonus.Tags, r.IntMap),
-                                 r.Field(o, "max", p, d.StepBonus.Max, r.Int));
+            return new StepBonus(r.Field(o, "tags", p, () => d().StepBonus.Tags, r.IntMap),
+                                 r.Field(o, "max", p, () => d().StepBonus.Max, r.Int));
         });
-        var tint = r.Field(root, "tint", "", d.Tint, (n, p) =>
+        var tint = r.Field(root, "tint", "", () => d().Tint, (n, p) =>
         {
             var o = r.Obj(n, p);
             r.OnlyKnown(o, p, "source", "templateFile", "value", "fallback");
-            var t = d.Tint;
-            return new TintRule(r.Field(o, "source", p, t.Source, r.Str), r.Field(o, "templateFile", p, t.TemplateFile, r.Str),
-                                r.Field(o, "value", p, t.Value, r.Num),
-                                r.Field(o, "fallback", p, t.Fallback, (fn, fp) => r.Map(fn, fp, r.Hex)));
+            TintRule t() => d().Tint;
+            return new TintRule(r.Field(o, "source", p, () => t().Source, r.Str), r.Field(o, "templateFile", p, () => t().TemplateFile, r.Str),
+                                r.Field(o, "value", p, () => t().Value, r.Num),
+                                r.Field(o, "fallback", p, () => t().Fallback, (fn, fp) => r.Map(fn, fp, r.Hex)));
         });
-        var variation = r.Field(root, "variation", "", d.Variation, (n, p) =>
+        var variation = r.Field(root, "variation", "", () => d().Variation, (n, p) =>
         {
             var o = r.Obj(n, p);
             r.OnlyKnown(o, p, "build", "head", "hair", "beard", "skin", "hairTone");
-            var v = d.Variation;
-            return new VariationRule(r.Field(o, "build", p, v.Build, r.Str), r.Field(o, "head", p, v.Head, r.Str),
-                                     r.Field(o, "hair", p, v.Hair, r.Str), r.Field(o, "beard", p, v.Beard, r.NumMap),
-                                     r.Field(o, "skin", p, v.Skin, r.Str), r.Field(o, "hairTone", p, v.HairTone, r.Str));
+            VariationRule v() => d().Variation;
+            return new VariationRule(r.Field(o, "build", p, () => v().Build, r.Str), r.Field(o, "head", p, () => v().Head, r.Str),
+                                     r.Field(o, "hair", p, () => v().Hair, r.Str), r.Field(o, "beard", p, () => v().Beard, r.NumMap),
+                                     r.Field(o, "skin", p, () => v().Skin, r.Str), r.Field(o, "hairTone", p, () => v().HairTone, r.Str));
         });
-        var muted = r.Field(root, "muted", "", d.Muted, (n, p) =>
+        var muted = r.Field(root, "muted", "", () => d().Muted, (n, p) =>
         {
             var o = r.Obj(n, p);
             r.OnlyKnown(o, p, "saturation", "maxSaturation", "emissive");
-            var m = d.Muted;
-            return new MutedRule(r.Field(o, "saturation", p, m.Saturation, r.Num),
-                                 r.Field(o, "maxSaturation", p, m.MaxSaturation, r.Num),
-                                 r.Field(o, "emissive", p, m.Emissive, r.Num));
+            MutedRule m() => d().Muted;
+            return new MutedRule(r.Field(o, "saturation", p, () => m().Saturation, r.Num),
+                                 r.Field(o, "maxSaturation", p, () => m().MaxSaturation, r.Num),
+                                 r.Field(o, "emissive", p, () => m().Emissive, r.Num));
         });
-        var emblems = r.Field(root, "emblems", "", d.Emblems, (n, p) =>
+        var emblems = r.Field(root, "emblems", "", () => d().Emblems, (n, p) =>
         {
             var o = r.Obj(n, p);
             r.OnlyKnown(o, p, "shapes", "none", "order");
-            var em = d.Emblems;
-            return new EmblemRule(r.Field(o, "shapes", p, em.Shapes, r.StrList), r.Field(o, "none", p, em.None, r.StrList),
-                                  r.Field(o, "order", p, em.Order, r.StrList));
+            EmblemRule em() => d().Emblems;
+            return new EmblemRule(r.Field(o, "shapes", p, () => em().Shapes, r.StrList), r.Field(o, "none", p, () => em().None, r.StrList),
+                                  r.Field(o, "order", p, () => em().Order, r.StrList));
         });
-        var gestures = r.Field(root, "gestures", "", d.Gestures, (n, p) =>
+        var gestures = r.Field(root, "gestures", "", () => d().Gestures, (n, p) =>
         {
             var o = r.Obj(n, p);
             r.OnlyKnown(o, p, "work", "words");
-            return new GestureRule(r.Field(o, "work", p, d.Gestures.Work, r.StrMap),
-                                   r.Field(o, "words", p, d.Gestures.Words, r.StrList));
+            return new GestureRule(r.Field(o, "work", p, () => d().Gestures.Work, r.StrMap),
+                                   r.Field(o, "words", p, () => d().Gestures.Words, r.StrList));
         });
-        var devMarker = r.Field(root, "devMarker", "", d.DevMarker, (n, p) =>
+        var devMarker = r.Field(root, "devMarker", "", () => d().DevMarker, (n, p) =>
         {
             var o = r.Obj(n, p);
             r.OnlyKnown(o, p, "env", "color");
-            return new DevMarkerRule(r.Field(o, "env", p, d.DevMarker.Env, r.Str),
-                                     r.Field(o, "color", p, d.DevMarker.Color, r.Hex));
+            return new DevMarkerRule(r.Field(o, "env", p, () => d().DevMarker.Env, r.Str),
+                                     r.Field(o, "color", p, () => d().DevMarker.Color, r.Hex));
         });
 
-        var race = r.Field(root, "race", "", d.Race, (n, p) =>
+        var race = r.Field(root, "race", "", () => d().Race, (n, p) =>
         {
             var o = r.Obj(n, p);
             r.OnlyKnown(o, p, "source", "default");
-            return new RaceRule(r.Field(o, "source", p, d.Race.Source, r.Str), r.Field(o, "default", p, d.Race.Default, r.Str));
+            return new RaceRule(r.Field(o, "source", p, () => d().Race.Source, r.Str), r.Field(o, "default", p, () => d().Race.Default, r.Str));
         });
 
         // ---- rules a value of the right type can still break (one notice each) ----

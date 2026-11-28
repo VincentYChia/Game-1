@@ -1,0 +1,58 @@
+{
+  "metadata": { "version": "1.0", "created": "2026-10-15",
+                "fixture": "AR1a's toy outfits (people spec 11.4: the machinery's tests run on fixture configs). A head-to-toe HEAVY figure - the chest is spec 3.8.9's iron_chestplate recipe literally; the helmet, gauntlets, leggings and boots are 3.8.18.4's and 3.8.18.5's heavy rows - plus the robes chest and the robes hood (3.8.18.2, 3.8.18.4: the one cowl, worn up by the hood and down by the robes idiom). Install it as Definitions.JSON/gear-outfits-toy.json in a scratch content root: toy is no slot group, so the open-family rule lets it outfit every slot no other file outfits (review 2, N12)." },
+  "outfits": {
+    "chestplate": {
+      "heavy": {
+        "baseMaterial": "item", "armSplayDeg": 12.5, "idiom": "plate",
+        "wear": [
+          { "asset": "soft.arming",
+            "cover": ["hips", "waist", "belly", "chest", "flank.*", "axilla.*", "back", "shoulderCap.*", "armpit.*", "upperArm.*", "elbow.*:0.40-0.48"] },
+          { "asset": "mail.hauberk",
+            "cover": ["hips", "waist", "belly", "chest", "flank.*", "axilla.*", "back", "gorget", "shoulderCap.*", "armpit.*", "upperArm.*"] },
+          { "asset": "mail.skirt", "ply": 1, "hanger": "trim.belt:edge.lower", "length": 0.14, "sides": [0, 45, 90, 135, 180] },
+          { "asset": "rigid.cuirass" },
+          { "asset": "rigid.fauld" },
+          { "asset": "cop.shoulder.X" },
+          { "asset": "lames.shoulder.X" },
+          { "asset": "trim.strap.X", "seats": ["seam.side.X"] },
+          { "asset": "trim.belt", "s": 0.10 }
+        ],
+        "steps": {
+          "2": { "add": [ { "asset": "trim.band", "part": "neck", "s": 0.10, "w": 0.20 } ] },
+          "3": { "set": { "mail.hauberk": { "coverAdd": ["part:arm.*:0.40-0.55"] } } }
+        },
+        "variants": [ { "id": "v0" }, { "id": "v1", "minStep": 4, "remove": ["sig4:crest.haute@cop.shoulder.R"] } ]
+      },
+      "robes": {
+        "baseMaterial": "cloth", "armSplayDeg": 8, "idiom": "robes",
+        "wear": [
+          { "asset": "over.robe" },
+          { "asset": "over.bellcuff.X" },
+          { "asset": "over.panels" },
+          { "asset": "trim.belt", "s": 0.12 }
+        ]
+      }
+    },
+    "helmet": {
+      "heavy": { "baseMaterial": "item", "idiom": "greathelm", "wear": [ { "asset": "rigid.greathelm" } ] },
+      "robes": { "baseMaterial": "cloth", "idiom": "hood",
+                 "wear": [ { "asset": "over.cowl", "state": "up" } ],
+                 "steps": { "2": { "add": [ { "asset": "trim.band", "part": "neck", "s": 0.5, "w": 0.3 } ] } } }
+    },
+    "gauntlets": {
+      "heavy": { "baseMaterial": "item", "idiom": "plate",
+                 "wear": [ { "asset": "rigid.gauntlet.X" }, { "asset": "lames.hand.X" }, { "asset": "rigid.bracer.X" } ],
+                 "steps": { "2": { "add": [ { "asset": "cop.elbow.X" } ] } } }
+    },
+    "leggings": {
+      "heavy": { "baseMaterial": "item", "idiom": "plate",
+                 "wear": [ { "asset": "soft.hose.X" }, { "asset": "mail.chausses.X" }, { "asset": "rigid.cuisse.X" },
+                           { "asset": "cop.knee.X" }, { "asset": "rigid.greave.X" } ] }
+    },
+    "boots": {
+      "heavy": { "baseMaterial": "item", "idiom": "plate",
+                 "wear": [ { "asset": "rigid.sabaton.X" }, { "asset": "cop.toe.X" }, { "asset": "soft.boot.X" } ] }
+    }
+  }
+}

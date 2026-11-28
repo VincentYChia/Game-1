@@ -197,6 +197,36 @@ public static partial class DetailBuilder
         /// it, so a long roll costs what it meshes. Init-only, so the positional record is unchanged.
         /// </summary>
         public int Units { get; init; } = 1;
+
+        /// <summary>
+        /// W9 (request FW6-2: "records carry the levels they draw at"): the letters of <see cref="GearGrammar.MaskLetters"/>
+        /// at which this instance's <see cref="Ink"/> records are DRAWN as INK - the levels whose ladder cell paints
+        /// (<c>ink</c>, or <c>film</c>, the ink with a height profile) AND that carry a surface chart (worn LOD-H, LOD-V and
+        /// LOD0; held V and LOD0: SurfaceChart.PrecisionOf, D168). Set by the shared grammar from the resolved ladder, so
+        /// a relief level never draws a duplicate of the relief's own paint over it, and a level with no chart is never
+        /// promised a record. Null (an instance built outside the grammar, before W9) reads as "every chart level", which
+        /// is how every record was handed before.
+        /// </summary>
+        public string? InkLods { get; init; }
+
+        /// <summary>
+        /// W9: the letters (<c>1</c>, <c>2</c>) of the chartless levels whose ladder cell says <c>tint</c>: there the same
+        /// records are BAKED into the covered vertices' colour, weighted by coverage, instead of drawn per pixel (plan
+        /// section 3: "paint, inlays, role colours and patterned fields bake into the vertex colours"). Empty when no
+        /// level tints.
+        /// </summary>
+        public string TintLods { get; init; } = "";
+
+        /// <summary>
+        /// W9 (rv-S2.W9 finding 1): the records the TINT levels bake (<see cref="TintLods"/>), kept apart from
+        /// <see cref="Ink"/>, which holds only what a CHART level draws. An instance whose ladder tints at LOD1 and is relief
+        /// at every chart level (the plate's ridges: relief, relief, relief, tint, none) writes its crest-line records for
+        /// the bake; were they in <see cref="Ink"/>, DetailOut.Ink (the union LayeredMeshing.InkOf and HeldBuilder hand to
+        /// LOD0 and the detail level) would draw them per pixel over the very relief they stand in for: FW6-2's ink.lift
+        /// slab, back. So a record drawn at a chart level is in Ink, a record baked is here, and one that does both is in
+        /// both (the same record list, shared). Empty when the instance tints nowhere.
+        /// </summary>
+        public IReadOnlyList<InkRegion> Tint { get; init; } = [];
     }
 
     /// <summary>A look's budget share for one host (spec 3.7.7, 13.1): vertices allowed at LOD0, LOD1 and LOD2, and at
@@ -251,6 +281,25 @@ public static partial class DetailBuilder
         /// <summary>The keep-out skips by reason (<see cref="KeepOut.Reason"/>), in first-skip order (F2b; typed by the
         /// tests: "the keep-out counts are typed").</summary>
         public IReadOnlyList<(string Reason, int Count)> SkippedByReason { get; init; } = [];
+
+        /// <summary>
+        /// W9 (request FW6-2): the INK records drawn at <paramref name="level"/>, in build order - each instance's records
+        /// where its <see cref="ModuleInstance.InkLods"/> names the level (<see cref="InkOf"/>). <see cref="Ink"/> stays
+        /// the union of the records drawn at SOME chart level (each instance's <see cref="ModuleInstance.Ink"/>, which never
+        /// holds a tint-only record: those are <see cref="ModuleInstance.Tint"/>), what a caller that hands one list to
+        /// every chart level reads; a caller that meshes a level hands it this list, so a module that is RELIEF at LOD0 and
+        /// paint at LOD-H draws no paint over its own relief at LOD0 (plan section 3, records by level; the per-level
+        /// hand-over on the layered path is W11's, request W9-1 item 3).
+        /// </summary>
+        public IReadOnlyList<InkRegion> InkAt(GearGrammar.DetailLevel level)
+            => Instances.SelectMany(i => InkOf(i, level)).ToList();
+
+        /// <summary>W9: the records baked as vertex TINT at a chartless <paramref name="level"/> (LOD1, LOD2), in build
+        /// order: each instance whose <see cref="ModuleInstance.TintLods"/> names it. Empty at a chart level.</summary>
+        public IReadOnlyList<InkRegion> TintAt(GearGrammar.DetailLevel level)
+            => level is GearGrammar.DetailLevel.Lod1 or GearGrammar.DetailLevel.Lod2
+                ? Instances.Where(i => i.TintLods.Contains(GearGrammar.MaskLetter(level))).SelectMany(i => i.Tint).ToList()
+                : [];
     }
 
     // ---- the emitters: one per module kind, in three files ----------------------------------------------------
@@ -428,6 +477,8 @@ public static partial class DetailBuilder
         ArgumentNullException.ThrowIfNull(cfg);
         if (host.Tier is < GearGrammar.MinTier or > GearGrammar.MaxTier)
             throw new ArgumentOutOfRangeException(nameof(host), host.Tier, "a placed host's tier is 1-4 (people spec 3.7.8)");
+        if (CheckNamedWords() is { Count: > 0 } lost)
+            throw new InvalidOperationException($"the detail emitters name {string.Join(", ", lost)}, which the loaded pattern vocabulary does not hold (requests F4b-5, F3-1: an emitter draws a word by name, never by its place)");
 
         var state = new DegradeState();
         var pass = Pass.Run(host, calls, cfg, state);
@@ -492,6 +543,9 @@ public static partial class DetailBuilder
         public readonly List<RunInfo> Runs = [];
         public readonly List<(string Reason, int Count)> SkippedByReason = [];
         public int Skipped;
+        /// <summary>W9: how many instances the pass has placed (keep-out skips excluded), so a call that places nothing
+        /// is told apart from one whose instances were all skipped and counted.</summary>
+        public int Placed;
         public BudgetShare Vertices = new(0, 0, 0);
         private readonly int[] _verts = new int[5];   // h, v, 0, 1, 2 (GearGrammar.MaskLetters order)
         private readonly HashSet<string> _noticed = new(StringComparer.Ordinal);
@@ -581,6 +635,7 @@ public static partial class DetailBuilder
             }
 
             var p = new ParamView(call.Params, block, host.Tier) { Cfg = _cfg };
+            var (placedBefore, skippedBefore, tried) = (Placed, Skipped, 0);
             for (var ai = 0; ai < bound.Count; ai++)
             {
                 var anchor = bound[ai];
@@ -592,9 +647,17 @@ public static partial class DetailBuilder
                     Notice($"[details] {host.Id}: {row.Id} cannot bind a {GearGrammar.Word(anchor.Kind)} ({full}); its row binds {string.Join(", ", row.Bind.Select(GearGrammar.Word))} (spec 3.7.5)");
                     continue;
                 }
+                tried++;
                 if (anchor.Samples.Count == 0) continue;
                 PlaceRuns(call, row, variantRow, block, traits, emitter, anchor, full, p, $"{key}@{full}", depth, parentIndex, parentLods);
             }
+            // W9 (the plan's lint table: "a detail call that places nothing gives a notice"): a call that bound anchors it
+            // may take and placed no instance on any of them, with none skipped by a keep-out (those are counted and
+            // typed), would draw nothing with nothing said - an empty anchor, a run too short for one slot, an echo of no
+            // line. Said once. An ABSENCE stays silent (D21): a selector this host does not publish, an exposure-rule edge,
+            // a call above the host's tier never reach here with an anchor to try.
+            if (tried > 0 && Placed == placedBefore && Skipped == skippedBefore)
+                Notice($"[details] {host.Id}: {call.Module}/{call.Variant}@{(call.Selector.Length > 0 ? call.Selector : "(parent)")} bound {tried} anchor(s) and placed nothing (W9: a call that places nothing is said)");
         }
 
         /// <summary>Places the runs of one call on one bound anchor (one run, or one per face echo line) and emits them.</summary>
@@ -612,7 +675,10 @@ public static partial class DetailBuilder
 
             var pitch1 = p.Num("pitch1");
             var pitch = pitch1 is { } p1 ? TierQuality.Pitch(p1, tier, _cfg) * scale : 0;
-            var even = p.Num("n") is { } nn ? (int)Math.Round(nn) : 0;
+            // W9 (request ARfix2-1 item 2; PGS D206: "a medial ridge is one keel"): a VARIANT may carry its own count, the
+            // same exact echo a call's n is, so a variant that IS one line (medial) is one line wherever it is called,
+            // and the call's own n, when written, still wins.
+            var even = (p.Num("n") ?? NumOf(variantRow["n"], tier)) is { } nn ? (int)Math.Round(nn) : 0;
             if (even > 0 && _state.Halve.TryGetValue(runKey, out var halvings))
                 for (var h = 0; h < halvings && even % 2 == 0 && even > 2; h++) even /= 2;
             var countLaw = p.Num("n1") is { } n1 ? TierQuality.Count((int)Math.Round(n1), tier, _cfg) : 0;
@@ -768,6 +834,12 @@ public static partial class DetailBuilder
                 }
                 s = SeatSample(host.Seat, s);
                 var size = SizeOf(traits, p, scale, pitch, variantRow, host.Tier);
+                // W9 (request AR3-4): a worn call with no size of its own reads the block's HOST-RELATIVE size, a fraction of
+                // the host's own girth at the seat (HostRadiusAt), the scale the held crests take through beadR. So every
+                // worn crest call (the plate idiom's elbow and knee wings, toe points, gadlings, the great helm's horns) has
+                // a size with no per-call number, the same at every tier (FW5's N20 shape ratio narrows its base from it).
+                if (size <= 0 && p.Num(HostSizeKey) is { } ofHost && ofHost > 0 && HostRadiusAt(host, s) is { } radius)
+                    size = (float)(ofHost * radius);
                 if (jitter > 0 && (regular || traits.Organic)) size *= (float)(1 + (2 * hSize - 1) * jitter);
 
                 // Keep-outs: skipped AND counted, never moved (spec 3.7.3 item 7). A point instance is tested at its
@@ -795,8 +867,13 @@ public static partial class DetailBuilder
                 if (halveLod0 && index % 2 == 1) lods = lods.Replace("0", "", StringComparison.Ordinal);
                 // A child draws only where its parent does (spec 3.7.3 item 6: nothing floats on an absent module).
                 if (parentLods is not null) lods = new string(lods.Where(parentLods.Contains).ToArray());
+                // W9 (request FW6-2): the levels its records DRAW at ride the instance, read from the same resolved ladder
+                // as its level mask, so the hand-over per level (DetailOut.InkAt) never paints a relief level over itself.
                 placed.Add(new ModuleInstance(call.Module, call.Variant, host.Id, full, index, parentIndex, depth, s.P, s.N, s.T,
-                                              size, role, ladder, lods, [], []));
+                                              size, role, ladder, lods, [], [])
+                {
+                    InkLods = InkLodsOf(ladder, host.Block), TintLods = TintLodsOf(ladder),
+                });
                 at.Add(s);
             }
 
@@ -808,6 +885,11 @@ public static partial class DetailBuilder
                 HasRelief = placed.Any(i => i.Ladder.Any(cell => cell.Contains(DepthWord(GearGrammar.Depth.Relief)))),
             });
             if (placed.Count == 0) return;
+            Placed += placed.Count;
+            // W9: a paint rung the ROW writes at a level with no surface chart (LOD1, LOD2; D168) promises what nothing
+            // can draw there. That is a fact of the library, not of a placement, so it is refused where the library is
+            // read (GearDetailsConfig's load error; the held file's two routed rows by ChartlessPaintRows), never said
+            // once per host and call here.
 
             var input = new EmitInput(host, call, row, variantRow, p.Block, line, depth, _cfg, placed)
             {
@@ -870,8 +952,13 @@ public static partial class DetailBuilder
                 var ink = ClipInk(CheckInk(inst, full), line.Samples.Count > 0 ? line.Samples[0].Part : "", cutBy);
                 var idx = Instances.Count;
                 // The checked and clipped records replace the emitter's whenever they differ in any record, not only in
-                // number: a record clipped to the one rectangle below a reserve is as many records as before.
-                Instances.Add(ink.SequenceEqual(inst.Ink) ? inst : inst with { Ink = ink });
+                // number: a record clipped to the one rectangle below a reserve is as many records as before. W9
+                // (rv-S2.W9 finding 1): they are then split by what reads them. Drawn at a chart level (InkLods names one,
+                // or null: built before W9) they are Ink; baked at a tint level they are Tint; a record no chart level
+                // draws never enters Ink, so no union of Ink can paint it over its own relief.
+                IReadOnlyList<InkRegion> drawn = inst.InkLods is "" ? [] : ink;
+                IReadOnlyList<InkRegion> baked = inst.TintLods.Length > 0 ? ink : [];
+                Instances.Add(drawn.SequenceEqual(inst.Ink) && baked.Count == 0 ? inst : inst with { Ink = drawn, Tint = baked });
                 AddVerts(row, inst);
                 // Children (spec 3.7.3 item 6): bound per parent instance, on what THAT instance published, by the same
                 // grammar; a child of a parent drawing nothing at a level draws nothing there (their masks intersect).
@@ -1101,7 +1188,7 @@ public static partial class DetailBuilder
     /// glyph is the clearest thing in its area. Spelled through the vocabularies (T92: no variant word is code).
     /// </summary>
     private static bool IsT2Border(InkRegion r)
-        => r.Kind == Region(0) && r.PatternOrMotif == GearGrammar.Motifs[0] && r.Role == T2BorderRole;
+        => r.Kind == Region(0) && r.PatternOrMotif == MotifLine && r.Role == T2BorderRole;
 
     /// <summary>The ink role of the T2 border (spec 3.7.8 Q6: <c>ink.mid</c>, the second of the closed ink roles).</summary>
     private static readonly string T2BorderRole = GearGrammar.InkRoles[1];
@@ -1736,6 +1823,14 @@ public static partial class DetailBuilder
                 if (c >= 3 && w == sil && silLod1Min is { } m && size < m) w = relief;
                 if (inkOnly && (w == sil || w == relief || w == DepthWord(GearGrammar.Depth.Crease))) w = inkW;
                 if (demote && w == relief) w = inkW;
+                // W9: a level with no surface chart (LOD1, LOD2; D168) cannot draw INK. Where the row itself wrote a
+                // geometry or byDepth word, the paint it RESOLVED to there (a small byDepth, the pinked edge's ink
+                // marker, a degrade demotion) takes the far form of paint, tint: its records are baked into the covered
+                // vertices' colour (ModuleInstance.Tint), never drawn per pixel, so the detail keeps its presence as
+                // colour at distance and no look's drawn records move. A paint word the ROW wrote there is refused by the
+                // reader (GearDetailsConfig, the plan's load error), but for the held file's two routed rows, which
+                // the library lint names (ChartlessPaintRows) and which draw nothing there, as before W9.
+                if (c >= 3 && w == inkW && w0 != inkW) w = TintWord;
                 if (!words.Contains(w)) words.Add(w);
             }
             if (words.Count > 1) words.Remove(GearGrammar.DepthNone);
@@ -1764,16 +1859,147 @@ public static partial class DetailBuilder
         return sb.ToString();
     }
 
-    /// <summary>Whether a resolved ladder draws INK at a level the host is built at.</summary>
-    public static bool HasInk(IReadOnlyList<IReadOnlyList<string>> ladder, GearGrammar.SizeBlock block)
+    // ---- W9: the pattern words the emitters draw, by NAME (requests F4b-5, F3-1) -----------------------------------
+
+    // WHY NAMES. After F4b the pattern vocabulary is gear-details.json's rows (patterns, then motifs, in file order), so
+    // an emitter that read a word by its POSITION in that list would silently draw another motif the day a row
+    // is inserted or reordered, and the library lint cannot see it (the vocabulary and the library are one file). Each
+    // emitter names the word it means; CheckNamedWords holds every name against the loaded vocabulary once, so a word
+    // the vocabulary lost is an error naming it, never another word drawn in its place.
+
+    /// <summary>A border motif: one line (the T2 border, a roll's edge line, a ridge's crest, a stud's outline).</summary>
+    public const string MotifLine = "line";
+    /// <summary>A border motif: two lines (straight lacing rungs).</summary>
+    public const string MotifDoubleLine = "doubleLine";
+    /// <summary>A border motif: beads (a rivet row painted, a mail row edge, a strap's stitch holes).</summary>
+    public const string MotifPearl = "pearl";
+    /// <summary>A border motif: interlace (crossed lacing).</summary>
+    public const string MotifInterlace = "interlace";
+    /// <summary>A field motif: hatching (quilt ribs and segment ridges painted).</summary>
+    public const string MotifHatch = "hatch";
+    /// <summary>A radial motif: a fan (a ridge radiating from a point painted, a polar engraving).</summary>
+    public const string MotifFan = "fan";
+    /// <summary>A field pattern: the stitch row.</summary>
+    public const string PatternStitchRow = "stitch.row";
+
+    private static readonly string[] NamedMotifs = [MotifLine, MotifDoubleLine, MotifPearl, MotifInterlace, MotifHatch, MotifFan];
+    private static readonly string[] NamedPatterns = [PatternStitchRow];
+
+    /// <summary>
+    /// Every pattern word an emitter names, missing from the loaded vocabulary (GearGrammar.Motifs, GearGrammar.FieldPatterns):
+    /// empty on the shipped library. <see cref="Build"/> refuses to run while it is not (the error names the word), so a
+    /// vocabulary that lost one is said at the first build, never drawn as its neighbour. Checked ONCE per loaded
+    /// vocabulary (the shipped one is a single process-wide instance, PatternVocabulary.Shipped): the answer is cached on
+    /// that instance, so a build pays one reference compare, never a list walk.
+    /// </summary>
+    public static IReadOnlyList<string> CheckNamedWords()
     {
-        var ink = DepthWord(GearGrammar.Depth.Ink);
-        for (var c = block == GearGrammar.SizeBlock.Worn ? 1 : 0; c < 5; c++)
+        var vocab = PatternVocabulary.Shipped;
+        var cached = _namedWordsChecked;
+        if (cached is not null && ReferenceEquals(cached.Vocab, vocab)) return cached.Lost;
+        var lost = NamedMotifs.Where(w => GearGrammar.IndexOf(vocab.Motifs, w) < 0).Select(w => $"motif '{w}'")
+                              .Concat(NamedPatterns.Where(w => GearGrammar.IndexOf(vocab.FieldPatterns, w) < 0).Select(w => $"field pattern '{w}'"))
+                              .ToList();
+        _namedWordsChecked = new NamedWordsCheck(vocab, lost);
+        return lost;
+    }
+
+    /// <summary>The last vocabulary <see cref="CheckNamedWords"/> held the names against, and what it found missing. One
+    /// immutable record swapped whole, so a racing build reads either the old answer or the new one, never half of each.</summary>
+    private sealed record NamedWordsCheck(PatternVocabulary Vocab, IReadOnlyList<string> Lost);
+
+    private static NamedWordsCheck? _namedWordsChecked;
+
+    // ---- W9: the ladder by level (film, tint, and the records each level draws) -----------------------------------
+
+    /// <summary>W9: <c>film</c>, INK WITH A HEIGHT PROFILE (GearGrammar.DepthFilm: a detail that stood as relief, drawn per
+    /// pixel as colour plus its shape's normal and cavity, outside the hitbox). Read as <c>ink</c> for what is drawn where;
+    /// the reader refuses it at a chartless level.</summary>
+    public const string FilmWord = GearGrammar.DepthFilm;
+
+    /// <summary>W9: <c>tint</c>, the far form of a painted detail at a level with no surface chart (GearGrammar.DepthTint:
+    /// LOD1, LOD2, D168), its records baked into the covered vertices' colour (<see cref="ModuleInstance.Tint"/>,
+    /// <see cref="DetailOut.TintAt"/>; the bake itself is assembly's, request W9-1 item 3).</summary>
+    public const string TintWord = GearGrammar.DepthTint;
+
+    /// <summary>Whether a ladder cell paints per pixel: <c>ink</c> or <c>film</c>.</summary>
+    public static bool Paints(IReadOnlyList<string> cell)
+        => cell.Contains(DepthWord(GearGrammar.Depth.Ink)) || cell.Contains(FilmWord);
+
+    /// <summary>
+    /// Whether an instance's emitter writes its INK records: its ladder paints (ink or film) at a level the host is built
+    /// at AND that carries a chart (worn LOD-H, LOD-V and LOD0; held V and LOD0), or tints at a chartless one (the tint is
+    /// baked from the same records). W9 (request FW6-2): before, ANY painting column counted, so a ridge whose ladder says
+    /// relief at LOD0 and ink at LOD1 wrote its crest-line record, which was then drawn at LOD0 and LOD-H on top of the very
+    /// relief it stands in for (the heavy T4's ink.lift slab) and never at LOD1, which has no chart. Now a paint rung at a
+    /// chartless level writes nothing (and the library lint says so, <see cref="ChartlessPaintRows"/>), and where a
+    /// record is written <see cref="InkLodsOf"/> says at which levels it draws.
+    /// </summary>
+    public static bool HasInk(IReadOnlyList<IReadOnlyList<string>> ladder, GearGrammar.SizeBlock block)
+        => InkLodsOf(ladder, block).Length > 0 || TintLodsOf(ladder).Length > 0;
+
+    /// <summary>The <c>lods</c> letters at which a resolved ladder's records are DRAWN as INK (W9): worn <c>hv</c> where
+    /// the lodH column paints and <c>0</c> where lod0 does; held <c>v</c> where the v column paints and <c>0</c>.</summary>
+    public static string InkLodsOf(IReadOnlyList<IReadOnlyList<string>> ladder, GearGrammar.SizeBlock block)
+    {
+        var sb = new StringBuilder();
+        if (block == GearGrammar.SizeBlock.Worn)
         {
-            if (block == GearGrammar.SizeBlock.Held && c == 1) continue;
-            if (ladder[c].Contains(ink)) return true;
+            if (Paints(ladder[1])) sb.Append("hv");
         }
-        return false;
+        else if (Paints(ladder[0])) sb.Append('v');
+        if (Paints(ladder[2])) sb.Append('0');
+        return sb.ToString();
+    }
+
+    /// <summary>The chartless levels (<c>1</c>, <c>2</c>) whose cell says <c>tint</c> (W9).</summary>
+    public static string TintLodsOf(IReadOnlyList<IReadOnlyList<string>> ladder)
+        => (ladder[3].Contains(TintWord) ? "1" : "") + (ladder[4].Contains(TintWord) ? "2" : "");
+
+    /// <summary>
+    /// The columns whose cell paints per pixel at a level with no chart (lod1, lod2): a rung that promises INK where
+    /// nothing can draw it. The library's reader refuses it (GearDetailsConfig, the plan's load error); the held file's
+    /// routed rows, which it still reads, are listed by <see cref="ChartlessPaintRows"/>, so none is silently empty.
+    /// </summary>
+    public static IReadOnlyList<string> ChartlessPaint(IReadOnlyList<IReadOnlyList<string>> ladder)
+    {
+        var cols = new List<string>();
+        for (var c = 3; c < 5; c++)
+            if (Paints(ladder[c])) cols.Add(GearGrammar.LadderColumns[c]);
+        return cols;
+    }
+
+    /// <summary>
+    /// W9 (the plan's lint table: "a detail rung that says ink at a level without a chart is a load error"): every module
+    /// row of the loaded library whose ladder, AS WRITTEN, paints at LOD1 or LOD2, as <c>row: lod1, lod2</c> in row-id
+    /// order. The load error itself is the library's reader's (GearDetailsConfig.ReadModule), which refuses such a row in
+    /// every file (the held file's w.wrap and w.lamination write <c>lod1: tint</c> since request W9-3, review2 N-S2-16 (5));
+    /// this lint reads a library built past the reader (a test's hand-made config) and is empty on every library the
+    /// reader accepts, which the tests pin.
+    /// </summary>
+    public static IReadOnlyList<string> ChartlessPaintRows(GearDetailsConfig cfg)
+    {
+        ArgumentNullException.ThrowIfNull(cfg);
+        var found = new List<string>();
+        foreach (var (id, row) in cfg.Modules.OrderBy(m => m.Key, StringComparer.Ordinal))
+        {
+            var d = row.Depth;
+            if (ChartlessPaint([d.V, d.LodH, d.Lod0, d.Lod1, d.Lod2]) is { Count: > 0 } cols)
+                found.Add($"{id}: {string.Join(", ", cols)}");
+        }
+        return found;
+    }
+
+    /// <summary>
+    /// The INK records <paramref name="i"/> draws at <paramref name="level"/> (W9, request FW6-2): its records where its
+    /// <see cref="ModuleInstance.InkLods"/> names the level's mask letter, none at a chartless level. An instance built
+    /// outside the grammar (InkLods null) draws them at every chart level, as every record was handed before W9.
+    /// </summary>
+    public static IReadOnlyList<InkRegion> InkOf(ModuleInstance i, GearGrammar.DetailLevel level)
+    {
+        if (level is GearGrammar.DetailLevel.Lod1 or GearGrammar.DetailLevel.Lod2) return [];
+        if (i.InkLods is not { } lods) return i.Ink;
+        return lods.Contains(GearGrammar.MaskLetter(level)) ? i.Ink : [];
     }
 
     private static string DepthWord(GearGrammar.Depth d) => GearGrammar.DepthWords[(int)d];
@@ -1933,6 +2159,19 @@ public static partial class DetailBuilder
     /// <summary>FW5 (N20): the one tier row that may lengthen a form (Q7, spec 3.7.8; D120's 1 + 0.06 q): the row a
     /// point form's outward height follows across the tiers.</summary>
     public const string LengthRow = "length";
+
+    /// <summary>W9 (request AR3-4): the size-block key of a host-relative size, a fraction of the host's girth radius at
+    /// the instance's seat (<see cref="HostRadiusAt"/>), read only when the call and the block give no size of their own.</summary>
+    public const string HostSizeKey = "sizeOfHost";
+
+    /// <summary>
+    /// The host's girth radius at a seated sample, in host units: its part's chart turn (one full turn of the part's
+    /// surface, <see cref="PartChart.TurnTiles"/>) back in host units, over 2 pi. The host's OWN extent at the anchor
+    /// (an elbow cop's, a knuckle's, a helm's), so a size read from it fits every body and every part without a number per
+    /// call. Null where the part has no chart.
+    /// </summary>
+    public static double? HostRadiusAt(PlacedForm host, AnchorSample s)
+        => ChartFor(host, s.Part) is { TurnTiles: > 0, UnitTiles: > 0 } chart ? chart.TurnTiles / chart.UnitTiles / Math.Tau : null;
 
     // ---- the joint and the chart -----------------------------------------------------------------------------
 
@@ -2555,6 +2794,8 @@ public static partial class DetailBuilder
             R = H / TierQuality.Number(sharpRow, c.Tier, input.Cfg);
         }
         else H = c.Num(v["hOverR"]) * R;
+        // QUESTIONS 10 (b) stop-gap: the size block's reliefMax caps the standing height (ReliefCap), never the footprint.
+        if (ReliefCap(c) is { } capH) H = Math.Min(H, capH);
         var root = RivetRootFraction * R;
         var n = i.N;
         var t = i.T;
@@ -2634,8 +2875,8 @@ public static partial class DetailBuilder
         {
             var kind = RegionFor(input.Anchor.Kind);
             ink.Add(input.Anchor.Kind == GearGrammar.AnchorKind.Point
-                ? InkAround(input, input.At[k], Region(2), GearGrammar.Motifs[2], "ink.dark", Math.Max(input.Pitch, 2 * R), 1, R)
-                : InkAlong(input, kind, GearGrammar.Motifs[2], "ink.dark", Math.Max(input.Pitch, 2 * R), 1, 0, R));
+                ? InkAround(input, input.At[k], Region(2), MotifPearl, "ink.dark", Math.Max(input.Pitch, 2 * R), 1, R)
+                : InkAlong(input, kind, MotifPearl, "ink.dark", Math.Max(input.Pitch, 2 * R), 1, 0, R));
         }
         return (parts, ink, []);
     });
@@ -2643,6 +2884,25 @@ public static partial class DetailBuilder
     /// <summary>Spec 3.9.6's interface rules: a rivet sits 0.4 R inside its seat, a roll 0.3 of its radius, a finial
     /// and a crest 0.25 (their rows carry <c>rootIn</c>).</summary>
     private const double RivetRootFraction = 0.4, RollRootFraction = 0.3;
+
+    /// <summary>
+    /// A DATED STOP-GAP (the owner, 2026-11-28, QUESTIONS 10 (b); review2 N-S2-24 (3)): the standing height a relief
+    /// emitter may not pass on this host - its size block's <c>reliefMax</c> times the gear scale (detail is gear-sized,
+    /// D173) - or null where the block sets none. W9's law is "relief at most 0.001, and only at the closest level", and the
+    /// film rung that replaces relief draws nothing visible yet (no film shader term, no dot motif: request W9-5), so the
+    /// heavy figure's rivets, roll bands and straps vanished at eye4. Until film draws, the shared rows of exactly those
+    /// three modules stand relief again at LOD-H, capped at the mesher's DETAIL floor (BodyGeometry.HalfMinDefault, 0.002:
+    /// the least relief a DETAIL part can stand, request W9-1 item 6), so a detail changes its form by distance and never
+    /// its presence. It is a SIZE-BLOCK KEY, not a module list: any row's worn or held block may carry it, and the held
+    /// blocks set none (held V relief is the held lane's). Read by EmitRivet (a head's H), EmitRoll (its proud) and
+    /// EmitStrap (a band's thickness). W11 makes film draw (N-S2-24 (5)), then deletes the three rows' reliefMax and their
+    /// LOD-H relief; DetailLevelsTests.TheStopGapReliefSitsAtTheMesherFloorOnExactlyThreeRows holds the key to the floor and
+    /// to those rows meanwhile.
+    /// </summary>
+    private static double? ReliefCap(EmitCtx c) => c.P.Num(ReliefMaxKey) is { } m ? m * c.Scale : null;
+
+    /// <summary>The size-block key of the stop-gap relief cap (<see cref="ReliefCap"/>).</summary>
+    public const string ReliefMaxKey = "reliefMax";
 
     /// <summary>A revolve profile's tip is never a zero radius (the loft's last key): this fraction of R, under a point cap.</summary>
     private const double TipFloor = 0.02;
@@ -2687,6 +2947,10 @@ public static partial class DetailBuilder
         var count = Math.Max(1, (int)Math.Round(NumOf(v["count"], c.Tier) ?? 1));
         var gap = NumOf(v["gap"], c.Tier) ?? 0;
         var proud = Math.Max(d * aspect, (c.P.Num("proudMin") ?? 0) * c.Scale);
+        // QUESTIONS 10 (b) stop-gap: the size block's reliefMax caps the standing height (ReliefCap), never the footprint: the roll keeps its width d as its painted band.
+        var cap = ReliefCap(c);
+        var capped = cap is not null;
+        if (cap is { } capP) proud = Math.Min(proud, capP);
         var w = d / (count + gap * (count - 1));
         var root = RollRootFraction * w / 2;
         var line = input.Anchor;
@@ -2698,15 +2962,18 @@ public static partial class DetailBuilder
         {
             var across = (q - (count - 1) / 2.0) * w * (1 + gap);
             var ctrl = stations.Select(s => s.P + s.N * (float)((proud - root) / 2) + Outward(s) * (float)across).ToList();
+            // Capped, the roll's section is ROUND, its across radius its standing one: a flat section that a closed
+            // rim's frame turns on its edge would stand its width d instead of its proud (S2.W9 pass 1's measure), and the
+            // width d stays the band the film rung paints at LOD0.
             AddPart(parts, c, i, k, count > 1 ? $"r{q}" : "",
-                    LoftAlong(ctrl, (proud + root) / 2, w / 2, superN, stations[0].N,
+                    LoftAlong(ctrl, (proud + root) / 2, capped ? (proud + root) / 2 : w / 2, superN, stations[0].N,
                               line.Closed ? CapKind.Flat : CapKind.Round, line.Closed ? CapKind.Flat : CapKind.Round), i.Role);
         }
         var kind = RegionFor(line.Kind);
         if (WordOf(v["motif"], c.Tier) is { } motif)
             ink.Add(InkAlong(input, kind, motif, "ink.dark", d, 1, input.Inset, d / 2));
         if (HasInk(i.Ladder, input.Host.Block))
-            ink.Add(InkAlong(input, kind, GearGrammar.Motifs[0], "ink.edge", 0, 1, input.Inset, d / 2));
+            ink.Add(InkAlong(input, kind, MotifLine, "ink.edge", 0, 1, input.Inset, d / 2));
         // The line beside the roll's inner side (toward the face), seated: its children's anchor.
         var inner = line.Samples.Select(s => SeatSample(input.Host.Seat, s with { P = s.P - Outward(s) * (float)(d / 2) })).ToList();
         var cls = line.Kind == GearGrammar.AnchorKind.Edge ? line.EdgeClass ?? EdgeClassOf(line) : null;
@@ -2755,24 +3022,85 @@ public static partial class DetailBuilder
                 for (var hi = 0; hi < humps.Count; hi++)
                 {
                     var (xc, half, peak, superN) = humps[hi];
-                    var ctrl = stations.Select(s => s.P + Outward(s) * (float)(xc * W / 2)).ToList();
+                    // W9 (request ARfix2-1 item 1): THE SECTION FOLLOWS ITS HOST. Each hump's centre line is seated on the
+                    // host (a flute off the line stands on the plate, not in the line's tangent plane), and its flat
+                    // half-width is capped where the host falls away beneath it (HostFollowingHalf): a 0.16-wide keel laid
+                    // flat on a torso of radius 0.12 stood its flanks 0.023 off the plate, the staves of ARfix2's pictures.
+                    var ctrlSeats = stations.Select(s => SeatSample(input.Host.Seat, s with { P = s.P + Outward(s) * (float)(xc * W / 2) })).ToList();
+                    var b = HostFollowingHalf(input.Host.Seat, ctrlSeats, half * W / 2);
+                    if (b <= 0) continue;
                     AddPart(parts, c, i, k, $"l{li}h{hi}",
-                            LoftAlong(ctrl, peak * H, half * W / 2, superN, stations[0].N,
+                            LoftAlong(ctrlSeats.Select(s => s.P).ToList(), peak * H, b, superN, stations[0].N,
                                       lines[li].Closed ? CapKind.Flat : CapKind.Round, lines[li].Closed ? CapKind.Flat : CapKind.Round), i.Role);
                 }
             }
         if (HasInk(i.Ladder, input.Host.Block))
         {
             // Painted, a ridge is its light crest line (ink.lift); radiating from a point it is the radial fan motif
-            // over the disc its arms cover, so the LOD1 read keeps the star.
+            // over the disc its arms cover, so the far read keeps the star.
             if (input.Anchor.Kind == GearGrammar.AnchorKind.Point)
-                ink.Add(InkAround(input, input.At[k], Region(2), GearGrammar.Motifs[11], "ink.lift", 0, 1,
+                ink.Add(InkAround(input, input.At[k], Region(2), MotifFan, "ink.lift", 0, 1,
                                   lines.Count > 0 ? TotalArc(lines[0]) : W));
             else
-                ink.Add(InkAlong(input, RegionFor(input.Anchor.Kind), GearGrammar.Motifs[0], "ink.lift", 0, 1, 0, W / 2));
+            {
+                // W9 (request FW6-2 item 2): each hump paints ITS CREST - a band centred on the hump's own crest line and
+                // as wide as the hump is above half its peak (CrestShare of its half-width), never the whole flute: the
+                // flute-wide bands overlapped four neighbours at the T4 pitch and read as one ink.lift slab.
+                foreach (var (xc, half, _, superN) in humps)
+                {
+                    var crest = half * W / 2 * CrestShare(superN);
+                    if (crest <= 0) continue;
+                    var along = Math.Abs(xc) < 1e-9 ? input
+                              : input with { Anchor = input.Anchor with { Samples = Rearc(input.Anchor.Samples.Select(s => SeatSample(input.Host.Seat, s with { P = s.P + Outward(s) * (float)(xc * W / 2) })).ToList()) } };
+                    ink.Add(InkAlong(along, RegionFor(input.Anchor.Kind), MotifLine, "ink.lift", 0, 1, 0, crest));
+                }
+            }
         }
         return (parts, ink, []);
     });
+
+    /// <summary>
+    /// W9 (request FW6-2 item 2): the share of a superellipse hump's half-width that stands above half its peak - its
+    /// CREST, the light line a painted ridge draws: (1 - 0.5^n)^(1/n) (a triangle, n 1, is one half; a flat top, n 10,
+    /// nearly all of it). Read from the hump's own exponent, so a row's section decides its painted width too.
+    /// </summary>
+    public static double CrestShare(double superN)
+        => superN > 0 ? Math.Pow(1 - Math.Pow(0.5, superN), 1 / superN) : 0.5;
+
+    /// <summary>
+    /// W9 (request ARfix2-1 item 1, its option "cap the section's flat width by the host's curvature"): the largest
+    /// half-width, at most <paramref name="half"/>, at which a flat section laid across each seated station departs from
+    /// the host by no more than <see cref="SweepSeatGap"/> at its flanks (the seat gap every placed relief stands within;
+    /// the host's own signed distance at the flank points, so the curvature is read, never assumed). A flat face keeps the
+    /// full width; a curved torso narrows a wide keel to what lies on it. Bisection in a fixed number of steps:
+    /// deterministic.
+    /// </summary>
+    private static double HostFollowingHalf(ISeatSurface seat, IReadOnlyList<AnchorSample> stations, double half)
+    {
+        bool Lies(double b)
+        {
+            foreach (var s in stations)
+            {
+                var side = Outward(s) * (float)b;
+                if (seat.Distance(s.P + side) > SweepSeatGap || seat.Distance(s.P - side) > SweepSeatGap) return false;
+            }
+            return true;
+        }
+        if (half <= 0 || Lies(half)) return half;
+        double lo = 0, hi = half;
+        for (var step = 0; step < HostFollowSteps; step++)
+        {
+            var mid = (lo + hi) / 2;
+            if (Lies(mid)) lo = mid;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+    /// <summary>The bisection steps of <see cref="HostFollowingHalf"/>: 12 halvings put the cap within 1/4096 of the
+    /// section's half-width.</summary>
+    private const int HostFollowSteps = 12;
+
 
     /// <summary>A radiating ridge with no count and no pitch is a cross of this many arms (the smallest symmetric
     /// star; a call that wants another writes <c>n</c>).</summary>
@@ -2911,7 +3239,7 @@ public static partial class DetailBuilder
                 }
         }
         if (HasInk(i.Ladder, input.Host.Block))
-            ink.Add(InkAlong(input, Region(0), GearGrammar.Motifs[0], "ink.dark", p, 1, 0, depth));
+            ink.Add(InkAlong(input, Region(0), MotifLine, "ink.dark", p, 1, 0, depth));
         return (parts, ink, []);
     });
 
@@ -2950,7 +3278,8 @@ public static partial class DetailBuilder
         var v = input.VariantRow;
         var region = WordOf(v["region"], c.Tier) ?? Region(0);
         var polar = v["polar"] is JsonValue pv && pv.TryGetValue<bool>(out var pb) && pb;
-        var motif = c.P.Word("motif") ?? (polar ? GearGrammar.Motifs[11] : GearGrammar.Motifs[0]);
+        // W9: a VARIANT may name its motif (a.cordRow's rope), as a roll's roped variant does; the call's own wins.
+        var motif = c.P.Word("motif") ?? WordOf(v["motif"], c.Tier) ?? (polar ? MotifFan : MotifLine);
         var key = region == Region(2) ? "fieldPeriod" : "borderPeriod";
         var basePeriod = (c.P.Num(key) ?? c.P.Num("period") ?? 0) * c.Scale;
         var period = basePeriod > 0 ? TierQuality.Pitch(basePeriod, c.Tier, input.Cfg) : 0;
@@ -2976,7 +3305,7 @@ public static partial class DetailBuilder
         var ink = new List<InkRegion>();
         var wire = (double)i.Size;
         var role = c.P.Word("role") ?? WordOf(input.VariantRow["role"], c.Tier) ?? i.Role;
-        var motif = c.P.Word("motif") ?? GearGrammar.Motifs[0];
+        var motif = c.P.Word("motif") ?? MotifLine;
         var radius = (c.P.Num("R") is { } rr ? rr * c.Scale : wire * InlayRadiusWires);
         if (i.Lods.Length > 0 && wire > 0)
         {
@@ -3045,6 +3374,8 @@ public static partial class DetailBuilder
         {
             var aspect = NumOf(section["aspect"], c.Tier) ?? 1;
             var thick = (c.P.Num("thick") is { } th ? th * c.Scale : width * aspect);
+            // QUESTIONS 10 (b) stop-gap: the size block's reliefMax caps the standing height (ReliefCap), never the footprint: the strap keeps its width.
+            if (ReliefCap(c) is { } capT) thick = Math.Min(thick, capT);
             var a = thick / 2;
             var line = input.Anchor;
             List<AnchorSample> stations;
@@ -3061,7 +3392,7 @@ public static partial class DetailBuilder
                                                        CapKind.Flat, CapKind.Flat), i.Role);
             }
             if (line.Kind != GearGrammar.AnchorKind.Point && c.P.Num("holePitch") is { } hp && HasAnyInkOrRelief(i))
-                ink.Add(InkAlong(input, Region(1), GearGrammar.Motifs[2], "ink.dark", hp * c.Scale, 1, 0, width / 2));
+                ink.Add(InkAlong(input, Region(1), MotifPearl, "ink.dark", hp * c.Scale, 1, 0, width / 2));
         }
         else if (v["parts"] is JsonArray template && i.Lods.Length > 0 && width > 0)
         {
@@ -3076,14 +3407,14 @@ public static partial class DetailBuilder
             // Painted (LOD1), a strap or a fitting is a darker band of its own width: along its line, or round its
             // point for a buckle or a strap stub placed at one.
             if (input.Anchor.Kind == GearGrammar.AnchorKind.Point)
-                ink.Add(InkAround(input, input.At[k], Region(2), GearGrammar.Motifs[0], "ink.low", 0, 1, width / 2));
+                ink.Add(InkAround(input, input.At[k], Region(2), MotifLine, "ink.low", 0, 1, width / 2));
             else if (v["section"] is null || c.P.Num("holePitch") is null)
-                ink.Add(InkAlong(input, Region(1), GearGrammar.Motifs[0], "ink.low", 0, 1, 0, width / 2));
+                ink.Add(InkAlong(input, Region(1), MotifLine, "ink.low", 0, 1, 0, width / 2));
         }
         return (parts, ink, []);
     });
 
-    private static bool HasAnyInkOrRelief(ModuleInstance i) => i.Lods.Length > 0 || i.Ladder.Any(cell => cell.Contains(DepthWord(GearGrammar.Depth.Ink)));
+    private static bool HasAnyInkOrRelief(ModuleInstance i) => i.Lods.Length > 0 || i.Ladder.Any(Paints);
 
     /// <summary>The largest |coordinate| a template reaches along one of its axes (0 x, 1 y, 2 z), parts' extents
     /// included (a loft's section, a slab's half, a blob's radii).</summary>
@@ -3180,7 +3511,7 @@ public static partial class DetailBuilder
         var dash = (double)i.Size;
         var period = dash * ((NumOf(v["dash"], c.Tier) ?? 1) + (NumOf(v["gap"], c.Tier) ?? 0));
         var kind = RegionFor(input.Anchor.Kind);
-        var pattern = GearGrammar.FieldPatterns[16];
+        var pattern = PatternStitchRow;
         // The row's value role. A stitch called in a SURFACE role (edge.leather's contrast stitching from T3, the
         // fixed `thread` swatch, spec 3.7.4-3.7.5) keeps that role on the instance; its record's role code is an ink
         // role (D176), the stitch holes' ink.dark, the value every stitch row has. FW1 (request F2b-3): a FIXED role
@@ -3613,14 +3944,26 @@ public static partial class DetailBuilder
     /// A setting (spec 3.7.5): the variant's CBS template (a bezel ring and its stone, a cabochon) at the point, in its
     /// own frame (x along, y across, z out of the surface: the stone sits on the template's z), sized 2 R in every axis
     /// (R the call's, else the held block's <c>rMin</c>); the stone takes the <c>trim</c> role (no second hue, D18).
+    /// Where the ladder PAINTS (W9, request H4-4: relief only at the closest level, so the held cabochon is relief at V and
+    /// paint at LOD0, and a worn setting paints at LOD-H and LOD0), the stone is one bright pearl the stone's own size
+    /// round the point: the same presence and count, its form a catch of light instead of a solid (PROPOSAL 3.9 step 6:
+    /// "only its form changes by distance"). The pearl is the gem's read, not a second hue, so it takes the LIFT role over
+    /// the host's own colour (D18 holds): lift, never ink.bright, because ink.bright is the players' and T4's only (C6,
+    /// GearGrammar.PlayerOnlyInkRoles) and a T1-T3 setting must keep its presence.
     /// </summary>
     private static IReadOnlyList<ModuleInstance> EmitSetting(EmitInput input) => EachInstance(input, (c, i, k) =>
     {
         var parts = new List<JsonObject>();
-        if (input.VariantRow["parts"] is not JsonArray template || i.Lods.Length == 0 || i.Size <= 0) return (parts, [], []);
+        var ink = new List<InkRegion>();
+        if (input.VariantRow["parts"] is not JsonArray template || i.Size <= 0) return (parts, ink, []);
         var at = input.At[k];
         var d = 2.0 * i.Size;
-        PlaceTemplate(parts, c, i, k, template, at.P, at.T, at.T.Cross(at.N) * -1f, at.N, (d, d, d));
-        return (parts, [], []);
+        if (i.Lods.Length > 0) PlaceTemplate(parts, c, i, k, template, at.P, at.T, at.T.Cross(at.N) * -1f, at.N, (d, d, d));
+        if (HasInk(i.Ladder, input.Host.Block))
+            ink.Add(InkAround(input, at, Region(2), MotifPearl, SettingInkRole, d, 1, i.Size));
+        return (parts, ink, []);
     });
+
+    /// <summary>A painted setting's role: the stone read as a catch of light (gear-details.json inkRoles), at every tier.</summary>
+    public const string SettingInkRole = "ink.lift";
 }

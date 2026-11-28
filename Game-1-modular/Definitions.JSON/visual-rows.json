@@ -8,7 +8,9 @@
     "coverage": "The 13 canonical damage_type values in tag-definitions.JSON, plus values that appear in shipped content but in no palette (water, void), plus the two UI semantics damage numbers use (heal, shield).",
     "rank": "Argmax weight for choosing the winning body when several element tags are present. Full-rank elements (1.0) are bodies. Riders (lightning, chaos, energy, air) sit at 0.5-0.7 so they tint and accelerate but never hijack the body — 'fire with chaos' stays chaotic-orange, never pink. The physical family sits LOWEST (0.3) because it is the SUBSTRATE, not an identity: nearly every weapon carries it and is listed first, so a fire sword must read as fire, and a lightning-enchanted blade as lightning. A plain weapon still resolves to physical because it is then the only candidate.",
     "statuses": "The 17 ids the StatusEffect factory can construct. StatusAura resolves a status id directly, so a missing row renders a magenta MISS ring on a live enemy — these are not optional. Statuses rank below elements (0.6) so 'burn' alongside 'fire' never outranks the element it belongs to.",
-    "shapes": "The 'shapes' block is the single source for what a shape WORD means geometrically, one entry per word any row uses. It exists because three C# tables interpreted the same words independently and drifted: eight of the 26 shipped words (cracked, drag, drooped, droplet, missing, rounded, starburst, tendril) appeared in none of them, so six statuses and the MISS row itself carried a loud hue and no silhouette at all — hue was again the only channel, which is the exact failure this file was written to end."
+    "shapes": "The 'shapes' block is the single source for what a shape WORD means geometrically, one entry per word any row uses. It exists because three C# tables interpreted the same words independently and drifted: eight of the 26 shipped words (cracked, drag, drooped, droplet, missing, rounded, starburst, tendril) appeared in none of them, so six statuses and the MISS row itself carried a loud hue and no silhouette at all — hue was again the only channel, which is the exact failure this file was written to end.",
+    "class": "VS1 (VISUAL_ASSET_SYSTEM.md 4.2): every element and status row is presentation or damage. Only presentation rows count toward the element set of a body or a piece of gear (VisualRows.ResolveSet); the damage rows (physical, slashing, piercing, crushing) reach effects only and are left out of the shares, so a plain sword or a plain wolf looks plain. Resolve (the argmax every shipped reader calls) does not read this field.",
+    "precedence": "VS1 (VISUAL_ASSET_SYSTEM.md 4.2): the declared order that breaks equal ranks in VisualRows.ResolveSet, never tag order. Every row key appears exactly once (ShippedStackTests.VisualRowsPrecedenceNamesEveryRowOnceAndEveryRowHasAClass holds it). Full-rank bodies first, then the riders, then the statuses, then the damage family; inside a band the more specific identity comes first."
   },
   "aliases": {
     "ice": "frost",
@@ -25,6 +27,42 @@
     "poison_status": "poison",
     "ethereal": "phase"
   },
+  "precedence": [
+    "fire",
+    "frost",
+    "poison",
+    "shadow",
+    "arcane",
+    "void",
+    "holy",
+    "water",
+    "earth",
+    "heal",
+    "shield",
+    "air",
+    "lightning",
+    "chaos",
+    "energy",
+    "burn",
+    "freeze",
+    "shock",
+    "bleed",
+    "regeneration",
+    "haste",
+    "empower",
+    "fortify",
+    "phase",
+    "invisible",
+    "weaken",
+    "vulnerable",
+    "slow",
+    "stun",
+    "root",
+    "slashing",
+    "piercing",
+    "crushing",
+    "physical"
+  ],
   "elements": {
     "physical": {
       "hue": [
@@ -36,7 +74,8 @@
       "motion": "out",
       "archetype": "structure",
       "sibling": "dust",
-      "rank": 0.3
+      "rank": 0.3,
+      "class": "damage"
     },
     "slashing": {
       "hue": [
@@ -48,7 +87,8 @@
       "motion": "across",
       "archetype": "pressure",
       "sibling": "streak",
-      "rank": 0.4
+      "rank": 0.4,
+      "class": "damage"
     },
     "piercing": {
       "hue": [
@@ -60,7 +100,8 @@
       "motion": "in",
       "archetype": "deliberate",
       "sibling": "streak",
-      "rank": 0.4
+      "rank": 0.4,
+      "class": "damage"
     },
     "crushing": {
       "hue": [
@@ -72,7 +113,8 @@
       "motion": "down",
       "archetype": "structure",
       "sibling": "dust",
-      "rank": 0.4
+      "rank": 0.4,
+      "class": "damage"
     },
     "fire": {
       "hue": [
@@ -84,7 +126,8 @@
       "motion": "up",
       "archetype": "pressure",
       "sibling": "flame",
-      "rank": 1.0
+      "rank": 1.0,
+      "class": "presentation"
     },
     "frost": {
       "hue": [
@@ -96,7 +139,8 @@
       "motion": "in",
       "archetype": "deliberate",
       "sibling": "crystal",
-      "rank": 1.0
+      "rank": 1.0,
+      "class": "presentation"
     },
     "lightning": {
       "hue": [
@@ -108,7 +152,8 @@
       "motion": "out",
       "archetype": "pressure",
       "sibling": "bolt",
-      "rank": 0.5
+      "rank": 0.5,
+      "class": "presentation"
     },
     "poison": {
       "hue": [
@@ -120,7 +165,8 @@
       "motion": "down",
       "archetype": "volatile",
       "sibling": "rot",
-      "rank": 1.0
+      "rank": 1.0,
+      "class": "presentation"
     },
     "holy": {
       "hue": [
@@ -132,7 +178,8 @@
       "motion": "up",
       "archetype": "structure",
       "sibling": "glow",
-      "rank": 1.0
+      "rank": 1.0,
+      "class": "presentation"
     },
     "shadow": {
       "hue": [
@@ -144,7 +191,8 @@
       "motion": "in",
       "archetype": "volatile",
       "sibling": "swirl",
-      "rank": 1.0
+      "rank": 1.0,
+      "class": "presentation"
     },
     "arcane": {
       "hue": [
@@ -156,7 +204,8 @@
       "motion": "orbit",
       "archetype": "structure",
       "sibling": "glow",
-      "rank": 1.0
+      "rank": 1.0,
+      "class": "presentation"
     },
     "chaos": {
       "hue": [
@@ -168,7 +217,8 @@
       "motion": "chaotic",
       "archetype": "volatile",
       "sibling": "wisp",
-      "rank": 0.5
+      "rank": 0.5,
+      "class": "presentation"
     },
     "energy": {
       "hue": [
@@ -180,7 +230,8 @@
       "motion": "out",
       "archetype": "pressure",
       "sibling": "bolt",
-      "rank": 0.5
+      "rank": 0.5,
+      "class": "presentation"
     },
     "water": {
       "hue": [
@@ -192,7 +243,8 @@
       "motion": "down",
       "archetype": "deliberate",
       "sibling": "ripple",
-      "rank": 1.0
+      "rank": 1.0,
+      "class": "presentation"
     },
     "void": {
       "hue": [
@@ -204,7 +256,8 @@
       "motion": "in",
       "archetype": "volatile",
       "sibling": "swirl",
-      "rank": 1.0
+      "rank": 1.0,
+      "class": "presentation"
     },
     "earth": {
       "hue": [
@@ -216,7 +269,8 @@
       "motion": "down",
       "archetype": "structure",
       "sibling": "sediment",
-      "rank": 1.0
+      "rank": 1.0,
+      "class": "presentation"
     },
     "air": {
       "hue": [
@@ -228,7 +282,8 @@
       "motion": "across",
       "archetype": "pressure",
       "sibling": "mist",
-      "rank": 0.7
+      "rank": 0.7,
+      "class": "presentation"
     },
     "heal": {
       "hue": [
@@ -240,7 +295,8 @@
       "motion": "up",
       "archetype": "structure",
       "sibling": "bloom",
-      "rank": 1.0
+      "rank": 1.0,
+      "class": "presentation"
     },
     "shield": {
       "hue": [
@@ -252,7 +308,8 @@
       "motion": "orbit",
       "archetype": "structure",
       "sibling": "hexshell",
-      "rank": 1.0
+      "rank": 1.0,
+      "class": "presentation"
     }
   },
   "miss": {
@@ -279,7 +336,8 @@
       "motion": "up",
       "archetype": "pressure",
       "sibling": "flame",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     },
     "bleed": {
       "hue": [
@@ -291,7 +349,8 @@
       "motion": "down",
       "archetype": "volatile",
       "sibling": "drip",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     },
     "poison": {
       "hue": [
@@ -303,7 +362,8 @@
       "motion": "down",
       "archetype": "volatile",
       "sibling": "rot",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     },
     "freeze": {
       "hue": [
@@ -315,7 +375,8 @@
       "motion": "in",
       "archetype": "deliberate",
       "sibling": "crystal",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     },
     "slow": {
       "hue": [
@@ -327,7 +388,8 @@
       "motion": "down",
       "archetype": "deliberate",
       "sibling": "mist",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     },
     "stun": {
       "hue": [
@@ -339,7 +401,8 @@
       "motion": "orbit",
       "archetype": "pressure",
       "sibling": "stars",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     },
     "root": {
       "hue": [
@@ -351,7 +414,8 @@
       "motion": "down",
       "archetype": "structure",
       "sibling": "vines",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     },
     "shock": {
       "hue": [
@@ -363,7 +427,8 @@
       "motion": "out",
       "archetype": "pressure",
       "sibling": "bolt",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     },
     "regeneration": {
       "hue": [
@@ -375,7 +440,8 @@
       "motion": "up",
       "archetype": "structure",
       "sibling": "bloom",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     },
     "shield": {
       "hue": [
@@ -387,7 +453,8 @@
       "motion": "orbit",
       "archetype": "structure",
       "sibling": "hexshell",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     },
     "haste": {
       "hue": [
@@ -399,7 +466,8 @@
       "motion": "across",
       "archetype": "pressure",
       "sibling": "wake",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     },
     "empower": {
       "hue": [
@@ -411,7 +479,8 @@
       "motion": "up",
       "archetype": "pressure",
       "sibling": "glow",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     },
     "fortify": {
       "hue": [
@@ -423,7 +492,8 @@
       "motion": "orbit",
       "archetype": "structure",
       "sibling": "hexshell",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     },
     "phase": {
       "hue": [
@@ -435,7 +505,8 @@
       "motion": "in",
       "archetype": "volatile",
       "sibling": "wisp",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     },
     "invisible": {
       "hue": [
@@ -447,7 +518,8 @@
       "motion": "in",
       "archetype": "deliberate",
       "sibling": "mist",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     },
     "weaken": {
       "hue": [
@@ -459,7 +531,8 @@
       "motion": "down",
       "archetype": "volatile",
       "sibling": "rot",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     },
     "vulnerable": {
       "hue": [
@@ -471,7 +544,8 @@
       "motion": "out",
       "archetype": "volatile",
       "sibling": "crack",
-      "rank": 0.6
+      "rank": 0.6,
+      "class": "presentation"
     }
   },
   "shapes": {

@@ -1,6 +1,8 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using Game1.Core.Content;
 using Game1.Core.Looks;
+using Game1.Core.Looks.Modifiers;
 using Xunit;
 
 namespace Game1.Core.Tests;
@@ -47,6 +49,11 @@ public class LookContextTests
         Notices = [],
     };
 
+    /// <summary>A modifier catalog that is a distinct, non-null instance (VS2m): the stack's empty catalog over the
+    /// shipped visual rows, so a copy that dropped <see cref="LookContext.Mods"/> is a null, and one that reloaded it is
+    /// another instance, both caught by <see cref="Same"/>.</summary>
+    private static ModifierCatalog FixtureMods() => ModifierCatalog.Empty(LookTestKit.Shipped.Value.Rows);
+
     /// <summary>Every public instance property a copy must carry: those with an init accessor.</summary>
     private static IReadOnlyList<PropertyInfo> InitMembers() => typeof(LookContext)
         .GetProperties(BindingFlags.Public | BindingFlags.Instance)
@@ -67,7 +74,7 @@ public class LookContextTests
         // empty list.
         var names = InitMembers().Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
         foreach (var n in new[] { "Gear", "Kit", "Weapons", "Palette", "Npc", "Rows", "WeaponFx", "MaterialHints",
-                                  "RoleTints", "IsPlayer", "GearPath", "HeldPath", "Details", "Layers" })
+                                  "RoleTints", "IsPlayer", "GearPath", "HeldPath", "Details", "Layers", "Mods" })
             Assert.Contains(n, names);
     }
 
@@ -76,7 +83,8 @@ public class LookContextTests
     {
         var details = FixtureDetails();
         var layers = new FixtureLayers();
-        var source = LookTestKit.Shipped.Value.WithPaths(GearPathMode.Layered, HeldPathMode.Composed, details, layers);
+        var source = LookTestKit.Shipped.Value.WithPaths(GearPathMode.Layered, HeldPathMode.Composed, details, layers)
+                                .WithMods(FixtureMods());
         Assert.False(source.IsPlayer);
         var player = source.AsPlayer;
         Assert.NotSame(source, player);
@@ -94,7 +102,8 @@ public class LookContextTests
         // The source is a PLAYER context on the new paths, so IsPlayer (true) and the four switched members all differ
         // from their defaults and from the values WithPaths is asked for below.
         var source = LookTestKit.Shipped.Value
-            .WithPaths(GearPathMode.Layered, HeldPathMode.Composed, FixtureDetails(), new FixtureLayers()).AsPlayer;
+            .WithPaths(GearPathMode.Layered, HeldPathMode.Composed, FixtureDetails(), new FixtureLayers())
+            .WithMods(FixtureMods()).AsPlayer;
         Assert.True(source.IsPlayer);
         var details = FixtureDetails();
         var layers = new FixtureLayers();
@@ -117,6 +126,74 @@ public class LookContextTests
     }
 
     [Fact]
+    public void WithModsCarriesEveryMemberButTheCatalog()
+    {
+        // VS2m: the catalog's own copy method. The source is a player context on the new paths with one catalog, so
+        // every member differs from its default; the copy takes a SECOND catalog and must carry everything else.
+        var source = LookTestKit.Shipped.Value
+            .WithPaths(GearPathMode.Layered, HeldPathMode.Composed, FixtureDetails(), new FixtureLayers())
+            .WithMods(FixtureMods()).AsPlayer;
+        var other = FixtureMods();
+        Assert.NotSame(source.Mods, other);
+        var copy = source.WithMods(other);
+        foreach (var p in InitMembers())
+        {
+            var want = p.Name == nameof(LookContext.Mods) ? other : p.GetValue(source);
+            Assert.True(want is not null, $"the source context leaves {p.Name} null, so its copy cannot be checked");
+            Assert.True(Same(want, p.GetValue(copy)), $"WithMods does not carry {p.Name}");
+        }
+        Assert.Same(copy, copy.AsPlayer);
+        // And null clears it: the copy method sets the catalog, whatever the source held.
+        Assert.Null(source.WithMods(null).Mods);
+    }
+
+    [Fact]
+    public void TheContextBuiltTheLibrarysWayCarriesTheShippedCatalogToItsPlayerCopy()
+    {
+        // VS2m's done-when, on the engine-free half of PeopleLibrary.Context (Open: LookContext.Create, WithPaths at
+        // Legacy with the detail library, then WithMods over LoadMods(root, the context's rows); the engine half is the
+        // cache self-test's mods=loaded word): the context and its AsPlayer copy carry the SAME shipped catalog, which
+        // loads with no error and no notice, so the game prints nothing new.
+        var root = ContentPaths.TryGetContentRoot()!;
+        var created = LookTestKit.Shipped.Value;
+        var (mods, notices) = LookContext.LoadMods(root, created.Rows);
+        Assert.NotNull(mods);
+        Assert.True(notices.Count == 0, string.Join(" | ", notices));
+        Assert.NotEmpty(mods!.Rows);                       // the shipped rows (VS1b's first rows), not an empty stand-in
+        Assert.Same(created.Rows, mods.VisualRows);        // one element vocabulary for the looks and the stack
+        var ctx = created.WithPaths(GearPathMode.Legacy, HeldPathMode.Legacy, FixtureDetails(), null).WithMods(mods);
+        Assert.Same(mods, ctx.Mods);
+        Assert.Same(mods, ctx.AsPlayer.Mods);
+        // A set's copy (PeopleLab's WithPaths per figure) carries it on, and so does that copy's own player copy.
+        var set = ctx.WithPaths(GearPathMode.Layered, HeldPathMode.Composed, ctx.Details, ctx.Layers);
+        Assert.Same(mods, set.Mods);
+        Assert.Same(mods, set.AsPlayer.Mods);
+        // No content root (a fixture context): no catalog and no notice, never a guess.
+        var (none, quiet) = LookContext.LoadMods(null, created.Rows);
+        Assert.Null(none);
+        Assert.Empty(quiet);
+    }
+
+    [Fact]
+    public void ABrokenModifierFileIsANoticeAndTheCatalogStillLoads()
+    {
+        // LoadMods never throws and never drops the catalog: a root whose visual-designs.json is missing and whose one
+        // modifier file is not JSON gives the loader's errors back as "[mods]" lines, and a catalog is still carried.
+        var dir = Directory.CreateTempSubdirectory("lookmods_");
+        try
+        {
+            var defs = Directory.CreateDirectory(Path.Combine(dir.FullName, "Definitions.JSON"));
+            File.WriteAllText(Path.Combine(defs.FullName, ModifierCatalog.ModifiersFile), "{ not json");
+            var (mods, notices) = LookContext.LoadMods(dir.FullName, LookTestKit.Shipped.Value.Rows);
+            Assert.NotNull(mods);
+            Assert.NotEmpty(notices);
+            Assert.All(notices, n => Assert.StartsWith("[mods] ", n));
+            Assert.Contains(notices, n => n.Contains(ModifierCatalog.DesignsFile, StringComparison.Ordinal));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void TheSwitchesDefaultToLegacy()
     {
         // D157: the game, every built test and the legacy [peoplehash] lines run the revision-3 paths until AR8 / WE9.
@@ -125,5 +202,6 @@ public class LookContextTests
         Assert.Equal(HeldPathMode.Legacy, ctx.HeldPath);
         Assert.Null(ctx.Details);
         Assert.Null(ctx.Layers);
+        Assert.Null(ctx.Mods);   // VS2m: a fixture context loads no catalog; only PeopleLibrary.Context (and a test) sets one
     }
 }

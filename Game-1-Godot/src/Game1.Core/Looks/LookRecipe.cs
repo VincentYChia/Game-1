@@ -46,6 +46,17 @@ public sealed record LookPiece(string PieceId, string Material, int Layer, strin
     public int Ply { get; init; }
 
     /// <summary>
+    /// The layered composition a LAYERED piece came from (AR1b; spec 4.8, RA fix 6): its slot's composed outfit, its own
+    /// instance, and, once <see cref="LookOutfit"/> has finished the look, the one <see cref="LayeredLook"/> of the whole
+    /// look. Null on every legacy piece. NON-CANONICAL by construction: it is in no KeyText, MeshText, FullText, MeshKey
+    /// or Hash (the canonical text is the piece's id, material, slot, Param and tier, which the composition decided), and
+    /// <see cref="LayerSource"/> compares equal to every other source, so a piece's equality and hash stay its canonical
+    /// fields' and a cache keyed by pieces (the probe's mesh cache) never splits on it. It exists so the finishing step
+    /// and the engine read the instance the composer made, never compose a second time (a second producer).
+    /// </summary>
+    public LayerSource? Source { get; init; }
+
+    /// <summary>
     /// The piece's entry in the look's canonical text (spec 4.1): <c>id@material#equipSlot#param</c>, and for a tiered
     /// piece <c>#t&lt;tier&gt;:&lt;stratum&gt;:&lt;ply&gt;</c> after it. One writer, so MeshText and every cache key that
     /// names a piece agree on where the tier goes.
@@ -63,6 +74,30 @@ public sealed record LookPiece(string PieceId, string Material, int Layer, strin
 /// otherwise.
 /// </summary>
 public sealed record FlairItem(string Anchor, string Kind, string Word, int Level);
+
+/// <summary>
+/// Where a layered <see cref="LookPiece"/> came from (AR1b): its slot's <see cref="Outfit"/>, its <see cref="Instance"/>,
+/// and the finished <see cref="Look"/> (null until LookOutfit has resolved the whole look). Derived data that rides a
+/// piece, never part of its identity: every source equals every other (and hashes to 0), so a record that holds one keeps
+/// the equality of its canonical fields.
+/// </summary>
+public sealed class LayerSource : IEquatable<LayerSource>
+{
+    public LayerSource(LayeredOutfit outfit, LayerInstance instance, LayeredLook? look)
+    {
+        Outfit = outfit;
+        Instance = instance;
+        Look = look;
+    }
+
+    public LayeredOutfit Outfit { get; }
+    public LayerInstance Instance { get; }
+    public LayeredLook? Look { get; }
+
+    public bool Equals(LayerSource? other) => other is not null;
+    public override bool Equals(object? obj) => obj is LayerSource;
+    public override int GetHashCode() => 0;
+}
 
 /// <summary>
 /// A whole look: gear, role and seed in, this out (people spec 4.1), in engine-free Game1.Core with no clock, no
@@ -123,7 +158,44 @@ public sealed class LookRecipe
     public string MeshText()
         => string.Create(CultureInfo.InvariantCulture,
                $"kit={KitVersion}{(NamesRace ? "|race=" + Race : "")}|build={Build}|head={Head}|skin={SkinTone}{(NamesRace ? "|accent=" + AccentTone.ToString(CultureInfo.InvariantCulture) : "")}|hair={HairTone}|under={UnderlayerTint}|muted={(Muted ? 1 : 0)}")
-           + "|pieces=" + string.Join(",", Pieces.Select(p => p.KeyText()));
+           + "|pieces=" + string.Join(",", Pieces.Select(p => p.KeyText()))
+           + (ModsHash is { } mods ? "|mods=" + mods.ToString("x16", CultureInfo.InvariantCulture) : "");
+
+    /// <summary>
+    /// The modifier stack's segment of <see cref="MeshText"/> (FOLD_IN 3.3 item 4, task VS2m): the hash of what the stack
+    /// moved on this look's worn pieces, or null when every resolution was identity. Written as
+    /// <c>|mods=&lt;16 hex digits&gt;</c> after the pieces, the same text as <c>ModifierHash.Segment</c>, and ONLY when
+    /// non-null - the rule BodyRecipe.SharpDeg (null default) and HeldLook's Grammar &gt; 0 already use - so a look the
+    /// stack left alone, which is every look until the armor adapter (VS3a) sets this, keeps its MeshText, MeshKey and
+    /// Hash byte for byte and every <c>[peoplehash]</c> line equals JC4's. In MeshText, not FullText alone, because a
+    /// stack row moves a value baked into the worn mesh (a finish, a film, a bulk step), so two looks that differ only
+    /// there are two meshes. An init property, not a positional field, for the reason <see cref="LookPiece.Tier"/> gives:
+    /// every existing constructor call reads null. Build it with <see cref="ModsHashOf"/>.
+    /// </summary>
+    public ulong? ModsHash { get; init; }
+
+    /// <summary>
+    /// The <see cref="ModsHash"/> of a look's resolutions, in the caller's fixed order (the pieces' sorted order): null
+    /// when every one is identity, so a look with no moved value writes no segment; otherwise FNV-1a 64 over each
+    /// non-identity resolution's position and canonical text, the text behind its length so the stream parses one way
+    /// only (PeopleCacheKey's rule: without the length, a character moved from one piece's text to the next would hash
+    /// alike), and the position so one moved value on the gauntlet and the same on the boot are two keys.
+    /// </summary>
+    public static ulong? ModsHashOf(IEnumerable<Modifiers.Resolution> resolutions)
+    {
+        ArgumentNullException.ThrowIfNull(resolutions);
+        var sb = new System.Text.StringBuilder();
+        var i = 0;
+        foreach (var r in resolutions)
+        {
+            if (!r.Identity)
+                sb.Append(i.ToString(CultureInfo.InvariantCulture)).Append(':')
+                  .Append(r.CanonicalText.Length.ToString(CultureInfo.InvariantCulture)).Append(':')
+                  .Append(r.CanonicalText).Append(';');
+            i++;
+        }
+        return sb.Length == 0 ? null : LookHash.Fnv1a64(sb.ToString());
+    }
 
     /// <summary><see cref="MeshText"/> plus the splay, the wings' rest yield (revision 3, only when it is not zero,
     /// so a wingless look's text is unchanged), the held items, the flair, the mark and the dev marker. The wing yield
@@ -141,6 +213,14 @@ public sealed class LookRecipe
 
     public ulong MeshKey => LookHash.Fnv1a64(MeshText());
     public ulong Hash => LookHash.Fnv1a64(FullText());
+
+    /// <summary>
+    /// The layered look this recipe wears (spec 4.8; SC-A0's note for AR1b), or null for a look with no layered piece: a
+    /// NON-canonical, derived field, read from the finished pieces' <see cref="LookPiece.Source"/> (LookOutfit set the one
+    /// resolved look on every layered piece), never stored a second time, in no FullText, MeshKey or Hash. The engine
+    /// reads each piece's instance through <see cref="LayeredLook.ByPiece"/>, never by re-composing.
+    /// </summary>
+    public LayeredLook? Layered => Pieces.Select(p => p.Source?.Look).FirstOrDefault(l => l is not null);
 }
 
 /// <summary>
@@ -276,6 +356,121 @@ internal static class LookOutfit
     internal static IReadOnlyList<LookPiece> Finish(IEnumerable<LookPiece> candidates, string race, string build, LookContext ctx,
                                                     string? head = null, IReadOnlyDictionary<string, SlotMaterials>? slotMaterials = null)
     {
+        // Revision 4 (AR1b): a look that wears a layered piece takes the layered branch; every other look runs the
+        // revision-3 steps exactly as before (the same calls on the same list), so every legacy look is byte-equal.
+        // WHY A BRANCH INSIDE, NOT A NEW OVERLOAD: four reflection sites reach this method by name and arity (fact 160,
+        // RV4R2-20), so its signature never changes and no second method of this name is added.
+        var all = candidates as IReadOnlyList<LookPiece> ?? candidates.ToList();
+        if (all.Any(p => p.Source is not null)) return FinishLayered(all, race, build, ctx, head, slotMaterials);
+        return FinishCore(all, race, build, ctx, head, slotMaterials, null, null);
+    }
+
+    /// <summary>
+    /// Spec 4.8's LookOutfit.Finish for layered pieces (AR1b): every slot's composed outfit is resolved ONCE
+    /// (<see cref="GearLayers.Resolve"/>: ResolveSlots, then derived and semantic visibility), each present layered piece
+    /// gets its placement in Param (<see cref="LayerPlacementOf"/>: the theta keys per loft station, the hinges, the hem
+    /// parts and the detail hash; NO exposure, D177) and carries the resolved look; a layered piece the look hides is
+    /// dropped. The revision-3 pieces the look still wears (hair, beard, the race's features, the faction emblems, the
+    /// accessories, a placeholder) run the revision-3 steps, with the layered hiders' kit targets hidden (a hood worn up
+    /// hides hair) and their seats standing on the layered surface (D183: an emblem sits on the tabard, never inside a
+    /// cuirass). Internal under its own name, so none of the four reflection sites can see it (RV4R2-20).
+    /// </summary>
+    internal static IReadOnlyList<LookPiece> FinishLayered(IReadOnlyList<LookPiece> all, string race, string build, LookContext ctx,
+                                                           string? head, IReadOnlyDictionary<string, SlotMaterials>? slotMaterials)
+    {
+        var catalog = ctx.Layers as GearLayersCatalog
+                      ?? throw new InvalidOperationException("a layered piece reached LookOutfit.Finish without a loaded GearLayersCatalog in the context");
+        var cfg = catalog.Config;
+        var outfits = new List<LayeredOutfit>();
+        foreach (var p in all)
+            if (p.Source is { } src && !outfits.Any(o => ReferenceEquals(o, src.Outfit))) outfits.Add(src.Outfit);
+        var look = GearLayers.Resolve(outfits, cfg);
+        var layered = new List<LookPiece>();
+        foreach (var p in all)
+        {
+            if (p.Source is not { } src || layered.Any(q => q.PieceId == p.PieceId)) continue;
+            if (look.ByPiece(p.PieceId) is not { } inst) continue;
+            layered.Add(p with
+            {
+                Param = LayerPlacementOf(inst, look, cfg).Format(),
+                Ply = inst.Ply,
+                Source = new LayerSource(src.Outfit, inst, look),
+            });
+        }
+        var legacy = FinishCore(all.Where(p => p.Source is null).ToList(), race, build, ctx, head, slotMaterials, look,
+                                StrataPlacer.SemanticKitTargets(look, cfg));
+        return Sort(legacy.Concat(layered), ctx.Kit.VisualSlots);
+    }
+
+    /// <summary>
+    /// What a layered piece's recipe carries (spec 4.8; RA fixes 3, 5, 15; request AR/2 and AR/4, served by ARfix2): the
+    /// loft stations every kind stands on, each hang side's hinge offset, the hem parts, and the hash of both detail lists.
+    /// Own-outfit data plus what lies UNDER the asset (which the asset must stand on), never exposure (D177). Everything
+    /// the builder needs about what lies beneath reaches it here, because <c>LayerBuilder.BuildForms</c> has no look (D177,
+    /// the piece key). The rules, each StrataPlacer's (one home, beside the algebra):
+    /// <list type="bullet">
+    /// <item>a shell, patch, cop, head shell, band or lame stack: EVERY station (<see cref="StrataPlacer.Stations"/>), round
+    /// stack or not, each keyed by <see cref="StrataPlacer.EnvelopeKeys"/> over its window to the neighbouring stations.
+    /// Before, the writer cleared the stations when no key varied with theta, but a round stack is not a bare one (the
+    /// hauberk over a round arming coat stands at 0.026, not 0.010 over skin), and it wrote none for a band (a belt over
+    /// bare skin is buried in the coat) or a lame stack. The builder writes a shell's theta keys only where they vary, so a
+    /// round stack still meshes with no <c>thetaT</c>;</item>
+    /// <item>a hang: one station on its hanger's part at the hanger's LOWER EDGE (<see cref="StrataPlacer.HangerEdge"/>),
+    /// its keys the t UNDER the hang there (<see cref="StrataPlacer.TClear"/> at the hang's ord and ply; the builder's
+    /// <c>LayerThickness.Under</c> reads a hang's keys so), so the panel's top tucks under its hanger and seals on the stack
+    /// below it (C-3) instead of on the row's authored top;</item>
+    /// <item>a strap or a drape: a station at every point the builder seats it at (<see cref="StrataPlacer.SeatStations"/>),
+    /// so a flank strap lies on the cuirass, never at skin level inside it;</item>
+    /// <item>a hang's hinges: <see cref="StrataPlacer.HingeOffset"/> per side (D72's stack under the panel, and request
+    /// AR/4's reach of every lower hang beside it, so the tassets clear the mail skirt).</item>
+    /// </list>
+    /// LayerBuilderTests.WriterAgrees types this equal to AR2a's bench (LayeredBench.Placement), the contract the builder
+    /// is tested against.
+    /// </summary>
+    internal static LayerPlacement LayerPlacementOf(LayerInstance inst, LayeredLook look, GearLayersConfig cfg)
+    {
+        var stations = new List<ThetaStation>();
+        if (inst.Kind is "shell" or "patch" or "cop" or "headShell" or "band" or "lames")
+            foreach (var group in StrataPlacer.Stations(inst, cfg).GroupBy(x => x.Part, StringComparer.Ordinal))
+            {
+                var ss = group.Select(x => x.S).ToList();
+                // One cache of the stack under the asset per part: neighbouring windows share their ends.
+                var grid = new Dictionary<(double S, double Theta), double>();
+                for (var i = 0; i < ss.Count; i++)
+                    stations.Add(new ThetaStation(group.Key, ss[i],
+                        StrataPlacer.EnvelopeKeys(look, inst, group.Key, ss[i], i > 0 ? ss[i - 1] : ss[i], i + 1 < ss.Count ? ss[i + 1] : ss[i], cfg, grid)));
+            }
+        if (inst.Kind == "hang" && StrataPlacer.HangerEdge(look, inst) is { } edge)
+        {
+            var step = cfg.Layering.Sector.ThetaStepDeg;
+            var keys = Enumerable.Range(0, (int)Math.Round(360 / step))
+                .Select(k => (k * step, StrataPlacer.TClear(look, edge.Part, edge.S, k * step, inst.Ord, inst.Ply))).ToList();
+            stations.Add(new ThetaStation(edge.Part, edge.S, keys));
+        }
+        if (inst.Kind is "strap" or "drape") stations.AddRange(StrataPlacer.SeatStations(look, inst, cfg));
+        var hinges = new List<(double, double)>();
+        if (inst.Kind == "hang" && inst.Params["sides"] is JsonArray sides)
+            foreach (var node in sides)
+            {
+                if (node is not JsonValue v || !GradeRung.TryNumber(v, out var side)) continue;
+                hinges.Add((side, StrataPlacer.HingeOffset(look, inst, side, cfg)));
+            }
+        var text = string.Join("\n", inst.Details.Select(ArmorSentence.CallText)) + "\n#\n"
+                   + string.Join("\n", inst.EdgeKit.Select(ArmorSentence.CallText));
+        return new LayerPlacement(stations, hinges, inst.HemParts.OrderBy(h => h, StringComparer.Ordinal).ToList(),
+                                  LookHash.Fnv1a64(text));
+    }
+
+    /// <summary>
+    /// Revision 3's steps (spec 4.4 step 4, 4.5 step 8), the body <see cref="Finish(IEnumerable{LookPiece}, string, string, LookContext, string?, IReadOnlyDictionary{string, SlotMaterials}?)"/>
+    /// has always run. With a layered look (AR1b, only on the layered branch): <paramref name="kitTargets"/>, the layered
+    /// hiders' kit targets, are hidden among the kit pieces too, and every seat stands on the outermost surface of the
+    /// layered look as well as of the kit pieces (<see cref="Placer"/>). With neither, it is exactly the old body.
+    /// </summary>
+    private static IReadOnlyList<LookPiece> FinishCore(IReadOnlyList<LookPiece> candidates, string race, string build, LookContext ctx,
+                                                       string? head, IReadOnlyDictionary<string, SlotMaterials>? slotMaterials,
+                                                       LayeredLook? layeredLook, IReadOnlyList<string>? kitTargets)
+    {
         var kit = ctx.Kit;
         if (!LookRace.IsValid(kit, race)) race = KitCatalog.Planoman;
         var block = LookRace.Block(kit, race);
@@ -283,12 +478,19 @@ internal static class LookOutfit
         if (block?.Fit is { } fit) unique = Unique(Replace(unique, fit, kit, slotMaterials));
 
         var hidden = HiddenAmong(kit, unique.Select(p => p.PieceId), block?.Fit?.Hide);
+        if (kitTargets is { Count: > 0 })
+        {
+            var more = new HashSet<string>(hidden, StringComparer.Ordinal);
+            foreach (var p in unique)
+                if (kit.Pieces.TryGetValue(p.PieceId, out var kp) && kitTargets.Any(t => KitCatalog.Matches(t, kp))) more.Add(p.PieceId);
+            hidden = more;
+        }
         var kept = unique.Where(p => !hidden.Contains(p.PieceId)).ToList();
 
         var heads = RaceTree.HeadsOf(kit, race);
         var lookHead = head is not null && heads.Contains(head, StringComparer.Ordinal) ? head : heads.Count > 0 ? heads[0] : kit.Player.Head;
         var present = kept.Where(p => kit.Pieces.ContainsKey(p.PieceId)).Select(p => kit.Pieces[p.PieceId]).ToArray();
-        var placer = new Placer(present, race, build, lookHead, ctx);
+        var placer = new Placer(present, race, build, lookHead, ctx) { Layered = layeredLook };
         var withParams = kept.Select(p => kit.Pieces.TryGetValue(p.PieceId, out var kp) ? p with { Param = placer.ParamOf(kp) } : p);
 
         return Sort(withParams, kit.VisualSlots);
@@ -409,8 +611,23 @@ internal static class LookOutfit
         return held.OrderBy(h => Rank(h.Hand)).ThenBy(h => h.Family, StringComparer.Ordinal).ToArray();
     }
 
-    /// <summary>A placement value as it goes into a key: rounded to 0.001 and never "-0.000".</summary>
+    /// <summary>A placement value as it goes into a key: rounded to 0.001 and never "-0.000". The legacy kit's Param
+    /// (<c>ParamOf</c>), a coverage's text and the layered structure key read it; the LAYERED placement text reads
+    /// <see cref="PL"/>.</summary>
     public static string P(double v) => (Math.Round(v, 3, MidpointRounding.AwayFromZero) + 0.0).ToString("0.000", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// A LAYERED placement value as it goes into a layered piece's Param (<see cref="LayerPlacement.Format"/>) and a dome's
+    /// written centre: rounded to 0.00001 and written with at least three decimals and at most five (<c>0.000##</c>), never
+    /// "-0.000". WHY FIVE (W4, PLAN review4 2.1 "parameters print at 4-5 decimals"): the thin method's steps are
+    /// 0.002-0.006 (PROPOSAL 3.3), and at three decimals a key rounds by up to 0.0005, a quarter of the thinnest step, so
+    /// review3's thin settings flattened (PROPOSAL RC3: "placement keys at three decimals flattened"; a 0.0035 stack
+    /// written 0.004). At five the error is at most 0.000005, a quarter of a percent of that step. WHY "AT LEAST THREE":
+    /// every value on the old 0.001 grid is written byte for byte as before, so a Param moves only where a value really
+    /// had digits past the third. WHY NOT <see cref="P"/>: P is also the legacy kit's Param, whose bytes the Legacy
+    /// switch keeps (the people hash at Legacy), and a key text other rows own.
+    /// </summary>
+    public static string PL(double v) => (Math.Round(v, 5, MidpointRounding.AwayFromZero) + 0.0).ToString("0.000##", CultureInfo.InvariantCulture);
 
     /// <summary>
     /// The race's body as Compose builds it, without step 6 (the build): G deep-copied, then the race's delta, hang,
@@ -441,6 +658,37 @@ internal static class LookOutfit
         private readonly LegGeometry _leg;
         private readonly CanonMap _canon;
         private readonly KitRestLeg? _restLeg;
+
+        /// <summary>
+        /// The layered look the seats also stand on (AR1b, D183), or null on every legacy look (then every value below is
+        /// computed exactly as before). A seated part (a faction emblem, an accessory, the Solteria's wing mount) reads
+        /// the larger of the kit pieces' t_out and the layered look's (<see cref="StrataPlacer.TClear"/> over every
+        /// stratum and ply, at the seat's canonical s and the angle its <c>dir</c> faces), so an emblem sits on the
+        /// tabard and never inside a cuirass, and on a plate's ridges, never between them (request AR/3, ARfix2).
+        /// </summary>
+        public LayeredLook? Layered { get; init; }
+
+        /// <summary>The layered t_out under a seat over [s0, s1] (canonical s, as the coverage is authored) facing
+        /// <paramref name="theta"/>: the largest at the span's ends and at every 0.01 between (the layered keys are
+        /// piecewise smooth, so a fine fixed grid of the canonical span is deterministic and close); 0 with no layered
+        /// look.</summary>
+        private double LayeredTOut(string part, double s0, double s1, double theta)
+        {
+            if (Layered is null) return 0;
+            var best = 0.0;
+            var n = Math.Max(1, (int)Math.Ceiling((s1 - s0) / 0.01));
+            for (var k = 0; k <= n; k++)
+                best = Math.Max(best, StrataPlacer.TClear(Layered, part, s0 + (s1 - s0) * k / n, theta, StrataPlacer.AllStrata, 0));
+            return best;
+        }
+
+        /// <summary>The angle a seat's <c>dir</c> faces round its part (spec 3.8.1: torso 0 front, 90 right, 180 back, 270
+        /// left; a limb's outer face 90): a word, or the direction vector's angle in the xz plane.</summary>
+        private static double ThetaOf(string dirWord, KitVec dir) => dirWord switch
+        {
+            "front" => 0, "right" or "out" or "outer" => 90, "back" => 180, "left" or "in" or "inner" => 270,
+            _ => (Math.Atan2(dir.Z, dir.X) * 180 / Math.PI + 360) % 360,
+        };
 
         public Placer(KitPiece[] present, string race, string build, string head, LookContext ctx)
         {
@@ -523,7 +771,9 @@ internal static class LookOutfit
                     case KitFormKind.Pad or KitFormKind.Part when f.Place is { Mode: "seat" } seat:
                     {
                         var part = Resolve(seat.Target, p);
-                        values.Add(TOut(part, S(p, part, seat.S0), S(p, part, seat.S1), p.Layer));
+                        var t = TOut(part, S(p, part, seat.S0), S(p, part, seat.S1), p.Layer);
+                        if (Layered is not null) t = Math.Max(t, LayeredTOut(part, seat.S0, seat.S1, ThetaOf(seat.DirWord, seat.Dir)));
+                        values.Add(t);
                         break;
                     }
                     case KitFormKind.Part when f.Place is null && !f.PartKind.StartsWith("gen:", StringComparison.Ordinal)

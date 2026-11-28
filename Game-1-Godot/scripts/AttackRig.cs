@@ -4,6 +4,10 @@ using Game1.Core.Combat;
 using Game1.Core.Combat.Sweep;
 using Game1.Core.Content;
 using Game1.Core.Data;
+// The held item's working edge (people spec 5.14.3, D146), aliased rather than importing Game1.Core.Looks whole: that
+// namespace carries the people and gear vocabulary, and this file names one record of it, so one name can collide
+// with nothing here.
+using HeldEdge = Game1.Core.Looks.HeldEdge;
 
 namespace Game1.Godot;
 
@@ -341,6 +345,37 @@ public sealed class RigOrnament
     /// <summary>Where along that stroke, 0 to 1.</summary>
     public float AnchorT = 1f;
 
+    /// <summary>
+    /// THE HELD ITEM'S EDGE, ONE PLACE PER ORNAMENT (people spec 5.14.3, D62 as amended by D146; WE4). Empty - the
+    /// default, and the only value an enemy, a skill or a capsule-mode rig ever carries - means today's single anchor:
+    /// every instance is shed at <see cref="AnchorT"/>, which is what stacked a graded sword's glyphs within about 0.14
+    /// tiles of its tip (WEAPON_INTEGRATION_SPEC A.4 item 1).
+    ///
+    /// With a <see cref="HeldEdge"/> passed, entry i is ornament i's place on <see cref="AnchorStroke"/> (the part that
+    /// cuts) in <see cref="AnchorT"/>'s own unit - a FRACTIONAL SAMPLE INDEX divided by (stroke count - 1), so index =
+    /// t * (Count - 1) for every stroke kind, rings included; on <see cref="AnchorStroke"/> -1, the carrier's own live
+    /// edge, it is the fraction of that straight line from the grip to the reach - with Count entries, ordered from the grip outward. The
+    /// places are spaced EVENLY BY RADIAL DISTANCE FROM THE GRIP over the stroke span that maps onto the model's
+    /// [<see cref="EdgeFrom"/>, <see cref="EdgeTo"/>], never by fraction of the stroke: an axe's bit is an arc, and a
+    /// fraction of an arc is not a fraction of the axe.
+    /// </summary>
+    public float[] EdgeT = Array.Empty<float>();
+
+    /// <summary>The model span the places honour, in the held model's own fractions of grip-to-tip (D146). Zero and zero
+    /// without an edge.</summary>
+    public float EdgeFrom, EdgeTo;
+
+    /// <summary>
+    /// The shed glyph's HALF-SIZE in tiles, from the held model's length (D62: "sized by the class's model length").
+    /// 0 - the default - means the renderer's own sizing (today's: the word's authored scale held inside the carrier's
+    /// mote bounds). A longer item sheds larger glyphs and a knife smaller ones; tier never enters (D120: tier is
+    /// quality, and an ornament grown by tier would be bulk), and grade still speaks only through <see cref="Count"/>.
+    /// </summary>
+    public float Size;
+
+    /// <summary>True when the places came from a held edge (<see cref="EdgeT"/> is populated).</summary>
+    public bool OnEdge => EdgeT.Length > 0;
+
     public bool Any => Count > 0 && Word.Length > 0;
 
     /// <summary>This limb sheds nothing. A fresh instance rather than a shared one, for the reason
@@ -467,6 +502,30 @@ public sealed class RigPlan
     /// and on the miss rig, which declares [CORE] None so the body substitutes a Brace (5.7.4)
     /// rather than acting out a verb nobody authored.</summary>
     public StrikeStyle Style;
+
+    /// <summary>
+    /// The named shared constructions this row was built from (<c>Blade</c>, <c>Guard</c>, <c>Haft</c>, <c>Lance</c>,
+    /// <c>GroundRing</c>), distinct and ordinally sorted; empty for a row that called none. The weapon rows are the
+    /// one place the swing effect and the solid held item describe the same object, and these names are what
+    /// <see cref="AttackRig.ConstructionParts"/> ties to the held grammar's chassis words, so a lint can hold the two
+    /// together (<c>RigConstructionsHaveStations</c>, people spec 5.14.3). Presentation bookkeeping only: outside
+    /// <see cref="StructureKey"/>, the sentence and the T34 golden, so recording it moved no rig.
+    /// </summary>
+    public string[] Constructions = Array.Empty<string>();
+
+    /// <summary>
+    /// The stroke that IS the part that cuts (D146: "ornaments shed from the part that cuts: the blank, the bit's span,
+    /// the head, the point, the focus"), or -1 when the row declared none (bare hands, every creature row and
+    /// humanoid_overhead). The two humanoid rows built from the shared Blade and Lance constructions, humanoid_swing and
+    /// humanoid_thrust, mark theirs because the construction does; an enemy never reads it, since an enemy never takes
+    /// an edge (For's gate). A held edge sheds from it; without an edge nothing reads it.
+    /// </summary>
+    public int CutStroke = -1;
+
+    /// <summary>The held grammar's slot word for <see cref="CutStroke"/> (<c>blank</c>, <c>bit</c>, <c>head</c>,
+    /// <c>point</c>, <c>focus</c>, <c>limbs</c>), "" when none: the word the construction lint checks on the class's
+    /// chassis, so the effect cannot shed from a part the solid item does not have.</summary>
+    public string CutPart = "";
 
     /// <summary>Non-null when the plan is a miss: what failed, in words a warning can print.</summary>
     public string? MissReason;
@@ -798,9 +857,20 @@ public static class AttackRig
 
     /// <summary>
     /// Derive the limb for one carrier. Called once, at Show.
+    ///
+    /// <paramref name="edge"/> (people spec 5.14.3, D146, replacing D62's ornament float; WE4) is the composed held
+    /// item's working edge. NULL - the default, and what every enemy, skill and capsule-mode caller passes by passing
+    /// nothing - runs every statement exactly as before, byte for byte (T34, the ATTACKFX_DUMP and SKILLFX_DUMP
+    /// captures): no field of the plan reads it. Only SweptAttack passes one, for a WeaponFx spec while
+    /// PeopleMode.Enabled (WE6), and then it moves the ORNAMENT'S PLACES AND SIZE AND NOTHING ELSE: the strokes, the
+    /// samples, the bands, the amplitudes, the structure key, the word, the count and the rate are the edge-less plan's,
+    /// so a better sword still reads as more of the same ornament (D18) and a held item can never change what the
+    /// limb IS. An edge handed to a rig that is not a player weapon's is ignored with a notice (the enemy rigs are
+    /// byte-identical by contract, T34, whatever a caller does); an edge with impossible numbers is a marked failure,
+    /// the rule this method already applies to a degenerate force profile.
     /// </summary>
     public static RigPlan For(StrikeIdentity? id, SweepSpec spec, ForceProfile force,
-                              VisualRow row, ShapeProfile shape)
+                              VisualRow row, ShapeProfile shape, HeldEdge? edge = null)
     {
         var cfg = Config;
 
@@ -845,8 +915,28 @@ public static class AttackRig
                         $"windup {id.ShippedWindupMs}ms active {id.ActiveMs}ms " +
                         $"recovery {id.RecoveryMs}ms damage x{id.DamageMult}");
 
+        // THE HELD EDGE'S TWO GATES, after every check above so a miss for a bad name or bad timings still wins and
+        // says what it always said. A rig that is not a player weapon's never takes an edge: the enemy rig golden
+        // (T34) is a contract about the PLAN, so it must hold even against a caller that hands an enemy an edge by
+        // mistake. That is not a failure of the rig - the limb is exactly the creature's - so it draws as authored and
+        // says once what it dropped. Impossible numbers are the caller's bug and draw the marked failure, the same
+        // posture as the degenerate force profile: a NaN or an inverted span silently clamped into "some span" would
+        // place the glyphs plausibly and wrongly, which is the failure this file exists to refuse.
+        string? edgeNotice = null;
+        if (edge is not null && !id.Key.StartsWith(PlayerStrikes.WeaponKeyPrefix, StringComparison.Ordinal))
+        {
+            edgeNotice = $"[rig] '{id.Key}' was handed a held edge (length {edge.Length:0.###}, " +
+                         $"{edge.EdgeFrom:0.###}-{edge.EdgeTo:0.###}); only a player weapon rig takes one (D146), " +
+                         "so it was ignored and the rig is drawn as authored.";
+            edge = null;
+        }
+        if (edge is not null && EdgeProblem(edge) is { } bad)
+            return Miss(cfg, id, force, shape,
+                        $"degenerate held edge for '{id.Key}' (source '{id.IdentitySalt}'): {bad} - " +
+                        $"length {edge.Length} span {edge.EdgeFrom}-{edge.EdgeTo}");
+
         // STAGES 4-7 happen inside the builder, in that order.
-        var build = new RigBuild(cfg, id, spec, force, row, shape, material);
+        var build = new RigBuild(cfg, id, spec, force, row, shape, material, edge);
         gesture(build);
 
         // A mount no carrier kind publishes. FIELD is a rim placement and only a Disc has a rim; the
@@ -859,8 +949,74 @@ public static class AttackRig
                         $"publishes, but this carrier compiled as {spec.Kind} (source " +
                         $"'{id.IdentitySalt}')");
 
-        return build.Finish();
+        var plan = build.Finish();
+        if (edgeNotice is not null) plan.Notice = plan.Notice is null ? edgeNotice : plan.Notice + " " + edgeNotice;
+        return plan;
     }
+
+    // ---- the held edge (people spec 5.14.3, D146; WE4) ---------------------------------------------------------
+
+    /// <summary>
+    /// The glyph's half-size per tile of the held model's length (D62: ornaments "sized by the class's model length").
+    /// 0.05 puts the shipped sword_1h (0.95 tiles) at a 0.0475-tile half - a glyph about a tenth of the blade across,
+    /// inside the 0.025-0.16 band the renderer already holds its motes in - so the sword's glyphs read as the same
+    /// size class they did before the edge existed, and only the knife and the greatsword move away from it, in the
+    /// direction their silhouettes already say. One number for every class, because a per-class size table would be
+    /// a second copy of the class lengths, which weapon-parts-*.json already owns.
+    /// </summary>
+    public const float EdgeOrnamentHalfPerLength = 0.05f;
+
+    /// <summary>
+    /// The smallest radial span, in limb units, over which ornaments are spread. Below it the edge maps onto a point of
+    /// the cutting part (a bow's limbs sit on one radius from the grip; a span that misses the part leaves nothing), and
+    /// spacing "evenly" over nothing would stack every glyph in one place - the very defect the edge exists to fix
+    /// (WEAPON_INTEGRATION_SPEC A.4 item 1). Such a plan keeps today's anchor and says why.
+    /// </summary>
+    public const float MinEdgeSpan = 1e-3f;
+
+    /// <summary>The slack on a held edge's bounds: HeldGrammar rounds its fractions to 1e-4 (HeldGrammar.Round), so an
+    /// edge that reaches the tip may print 1.0001 and is still the tip.</summary>
+    private const float EdgeSlack = 1e-3f;
+
+    /// <summary>
+    /// Why a held edge is unusable, or null when it is usable: every number finite, a positive length, and a span
+    /// inside the model with its ends in order (D146's fractions of grip-to-tip).
+    /// </summary>
+    public static string? EdgeProblem(HeldEdge edge)
+    {
+        ArgumentNullException.ThrowIfNull(edge);
+        if (!float.IsFinite(edge.Length) || !float.IsFinite(edge.EdgeFrom) || !float.IsFinite(edge.EdgeTo))
+            return "a number is not finite";
+        if (edge.Length <= 0f) return "the length is not positive";
+        if (edge.EdgeFrom < -EdgeSlack || edge.EdgeTo > 1f + EdgeSlack)
+            return "the span leaves the model (fractions of grip-to-tip run 0 to 1)";
+        if (edge.EdgeTo - edge.EdgeFrom <= 0f) return "the span is empty or inverted";
+        return null;
+    }
+
+    /// <summary>
+    /// WHAT EACH NAMED CONSTRUCTION IS ON THE HELD ITEM: the held grammar's chassis words (a station, a slot or a
+    /// published anchor) it draws, as a list of requirements, each satisfied by ANY of its words. The weapon rows
+    /// already share these constructions with the chassis's vocabulary (people spec fact 143), and this table is the
+    /// one place that says so in code, so <c>RigConstructionsHaveStations</c> (spec 5.14.3, T77's moved case) can hold
+    /// every <c>weapon:&lt;class&gt;</c> row to its class's chassis: rename a slot, or move a class to a chassis with no
+    /// guard, and the swing that still draws one goes red instead of drifting from the object it decorates.
+    ///
+    /// <c>Haft</c> names two words because the grammar names one part two ways - <c>haft</c> on the hafted chassis,
+    /// <c>shaft</c> on the pole (the staff) - and it is the same shaft in the hand. <c>Lance</c> is a shaft with a point
+    /// riding its tip, so it requires both. <c>GroundRing</c> requires nothing: it draws the GROUND answering a landed
+    /// mass, not a part of the item, and inventing a chassis word for it would be the fourth vocabulary this file
+    /// refuses to author.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, IReadOnlyList<IReadOnlyList<string>>> ConstructionParts =
+        new Dictionary<string, IReadOnlyList<IReadOnlyList<string>>>(StringComparer.Ordinal)
+        {
+            ["Blade"] = new[] { new[] { "blank" } },
+            ["Guard"] = new[] { new[] { "guard" } },
+            ["Haft"] = new[] { new[] { "haft", "shaft" } },
+            ["Lance"] = new[] { new[] { "shaft" }, new[] { "point" } },
+            ["GroundRing"] = Array.Empty<IReadOnlyList<string>>(),
+        };
 
     // ---- loud answers --------------------------------------------------------------------------
 
@@ -1230,8 +1386,18 @@ public static class AttackRig
         private BodySocket[]? _socketPrefs;
         private StrikeStyle _style;
 
+        /// <summary>The held item's edge (D146), null on every rig that is not a player weapon's in mesh mode. Read by
+        /// BuildOrnament alone, and only after every stroke exists, so nothing a row builds can depend on it.</summary>
+        private readonly HeldEdge? _edge;
+
+        /// <summary>The named constructions the row called (see <see cref="RigPlan.Constructions"/>).</summary>
+        private readonly SortedSet<string> _constructions = new(StringComparer.Ordinal);
+
+        private int _cutStroke = -1;
+        private string _cutPart = "";
+
         internal RigBuild(RigConfig cfg, StrikeIdentity id, SweepSpec? spec, ForceProfile force,
-                          VisualRow? row, ShapeProfile shape, RigMaterial mat)
+                          VisualRow? row, ShapeProfile shape, RigMaterial mat, HeldEdge? edge = null)
         {
             _cfg = cfg;
             _id = id;
@@ -1240,6 +1406,7 @@ public static class AttackRig
             _row = row;
             _shape = shape;
             _mat = mat;
+            _edge = edge;
             _seed = new StableSeed(id.SeedKey);
         }
 
@@ -1292,6 +1459,36 @@ public static class AttackRig
         internal void LateralScale(float k) => _lateralScale = k;
 
         internal void NoOrnament() => _noOrnament = true;
+
+        /// <summary>Record that the row is built from a named shared construction (<see cref="RigPlan.Constructions"/>).
+        /// A name with no <see cref="ConstructionParts"/> row throws: the lint that holds the rows to the chassis can
+        /// only see names the table knows, so an unlisted construction would be a part of the swing no check reads.
+        /// The throw lands in the rig tests, which build all 37 rows.</summary>
+        internal void Construction(string name)
+        {
+            if (!ConstructionParts.ContainsKey(name))
+                throw new InvalidOperationException(
+                    $"construction '{name}' (row '{_id.Key}') has no AttackRig.ConstructionParts row");
+            _constructions.Add(name);
+        }
+
+        /// <summary>
+        /// Mark the stroke just added as THE PART THAT CUTS (D146), named by its held-grammar slot word: the stroke a
+        /// held edge sheds its ornaments from. It records a word and an index and draws nothing, so a row that calls it
+        /// is byte-identical to one that does not. One per row: a second call throws, for the reason
+        /// <see cref="Socket"/> gives - the edge would shed from whichever call ran last, and nobody reading the row
+        /// could tell which.
+        /// </summary>
+        internal void Cuts(string part)
+        {
+            if (_strokes.Count == 0)
+                throw new InvalidOperationException($"row '{_id.Key}' marks a cutting part before adding a stroke");
+            if (_cutStroke >= 0)
+                throw new InvalidOperationException(
+                    $"row '{_id.Key}' marks its cutting part twice ('{_cutPart}', then '{part}'); each row marks one");
+            _cutStroke = _strokes.Count - 1;
+            _cutPart = part;
+        }
 
         /// <summary>
         /// Declare where on a body this limb roots and which body degree of freedom carries it (spec
@@ -1540,6 +1737,9 @@ public static class AttackRig
                 // would root an undeclared row somewhere and hide the omission the rig tests look for.
                 SocketPrefs = _socketPrefs ?? Array.Empty<BodySocket>(),
                 Style = _style,
+                Constructions = _constructions.ToArray(),
+                CutStroke = _cutStroke,
+                CutPart = _cutPart,
             };
 
             // AMPLITUDE IS APPLIED ONCE, HERE. ForceProfile already decided and clamped the heft; a
@@ -1578,6 +1778,11 @@ public static class AttackRig
             }
 
             plan.Ornament = BuildOrnament();
+            // The held edge moves the ornament's places and size and nothing else, so it runs on the finished
+            // ornament, after every stroke is final (lag, width), and before the key and the sentence, which read the
+            // ornament's word and count - never its places - so the structure key is the edge-less plan's by
+            // construction. Its notice is held until the stroke budget below has had its say, then appended.
+            var edgeNotice = _edge is null ? null : PlaceOnEdge(plan, _edge);
             plan.StructureKey = BuildStructureKey(plan);
             plan.Sentence = BuildSentence(plan);
 
@@ -1593,8 +1798,182 @@ public static class AttackRig
                               "whole rather than trimmed - raise maxStrokes or re-author the row.";
             else if (ConfigWarning is not null)
                 plan.Notice = ConfigWarning;
+            if (edgeNotice is not null)
+                plan.Notice = plan.Notice is null ? edgeNotice : plan.Notice + " " + edgeNotice;
 
             return plan;
+        }
+
+        /// <summary>
+        /// THE ORNAMENT ON THE HELD ITEM'S EDGE (people spec 5.14.3; D62 as amended by D146; WE4). Returns a notice when
+        /// the edge cannot be honoured, else null; with no ornament to place (a NoOrnament row, a miss, a word with no
+        /// glyph) it does nothing at all, because grade cannot invent a family (D18) and neither can a held item.
+        ///
+        /// THE MAPPING, said once. The limb frame is the held item's frame: the grip is its origin (every weapon row
+        /// roots its strokes at x = 0, the socket the hand holds), and the item's TIP is the farthest the solid item
+        /// reaches from it - the outermost radial distance of the part that cuts and of the primary stroke, measured
+        /// at u = 1 (every drive at its terminal value: a spear's shaft fully extended), in the limb's own units,
+        /// before the renderer's single amplitude application (LateralK / VerticalK, which scale every ornament's
+        /// offset alike and so cannot reorder them). The model's fraction f of grip-to-tip is the radial distance
+        /// f * tip. The ground ring, the guard and every other stroke are not the item's reach, so they never stretch
+        /// the mapping.
+        ///
+        /// THE PLACES. The mapped span [EdgeFrom * tip, EdgeTo * tip] is clipped to the radial range the cutting
+        /// part actually covers, and the ornaments are spread EVENLY BY RADIAL DISTANCE over what is left: ornament i
+        /// at lo + (hi - lo) * (i + 0.5) / count, each half a step in from the span's ends so none sits on a boundary
+        /// it could round across. Each distance is then found on the cutting part where the part CROSSES it, solved
+        /// exactly on the segment rather than interpolated, so the point drawn is at that distance and not near it. A
+        /// curved part crosses one radius more than once - the bit's two horns, the head's two flanks, both sides of a
+        /// focus - and ornament i takes crossing (i mod crossings) in sample order, so the glyphs alternate across the
+        /// swing line the way an animator spreads accents over a silhouette that is symmetric about its own axis,
+        /// instead of piling every one onto whichever horn the samples reach first (the first picture of this placement
+        /// showed exactly that pile, WE4). A straight blade crosses each radius once, so it is a plain run from grip to
+        /// tip. Radial distance and not fraction of the stroke, because the two differ wherever
+        /// the part is not a straight line out from the hand - the axe's bit, the mace's head, the staff's focus -
+        /// which is exactly the case D146 was written for.
+        ///
+        /// When the edge maps onto less than <see cref="MinEdgeSpan"/> of the cutting part (it misses the part, or the
+        /// part sits on one radius from the grip, like a bow's limbs), spreading over nothing would stack every glyph on
+        /// one point, so the plan keeps TODAY'S anchor - never a plausible new one - and the notice says why.
+        /// </summary>
+        private string? PlaceOnEdge(RigPlan plan, HeldEdge edge)
+        {
+            var orn = plan.Ornament;
+            if (!orn.Any) return null;
+
+            // The part that cuts, else the primary stroke (a row with no declared cutting part still has a limb the
+            // eye follows), else the carrier's own live edge, which is a straight radial line from the grip to the
+            // reach: there radial distance and fraction coincide, so the places are the mapped fractions themselves.
+            var anchor = plan.CutStroke;
+            if (anchor < 0)
+                for (var i = 0; i < plan.Strokes.Length; i++)
+                    if (plan.Strokes[i].Primary) { anchor = i; break; }
+
+            var count = orn.Count;
+            var places = new float[count];
+            var size = edge.Length * EdgeOrnamentHalfPerLength;
+            if (anchor < 0)
+            {
+                var lo0 = Mathf.Clamp(edge.EdgeFrom, 0f, 1f);
+                var hi0 = Mathf.Clamp(edge.EdgeTo, 0f, 1f);
+                if (hi0 - lo0 < MinEdgeSpan)
+                    return $"[rig] '{_id.Key}': the held edge {edge.EdgeFrom:0.###}-{edge.EdgeTo:0.###} spans " +
+                           "nothing of the carrier's live edge; the ornament keeps its single anchor.";
+                for (var i = 0; i < count; i++) places[i] = lo0 + (hi0 - lo0) * (i + 0.5f) / count;
+                Commit(orn, -1, places, edge, size);
+                return null;
+            }
+
+            var stroke = plan.Strokes[anchor];
+            if (stroke.Count < 2)
+                return $"[rig] '{_id.Key}': the cutting part '{PartName(plan, anchor)}' is a single point, so the held " +
+                       "edge has no span to spread over; the ornament keeps its single anchor.";
+
+            var pts = new Vector3[stroke.Count];
+            var rhoMin = float.MaxValue;
+            var rhoMax = 0f;
+            for (var k = 0; k < stroke.Count; k++)
+            {
+                pts[k] = AtRest(plan, stroke, k);
+                var r = pts[k].Length();
+                rhoMin = Math.Min(rhoMin, r);
+                rhoMax = Math.Max(rhoMax, r);
+            }
+
+            // The item's tip: the farthest reach of the cutting part and of the primary stroke.
+            var tip = rhoMax;
+            foreach (var s in plan.Strokes)
+                if (s.Primary)
+                    for (var k = 0; k < s.Count; k++) tip = Math.Max(tip, AtRest(plan, s, k).Length());
+
+            var lo = Math.Max(edge.EdgeFrom * tip, rhoMin);
+            var hi = Math.Min(edge.EdgeTo * tip, rhoMax);
+            if (!(tip > 0f) || hi - lo < MinEdgeSpan)
+                return $"[rig] '{_id.Key}': the held edge {edge.EdgeFrom:0.###}-{edge.EdgeTo:0.###} of a " +
+                       $"{edge.Length:0.###}-tile item maps onto radial {edge.EdgeFrom * tip:0.###}-" +
+                       $"{edge.EdgeTo * tip:0.###}, and the cutting part '{PartName(plan, anchor)}' covers " +
+                       $"{rhoMin:0.###}-{rhoMax:0.###}: no span to spread over, so the ornament keeps its single anchor.";
+
+            for (var i = 0; i < count; i++)
+                places[i] = Crossing(pts, lo + (hi - lo) * (i + 0.5f) / count, i);
+            Commit(orn, anchor, places, edge, size);
+            return null;
+        }
+
+        private static void Commit(RigOrnament orn, int anchor, float[] places, HeldEdge edge, float size)
+        {
+            orn.AnchorStroke = anchor;
+            orn.EdgeT = places;
+            // AnchorT names the OUTERMOST place, so a consumer that reads the single anchor alone (today's renderer,
+            // until WE6 reads EdgeT) still sheds from the cutting part, inside the edge, rather than from a tip the
+            // edge has just said is not where the item cuts.
+            orn.AnchorT = places[^1];
+            orn.EdgeFrom = edge.EdgeFrom;
+            orn.EdgeTo = edge.EdgeTo;
+            orn.Size = size;
+        }
+
+        private static string PartName(RigPlan plan, int stroke)
+            => stroke == plan.CutStroke && plan.CutPart.Length > 0 ? plan.CutPart : "primary stroke";
+
+        /// <summary>A stroke's sample k in the limb frame at u = 1, through <see cref="RigPlan.TryLocal"/> - the
+        /// renderer's own channel arithmetic, not a second copy of it. A stroke gated off at u = 1 cannot be (appear
+        /// is below 1 by construction); if one ever were, its sample is the authored one plus its offsets.</summary>
+        private static Vector3 AtRest(RigPlan plan, in RigStroke s, int k)
+        {
+            if (plan.TryLocal(s, k, 1.0, out var x, out var y, out var z, out _)) return new Vector3(x, y, z);
+            var o = (s.First + k) * 4;
+            return new Vector3(plan.Samples[o] + s.OffX, plan.Samples[o + 2] + s.OffY, plan.Samples[o + 1] + s.OffZ);
+        }
+
+        /// <summary>
+        /// The place along the polyline (fractional sample index over Count - 1) of the polyline's crossing number
+        /// (<paramref name="pick"/> mod the crossing count) of the radius <paramref name="rho"/> from the grip, crossings
+        /// counted in sample order. A segment crosses when its ends straddle rho, or when its END sits on rho exactly
+        /// (and the first segment's start too), so a crossing on a shared sample is counted once, never twice. The
+        /// caller has clipped rho into the samples' own radial range, so at least one segment crosses and the distance
+        /// is continuous along it: the root exists. It is solved exactly, |A + a(B - A)| = rho, a quadratic in a,
+        /// taking the root nearest A, because the distance of an interpolated point is not the interpolated distance,
+        /// and "inside the span" is a claim about the point that is drawn.
+        /// </summary>
+        private static float Crossing(Vector3[] pts, float rho, int pick)
+        {
+            var last = pts.Length - 1;
+            var crossings = 0;
+            for (var k = 0; k < last; k++)
+                if (Crosses(pts, k, rho)) crossings++;
+            if (crossings == 0) return 1f;   // unreachable by the clip; the outermost sample is the honest end
+            var want = pick % crossings;
+            for (var k = 0; k < last; k++)
+            {
+                if (!Crosses(pts, k, rho)) continue;
+                if (want-- > 0) continue;
+                var a = pts[k];
+                var d = pts[k + 1] - a;
+                var qa = d.Dot(d);
+                float alpha;
+                if (qa < 1e-12f) alpha = 0f;
+                else
+                {
+                    var qb = 2f * a.Dot(d);
+                    var qc = a.Dot(a) - rho * rho;
+                    var disc = Math.Max(0f, qb * qb - 4f * qa * qc);
+                    var sq = Mathf.Sqrt(disc);
+                    var r1 = (-qb - sq) / (2f * qa);
+                    var r2 = (-qb + sq) / (2f * qa);
+                    alpha = r1 >= -1e-5f && r1 <= 1f + 1e-5f ? r1 : r2;
+                    alpha = Mathf.Clamp(alpha, 0f, 1f);
+                }
+                return (k + alpha) / last;
+            }
+            return 1f;
+        }
+
+        private static bool Crosses(Vector3[] pts, int k, float rho)
+        {
+            var ra = pts[k].Length() - rho;
+            var rb = pts[k + 1].Length() - rho;
+            return ra * rb < 0f || rb == 0f || (k == 0 && ra == 0f);
         }
 
         private RigOrnament BuildOrnament()
@@ -1689,6 +2068,12 @@ public static class AttackRig
 
             var declared = _declared.Count == 0 ? "UNDECLARED" : string.Join(" + ", _declared);
             var orn = plan.Ornament.Any ? $"{plan.Ornament.Word} x{plan.Ornament.Count}" : "none";
+            // Only a held edge adds to the sentence, and only an edge the plan honoured: the dump passes none, so its
+            // lines are byte-identical (ATTACKFX_DUMP), and a sentence that named an edge the plan dropped would lie.
+            if (plan.Ornament.OnEdge)
+                orn += string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $" on {(plan.Ornament.AnchorStroke >= 0 ? PartName(plan, plan.Ornament.AnchorStroke) : "live edge")} " +
+                    $"{plan.Ornament.EdgeFrom:0.00}-{plan.Ornament.EdgeTo:0.00} half {plan.Ornament.Size:0.000}");
             return $"{_id.Key}/{_id.Family}: {declared} | {plan.Strokes.Length} strokes, " +
                    $"{plan.SampleCount} samples | mat stroke {_mat.Stroke:0.00} taper {_mat.Taper:0.00} " +
                    $"seg {_mat.Segments} fray {FrayAmp:0.000}@{FrayFreq:0} | " +
@@ -2240,6 +2625,7 @@ public static class AttackRig
             var blade = Gen.Beam(0.45f, 8);
             Deform.Translate(blade, Reach * (0.45f * 0.5f + 0.55f));
             b.Curve(blade, RigMount.Front, primary: true, width: 0.7f, taper: 0.8f);
+            b.Cuts("blank");
 
             var tip = Gen.Point(0.08f);
             Deform.Translate(tip, Reach);
@@ -2257,6 +2643,7 @@ public static class AttackRig
             var bit = Gen.Arc(0.22f, 1.3f, 10);
             Deform.Translate(bit, Reach * 0.85f);
             b.Curve(bit.Curves[0], RigMount.Wake, width: 1.3f, taper: 0.2f, lagBase: 0.10f);
+            b.Cuts("bit");
         },
 
         // The same skeleton as the axe with a different head generator - and `shape.Facets` is what
@@ -2268,6 +2655,7 @@ public static class AttackRig
             Haft(b, 0.80f);
             var head = Gen.Circle(0.16f, b.RingN);
             b.Curve(head.Curves[0], RigMount.Wake, width: 1.2f, taper: 0f, offX: 0.85f, lagBase: 0.08f);
+            b.Cuts("head");
         },
 
         // The heaviest thing in the game arriving and stopping. A broad face rather than a ball, the
@@ -2280,8 +2668,12 @@ public static class AttackRig
             Haft(b, 0.80f);
             var head = Gen.Circle(0.15f, b.RingN);
             for (var i = 0; i < 2; i++)
+            {
                 b.Curve(head.Curves[0], RigMount.Wake, width: 1.3f, taper: 0f,
                         offX: 0.85f, offZ: i == 0 ? 0.11f : -0.11f, lagBase: 0.20f);
+                // The leading face is the head that strikes; the trailing one is its echo.
+                if (i == 0) b.Cuts("head");
+            }
             GroundRing(b, 0.90f);
         },
 
@@ -2305,6 +2697,7 @@ public static class AttackRig
             Deform.Wave(ring, Mathf.Max(0.03f, b.Shape.Ripple * 0.5f),
                         Mathf.Max(2f, b.FrayFreq), Up);
             b.Curve(ring.Curves[0], RigMount.Front, width: 1.0f, taper: 0f, offX: 0.90f);
+            b.Cuts("focus");
         },
 
         // Two limbs flexed at the draw, relaxing through the release. THE FLEX RELAXING IS THE
@@ -2324,6 +2717,7 @@ public static class AttackRig
             Deform.Rotate(limbs, Reach, 90f);
             b.Curve(limbs.Curves[0], RigMount.Front, primary: true, taper: 0.4f,
                     func: RigUFunc.Splay, channel: RigChannel.Radial, p0: 1.0f, p1: -0.12f);
+            b.Cuts("limbs");
 
             // The string's samples carry ONLY its bow depth in x, with its seat held in OffX - so the
             // Extent drive flattens the flex instead of dragging the whole string back to the body.
@@ -2375,11 +2769,13 @@ public static class AttackRig
     /// <summary>The blade itself: a rigid line from just off the body out to the full reach.</summary>
     private static void Blade(RigBuild b, float from, float to, float lagSpan, LagShape lag)
     {
+        b.Construction("Blade");
         b.Declare(RigGen.Beam, RigMount.Front, 1);
         var len = to - from;
         var blade = Gen.Beam(len, 12);
         Deform.Translate(blade, Reach * (len * 0.5f + from));
         b.Curve(blade, RigMount.Front, primary: true, taper: 0.6f, lagSpan: lagSpan, lag: lag);
+        b.Cuts("blank");
     }
 
     /// <summary>
@@ -2392,6 +2788,7 @@ public static class AttackRig
     /// </summary>
     private static void Guard(RigBuild b, float width, float at)
     {
+        b.Construction("Guard");
         b.Declare(RigGen.Beam, RigMount.Front, 1);
         var guard = Gen.Beam(Mathf.Abs(width), 4);
         Deform.Rotate(guard, Up, 90f);
@@ -2402,6 +2799,7 @@ public static class AttackRig
     /// <summary>A haft: a plain shaft with the mass mounted further out by the caller.</summary>
     private static void Haft(RigBuild b, float len)
     {
+        b.Construction("Haft");
         b.Declare(RigGen.Beam, RigMount.Front, 1);
         var haft = Gen.Beam(len, 10);
         Deform.Translate(haft, Reach * (len * 0.5f + 0.06f));
@@ -2412,6 +2810,7 @@ public static class AttackRig
     /// shaft's drive so it stays AT the tip instead of hovering where the tip will eventually be.</summary>
     private static void Lance(RigBuild b, float e0, float e1, float waveAmp)
     {
+        b.Construction("Lance");
         b.Declare(RigGen.Beam, RigMount.Front, 1);
         b.Declare(RigGen.Point, RigMount.Front, 1);
         var shaft = Gen.Beam(1.0f, 12);
@@ -2419,6 +2818,9 @@ public static class AttackRig
         if (waveAmp > 0f) Deform.Wave(shaft, waveAmp, 2, Lateral);
         b.Curve(shaft, RigMount.Front, primary: true, taper: 0.5f,
                 func: RigUFunc.Extend, channel: RigChannel.Extent, p0: e0, p1: e1);
+        // The shaft carries the edge: the point rides its tip as one sample, which has no span to spread over, and
+        // the shaft's outer end IS the point's run, so the model's point span maps onto it by radial distance.
+        b.Cuts("point");
 
         var tip = Gen.Point(0.09f);
         Deform.Translate(tip, Reach);
@@ -2438,6 +2840,7 @@ public static class AttackRig
     /// </summary>
     private static void GroundRing(RigBuild b, float appear)
     {
+        b.Construction("GroundRing");
         b.Declare(RigGen.Ring, RigMount.Front, 1);
         var ring = Gen.Circle(0.22f, b.RingN);
         b.Curve(ring.Curves[0], RigMount.Front, width: 0.9f, taper: 0f, offX: 1.0f, appear: appear,

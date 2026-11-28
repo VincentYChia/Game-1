@@ -225,4 +225,59 @@ public class EnvelopeEstimateTests
         var b = Rows().Select(r => BitConverter.DoubleToInt64Bits(r.Estimate)).ToArray();
         Assert.Equal(a, b);
     }
+
+    // ---- revision 4 (AR1b): the layered stack, every stratum and ply (spec 4.8, 3.8.2, 3.8.15.1) ------------------
+
+    /// <summary>The strata and ply sums, typed: the heavy chest's armpit is arming 0.016 + hauberk 0.010 (the cuirass
+    /// stops short of the flexion zone), its chest centre stands on the cuirass's own V, and the padded belly reads the
+    /// gambeson's keyed 0.028 to 0.034. Mutation: the stack summed from nominal deltas (the V and the keys are lost).</summary>
+    [Fact]
+    public void TheStrataStackSumsEveryStratumAndPly()
+    {
+        var cfg = LayeredToy.Catalog().Config;
+        var heavy = LayeredToy.Look(LayeredToy.Compose("heavy", 2));
+        var armpit = EnvelopeEstimate.StrataStack("armpit.R", heavy, cfg);
+        Assert.Equal(new[] { "chestplate.heavy.soft.arming soft p0 0.0160", "chestplate.heavy.mail.hauberk mail p0 0.0260" },
+                     armpit.Stack.Select(x => FormattableString.Invariant($"{x.PieceId} {x.Stratum} p{x.Ply} {x.T:0.0000}")));
+        Assert.Equal(0.026, armpit.Total, 12);
+        var chest = EnvelopeEstimate.StrataStack("chest", heavy, cfg);                // centre s 0.74, theta 0
+        Assert.Equal(new[] { 0.016, 0.026, 0.035 + 0.014 * 0.19 / 0.20 }, chest.Stack.Select(x => Math.Round(x.T, 12)), new Tol());
+        var padded = LayeredToy.Look(LayeredToy.Compose("padded", 1));
+        Assert.Equal(0.028 + 0.006 * 0.465 / 0.5, EnvelopeEstimate.StrataStack("belly", padded, cfg).Total, 12);
+        Assert.Empty(EnvelopeEstimate.StrataStack("no.such.region", heavy, cfg).Stack);
+        _out.WriteLine(string.Join(" | ", chest.Stack));
+    }
+
+    /// <summary>The splay lint (spec 3.8.15.1): heavy's inner arc is 0.026 at steps 1-2 (the arming coat's 0.016 under
+    /// the hauberk's 0.010) and the hauberk's own 0.010 at steps 3-4, where its sleeve grows over the coat's
+    /// (steps.3.set.mail.hauberk.coverAdd) and the coat is hidden. 2026-11-27 (PLAN review4 2.1 row W4, request W4-2
+    /// item 1): this retires "0.026 at every step", the onion's reading in which a hidden layer still added its
+    /// thickness; the stack is now the present layers only. The lint takes the largest step (EnvelopeEstimate.SplayLint's
+    /// own contract), 0.026, which needs asin(0.026 / 0.42) = 3.549 degrees of its 12.5; a fixture outfit at 2 degrees
+    /// over the same stack is one lint line; the robes' 0.0169 (the robe and its bell's first rise) needs 2.31 of its 3.
+    /// Mutations: the torso's side stack summed in (heavy's flank plate would be counted); a hidden coat counted again
+    /// (steps 3-4 read 0.026).</summary>
+    [Fact]
+    public void TheSplayLintClearsTheInnerArcStack()
+    {
+        var cfg = LayeredToy.Catalog().Config;
+        var arcs = Enumerable.Range(1, 4)
+            .Select(step => EnvelopeEstimate.InnerArcStack(LayeredToy.Look(LayeredToy.Compose("heavy", step)), cfg)).ToList();
+        Assert.Equal(new[] { 0.026, 0.026, 0.010, 0.010 }, arcs, new Tol());   // coat + hauberk, then the hauberk alone
+        Assert.Equal(0.026, arcs.Max(), 12);                                     // the stack the lint takes
+        var need = EnvelopeEstimate.SplayNeededDeg(arcs.Max(), EnvelopeBody.Revision2);
+        Assert.Equal(Math.Asin(0.026 / 0.42) * 180 / Math.PI, need, 12);
+        Assert.Equal(3.549, need, 3);
+        Assert.Null(EnvelopeEstimate.SplayLint("chestplate.heavy", 12.5, 0.026, EnvelopeBody.Revision2));
+        Assert.NotNull(EnvelopeEstimate.SplayLint("chestplate.fixture", 2.0, 0.026, EnvelopeBody.Revision2));
+        var robes = EnvelopeEstimate.InnerArcStack(LayeredToy.Look(LayeredToy.Compose("robes", 1, material: "cloth")), cfg);
+        Assert.Equal(0.016 + 0.004 * 0.10 / 0.45, robes, 12);               // the robe, and its bell relief keyed from s 0
+        Assert.Null(EnvelopeEstimate.SplayLint("chestplate.robes", 3.0, robes, EnvelopeBody.Revision2));
+    }
+
+    private sealed class Tol : IEqualityComparer<double>
+    {
+        public bool Equals(double a, double b) => Math.Abs(a - b) < 1e-12;
+        public int GetHashCode(double v) => 0;
+    }
 }

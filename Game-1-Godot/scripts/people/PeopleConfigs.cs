@@ -42,12 +42,13 @@ public sealed class PeopleConfigSet
 
     /// <summary>
     /// The layered armor's config (gear-layers.json, the four outfit files and the fit files; spec 3.8.19) through the
-    /// Foundation seam <see cref="IGearLayers"/>, or null. Declared here by JF (the step that closes F2; review of F2f,
-    /// major 1), null until AR1a fills it with the layered files' load: the game's context (PeopleLibrary) and the
-    /// headless probe already pass it through LookContext.WithPaths, and both call sites are Foundation files frozen in
-    /// the tracks (spec 14.1.2.4), so a member AR1a added could never reach them without a joint window. Not required:
-    /// every set built before AR1a carries null, which reads as "no layered files", exactly as a fixture root without
-    /// them does. It never decides <see cref="Available"/> (spec 3.8.19.1: no gear file does until AR8).
+    /// Foundation seam <see cref="IGearLayers"/> (a <see cref="GearLayersCatalog"/>), or null when gear-layers.json is
+    /// missing or refused. Declared here by JF (the step that closes F2; review of F2f, major 1) and filled by AR1a's
+    /// load in <see cref="PeopleConfigs.Load"/>: the game's context (PeopleLibrary) and the headless probe pass it
+    /// through LookContext.WithPaths, and both call sites are Foundation files frozen in the tracks (spec 14.1.2.4). Not
+    /// required: a set built by hand carries null, which reads as "no layered files", exactly as a fixture root without
+    /// them does. It never decides <see cref="Available"/> (spec 3.8.19.1: no gear file does until AR8), and with
+    /// LookContext.GearPath = Legacy (the default) no look reads it, so loading it moves no legacy byte.
     /// </summary>
     public IGearLayers? Layers { get; init; }
 
@@ -63,8 +64,8 @@ public sealed class PeopleConfigSet
     public required IReadOnlyList<string> Notices { get; init; }
 
     /// <summary>
-    /// The revision-4 gear files' warnings (the detail library's now; AR1a's layered files join them), one line each:
-    /// a missing or refused gear-details.json, a missing or refused extension. Kept apart from <see cref="Warnings"/>,
+    /// The revision-4 gear files' warnings, one line each: a missing or refused gear-details.json or extension, and
+    /// (AR1a) a missing or refused gear-layers.json, outfit file or fit file. Kept apart from <see cref="Warnings"/>,
     /// which is the six files' availability story (D54, D61): no gear file decides whether people can be built until
     /// AR8 (spec 3.8.19.1), so a fixture root holding only the six files stays a six-file story. Printed once with the
     /// others; empty on the shipped tree. Their error lines are in <see cref="Notices"/> like every loader's.
@@ -145,10 +146,27 @@ public static class PeopleConfigs
         if (dw is not null) gearWarnings.AddRange(dw.Split('\n'));
         foreach (var n in dn) notices.Add($"[looks] gear-details: {n}");
 
+        // The layered armor last (AR1a; review 2, RV4R2-10): gear-layers.json, every gear-outfits-*.json and every
+        // gear-fit-*.json, checked by the catalog against the kit (a fit's race), the library just loaded (trim's delta,
+        // every idiom and module the layer files name) and gear-looks.json (an outfit's weight). Its warnings join the
+        // gear warnings, one line per file (the loader joins several with a newline); its notices and the catalog's
+        // lints join the one list. It never decides Available: until AR8 a missing layer table only means every armor
+        // slot keeps the revision-3 kit (spec 3.8.19.1).
+        IGearLayers? layers = null;
+        var (layerCfg, lw, ln) = GearLayersConfig.Load(root);
+        if (lw is not null) gearWarnings.AddRange(lw.Split('\n'));
+        foreach (var n in ln) notices.Add($"[looks] gear-layers: {n}");
+        if (layerCfg is not null)
+        {
+            var (catalog, cn) = GearLayersCatalog.Create(layerCfg, kit, details, gear);
+            foreach (var n in cn) notices.Add($"[looks] gear-layers: {n}");
+            layers = catalog;
+        }
+
         return new PeopleConfigSet
         {
             Root = root, Gear = gear, Npc = npc, Palette = palette, Viewmodel = viewmodel, Kit = kit, Weapons = weapons,
-            Details = details, GearWarnings = gearWarnings,
+            Details = details, Layers = layers, GearWarnings = gearWarnings,
             Warnings = warnings, Notices = notices,
             KitBytes = CanonicalBytes(root, KitCatalog.FileName),
             WeaponBytes = CanonicalBytes(root, WeaponModelsCatalog.FileName),

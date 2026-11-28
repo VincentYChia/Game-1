@@ -2,7 +2,7 @@
   "metadata": {
     "version": "1.0",
     "created": "2026-10-04",
-    "purpose": "SYSTEM CONFIGURATION, not game content. How an equipped item becomes look entries for the people bodies: the slot map, armor weight and family choice, preview subtypes, material resolution, the grade rungs, the glyph table, the hum rule, the flair timing, the accessory, shield and tool subtypes, and the channel table. Reads existing item fields only; no item file is edited and nothing here carries a stat. See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md sections 2.3 and 3.2.",
+    "purpose": "SYSTEM CONFIGURATION, not game content. How an equipped item becomes look entries for the people bodies: the slot map, armor weight and family choice, the item route table (routes, IT2), preview subtypes, the recipe-input material words, the grade rungs, the glyph table, the hum rule, the flair timing, the accessory, shield and tool subtypes, and the channel table. Reads existing item fields only; no item file is edited and nothing here carries a stat. See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md sections 2.3 and 3.2.",
     "degrade": "If this file is missing or will not parse, the built-in defaults (identical to the values below; a test asserts it) are used and ONE warning is pushed. Nothing throws. Keys named metadata or why, and any key starting with _, are prose at every level and are never read; any other unknown key is one notice naming its path.",
     "vocabulary": "rungs.rarity carries exactly Game1.Core.Vfx.Rarity.Words (each rung = min(Rarity.Rank, 4)) and rungs.quality exactly weapon-fx.json grades.quality's words (LookConfigTests.RungWordsAreTheOneVocabulary).",
     "channels": "One object per row of the section 2.3 surface partition, read by the T14 lint (ChannelLint). facts: the fact words the row carries ([] = a fixed colour that carries no fact). partner: the row that carries the same fact without hue, written <surface>.<channel>, or null; a row marked reserved (a fact that does not exist yet) is exempt until it goes live. source: what the code bakes or draws on that surface."
@@ -25,9 +25,6 @@
   },
   "subtypeFamily": { "gambeson": "padded", "hauberk": "mail", "chainmail": "mail" },
   "previewDefaults": { "tier": 1, "itemMaterial": "iron" },
-  "materialOverrides": { "composite_longbow": "wood_dark", "fire_crystal_staff": "wood_dark", "inferno_blade": "steel",
-                         "void_piercer": "steel", "frostbite_hammer": "iron", "blood_reaver": "steel",
-                         "lightning_chain_whip": "leather", "reinforced_fishing_rod": "wood_light" },
   "materialTokens": { "copper": "copper", "bronze": "bronze", "tin": "iron", "iron": "iron", "steel": "steel",
                       "mithril": "mithril", "adamantine": "adamantine", "orichalcum": "bronze", "leather": "leather",
                       "hide": "hide", "cloth": "cloth", "linen": "cloth", "wool": "cloth", "silk": "cloth",
@@ -56,6 +53,19 @@
   "accessorySubtypes": { "ring": "acc.ring", "amulet": "acc.amulet", "bracelet": "acc.bracelet" },
   "shieldSubtypes": { "buckler": "buckler", "shield": "buckler", "kite_shield": "kite", "tower_shield": "tower" },
   "toolSubtypes": { "pickaxe": "pickaxe", "axe": "axe_tool", "axe_tool": "axe_tool", "sickle": "sickle", "fishing_rod": "fishing_rod" },
+  "routes": {
+    "why": "IT2 (PLAN_DELTA rev 3 section 3: the JSON is the source of truth). How an equipment item finds what draws it, from its FIELDS alone and never its id. WORN: the equipment slot through slotMap (a slotCodes slot whose slotMap value is a familyFor key is an armor slot, the accessory slot takes accessorySubtypes), then the armor_type tag (weightTags, else subtypeWeight with a notice) through familyFor and subtypeFamily. HELD, in this order: a shield (an item type in shieldTypes, or a subtype in shieldSubtypes) takes its shieldSubtypes family; a gathering tool in the tool hand its toolSubtypes family, else the first of its tags in toolTags; a weapon the class the SIM swings (Combat.WeaponClass, the one resolver of a swing's class, fact 31), which every synonyms row must agree with (a test holds the two maps, so a model never disagrees with its swing); a main-hand tool (a rod, a sickle) its toolSubtypes family; then a word the sim leaves unswung is DRAWN, never swung: its subtype's synonyms row, else the first of its tags in classTags (toolTags for an item type in toolTypes), each with a notice, and its pose stays unarmed so combat is unchanged (the D181 posture); anything left is the marked placeholder with a notice (D21: the whip, or a class word naming a class nothing can draw). A tag word here is never a member of another tag-library category (light is a weight, shield a status: request F5-2 rule 2; a test holds it). A new subtype word is one synonyms row; a new class word in tags one classTags row.",
+    "shieldTypes": ["shield"],
+    "toolTypes": ["tool"],
+    "synonyms": { "shortsword": "sword_1h", "longsword": "sword_1h", "sword": "sword_1h", "greatsword": "sword_2h", "dagger": "dagger",
+                  "battleaxe": "axe", "battle_axe": "axe", "axe": "axe", "mace": "mace", "warhammer": "hammer_2h",
+                  "war_hammer": "hammer_2h", "hammer": "hammer_2h", "maul": "hammer_2h", "spear": "spear", "pike": "spear",
+                  "polearm": "spear", "staff": "staff", "battle_staff": "staff", "arcane_staff": "staff", "longbow": "bow",
+                  "shortbow": "bow", "special_bow": "bow", "bow": "bow" },
+    "classTags": { "sword": "sword_1h", "dagger": "dagger", "axe": "axe", "mace": "mace", "hammer": "hammer_2h", "spear": "spear",
+                   "staff": "staff", "bow": "bow" },
+    "toolTags": { "pickaxe": "pickaxe", "axe": "axe_tool", "sickle": "sickle", "fishing": "fishing_rod" }
+  },
   "channels": [
     { "surface": "skin", "channel": "albedo", "facts": ["identity"], "partner": null, "source": "skinTone" },
     { "surface": "hair", "channel": "albedo", "facts": ["identity"], "partner": null, "source": "hairTone" },

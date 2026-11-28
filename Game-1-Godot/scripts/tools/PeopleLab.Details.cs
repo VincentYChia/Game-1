@@ -33,6 +33,12 @@ public partial class PeopleLab
         });
         // FW3b: the gear sheet (the ground a metal sees, mail on dressed figures, the energy membrane), PeopleLab.Gear.cs.
         RegisterGearSets(sets);
+        // F6: the finish board (Drill 5), this file's last section. Not in "all": a board is its own run (221 cells x 3
+        // shapes x 5 hours), never part of a whole-lab capture.
+        sets.Add(new LabSet
+        {
+            Name = "finish-board", Owner = "PeopleLab.Details.cs (F6)", UsesLibrary = true, InAll = false, Stage = FinishBoardStage,
+        });
     }
 
     // The sheet's distances (spec 14.1.3.1, F2e's done-when): the close read, eye8, the mid range and the LOD1 swap, after a
@@ -1513,5 +1519,475 @@ public partial class PeopleLab
         sb.AppendLine(r.Errors.Count == 0 ? "## Errors: none" : "## Errors");
         foreach (var e in r.Errors) sb.AppendLine("- " + e);
         return sb.ToString();
+    }
+
+    // =================================================================================================================
+    // F6: THE FINISH BOARD (review4 PLAN row F6; PROPOSAL 3.8 and Drill 5; the owner's checkpoint-A decision 3)
+    // =================================================================================================================
+    //
+    // WHAT IT IS. Every finish row (FinishRow.Ids: the palette's named rows and gear-details.json's class and family rows,
+    // one id space) times every palette material, on three shapes - a sphere (the whole highlight lobe and terminator), a
+    // chamfered plate (a flat field with a declared edge, where the edge terms live) and the T4 guard (the shipped
+    // sword_1h class composed at T4 by the slice's own key, the guard cropped by its own vertices) - in the lab's five
+    // light states (GearTimes: noon, dawn, dusk, lastlight, night), through the real people detail shader. One contact
+    // sheet per (hour, shape): rows the finish ids, columns the materials, BoardCellPx square each, never resampled; one
+    // mask per shape (the geometry and the camera do not move between cells); metrics.json with the grid order and each
+    // cell's finish numbers. people_sheet_finish.py turns them into the row's text gates against bands fixed beforehand
+    // from the reference photos (G1 fingerprint, G2 no washout, G3 night).
+    //
+    // WHAT A CELL DRAWS, ALL FROM DATA. Its albedo is the material's palette hex; its per-vertex finish is
+    // FinishRow.ForNamed(finish, BoardTier) - the same numbers assembly writes; its finish SLOT carries the finish row's
+    // clearcoat, the metal's physical-F0 lift (F4's MetalLift: luma(f0) / luma(albedo) - 1, the material's own f0, a
+    // non-metal finish's metallic 0 cancelling it in the shader) and the tier terms the shipped modifier stack resolves for
+    // a field-swatch component at BoardTier (glimmer.strength, glimmer.sparkleDensity, wear.edge, variation.amount: F5's
+    // tier.finish rows through Stack.Resolve, never typed here). The surface family is the material's own (its `mat`
+    // class), mail's for the mail family row. NOT drawn, and said on the sheet: an INK field pattern (the board measures a
+    // finish row, not a pattern), the tarnish (its colour per material is F7's palette row), the film (no element on the
+    // board). WHY T4: the washout PROPOSAL 3.8 measured is the polished end, and "the T4 guard" is the row's own shape.
+    //
+    // THE SHEEN TUNING. The stylized reflection clamp (F4's refl_clamp) is OFF in the shipped game until its palette row
+    // has a reader (request F6-1: MaterialPaletteConfig and PeopleShaders.Configure are outside this row's files). The
+    // board draws what the game draws (the clamp off) unless FINISH_BOARD_CLAMP="x,y,z,w" names a candidate, which it then
+    // sets through PeopleShaders.SetReflectionClamp for the whole run and prints - the sweep instrument whose chosen value
+    // the request carries, never a value this file holds.
+
+    private const int BoardTier = 4;
+    private const int BoardCellPx = 128;
+    private const float BoardFill = 0.86f;          // a shape's extent as a share of its cell
+    private const float BoardPitch = -22f;          // degrees: the close view's elevation (FinishGrid's)
+    private const float BoardSphereR = 0.1f;
+    private const float BoardPlateHalf = 0.12f;
+    private const float BoardPlateT = 0.016f;
+    private const float BoardChamfer = 0.012f;
+    private const float BoardEdgeCell = 0.0163f;        // the edge clamp's cell (SynthCylinder's)
+
+    private sealed record BoardShape(string Name, PeopleArrays Arrays, bool Held, float Extent, Basis Basis, Vector3 Offset, Aabb Crop);
+
+    private sealed record BoardTerms(float Glimmer, float Sparkle, float EdgeWear, float Variation, string Source);
+
+    // THE LIFT SHARE (the owner's 4(a) of 2026-11-20, review2 N-S2-6: "the rough metal should appear less bright than
+    // polished ... most of the time"). A finish row has no term for how much of the material's physical-F0 lift it takes
+    // (material-palette.json finishes read only raw, polished and clearcoat; request F6-3), and a rough row's metal alone
+    // cannot darken it below polished (the board's R1 run: a rougher lobe spreads the sun wider). FINISH_BOARD_LIFT=
+    // "finish:share,..." multiplies the lift of that finish row's cells for the run and prints it - the same sweep
+    // instrument as FINISH_BOARD_CLAMP, whose measured values the request carries; absent, every row takes the full lift
+    // (the shipped composition). Set by FinishBoardStage before any cell is drawn.
+    private Dictionary<string, float> _boardLiftShare = new(StringComparer.Ordinal);
+
+    private async Task<IReadOnlyList<string>> FinishBoardStage()
+    {
+        var dir = Path.Combine(_shotDir, "finish-board");
+        Directory.CreateDirectory(dir);
+        var r = new DetailRecord();
+        r.Json["set"] = "finish-board";
+        var details = _ctx?.Details;
+        if (!PeopleShaders.DetailSupported || !PeopleShaders.DetailAvailable || details is null || _ctx is null)
+        {
+            r.Errors.Add($"[finish-board] needs a windowed Forward+ run, the detail path and the loaded library ({PeopleShaders.DetailFailure ?? "library not loaded"})");
+            return r.Errors;
+        }
+        PeopleShaders.ConfigureDetails(details);
+        var finishes = FinishRow.Ids(_palette, details);
+        // Every palette material but the MISS swatch ("unknown" is what a missing material draws, not a material).
+        var materials = _palette.Materials.Keys.Where(k => k != "unknown").OrderBy(k => k, StringComparer.Ordinal).ToList();
+        var terms = BoardTierTerms(r);
+        var clampEnv = System.Environment.GetEnvironmentVariable("FINISH_BOARD_CLAMP");
+        var clamp = Vector4.Zero with { Y = 0.55f, W = 1f };
+        if (!string.IsNullOrEmpty(clampEnv))
+        {
+            var p = clampEnv.Split(',').Select(s => float.Parse(s, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+            if (p.Length != 4) { r.Errors.Add($"[finish-board] FINISH_BOARD_CLAMP='{clampEnv}' is not four numbers x,y,z,w"); return r.Errors; }
+            clamp = new Vector4(p[0], p[1], p[2], p[3]);
+        }
+        PeopleShaders.SetReflectionClamp(clamp);
+        var liftEnv = System.Environment.GetEnvironmentVariable("FINISH_BOARD_LIFT");
+        _boardLiftShare = new Dictionary<string, float>(StringComparer.Ordinal);
+        foreach (var part in (liftEnv ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var kv = part.Split(':');
+            if (kv.Length != 2 || !finishes.Contains(kv[0])
+                || !float.TryParse(kv[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var share)
+                || share < 0f)
+            {
+                r.Errors.Add($"[finish-board] FINISH_BOARD_LIFT part '{part}' is not finish:share with a board finish id and a share >= 0");
+                return r.Errors;
+            }
+            _boardLiftShare[kv[0]] = share;
+        }
+        // FINISH_BOARD_HOURS="noon,night" draws only those of the five light states (a candidate's quick sweep: G2 reads noon,
+        // G3 night); the gates of an hour not drawn are not run, and the sheet says which hours were drawn.
+        var hoursEnv = System.Environment.GetEnvironmentVariable("FINISH_BOARD_HOURS");
+        var hours = string.IsNullOrEmpty(hoursEnv) ? GearTimes : GearTimes.Where(t => hoursEnv.Split(',').Contains(t.Name)).ToArray();
+        if (hours.Length == 0) { r.Errors.Add($"[finish-board] FINISH_BOARD_HOURS='{hoursEnv}' names none of {string.Join(" ", GearTimes.Select(t => t.Name))}"); return r.Errors; }
+        r.Line($"finishes ({finishes.Count}, rows): {string.Join(" ", finishes)}");
+        r.Line($"materials ({materials.Count}, columns): {string.Join(" ", materials)}");
+        r.Line($"tier T{BoardTier}; tier terms from {terms.Source}: glimmer {terms.Glimmer:0.###}, sparkle density {terms.Sparkle:0.###}, edge wear {terms.EdgeWear:0.###}, variation {terms.Variation:0.###}");
+        r.Line($"reflection clamp {(string.IsNullOrEmpty(clampEnv) ? "OFF (the shipped game: no palette row has a reader yet, request F6-1)" : "FINISH_BOARD_CLAMP")}: x {clamp.X:0.###} y {clamp.Y:0.###} z {clamp.Z:0.###} w {clamp.W:0.###}");
+        r.Line($"lift share FINISH_BOARD_LIFT: {(_boardLiftShare.Count == 0 ? "none (every row takes the material's full lift: the shipped composition)" : string.Join(" ", _boardLiftShare.Select(kv => $"{kv.Key} {kv.Value:0.###}")))}");
+        r.Line("not drawn on the board: INK field patterns, tarnish (F7's per-material colour), film (no element)");
+        var g = _palette.GroundReflection;
+        r.Line($"groundReflection: strength {g.Strength}, horizonSoft {g.HorizonSoft}, roughWiden {g.RoughWiden}, saturation {g.Saturation}; edge sheen {g.EdgeSheen}, power {g.EdgeSheenPower}, floor {g.EdgeSheenFloor}");
+
+        var shapes = new List<BoardShape> { SphereShape(), PlateShape() };
+        if (GuardShape(r, details) is { } guard) shapes.Add(guard);
+        r.Json["cellPx"] = BoardCellPx;
+        r.Json["tier"] = BoardTier;
+        r.Json["matteFinish"] = "matte";
+        r.Json["clamp"] = new JsonArray(clamp.X, clamp.Y, clamp.Z, clamp.W);
+        r.Json["liftShare"] = new JsonObject(_boardLiftShare.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)kv.Value)));
+        r.Json["terms"] = new JsonObject { ["glimmer"] = terms.Glimmer, ["sparkle"] = terms.Sparkle, ["edgeWear"] = terms.EdgeWear, ["variation"] = terms.Variation, ["source"] = terms.Source };
+        r.Json["shapes"] = new JsonArray(shapes.Select(s => (JsonNode)s.Name).ToArray());
+        r.Json["hours"] = new JsonArray(hours.Select(t => (JsonNode)t.Name).ToArray());
+        r.Json["materials"] = new JsonArray(materials.Select(m => (JsonNode)new JsonObject { ["id"] = m, ["hex"] = _palette.Materials[m].Hex, ["mat"] = _palette.Materials[m].Mat, ["f0"] = _palette.Materials[m].F0 }).ToArray());
+        r.Json["finishes"] = new JsonArray(finishes.Select(f =>
+        {
+            var (fr, fs, fm, fc) = FinishRow.ForNamed(f, BoardTier, _palette, details);
+            return (JsonNode)new JsonObject
+            {
+                ["id"] = f, ["rough"] = fr, ["spec"] = fs, ["metal"] = fm, ["clearcoat"] = fc,
+                ["class"] = details.Finish.ContainsKey(f) ? f : details.FinishByFamily.ContainsKey(f) ? "metal" : _palette.Finishes[f].Raw.Metal > 0 ? "metal" : "named",
+                ["family"] = details.FinishByFamily.ContainsKey(f) ? f : "",
+            };
+        }).ToArray());
+
+        _cam.Fov = VerticalFov(EyeFovH);
+        _ground.Visible = true;
+        PeopleShaders.SetMarkLight(1f);
+        try
+        {
+            foreach (var shape in shapes)
+            {
+                var (cam, centre) = BoardCamera(shape);
+                await BoardMask(shape, cam, centre, dir);
+                foreach (var (hour, frac) in hours)
+                {
+                    _day?.SetFraction(frac);
+                    await Frames(3);
+                    var sheet = Image.CreateEmpty(BoardCellPx * materials.Count, BoardCellPx * finishes.Count, false, Image.Format.Rgba8);
+                    for (var fi = 0; fi < finishes.Count; fi++)
+                        for (var mi = 0; mi < materials.Count; mi++)
+                        {
+                            var node = BoardCell(shape, finishes[fi], materials[mi], details, terms, out _);
+                            _cam.GlobalTransform = cam;
+                            var img = await Shot(null);
+                            img.Convert(Image.Format.Rgba8);
+                            sheet.BlitRect(img, BoardCrop(centre), new Vector2I(mi * BoardCellPx, fi * BoardCellPx));
+                            node.QueueFree();
+                        }
+                    sheet.SavePng(Path.Combine(dir, $"board_{hour}_{shape.Name}.png"));
+                    r.Line($"board_{hour}_{shape.Name}.png: {finishes.Count} x {materials.Count} cells");
+                    await Frames(1);
+                }
+            }
+        }
+        finally
+        {
+            _day?.SetFraction(NoonFraction);
+            PeopleShaders.SetReflectionClamp(Vector4.Zero with { Y = 0.55f, W = 1f });
+        }
+        r.Json["lines"] = new JsonArray(r.Lines.Select(x => (JsonNode?)x).ToArray());
+        r.Json["errors"] = new JsonArray(r.Errors.Select(x => (JsonNode?)x).ToArray());
+        File.WriteAllText(Path.Combine(dir, "metrics.json"), r.Json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        File.WriteAllText(Path.Combine(dir, "sheet.md"), "# finish board (F6)\n\n" + string.Join("\n", r.Lines.Select(l => "- " + l))
+                                                         + "\n\nGates: `python tools/people_sheet_finish.py measure <this dir>`.\n\n## errors\n\n"
+                                                         + (r.Errors.Count == 0 ? "none\n" : string.Join("\n", r.Errors.Select(e => "- " + e)) + "\n"));
+        return r.Errors;
+    }
+
+    /// <summary>The tier terms a T<see cref="BoardTier"/> field surface takes from the SHIPPED modifier stack: a one-component
+    /// template (a field swatch, the role every plate and blade body bakes from) resolved by Stack.Resolve in the held
+    /// domain, so F5's tier.finish rows decide every number. No catalog, or a resolve with errors: every term 0 and the
+    /// reason on the sheet (the board then shows the finish rows alone, never invented terms).</summary>
+    private BoardTerms BoardTierTerms(DetailRecord r)
+    {
+        var mods = _ctx?.Mods;
+        if (mods is null) { r.Errors.Add("[finish-board] no modifier catalog loaded: the tier terms are 0"); return new BoardTerms(0, 0, 0, 0, "nothing (no catalog)"); }
+        var steel = Color.FromHtml(_palette.Materials["steel"].Hex);
+        var template = new Game1.Core.Looks.Modifiers.TemplateDecl
+        {
+            Id = "finish.board",
+            Components = new[]
+            {
+                new Game1.Core.Looks.Modifiers.ComponentDecl
+                {
+                    Name = "board", Swatch = "field", SwatchClass = "neutral",
+                    Colour = new Game1.Core.Looks.Modifiers.SwatchDecl(steel.R, steel.G, steel.B, true, false, new[] { "material", "element", "word", "role", "seed" }),
+                },
+            },
+        };
+        var (set, errors) = Game1.Core.Looks.Modifiers.ComponentSet.Build("finish.board", null,
+            new Dictionary<string, Game1.Core.Looks.Modifiers.TemplateDecl>(StringComparer.Ordinal) { ["finish.board"] = template }, mods);
+        if (errors.Count > 0)
+        {
+            r.Errors.Add("[finish-board] the board's stack template: " + string.Join("; ", errors));
+            return new BoardTerms(0, 0, 0, 0, "nothing (template errors)");
+        }
+        var res = Game1.Core.Looks.Modifiers.Stack.Resolve(new Game1.Core.Looks.Modifiers.EntityFacts
+        {
+            Domain = "held", Tier = BoardTier, Weight = "medium", SeedKey = "finish.board",
+        }, set, mods);
+        var c = res["board"];
+        float V(string p) => c is not null && c.Values.TryGetValue(p, out var v) ? (float)v : 0f;
+        foreach (var miss in res.Misses) r.Line($"stack miss: {miss}");
+        return new BoardTerms(V("glimmer.strength"), Math.Clamp(V("glimmer.sparkleDensity"), 0f, 1f), V("wear.edge"),
+                              Math.Max(V("variation.amount"), 0f), $"the shipped stack (held domain, T{BoardTier}, a field swatch)");
+    }
+
+    /// <summary>One cell: the shape's arrays re-baked with the material's albedo and the finish row's per-vertex numbers,
+    /// uploaded through the game's own people uploads and drawn by the real detail variant with the cell's LookFinish.</summary>
+    private Node3D BoardCell(BoardShape s, string finish, string material, GearDetailsConfig details, BoardTerms terms, out ShaderMaterial inst)
+    {
+        var (fr, fs, fm, fc) = FinishRow.ForNamed(finish, BoardTier, _palette, details);
+        var swatch = _palette.Materials[material];
+        var albedo = Color.FromHtml(swatch.Hex);
+        var family = details.FinishByFamily.ContainsKey(finish) ? finish : swatch.Mat switch
+        {
+            "metal" => "metal", "vinyl" => "leather", "gloss" => "horn", "crystal" => "crystal", _ => "cloth",
+        };
+        var g = SurfaceChart.PackSubClassTier(SurfaceChart.SubClassOf(family), BoardTier);
+        var core = s.Arrays.Core;
+        byte B(float v) => (byte)Math.Clamp((int)MathF.Round(v * 255f), 0, 255);
+        for (var i = 0; i < core.Positions.Length; i++)
+        {
+            core.Colors[i] = new Color(albedo.R, albedo.G, albedo.B, 1f);
+            core.Custom0[4 * i + 1] = B(fr);
+            core.Custom0[4 * i + 2] = B(fs);
+            core.Custom1[4 * i + 3] = B(fm);
+            if (s.Arrays.Custom3.Length >= 4 * (i + 1)) s.Arrays.Custom3[4 * i + 1] = g;
+        }
+        // F4's physical-F0 lift: the material's own reflectance over its albedo, in linear luma; a material with no f0
+        // (a non-metal) lifts nothing, and the shader weights the gain by metallic, so lacquer on steel lifts nothing.
+        var lift = 0f;
+        if (swatch.F0 is { } f0)
+        {
+            var a = albedo.SrgbToLinear();
+            var f = Color.FromHtml(f0).SrgbToLinear();
+            static float L(Color c) => 0.2126f * c.R + 0.7152f * c.G + 0.0722f * c.B;
+            lift = Math.Max(0f, L(f) / Math.Max(L(a), 1e-4f) - 1f);
+        }
+        if (_boardLiftShare.TryGetValue(finish, out var liftShare)) lift *= liftShare;
+        var slot = new FinishSlot
+        {
+            Clearcoat = fc, MetalLift = lift, Glimmer = terms.Glimmer, EdgeWear = terms.EdgeWear, Variation = terms.Variation,
+            Roughness = fr, Specular = fs, Metallic = fm,
+        };
+        var look = PeopleShaders.DefaultLookFinish with
+        {
+            Slots = new[] { FinishSlot.Identity, slot },
+            FamilySlots = Enumerable.Repeat(1, LookFinish.Families).ToArray(),
+            Tiers = new[] { new TierTerms(), new TierTerms(), new TierTerms(), new TierTerms(Sparkle: terms.Sparkle) },
+        };
+        var mesh = s.Held ? PeopleAssets.ToHeldDetailMesh(s.Arrays) : PeopleAssets.ToDetailLookMesh(s.Arrays);
+        inst = (s.Held
+                   ? PeopleShaders.HeldDetailInstance(Array.Empty<float>(), -1, new Vector4(-1f, 0f, 0f, 0f), brightInk: true, finish: look)
+                   : PeopleShaders.DetailInstance(Array.Empty<float>(), false, brightInk: true, wornUnitTiles: 1f, finish: look))
+               ?? throw new InvalidOperationException("the detail path turned off mid-run: " + PeopleShaders.DetailFailure);
+        var root = new Node3D { Name = "board_cell" };
+        _stage.AddChild(root);
+        var mi = new MeshInstance3D { Mesh = mesh, CastShadow = GeometryInstance3D.ShadowCastingSetting.On };
+        if (s.Held)
+        {
+            root.AddChild(mi);
+        }
+        else
+        {
+            // A people detail mesh carries bone arrays, so Godot draws it only through a skeleton (SpawnSynth's rule).
+            var sk = new Skeleton3D();
+            root.AddChild(sk);
+            sk.AddBone("root");
+            var skin = new Skin();
+            skin.AddBind(0, Transform3D.Identity);
+            mi.Skin = skin;
+            sk.AddChild(mi);
+            mi.Skeleton = new NodePath("..");
+        }
+        mi.SetSurfaceOverrideMaterial(0, inst);
+        root.Transform = new Transform3D(s.Basis, s.Offset);
+        return root;
+    }
+
+    /// <summary>The camera for a shape: <see cref="BoardPitch"/> above, at the distance that makes its extent
+    /// <see cref="BoardFill"/> of a cell, aimed at the crop's centre (the stage origin, where every shape is placed).</summary>
+    private (Transform3D Cam, Vector2I Centre) BoardCamera(BoardShape s)
+    {
+        var tan = MathF.Tan(Mathf.DegToRad(VerticalFov(EyeFovH)) * 0.5f);
+        var d = s.Extent * Px / (BoardFill * BoardCellPx * 2f * tan);
+        var target = Vector3.Zero + new Vector3(0f, CylMidY, 0f);
+        var p = Mathf.DegToRad(BoardPitch);
+        _cam.Fov = VerticalFov(EyeFovH);
+        _cam.Position = target + new Vector3(0f, -MathF.Sin(p), MathF.Cos(p)) * d;
+        _cam.LookAt(target, Vector3.Up);
+        var c = _cam.UnprojectPosition(target);
+        return (_cam.GlobalTransform, new Vector2I((int)MathF.Round(c.X), (int)MathF.Round(c.Y)));
+    }
+
+    private static Rect2I BoardCrop(Vector2I centre)
+        => new(Math.Clamp(centre.X - BoardCellPx / 2, 0, Px - BoardCellPx), Math.Clamp(centre.Y - BoardCellPx / 2, 0, Px - BoardCellPx), BoardCellPx, BoardCellPx);
+
+    /// <summary>The shape's mask (mask_&lt;shape&gt;.png, one cell): one pass with the mask material, as the gear sheet's
+    /// CylinderPixels does; the guard's mask keeps only the guard's projected box (the blade and grip are not its cell).</summary>
+    private async Task BoardMask(BoardShape s, Transform3D cam, Vector2I centre, string dir)
+    {
+        var node = BoardCell(s, "matte", "cloth", _ctx!.Details!, new BoardTerms(0, 0, 0, 0, ""), out _);
+        var mi = node.FindChildren("*", nameof(MeshInstance3D), true, false).OfType<MeshInstance3D>().First();
+        SetMaskMode(true, null);
+        mi.MaterialOverride = BodyShaders.Mask;
+        _cam.GlobalTransform = cam;
+        await Frames(2);
+        var img = await Shot(null);
+        SetMaskMode(false, null);
+        img.Convert(Image.Format.Rgba8);
+        var crop = BoardCrop(centre);
+        var cell = img.GetRegion(crop);
+        if (s.Crop.Size != Vector3.Zero)
+        {
+            // Only the guard's own box: its eight corners projected, everything outside them cleared.
+            var corners = Enumerable.Range(0, 8).Select(k => s.Crop.GetEndpoint(k)).Select(v => _cam.UnprojectPosition(new Transform3D(s.Basis, s.Offset) * v)).ToArray();
+            var x0 = corners.Min(v => v.X) - crop.Position.X; var x1 = corners.Max(v => v.X) - crop.Position.X;
+            var y0 = corners.Min(v => v.Y) - crop.Position.Y; var y1 = corners.Max(v => v.Y) - crop.Position.Y;
+            for (var y = 0; y < BoardCellPx; y++)
+                for (var x = 0; x < BoardCellPx; x++)
+                    if (x < x0 || x > x1 || y < y0 || y > y1) cell.SetPixel(x, y, Colors.Black);
+        }
+        cell.SavePng(Path.Combine(dir, $"mask_{s.Name}.png"));
+        node.QueueFree();
+        await Frames(2);
+    }
+
+    /// <summary>A UV sphere of radius <see cref="BoardSphereR"/> centred at chest height: no declared edge (+4 cells).</summary>
+    private static BoardShape SphereShape()
+    {
+        const int rings = 48, segs = 96;
+        var pos = new List<Vector3>(); var nrm = new List<Vector3>(); var uv = new List<Vector3>();
+        for (var ri = 0; ri <= rings; ri++)
+            for (var ci = 0; ci <= segs; ci++)
+            {
+                var ph = MathF.PI * ri / rings;
+                var th = MathF.Tau * ci / segs;
+                var n = new Vector3(MathF.Sin(ph) * MathF.Cos(th), MathF.Cos(ph), MathF.Sin(ph) * MathF.Sin(th));
+                pos.Add(n * BoardSphereR); nrm.Add(n);
+                uv.Add(new Vector3(th * BoardSphereR, ph * BoardSphereR, SurfaceChart.EdgeClampCells * BoardEdgeCell));
+            }
+        var idx = new List<int>();
+        for (var ri = 0; ri < rings; ri++)
+            for (var ci = 0; ci < segs; ci++)
+            {
+                int a0 = ri * (segs + 1) + ci, a1 = a0 + 1, b0 = a0 + segs + 1, b1 = b0 + 1;
+                idx.AddRange(new[] { a0, a1, b0, a1, b1, b0 });
+            }
+        return new BoardShape("sphere", BoardArrays(pos, nrm, uv, idx), false, 2f * BoardSphereR, Basis.Identity, new Vector3(0f, CylMidY, 0f), default);
+    }
+
+    /// <summary>A square plate facing the camera (+Z) with a 45-degree chamfer round its front face: the chamfer's outer
+    /// line is the declared edge (signed distance 0 there, positive inward), so the edge terms (wear, the glimmer line,
+    /// the tier's edge highlight) have the edge they are drawn on. Flat-shaded: each face its own vertices.</summary>
+    private static BoardShape PlateShape()
+    {
+        var pos = new List<Vector3>(); var nrm = new List<Vector3>(); var uv = new List<Vector3>(); var idx = new List<int>();
+        const float h = BoardPlateHalf, c = BoardChamfer, zf = 0.5f * BoardPlateT;
+        var clampZ = SurfaceChart.EdgeClampCells * BoardEdgeCell;
+        float EdgeDist(float x, float y) => Math.Clamp(h - MathF.Max(MathF.Abs(x), MathF.Abs(y)), -clampZ, clampZ);
+        void Quad(Vector3 p00, Vector3 p10, Vector3 p01, Vector3 p11, Vector3 n, int sub)
+        {
+            var b = pos.Count;
+            for (var j = 0; j <= sub; j++)
+                for (var i = 0; i <= sub; i++)
+                {
+                    float s = (float)i / sub, t = (float)j / sub;
+                    var p = (p00 * (1 - s) + p10 * s) * (1 - t) + (p01 * (1 - s) + p11 * s) * t;
+                    pos.Add(p); nrm.Add(n);
+                    uv.Add(new Vector3(p.X, p.Y, EdgeDist(p.X, p.Y)));
+                }
+            for (var j = 0; j < sub; j++)
+                for (var i = 0; i < sub; i++)
+                {
+                    int a0 = b + j * (sub + 1) + i, a1 = a0 + 1, b0 = a0 + sub + 1, b1 = b0 + 1;
+                    // CCW seen from the face's outside (n), the mesher's winding (SynthCylinder's note).
+                    var cr = (pos[a1] - pos[a0]).Cross(pos[b0] - pos[a0]);
+                    if (cr.Dot(n) >= 0) idx.AddRange(new[] { a0, a1, b0, a1, b1, b0 });
+                    else idx.AddRange(new[] { a0, b0, a1, a1, b0, b1 });
+                }
+        }
+        var i0 = h - c;
+        // The front face, finely divided so the highlight and the edge distance are smooth across it.
+        Quad(new(-i0, -i0, zf), new(i0, -i0, zf), new(-i0, i0, zf), new(i0, i0, zf), Vector3.Back, 48);
+        // The four chamfers (45 degrees), then the four sides and the back.
+        var s2 = MathF.Sqrt(0.5f);
+        Quad(new(-i0, i0, zf), new(i0, i0, zf), new(-h, h, zf - c), new(h, h, zf - c), new Vector3(0, s2, s2), 24);
+        Quad(new(-h, -h, zf - c), new(h, -h, zf - c), new(-i0, -i0, zf), new(i0, -i0, zf), new Vector3(0, -s2, s2), 24);
+        Quad(new(i0, -i0, zf), new(h, -h, zf - c), new(i0, i0, zf), new(h, h, zf - c), new Vector3(s2, 0, s2), 24);
+        Quad(new(-h, -h, zf - c), new(-i0, -i0, zf), new(-h, h, zf - c), new(-i0, i0, zf), new Vector3(-s2, 0, s2), 24);
+        Quad(new(-h, h, zf - c), new(h, h, zf - c), new(-h, h, -zf), new(h, h, -zf), Vector3.Up, 4);
+        Quad(new(-h, -h, -zf), new(h, -h, -zf), new(-h, -h, zf - c), new(h, -h, zf - c), Vector3.Down, 4);
+        Quad(new(h, -h, zf - c), new(h, -h, -zf), new(h, h, zf - c), new(h, h, -zf), Vector3.Right, 4);
+        Quad(new(-h, -h, -zf), new(-h, -h, zf - c), new(-h, h, -zf), new(-h, h, zf - c), Vector3.Left, 4);
+        Quad(new(h, -h, -zf), new(-h, -h, -zf), new(h, h, -zf), new(-h, h, -zf), Vector3.Forward, 4);
+        return new BoardShape("plate", BoardArrays(pos, nrm, uv, idx), false, 2f * h, Basis.Identity, new Vector3(0f, CylMidY, 0f), default);
+    }
+
+    /// <summary>The T4 guard: the slice's default class (sword_1h) composed at T4 from its class row and the slice's steel
+    /// key, meshed by HeldBuilder at LOD0 - the game's own held path - and turned so its length runs up and its flat faces
+    /// the camera; the guard is the part of the item wider than 60% of its widest span (a guard's quillons outreach the
+    /// blade), and its box is the cell's crop and mask. Null (with an error) when the held builder cannot compose it.</summary>
+    private BoardShape? GuardShape(DetailRecord r, GearDetailsConfig details)
+    {
+        try
+        {
+            var w = _ctx!.Weapons;
+            var parts = w.Parts!;
+            var row = parts.ClassOf(SliceDefaultClass)!;
+            var file = parts.FileOf(row.Chassis)!;
+            var form = file.Forms.First(f => f.Class == SliceDefaultClass && !f.Latent);
+            var key = new HeldKey(SliceDefaultClass, form.Id, HeldGrammar.GripSpanOf("default", row.Hands), BoardTier, "", "", SliceSteel, 0, false);
+            var spec = ComposeSpec(key, w, _ctx);
+            var arrays = HeldBuilder.Build(spec, w, details, _cfg, _par).Lod0;
+            var p = arrays.Core.Positions;
+            var maxZ = p.Max(v => MathF.Abs(v.Z));
+            var guard = p.Where(v => MathF.Abs(v.Z) > 0.6f * maxZ).ToArray();
+            var lo = new Vector3(guard.Min(v => v.X), guard.Min(v => v.Y), guard.Min(v => v.Z));
+            var hi = new Vector3(guard.Max(v => v.X), guard.Max(v => v.Y), guard.Max(v => v.Z));
+            var box = new Aabb(lo, hi - lo);
+            // Item +X (its length) up, item +Y (the flat's normal) toward the camera, item +Z (the guard's span) across.
+            var basis = new Basis(new Vector3(0, 1, 0), new Vector3(0, 0, 1), new Vector3(1, 0, 0));
+            var offset = new Vector3(0f, CylMidY, 0f) - basis * box.GetCenter();
+            r.Line($"guard: {SliceDefaultClass} form {form.Id} at T{BoardTier} ({SliceSteel} key), {p.Length} LOD0 vertices; guard box {box.Size.X:0.000} x {box.Size.Y:0.000} x {box.Size.Z:0.000} tiles ({guard.Length} vertices past 60% of the widest span {maxZ:0.000})");
+            return new BoardShape("guard", arrays, true, MathF.Max(box.Size.X, box.Size.Z), basis, offset, box);
+        }
+        catch (Exception e) when (e is InvalidOperationException or NotImplementedException or KeyNotFoundException or NullReferenceException)
+        {
+            r.Errors.Add($"[finish-board] the T4 guard could not be composed: {e.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>The board's carrier for a synthetic shape: every channel as SynthCylinder writes it (spec 5.12.4), at
+    /// level "h" (float charts); <paramref name="uvz"/> is (u, v, signed edge distance) per vertex. The colour and the
+    /// finish bytes are written per cell (BoardCell).</summary>
+    private static PeopleArrays BoardArrays(List<Vector3> pos, List<Vector3> nrm, List<Vector3> uvz, List<int> idx)
+    {
+        var n = pos.Count;
+        var core = new BodyArrays
+        {
+            Positions = pos.ToArray(), Normals = nrm.ToArray(), Colors = new Color[n], Custom0 = new byte[4 * n], Custom1 = new byte[4 * n],
+            Bones = new int[4 * n], Weights = new float[4 * n], Version = BodyMesher.LayoutVersion, Stats = default!, Rest = default!,
+        };
+        var c2 = new float[4 * n];
+        var c3 = new byte[4 * n];
+        var tan = new float[4 * n];
+        for (var i = 0; i < n; i++)
+        {
+            core.Weights[4 * i] = 1f;
+            c2[4 * i] = uvz[i].X; c2[4 * i + 1] = uvz[i].Y; c2[4 * i + 2] = uvz[i].Z; c2[4 * i + 3] = InkRegions.NoRegionFloat;
+            c3[4 * i] = InkRegions.NoRegionByte;
+            c3[4 * i + 2] = SurfaceChart.FlatConvexity;
+            c3[4 * i + 3] = 255;
+            // The tangent along the chart's v, kept off the normal (a pole or a face whose normal is +-Y takes +X).
+            var t = Math.Abs(nrm[i].Y) > 0.99f ? Vector3.Right : (Vector3.Up - nrm[i] * nrm[i].Y).Normalized();
+            tan[4 * i] = t.X; tan[4 * i + 1] = t.Y; tan[4 * i + 2] = t.Z; tan[4 * i + 3] = 1f;
+        }
+        core.IndicesCcw = idx.ToArray();
+        var c2Bytes = new byte[c2.Length * 4];
+        Buffer.BlockCopy(c2, 0, c2Bytes, 0, c2Bytes.Length);
+        return new PeopleArrays { Core = core, Level = "h", Custom2 = c2Bytes, Custom3 = c3, Tangent = tan, Uv = new float[2 * n], Uv2 = new float[2 * n] };
     }
 }

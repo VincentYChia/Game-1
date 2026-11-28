@@ -100,6 +100,19 @@ vec4 people_ground(vec3 n, vec3 view, float rough, float metal, mat4 inv_view) {
     float wt = wg + ws - wg * ws;
     return vec4((ground_light * wg * (1.0 - ws) + sheen_light * ws) / wt, wt);
 }
+uniform vec4 refl_clamp = vec4(0.0, 0.55, 0.0, 1.0);
+vec4 people_clamp(vec4 g, vec3 n, vec3 view, float rough, float metal, mat4 inv_view, float exempt) {
+    if (refl_clamp.x <= 0.0) return g;
+    vec3 r = normalize(mix(reflect(-view, n), n, rough * rough));
+    float y = (inv_view * vec4(r, 0.0)).y;
+    float w = max(ground_soft.x + ground_soft.y * rough, 1e-3);
+    float wc = clamp(refl_clamp.x * smoothstep(-w, w, y) * metal * (1.0 - clamp(exempt, 0.0, 1.0)), 0.0, 1.0);
+    vec3 cap = max(sheen_light * refl_clamp.y, vec3(refl_clamp.z));
+    vec3 below = g.rgb * mix(1.0, refl_clamp.w, metal * (1.0 - clamp(exempt, 0.0, 1.0)));
+    float wt = g.a + wc - g.a * wc;
+    if (wt <= 0.0) return g;
+    return vec4((below * g.a + cap * wc * (1.0 - g.a)) / wt, wt);
+}
 ";
 
     // FW3b (the owner's CP1 answer "polished-metal-sky", 2026-10-16: real metal plus a ground reflection for gear only).
@@ -138,8 +151,24 @@ vec4 people_ground(vec3 n, vec3 view, float rough, float metal, mat4 inv_view) {
     // BRDF by roughness, the specular occlusion), so cloth, skin and leather (metallic 0) never get it, and a metal's mean
     // value barely moves while its edge reads (the gear sheet measures both). With the sheen off (blend 0) the function
     // returns FW3b's vec4 exactly (the early return), so a palette without the row draws as before.
+    //
+    // F4 (review4 PLAN row F4; the owner's checkpoint-A decision 3, "physical steel, but never alone ... a stylized
+    // reflection that darkens at every angle", and its smaller call "a bounded night floor for metal"): THE REFLECTION
+    // CLAMP, people_clamp, a second line after people_ground in the same one RADIANCE write. Physical metal reflectance
+    // (F0) washes polished plate toward the white noon sky (SPIKE-H measured it; review3's real_longsword_T4_A_vs_B), and a
+    // painter keeps a metal's dark side by reflecting a STYLIZED environment, not the sky (PROPOSAL 3.8). So above the
+    // horizon (the side people_ground leaves to the sky) a metal's reflected sky is replaced, weighted by METALLIC and
+    // refl_clamp.x, by the horizon light times refl_clamp.y (sheen_light, which already follows the hour) and never below
+    // the night floor refl_clamp.z (a grey radiance, so metal at night keeps a bounded value instead of a black mirror);
+    // below it, the ground people_ground set is scaled by refl_clamp.w (darker at every angle). "Over" compositing, as the
+    // sheen. EXEMPT: the detail block's glimmer line and sparkles (people_exempt) keep the full sky, so the line still
+    // catches the light it is drawn to catch (SPIKE-H's prototype did the same). WHY HERE AND NOT IN THE DETAIL BLOCK: like
+    // the ground and the sheen, LOD1 and LOD2 draw the lite variants with the same per-vertex metalness, so a clamp on the
+    // detail levels only would pop a polished plate brighter at the 20-tile swap. With refl_clamp.x 0 (its default; the
+    // palette row is F6's) the function returns its input unchanged, the early return, so a look draws as before F4.
     internal const string GroundFragment = @"
     RADIANCE = people_ground(NORMAL, VIEW, ROUGHNESS, METALLIC, INV_VIEW_MATRIX);
+    RADIANCE = people_clamp(RADIANCE, NORMAL, VIEW, ROUGHNESS, METALLIC, INV_VIEW_MATRIX, people_exempt);
 ";
 
     // Every people vertex() is composed (spec 5.11): "void vertex() {" + [the people line] + VertexBody + "}". PeopleSolid
@@ -169,8 +198,11 @@ void vertex() {
     // matrix - exact under the body node's squash and scale, and paid only by the few glinting pixels. Its mask selects
     // the one armor slot holding the highest rung (D51): CUSTOM0.a is slot code / 8 (spec 5.5 step 4), so
     // v_m0.a * 8 is the code within an 8-bit step, and the base body's 0 never matches a slot (codes start at 1).
+    // F4: people_exempt is the share of the pixel the reflection clamp leaves alone (GroundFragment): 0 on the lite
+    // variants, the glimmer line and the sparkles on the detail ones (DetailFragment sets it).
     internal const string PeopleBodyOverrides = @"
     BACKLIGHT = vec3(0.0);
+    float people_exempt = 0.0;
     float people_glint = 0.0;
     if (glint.z > 0.0) {
         vec3 people_mp = (inverse(MODEL_MATRIX) * (INV_VIEW_MATRIX * vec4(VERTEX, 1.0))).xyz;
@@ -189,6 +221,7 @@ void vertex() {
     // body's), so the mark term is there only so the two override blocks stay one shape.
     internal const string PeopleHeldOverrides = @"
     BACKLIGHT = vec3(0.0);
+    float people_exempt = 0.0;
     float people_glint = 0.0;
     if (glint.z > 0.0) {
         vec3 people_mp = (inverse(MODEL_MATRIX) * (INV_VIEW_MATRIX * vec4(VERTEX, 1.0))).xyz;
@@ -274,13 +307,26 @@ void fragment() {
     //                     composed (InkRegions.ComposeShader replaces PD_INK_VEC4S, PD_INK_RECORDS and PD_INK_MISS), so no
     //                     literal count is left here to drift from the table; a vertex whose record was over the look's
     //                     cap carries PD_INK_MISS (CUSTOM3.r) or -2 (CUSTOM2.w) and draws the marked colour (D21).
-    //   ink_surface       FW1 (request F2b-3): the linear albedo of each fixed surface role (material-palette.json `fixed`:
-    //                     thread, fur_dark, fur_light) in rgb, w 1, which a record with a surface code draws where its line
-    //                     is on (edge.leather's contrast stitching from T3), under the same desaturate and lean as the body.
-    //   ink_surface_finish FW1: the finish of each fixed role's own class at T1 (FinishRow: thread is matte cloth), rough,
-    //                     spec, metal and 1 (0 in w: keep the host's finish, before ConfigureDetails ran), taken where the
-    //                     surface draws, so a thread on boiled leather reads as cloth, not as a dark mirror of the sky
-    //                     (FW1's first thread capture: the swatch on the leather's own gloss read blue).
+    //   role_table        F4 (PLAN row F4; it replaces FW1's ink_surface[3] and ink_surface_finish[3]): the look's COLOUR
+    //                     ROLES, LookFinish.MaxRoles of them (PD_ROLES), each the role's linear albedo in rgb and in w 1 +
+    //                     its finish slot (0: no role, drawn as the miss). A record with a surface code s draws role s - 1
+    //                     where its line is on, under the same desaturate and lean as the body; its first rows are FW1's
+    //                     fixed roles (thread, fur_dark, fur_light, in material-palette.json `fixed` order), so a record
+    //                     packed before F4 draws its swatch exactly as it did (edge.leather's contrast stitching from T3).
+    //   finish_rows       F4: the look's FINISH SLOTS, LookFinish.MaxSlots x 4 vec4 (PD_FINISH_VEC4S; Core's FinishSlot):
+    //                     (variation.amount, wear.edge, glimmer, clearcoat), (tarnish rgb, wear.tarnish), (film rgb, film),
+    //                     (the INK-surface roughness, specular, metallic; the metal lift). Slot 0 is the identity (zeros):
+    //                     every term off. A surface family draws the slot family_pbr.w - 1 names; a colour role the slot its
+    //                     w - 1 names, and where its record is on it takes that slot's INK-surface finish (FW1's thread is
+    //                     matte cloth on boiled leather, not a dark mirror of the sky), slot 0 keeping the host's.
+    //   tier_finish       F4: per tier 1-4 the factors tier moves the terms by (variation, tarnish, glimmer) and the
+    //                     sparkle density (PROPOSAL 3.5); an untiered piece takes (1, 1, 1, 0).
+    //   term_scale        F4: the terms' lengths in tiles (LookFinish): the element pitch of a surface with no field
+    //                     pattern, the tarnish blot period, the sparkle cell, the glimmer line width (the wear band 2x).
+    //   term_shape        F4: the terms' presentation numbers: the value lift of bare metal at a worn edge, the roughness
+    //                     of the glimmer line and of a sparkle, a sparkle's radius in its cell.
+    //   variation_phase   F4: variation.phase (jitter kind, the seed's alone): which elements the hash makes darker.
+    //   iridescence       F4: the film's hue turns from face-on to grazing.
     //   family_resp       FW1: one vec4 per sub-class beside family_pbr: x the family's cavity light share (material-palette.json
     //                     pbr cavityLight, AO_LIGHT_AFFECT: 0.3 for a closed surface, more for mail, whose ring holes take
     //                     the sun too); FW3b: y the row grain's period in tiles (pbr grainPeriod; 0 none), z its depth
@@ -297,18 +343,27 @@ void fragment() {
     //                     look, the muted rule's maxSaturation (0.45) for a villager's, so D20's transform applies AFTER the
     //                     tint (D188, R6) and T9's cap holds on every drawn pixel (LookAssembler.CapSaturation is the bake's).
     //   family_pbr        one vec4 per CUSTOM3.g sub-class (SurfaceChart.SubClasses order; 16 slots): sheen, clearcoat,
-    //                     anisotropy, and 1 where the family has a row (0: the marked family, drawn as the miss, D21).
-    //   pattern_rows      one vec4 per pattern code (InkRegions.PatternCode: the 17 field patterns, then the 12 motifs):
+    //                     anisotropy, and 1 + the family's finish slot where the family has a row (F4: 1 is slot 0, the
+    //                     identity; 0: the marked family, drawn as the miss, D21).
+    //   pattern_rows      one vec4 per pattern code (InkRegions.PatternCode: the field patterns, then the motifs; F4:
+    //                     PD_PATTERNS of them, InkRegions.PatternCount, so a pattern word added as data gets its row):
     //                     x the atlas layer (-1 analytic), y the RMS slope of the unfiltered pattern (the Toksvig scale),
     //                     z its grain anisotropy, w the analytic shape code (0 none; see pd_analytic).
-    //   pattern_scale     per pattern code, the texture tiles ONE period spans: a layer holds many cells of its pattern
+    //   pattern_scale     per pattern code, x the texture tiles ONE period spans: a layer holds many cells of its pattern
     //                     (F2d's DetailAtlas.PeriodTexels: a mail ring is 32 texels of 256), so the chart is sampled at
     //                     u / period x U / Size (one period = U texels, the same along v: a cell is square in texels and a
     //                     tall cell is several periods high); 1 for an analytic pattern, whose formula has one period per
     //                     unit. Without it the sampler would squeeze a whole tile of cells into one period and the mips
-    //                     would wash the pattern to its mean at every distance (F2e's first sheet).
+    //                     would wash the pattern to its mean at every distance (F2e's first sheet). F4 fix: y the layer's
+    //                     ELEMENT LATTICE (DetailAtlas.ElementKinds: 0 the period cell, 1-2 a 4-in-1 ring riveted / butted,
+    //                     3 a scale, 4 a lamellar plate) and z its U in texels (Size for an analytic pattern), so the
+    //                     per-element variation steps at the ring the texel is drawn from, not at the period cell. A vec4
+    //                     costs what the float did: std140 pads every array element to 16 bytes.
     //   ink_roles         one vec4 per ink role code (GearGrammar.InkRoles order): x the value factor, y 1 on a player-only
-    //                     role (ink.bright), z 1 on a brightening role (capped at bright_luma_cap).
+    //                     role (ink.bright), z 1 on a brightening role (capped at bright_luma_cap); F4: w the ROUGHNESS
+    //                     factor where the role is on (0: none). Request P1-2-3: every value factor below 1 darkens, so an
+    //                     ornament field drawn in any ink.* role read as holes in the blade; a field that changes the
+    //                     finish (roughness) instead of the value reads as damask, never as dark cells.
     //   tier_edge         one vec4 per tier 1-4: the edge highlight (ink.edge, Q2): x its worn width (plan units),
     //                     y its held width (tiles), z its value factor, w 1 where the gated row is on.
     //   worn_unit_tiles   tiles per worn plan unit (the look's base Unit times its race's gearScale), so a worn width in
@@ -325,15 +380,20 @@ void fragment() {
 global uniform float people_detail;
 uniform sampler2DArray detail_atlas : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform vec4 ink_regions[PD_INK_VEC4S];
-uniform vec4 ink_surface[3];
-uniform vec4 ink_surface_finish[3];
+uniform vec4 role_table[PD_ROLES];
+uniform vec4 finish_rows[PD_FINISH_VEC4S];
+uniform vec4 tier_finish[4];
+uniform vec4 term_scale = vec4(0.06, 0.05, 0.012, 0.004);
+uniform vec4 term_shape = vec4(0.25, 0.06, 0.03, 0.18);
+uniform float variation_phase = 0.0;
+uniform float iridescence = 0.0;
 uniform vec4 family_pbr[16];
 uniform vec4 family_resp[16];
 uniform vec4 family_tint[16];
 uniform vec4 family_cavity[16];
 uniform float look_sat_cap = 1.0;
-uniform vec4 pattern_rows[29];
-uniform float pattern_scale[29];
+uniform vec4 pattern_rows[PD_PATTERNS];
+uniform vec4 pattern_scale[PD_PATTERNS];
 uniform vec4 ink_roles[7];
 uniform vec4 tier_edge[4];
 uniform float worn_unit_tiles = 1.0;
@@ -387,7 +447,103 @@ vec3 pd_analytic(int shape, vec2 p) {
     if (shape == 5) return vec3(0.0, 0.0, step(abs(fract(p.y) - 0.5), 0.25) * 2.0 - 1.0);
     if (shape == 6) return vec3(0.0, 0.0, cos(t * (p.x + p.y)));
     if (shape == 7) return vec3(0.0, 0.0, cos(t * 8.0 * atan(p.y - 0.5, p.x - 0.5) / t));
+    if (shape == 8) {
+        vec2 f = fract(p) - 0.5;
+        float r = length(f);
+        float d_in = step(r, 0.32);
+        vec2 g = -f / max(sqrt(max(0.1024 - r * r, 0.0)), 0.12) * d_in;
+        return vec3(g, d_in);
+    }
     return vec3(0.0);
+}
+float pd_dot_ring(vec2 p) {
+    vec2 f = fract(p) - 0.5;
+    return 1.0 - clamp(abs(length(f) - 0.32) / 0.08, 0.0, 1.0);
+}
+uint pd_mix(uint x) {
+    x ^= x >> 16u;
+    x *= 2146121005u;
+    x ^= x >> 15u;
+    x *= 2221713035u;
+    x ^= x >> 16u;
+    return x;
+}
+float pd_hash01(uint a, uint b, uint c) {
+    return float(pd_mix(a ^ pd_mix(b ^ pd_mix(c))) >> 8u) / 16777216.0;
+}
+uint pd_cell(vec2 e) {
+    ivec2 c = ivec2(floor(e));
+    return uint(c.x) ^ (uint(c.y) * 2654435761u);
+}
+float pd_tube(float d, float r) {
+    float t = d / r;
+    return t >= 1.0 ? 0.0 : sqrt(1.0 - t * t);
+}
+vec2 pd_element(int k, vec2 q, float u) {
+    if (k == 1 || k == 2) {
+        int row = int(floor(q.y / 16.0));
+        float best = 0.0;
+        vec2 own = vec2(0.0);
+        for (int r = row - 2; r <= row + 2; r++) {
+            bool odd = (r & 1) != 0;
+            float sh = odd ? 16.0 : 0.0;
+            int col = int(floor((q.x - sh) / 32.0));
+            for (int c = col - 1; c <= col + 1; c++) {
+                float dx = q.x - (float(c) * 32.0 + 16.0 + sh);
+                float dy = q.y - (float(r) * 16.0 + 8.0);
+                float wire = pd_tube(abs(sqrt(dx * dx + dy * dy) - 11.5), 3.2);
+                float jx = dx - 11.5;
+                float head = k == 1 ? pd_tube(sqrt(jx * jx * 0.6 + dy * dy), 3.6) : 0.0;
+                if (wire <= 0.0 && head <= 0.0) continue;
+                float tilt = 0.16 * dy / 11.5 * (odd ? 1.0 : -1.0);
+                float z = wire > 0.0 ? 0.1 + (0.72 + tilt) * wire : 0.0;
+                if (k == 1) z = max(z, 0.3 + 0.62 * head);
+                else if (dx > 0.0 && abs(dy) < 1.2 && wire > 0.0) z = 0.1 + 0.2 * wire;
+                if (z > best) { best = z; own = vec2(float(c), float(r)); }
+            }
+        }
+        if (best > 0.0) return own;
+    } else if (k == 3) {
+        int row = int(floor(q.y / 16.0));
+        for (int r = row - 2; r <= row + 2; r++) {
+            float sh = (r & 1) != 0 ? 16.0 : 0.0;
+            int col = int(floor((q.x - sh) / 32.0));
+            for (int c = col; c <= col + 1; c++) {
+                float dx = q.x - (float(c) * 32.0 + sh);
+                if (abs(dx) > 16.0) continue;
+                float cy = float(r) * 16.0;
+                if (q.y > cy + sqrt(256.0 - dx * dx) || q.y < cy - 24.0) continue;
+                return vec2(float(c), float(r));
+            }
+        }
+    } else if (k == 4) {
+        int row = int(floor(q.y / 64.0));
+        for (int r = row - 1; r <= row; r++) {
+            float top = float(r) * 64.0;
+            if (q.y < top || q.y > top + 70.0) continue;
+            float sh = (r & 1) != 0 ? 8.0 : 0.0;
+            return vec2(floor((q.x - sh) / 16.0), float(r));
+        }
+    }
+    return floor(q / u);
+}
+float pd_rampint(float x, float k) {
+    return x <= 0.0 ? 0.0 : (x * k <= 1.0 ? 0.5 * k * x * x : x - 0.5 / k);
+}
+float pd_vnoise(vec2 p, uint a) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n00 = pd_hash01(a, pd_cell(i), 977u);
+    float n10 = pd_hash01(a, pd_cell(i + vec2(1.0, 0.0)), 977u);
+    float n01 = pd_hash01(a, pd_cell(i + vec2(0.0, 1.0)), 977u);
+    float n11 = pd_hash01(a, pd_cell(i + vec2(1.0, 1.0)), 977u);
+    return mix(mix(n00, n10, f.x), mix(n01, n11, f.x), f.y);
+}
+vec3 pd_hue(vec3 c, float a) {
+    vec3 k = vec3(0.57735027);
+    float ca = cos(a);
+    return max(c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca), vec3(0.0));
 }
 float pd_inu(vec4 b, float u, float fw) {
     return clamp(smoothstep(b.x - fw, b.x + fw, u) - smoothstep(b.y - fw, b.y + fw, u), 0.0, 1.0);
@@ -475,6 +631,53 @@ void vertex() {
     //    Toksvig roughness, the family sheen as RIM (never below the body's own rim fx.w, which LOD1 and LOD2 draw, so the
     //    swap does not pop), clearcoat ramped in over tiers 3-4 (a garnish, B6), anisotropy along the TANGENT (whose w is
     //    constant per part, R1). Every amplitude is scaled by people_detail.
+    //
+    // F4 (review4 PLAN row F4; PROPOSAL 3.4, 3.5, 4.5; the owner's 2026-11-01 direction and A3): THE FINISH TERMS, static
+    // (no clock: C5, D53) and each FADED BY ITS FOOTPRINT with the one law of step 3's analytic terms,
+    // 1 - smoothstep(0.5, 1, footprint) in periods per pixel (Core's FinishTerms.FootprintFade), so at the far rung none of
+    // them aliases or shimmers and the far read rests on outline and value masses (PROPOSAL 3.6). Each reads its amount
+    // from the pixel's FINISH SLOT (family_pbr.w - 1: finish_rows' four vec4, pd_k0-pd_k3) times its TIER factor
+    // (tier_finish, pd_tt), and each sits inside a branch on that amount: at the identity (every slot zero, Core's
+    // LookFinish.Identity) no branch is taken and the block draws exactly what it drew before F4.
+    //  a. VARIATION PER ELEMENT (A3: "slight variations in color, tarnish, and texture throughout"): each element takes the
+    //     value 1 + amount (2h - 1), h the INTEGER hash (pd_hash01, Core's FinishTerms.Hash01 to the bit) of the piece
+    //     (pieceHash, CUSTOM1.b), the element and the seed's variation_phase: neighbours differ, two seeds choose different
+    //     elements, and tier only scales the amount (never below 0.4 of T1's, LookFinish.Validate). The ELEMENT is what the
+    //     eye counts: on a field pattern, the ring, scale or plate the texel is DRAWN from (pd_element, the mirror of the
+    //     generator's own owner rule, DetailAtlas.ElementOf, taken in the coordinates the atlas was sampled in: the chart,
+    //     or the dominant projection on the triplanar path), so a ring never steps in value through its own wire; on a
+    //     surface with no field pattern, the PIECE (a lame, a splint: the mesh stream carries no lame index yet, request
+    //     F4-3), so no pitch is invented. It is a hard-edged step (floor + hash), which aliases and crawls under motion well
+    //     before one element per pixel, so it fades an octave EARLIER than the band-limited terms: from 4 pixels per element
+    //     to 2 (term_scale.x is a pieceless element's nominal size, read by that fade alone). Zero-mean, so it fades to the
+    //     element's own value.
+    //  b. EDGE WEAR: bare metal at convex rims (the convexity byte, as the fake bevel) and along cut edges (a band of
+    //     2 x term_scale.w in z, faded by fwidth(z)): lighter (term_shape.x), smoother, and it lifts the tarnish, the film
+    //     and the lacquer off ("the metal still reads at worn edges, rims and fittings").
+    //  c. THE GLIMMER LINE (the owner: "a slight glimmer on the edge"): a specular line term_scale.w wide along declared
+    //     edges (z), roughness term_shape.y and full specular, faded by fwidth(z) / width; with the tier's sparkle density,
+    //     STATIC SPARKLES: one possible disc per term_scale.z cell, lit where the cell hash is under the density, each with
+    //     its own tilted normal at roughness term_shape.z, so the lit model's own N.H makes a few of them catch the light
+    //     (no EMISSION, no clock: they move only as the body and the camera do). Both are exempt from the reflection clamp
+    //     (people_exempt), so they catch the full sky.
+    //  d. PHYSICAL F0 AS A LIFT (checkpoint A decision 3): a metal's albedo, which Godot reads as its F0, is lifted by the
+    //     slot's metal lift times METALLIC, keeping the bake's value structure and hue.
+    //  e. THE FILM (the owner: "a blue-ish hue"): the slot's tint moves the hue at the surface's own value (its luma kept),
+    //     turned by iridescence over 1 - N.V; the turn's fade is fwidth of that angle term, so a silhouette never rings.
+    //  f. TARNISH (coloured per material): the slot's colour in the surface's occlusion (the AO just composed: baked AO,
+    //     the pattern's cavity, the inter-layer contact) broken by value noise of term_scale.y period, rougher, and off
+    //     where the edge is worn. The weight is CLAMPED, so it fades to the clamped term's own mean, not to the clamp of the
+    //     noise's mean: on open metal (AO 1) the near weight is ta (blot - 0.5) where positive, mean about ta / 8, and
+    //     clamping the faded noise (0.5) would give 0, dropping the tarnish at range ("form changes by distance, never
+    //     presence"). pd_rampint integrates the clamp over a blot taken as uniform on [0, 1] (its mean and range; the
+    //     value noise is somewhat narrower, so the far weight is a slight overestimate, never a loss).
+    //  g. CLEARCOAT AT ANY TIER: the slot's lacquer clearcoat, beside step 6's T3-T4 garnish (the larger wins), so a T1
+    //     lacquer is glossy.
+    //  h. THE ROLE TABLE: a record's surface code draws its look's colour role (role_table) and, where the role names a
+    //     slot, that slot's INK-surface finish; a code with no role is the miss.
+    //  i. THE DOT (analytic shape 8, Core's DetailAtlas.Dot): a disc of radius 0.32 cell with a dome normal and a dark
+    //     contact ring, fading to its coverage (pi R^2) instead of to half.
+    //  j. INK ROUGHNESS (request P1-2-3): ink_roles.w scales the roughness where an ink role is on.
     internal const string DetailFragment = @"
     float pd_amp = clamp(people_detail, 0.0, 1.0);
     float pd_l = dot(base, vec3(0.2126, 0.7152, 0.0722));
@@ -484,6 +687,12 @@ void vertex() {
     int pd_sub = pd_g & 15;
     int pd_tier = (pd_g & 64) != 0 ? ((pd_g >> 4) & 3) + 1 : 0;
     vec4 pd_fam = family_pbr[pd_sub];
+    int pd_slot = clamp(int(pd_fam.w + 0.5) - 1, 0, PD_FINISH_LAST);
+    vec4 pd_k0 = finish_rows[pd_slot * 4];
+    vec4 pd_k1 = finish_rows[pd_slot * 4 + 1];
+    vec4 pd_k2 = finish_rows[pd_slot * 4 + 2];
+    vec4 pd_k3 = finish_rows[pd_slot * 4 + 3];
+    vec4 pd_tt = pd_tier >= 1 ? tier_finish[pd_tier - 1] : vec4(1.0, 1.0, 1.0, 0.0);
     AO_LIGHT_AFFECT = clamp(family_resp[pd_sub].x, 0.0, 1.0);
     float pd_seam = clamp(v_c3ba.y, 0.0, 1.0);
     vec2 pd_uv = v_c2.xy;
@@ -500,13 +709,27 @@ void vertex() {
     vec3 pd_surf = vec3(0.0);
     vec4 pd_surf_fin = vec4(0.0);
     float pd_surf_w = 0.0;
+    float pd_eper = 0.0;
+    vec2 pd_es = vec2(0.0);
+    int pd_ek = 0;
+    float pd_eu = 256.0;
+    float pd_rough = 1.0;
+    vec2 pd_dotg = vec2(0.0);
+    vec3 pd_bdot = vec3(0.0);
     if (pd_fr >= 0 && pd_fr < PD_INK_RECORDS) {
         vec4 pd_r0 = ink_regions[pd_fr * 3];
         vec4 pd_r1 = ink_regions[pd_fr * 3 + 1];
         vec4 pd_r2 = ink_regions[pd_fr * 3 + 2];
-        int pd_pc = clamp(int(pd_r1.y + 0.5), 0, 28);
+        int pd_pc = clamp(int(pd_r1.y + 0.5), 0, PD_PATTERN_LAST);
+        vec4 pd_ps = pattern_scale[pd_pc];
         vec4 pd_pr = pattern_rows[pd_pc];
-        float pd_period = max(pd_r1.w, 1e-4) / max(pattern_scale[pd_pc], 1e-6);
+        float pd_period = max(pd_r1.w, 1e-4) / max(pd_ps.x, 1e-6);
+        if (pd_pc > 0 && pd_pc < 17) {
+            pd_eper = max(pd_r1.w, 1e-4);
+            pd_es = pd_uv / pd_period;
+            pd_ek = int(pd_ps.y + 0.5);
+            pd_eu = max(pd_ps.z, 1.0);
+        }
         float pd_in = pd_inside(pd_r0, pd_r2.z, pd_uv) * pd_seam;
         float pd_c = pd_r2.x * pd_amp * pd_in;
         float pd_h = 0.0;
@@ -520,6 +743,7 @@ void vertex() {
                 pd_t = texture(detail_atlas, vec3(v_bindp.zy / pd_period, pd_pr.x)) * pd_w.x
                      + texture(detail_atlas, vec3(v_bindp.xz / pd_period, pd_pr.x)) * pd_w.y
                      + texture(detail_atlas, vec3(v_bindp.xy / pd_period, pd_pr.x)) * pd_w.z;
+                if (pd_eper > 0.0) pd_es = (pd_w.x >= pd_w.y && pd_w.x >= pd_w.z ? v_bindp.zy : (pd_w.y >= pd_w.z ? v_bindp.xz : v_bindp.xy)) / pd_period;
             } else if (detail_fade_on > 0.5) {
                 pd_t = texture(detail_atlas, vec3(pd_uv / pd_period, pd_pr.x));
             } else {
@@ -543,6 +767,11 @@ void vertex() {
             pd_h = pd_a.z * pd_fade;
             pd_mask = 0.5 + 0.5 * pd_h;
             pd_occ = 1.0 - pd_c * 0.25 * (1.0 - pd_h);
+            if (pd_pr.w > 7.5 && pd_pr.w < 8.5) {
+                pd_mask = mix(0.32169908, pd_a.z, pd_fade);
+                pd_occ = 1.0 - pd_c * pd_dot_ring(pd_p) * pd_fade;
+                pd_dotg = pd_a.xy * pd_fade;
+            }
             if (pd_pc < 17) {
                 pd_hole = 0.5 * (1.0 - pd_h) * pd_in;
                 pd_grad += pd_a.xy / 6.2831853 * pd_c * pd_fade;
@@ -558,6 +787,11 @@ void vertex() {
             float pd_f = (pd_rr.y > 0.5 && ink_bright_on < 0.5) ? 1.0 : pd_rr.x;
             float pd_m = clamp(pd_mask, 0.0, 1.0) * clamp(pd_r2.x, 0.0, 1.0) * pd_in * pd_amp;
             if (pd_rr.z > 0.5) pd_bright *= mix(1.0, pd_f, pd_m); else pd_value *= mix(1.0, pd_f, pd_m);
+            if (pd_rr.w > 0.0) pd_rough *= mix(1.0, pd_rr.w, pd_m);
+            if (pd_pr.w > 7.5 && pd_pr.w < 8.5) {
+                pd_grad += pd_dotg * pd_m;
+                pd_cav = min(pd_cav, mix(1.0, pd_occ, pd_in));
+            }
         }
     }
     int pd_br = int(v_border + 0.5);
@@ -574,25 +808,38 @@ void vertex() {
         } else if (pd_kind == 1) {
             pd_bm = pd_inside(pd_b0, pd_b2.z, pd_uv);
         }
-        vec4 pd_bpr = pattern_rows[clamp(int(pd_b1.y + 0.5), 0, 28)];
+        vec4 pd_bpr = pattern_rows[clamp(int(pd_b1.y + 0.5), 0, PD_PATTERN_LAST)];
         float pd_motif = 1.0;
         if (pd_bpr.x >= 0.0) {
-            int pd_bpc = clamp(int(pd_b1.y + 0.5), 0, 28);
-            pd_motif = texture(detail_atlas, vec3(pd_uv / max(pd_b1.w, 1e-4) * pattern_scale[pd_bpc], pd_bpr.x)).a;
+            int pd_bpc = clamp(int(pd_b1.y + 0.5), 0, PD_PATTERN_LAST);
+            pd_motif = texture(detail_atlas, vec3(pd_uv / max(pd_b1.w, 1e-4) * pattern_scale[pd_bpc].x, pd_bpr.x)).a;
         } else if (pd_bpr.w > 0.5) {
             vec2 pd_bp = pd_uv / max(pd_b1.w, 1e-4);
             float pd_bfade = mix(1.0, 1.0 - smoothstep(0.5, 1.0, length(fwidth(pd_bp))), detail_fade_on);
             pd_motif = mix(1.0, clamp(0.5 + 0.5 * pd_analytic(int(pd_bpr.w + 0.5), pd_bp).z, 0.0, 1.0), pd_bfade);
+            if (pd_bpr.w > 7.5 && pd_bpr.w < 8.5) {
+                vec3 pd_bd = pd_analytic(8, pd_bp);
+                pd_motif = mix(0.32169908, pd_bd.z, pd_bfade);
+                pd_bdot = vec3(pd_bd.xy * pd_bfade, pd_dot_ring(pd_bp) * pd_bfade);
+            }
         }
         vec4 pd_brr = ink_roles[clamp(int(pd_b1.z + 0.5), 0, 6)];
         float pd_bf = (pd_brr.y > 0.5 && ink_bright_on < 0.5) ? 1.0 : pd_brr.x;
         float pd_bw = clamp(pd_bm * mix(1.0, pd_motif, clamp(pd_b2.x, 0.0, 1.0)), 0.0, 1.0) * pd_amp;
         int pd_bs = int(pd_b2.w + 0.5);
         if (pd_bs > 0) {
-            pd_surf = ink_surface[clamp(pd_bs - 1, 0, 2)].rgb;
-            pd_surf_fin = ink_surface_finish[clamp(pd_bs - 1, 0, 2)];
+            vec4 pd_role = role_table[clamp(pd_bs - 1, 0, PD_ROLE_LAST)];
+            int pd_rs = clamp(int(pd_role.w + 0.5) - 1, 0, PD_FINISH_LAST);
+            pd_surf = pd_role.rgb;
+            pd_surf_fin = pd_rs > 0 ? vec4(finish_rows[pd_rs * 4 + 3].xyz, 1.0) : vec4(0.0);
             pd_surf_w = pd_bw;
+            if (pd_role.w < 0.5) pd_miss = true;
         } else if (pd_brr.z > 0.5) pd_bright *= mix(1.0, pd_bf, pd_bw); else pd_value *= mix(1.0, pd_bf, pd_bw);
+        if (pd_brr.w > 0.0) pd_rough *= mix(1.0, pd_brr.w, pd_bw);
+        if (pd_bpr.w > 7.5 && pd_bpr.w < 8.5) {
+            pd_grad += pd_bdot.xy * pd_bw;
+            pd_cav = min(pd_cav, 1.0 - clamp(pd_b2.x, 0.0, 1.0) * pd_bdot.z * pd_bw);
+        }
     }
     if (pd_tier >= 1) {
         vec4 pd_te = tier_edge[pd_tier - 1];
@@ -603,6 +850,50 @@ void vertex() {
             pd_bright *= mix(1.0, pd_te.z, pd_e);
         }
     }
+    float pd_va = pd_k0.x * pd_tt.x * pd_amp;
+    if (pd_va > 0.0) {
+        vec2 pd_ec = vec2(0.0);
+        float pd_efp = length(fwidth(pd_uv)) / max(term_scale.x, 1e-4);
+        if (pd_eper > 0.0) {
+            vec2 pd_eq = pd_es * 256.0;
+            pd_ec = pd_element(pd_ek, pd_eq, pd_eu);
+            pd_efp = length(fwidth(pd_eq)) / pd_eu;
+        }
+        float pd_vfade = mix(1.0, 1.0 - smoothstep(0.25, 0.5, pd_efp), detail_fade_on);
+        float pd_vh = pd_hash01(uint(255.0 * v_m1.b + 0.5), pd_cell(pd_ec), uint(65536.0 * variation_phase));
+        pd_value *= 1.0 + pd_va * (2.0 * pd_vh - 1.0) * pd_vfade;
+    }
+    float pd_wear = 0.0;
+    if (pd_k0.y > 0.0) {
+        float pd_wfz = max(fwidth(pd_z), 1e-6);
+        float pd_ww = 2.0 * term_scale.w;
+        float pd_wfade = mix(1.0, 1.0 - smoothstep(0.5, 1.0, pd_wfz / pd_ww), detail_fade_on);
+        float pd_wband = (1.0 - smoothstep(pd_ww, pd_ww + pd_wfz, abs(pd_z))) * step(-pd_wfz, pd_z) * pd_wfade;
+        pd_wear = clamp(pd_k0.y * max(smoothstep(bevel_c0, bevel_c1, v_c3ba.x), pd_wband), 0.0, 1.0) * pd_amp;
+        pd_bright *= 1.0 + term_shape.x * pd_wear;
+    }
+    float pd_glim = 0.0;
+    float pd_spark = 0.0;
+    float pd_gl = pd_k0.z * pd_tt.z * pd_amp;
+    if (pd_gl > 0.0) {
+        float pd_gfz = max(fwidth(pd_z), 1e-6);
+        float pd_gw = term_scale.w;
+        float pd_glfade = mix(1.0, 1.0 - smoothstep(0.5, 1.0, pd_gfz / pd_gw), detail_fade_on);
+        pd_glim = clamp(pd_gl * (1.0 - smoothstep(pd_gw, pd_gw + pd_gfz, abs(pd_z))) * step(-pd_gfz, pd_z) * pd_glfade, 0.0, 1.0);
+        if (pd_tt.w > 0.0) {
+            vec2 pd_sp = pd_uv / max(term_scale.z, 1e-4);
+            float pd_sfw = max(length(fwidth(pd_sp)), 1e-4);
+            float pd_sfade = mix(1.0, 1.0 - smoothstep(0.5, 1.0, pd_sfw), detail_fade_on);
+            uint pd_sa = uint(255.0 * v_m1.b + 0.5);
+            uint pd_sc = pd_cell(pd_sp);
+            vec2 pd_so = vec2(pd_hash01(pd_sa, pd_sc, 4111u), pd_hash01(pd_sa, pd_sc, 4127u)) * 0.6 + 0.2;
+            float pd_sd = length(fract(pd_sp) - pd_so);
+            pd_spark = (1.0 - smoothstep(term_shape.w - pd_sfw, term_shape.w + pd_sfw, pd_sd))
+                     * step(pd_hash01(pd_sa, pd_sc, 4099u), pd_tt.w) * clamp(pd_gl, 0.0, 1.0) * pd_sfade;
+            pd_grad += (pd_so - vec2(0.5)) * 1.2 * pd_spark;
+        }
+    }
+    people_exempt = max(pd_glim, pd_spark);
     float pd_curv = length(fwidth(NORMAL)) / max(length(fwidth(VERTEX)), 1e-5);
     float pd_bevel = clamp(smoothstep(bevel_c0, bevel_c1, v_c3ba.x) + bevel_k * pd_curv, 0.0, 1.0) * pd_amp;
     float pd_cavity = smoothstep(bevel_c0, bevel_c1, 1.0 - v_c3ba.x) * pd_amp;
@@ -623,6 +914,30 @@ void vertex() {
     vec3 pd_seen = pd_fc.w > 0.5 ? mix(mix(pd_fc.rgb, vec3(dot(pd_fc.rgb, vec3(0.2126, 0.7152, 0.0722))), state.x), lean.rgb, lean.a)
                                  : pd_tinted * 0.35;
     ALBEDO = mix(pd_tinted, pd_seen, pd_into);
+    if (pd_k3.w > 0.0) ALBEDO *= 1.0 + pd_k3.w * clamp(METALLIC, 0.0, 1.0) * pd_amp;
+    float pd_fl = clamp(pd_k2.w * (1.0 - pd_wear) * pd_amp, 0.0, 1.0);
+    if (pd_fl > 0.0) {
+        vec3 pd_tn = pd_k2.rgb / max(dot(pd_k2.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+        if (iridescence > 0.0) {
+            float pd_ip = iridescence * (1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0));
+            float pd_ifade = mix(1.0, 1.0 - smoothstep(0.5, 1.0, fwidth(pd_ip)), detail_fade_on);
+            vec3 pd_tr = pd_hue(pd_tn, 6.2831853 * pd_ip * pd_ifade);
+            pd_tn = pd_tr / max(dot(pd_tr, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+        }
+        ALBEDO = mix(ALBEDO, dot(ALBEDO, vec3(0.2126, 0.7152, 0.0722)) * pd_tn, pd_fl);
+    }
+    float pd_tw = 0.0;
+    float pd_ta = pd_k1.w * pd_tt.y * pd_amp;
+    if (pd_ta > 0.0) {
+        vec2 pd_tp = pd_uv / max(term_scale.y, 1e-4);
+        float pd_tfade = mix(1.0, 1.0 - smoothstep(0.5, 1.0, length(fwidth(pd_tp))), detail_fade_on);
+        float pd_ts = 2.0 * (1.0 - AO) - 0.5;
+        float pd_tnear = clamp(pd_ta * (pd_ts + pd_vnoise(pd_tp, uint(255.0 * v_m1.b + 0.5))), 0.0, 1.0);
+        float pd_tfar = pd_rampint(pd_ts + 1.0, pd_ta) - pd_rampint(pd_ts, pd_ta);
+        pd_tw = mix(pd_tfar, pd_tnear, pd_tfade) * (1.0 - pd_wear);
+        vec3 pd_tc = mix(mix(pd_k1.rgb, vec3(dot(pd_k1.rgb, vec3(0.2126, 0.7152, 0.0722))), state.x), lean.rgb, lean.a);
+        ALBEDO = mix(ALBEDO, pd_tc, pd_tw);
+    }
     if (look_sat_cap < 1.0 && pd_ft.w * pd_amp > 0.0) {
         vec3 pd_ms = mix(1.055 * pow(max(ALBEDO, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, 12.92 * ALBEDO, lessThan(ALBEDO, vec3(0.0031308)));
         float pd_mx = max(pd_ms.r, max(pd_ms.g, pd_ms.b));
@@ -639,8 +954,16 @@ void vertex() {
     ALBEDO *= pd_bright > 1.0 ? min(pd_bright, pd_cap) : pd_bright;
     NORMAL = normalize(NORMAL - (TANGENT * pd_grad.x + BINORMAL * pd_grad.y));
     ROUGHNESS = pd_toksvig_roughness(mix(ROUGHNESS, ROUGHNESS * 0.7, pd_bevel * step(float(pd_sub), 1.5)), pd_var);
+    if (pd_rough != 1.0) ROUGHNESS = clamp(ROUGHNESS * pd_rough, 0.0, 1.0);
+    if (pd_tw > 0.0) ROUGHNESS = mix(ROUGHNESS, max(ROUGHNESS, 0.85), pd_tw);
+    if (pd_wear > 0.0) ROUGHNESS *= 1.0 - 0.4 * pd_wear;
+    if (pd_glim > 0.0 || pd_spark > 0.0) {
+        ROUGHNESS = mix(mix(ROUGHNESS, term_shape.y, pd_glim), term_shape.z, pd_spark);
+        SPECULAR = mix(SPECULAR, 1.0, max(pd_glim, pd_spark));
+    }
     RIM = max(RIM, pd_fam.x);
     CLEARCOAT = pd_fam.y * clamp(float(pd_tier) - 2.0, 0.0, 2.0) * 0.5 * pd_amp;
+    if (pd_k0.w > 0.0) CLEARCOAT = max(CLEARCOAT, pd_k0.w * (1.0 - pd_wear) * pd_amp);
     CLEARCOAT_ROUGHNESS = clearcoat_roughness;
     ANISOTROPY = clamp(pd_aniso, 0.0, 1.0) * pd_amp;
     ANISOTROPY_FLOW = vec2(1.0, 0.0);
@@ -951,6 +1274,8 @@ void vertex() {" + VertexBody + @"
             // FW4w: the edge sheen (groundReflection.edgeSheen, edgeSheenPower) and the sheen light last measured.
             m.SetShaderParameter(PSheenShape, new Vector2(_sheenHold ?? _sheenShape.X, _sheenShape.Y));
             m.SetShaderParameter(PSheenLight, _sheenLight);
+            // F4: the reflection clamp (off until a palette row sets it).
+            m.SetShaderParameter(PReflClamp, _reflClamp);
         }
         lock (Gate)
         {
@@ -1390,8 +1715,15 @@ void vertex() {" + VertexBody + @"
 
     private static readonly StringName PDetailAtlas = "detail_atlas";
     private static readonly StringName PInkRegions = "ink_regions";
-    private static readonly StringName PInkSurface = "ink_surface";
-    private static readonly StringName PInkSurfaceFinish = "ink_surface_finish";
+    // F4: the look's finish tables (Core's LookFinish) and the reflection clamp.
+    private static readonly StringName PRoleTable = "role_table";
+    private static readonly StringName PFinishRows = "finish_rows";
+    private static readonly StringName PTierFinish = "tier_finish";
+    private static readonly StringName PTermScale = "term_scale";
+    private static readonly StringName PTermShape = "term_shape";
+    private static readonly StringName PVariationPhase = "variation_phase";
+    private static readonly StringName PIridescence = "iridescence";
+    private static readonly StringName PReflClamp = "refl_clamp";
     private static readonly StringName PFamilyPbr = "family_pbr";
     private static readonly StringName PFamilyResp = "family_resp";
     private static readonly StringName PFamilyTint = "family_tint";
@@ -1424,12 +1756,12 @@ void vertex() {" + VertexBody + @"
     /// and GearGrammar.Motifs is an atlas layer, one of these, or <c>plain</c>; PeopleShaderSourceTests holds that, so a
     /// new pattern word with neither a layer nor a formula is a red test, never a region that silently draws nothing.
     /// </summary>
-    internal static readonly string[] AnalyticShapes = { "", "quilt.channel", "quilt.diamond", "stitch.row", "line", "doubleLine", "hatch", "fan" };
+    internal static readonly string[] AnalyticShapes = { "", "quilt.channel", "quilt.diamond", "stitch.row", "line", "doubleLine", "hatch", "fan", "dot" };
 
     /// <summary>The RMS slope of each analytic shape's unfiltered pattern, in units of its contrast (what pd_analytic's
     /// gradient over 2 pi has, averaged over a period): the Toksvig scale pattern_rows.y carries. The three cosine fields
     /// are 1/sqrt(2); the line motifs are value only (no gradient), so 0.</summary>
-    private static readonly float[] AnalyticRmsSlope = { 0f, 0.70710678f, 0.70710678f, 0.70710678f, 0f, 0f, 0f, 0f };
+    private static readonly float[] AnalyticRmsSlope = { 0f, 0.70710678f, 0.70710678f, 0.70710678f, 0f, 0f, 0f, 0f, 0f };
 
     /// <summary>
     /// The numbers the detail block reads from the detail library (spec 3.7.4, 3.7.8, 3.7.6), resolved once into the
@@ -1445,6 +1777,11 @@ void vertex() {" + VertexBody + @"
         /// class at T1 (rough, spec, metal, 1), which a record drawing that surface takes where it is on; empty keeps the
         /// host's finish (a table built before FW1, or the sheet's stand-in).</summary>
         public Vector4[] SurfaceFinish { get; init; } = [];
+
+        /// <summary>F4 (request P1-2-3): per ink role code (GearGrammar.InkRoles order), the factor the roughness is
+        /// scaled by where the role is on (ink_roles.w); 0 or an empty table is none. The detail library has no such row
+        /// yet (its reader is the colour model's, F3): until it has, every role changes value only, as before.</summary>
+        public float[] RoleRoughness { get; init; } = [];
     }
 
     // B8: the managed guard. GlobalShaderParameterGetList, GetType and Get are editor-only on 4.4.1 at run time (each
@@ -1463,6 +1800,13 @@ void vertex() {" + VertexBody + @"
     private static int _shapeMiss = -1;
     private static readonly HashSet<string> _shapeMissSaid = new(StringComparer.OrdinalIgnoreCase);
     private static Vector4[] _inkSurface = new Vector4[3];
+    // F4: the family rows of the loaded palette (sheen, clearcoat, anisotropy, 1 per family with a row), which each look's
+    // material writes with its own finish slots in w; each material's finish tables (weak, as _mutedOf); the reflection
+    // clamp every lit people material takes (refl_clamp; off until a palette row sets it, F6); the notices said once.
+    private static Vector4[] _familyPbr = new Vector4[16];
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ShaderMaterial, LookFinish> _lookFinishOf = new();
+    private static Vector4 _reflClamp = new(0f, 0.55f, 0f, 1f);
+    private static readonly HashSet<string> _finishNoticeSaid = new(StringComparer.Ordinal);
     private static MaterialPaletteConfig? _paletteForDetails;
     private static readonly List<WeakReference<ShaderMaterial>> _detailInstances = new();
 
@@ -1548,10 +1892,11 @@ void vertex() {" + VertexBody + @"
                 var c = palette.Fixed.TryGetValue(MaterialPaletteConfig.FixedRoles[i], out var sw) ? Linear(sw.Hex) : miss;
                 _inkSurface[i] = new Vector4(c.R, c.G, c.B, 1f);
             }
-            var surfaces = (Vector4[])_inkSurface.Clone();
+            // F4: the family rows are kept, because each look's material writes them with its own finish slots in w
+            // (ApplyDetail, 1 + slot), and the fixed roles' colours are the default role table's first rows.
+            _familyPbr = pbr;
             _detailApply = m =>
             {
-                m.SetShaderParameter(PFamilyPbr, pbr);
                 m.SetShaderParameter(PFamilyResp, _familyLookOff ? respOff : resp);
                 var (t, c) = (tints, cavities);
                 if (_mutedOf.TryGetValue(m, out var rule))
@@ -1564,7 +1909,6 @@ void vertex() {" + VertexBody + @"
                 m.SetShaderParameter(PFamilyCavity, _familyLookOff ? cavitiesOff : c);
                 m.SetShaderParameter(PLookSatCap, rule is null ? 1f : (float)rule.MaxSaturation);
                 m.SetShaderParameter(PDetailMiss, new Vector3(miss.R, miss.G, miss.B));
-                m.SetShaderParameter(PInkSurface, surfaces);
             };
             foreach (var w in _detailInstances)
                 if (w.TryGetTarget(out var dm) && GodotObject.IsInstanceValid(dm)) ApplyDetail(dm);
@@ -1703,8 +2047,8 @@ void vertex() {" + VertexBody + @"
                               (float)TierQuality.Number(edgeRow, "value", t, details), 1f)
                 : Vector4.Zero;
         }
-        var aniso = new float[29];
-        for (var c = 0; c < 29; c++)
+        var aniso = new float[InkRegions.PatternCount];
+        for (var c = 0; c < aniso.Length; c++)
         {
             var word = c < GearGrammar.FieldPatterns.Count ? GearGrammar.FieldPatterns[c] : GearGrammar.Motifs[c - GearGrammar.FieldPatterns.Count];
             if (details.Patterns.TryGetValue(word, out var row) && row.Aniso is { } a) aniso[c] = (float)a;
@@ -1830,8 +2174,8 @@ void vertex() {" + VertexBody + @"
     /// a region of it would draw nothing.</summary>
     private static Vector4[] PatternRowsLocked()
     {
-        var rows = new Vector4[29];
-        for (var c = 0; c < 29; c++)
+        var rows = new Vector4[InkRegions.PatternCount];
+        for (var c = 0; c < rows.Length; c++)
         {
             var word = c < GearGrammar.FieldPatterns.Count ? GearGrammar.FieldPatterns[c] : GearGrammar.Motifs[c - GearGrammar.FieldPatterns.Count];
             var layer = DetailAtlas.LayerIndex(word);
@@ -1845,16 +2189,20 @@ void vertex() {" + VertexBody + @"
         return rows;
     }
 
-    /// <summary>pattern_scale: per pattern code, the texture tiles one period spans (an atlas layer's U / Size; 1 for an
-    /// analytic pattern or a layer whose cell is unknown).</summary>
-    private static float[] PatternScalesLocked()
+    /// <summary>pattern_scale: per pattern code, x the texture tiles one period spans (an atlas layer's U / Size; 1 for an
+    /// analytic pattern or a layer whose cell is unknown), y the layer's element lattice (DetailAtlas.ElementKinds; 0, the
+    /// period cell, for an analytic pattern) and z its U in texels (Size for an analytic pattern, so floor(q / z) is its
+    /// period cell): what pd_element reads to step the variation at the drawn ring (the S2.F4 review's blocker).</summary>
+    private static Vector4[] PatternScalesLocked()
     {
-        var scales = new float[29];
-        for (var c = 0; c < 29; c++)
+        var scales = new Vector4[InkRegions.PatternCount];
+        for (var c = 0; c < scales.Length; c++)
         {
             var word = c < GearGrammar.FieldPatterns.Count ? GearGrammar.FieldPatterns[c] : GearGrammar.Motifs[c - GearGrammar.FieldPatterns.Count];
             var layer = DetailAtlas.LayerIndex(word);
-            scales[c] = layer >= 0 && layer < _layerScale.Length ? _layerScale[layer] : 1f;
+            scales[c] = layer >= 0 && layer < _layerScale.Length
+                ? new Vector4(_layerScale[layer], DetailAtlas.ElementKinds[layer], DetailAtlas.PeriodTexels[layer].U, 0f)
+                : new Vector4(1f, DetailAtlas.ElementCell, DetailAtlas.Size, 0f);
         }
         return scales;
     }
@@ -1872,14 +2220,121 @@ void vertex() {" + VertexBody + @"
         var roles = new Vector4[7];
         for (var i = 0; i < 7; i++)
             roles[i] = t is null ? new Vector4(1f, 0f, 0f, 0f)
-                : new Vector4(t.RoleFactor[i], t.RolePlayerOnly[i] ? 1f : 0f, t.RoleBright[i] ? 1f : 0f, 0f);
+                : new Vector4(t.RoleFactor[i], t.RolePlayerOnly[i] ? 1f : 0f, t.RoleBright[i] ? 1f : 0f,
+                              t.RoleRoughness.Length == 7 ? t.RoleRoughness[i] : 0f);
         m.SetShaderParameter(PInkRoles, roles);
         m.SetShaderParameter(PTierEdge, t?.TierEdge ?? new Vector4[4]);
-        m.SetShaderParameter(PInkSurfaceFinish, t is { SurfaceFinish.Length: 3 } ? t.SurfaceFinish : new Vector4[3]);
+        ApplyFinishLocked(m, t);
         if (t is not null) m.SetShaderParameter(PBrightLumaCap, t.BrightLumaCap);
         if (_shapeProfile.Length > 0) m.SetShaderParameter(PShapeProfile, _shapeProfile);
         m.SetShaderParameter(PStampLineRole, InkRegions.RoleCode("ink.dark"));
         m.SetShaderParameter(PStampFillRole, InkRegions.RoleCode("ink.bright"));
+    }
+
+    /// <summary>F4: the presentation numbers of the finish terms (term_shape; the shader's defaults): the value lift of
+    /// bare metal at a fully worn edge, the roughness of the glimmer line and of a sparkle, a sparkle's radius in its
+    /// cell. Finish-board numbers (F6 tunes them, with the clamp), not per-item rows.</summary>
+    private static readonly Vector4 TermShape = new(0.25f, 0.06f, 0.03f, 0.18f);
+
+    /// <summary>
+    /// F4: a material's finish tables (role_table, finish_rows, tier_finish, term_scale, term_shape, variation_phase,
+    /// iridescence) from the look's <see cref="LookFinish"/> bound to it (<see cref="SetLookFinish"/>, or
+    /// <see cref="LookFinish.Identity"/>), with the fixed roles filled in as the role table's first rows, and family_pbr
+    /// with each family's slot in w (1 + slot; a family with no row keeps 0, the miss). Under Gate.
+    /// </summary>
+    private static void ApplyFinishLocked(ShaderMaterial m, DetailTables? t)
+    {
+        var look = WithFixedRolesLocked(_lookFinishOf.TryGetValue(m, out var bound) ? bound : LookFinish.Identity, t);
+        m.SetShaderParameter(PRoleTable, Vec4s(look.PackRoles()));
+        m.SetShaderParameter(PFinishRows, Vec4s(look.PackSlots()));
+        m.SetShaderParameter(PTierFinish, Vec4s(look.PackTiers()));
+        m.SetShaderParameter(PTermScale, new Vector4(look.ElementPitch, look.TarnishPeriod, look.SparkleCell, look.GlimmerWidth));
+        m.SetShaderParameter(PTermShape, TermShape);
+        m.SetShaderParameter(PVariationPhase, look.VariationPhase);
+        m.SetShaderParameter(PIridescence, look.Iridescence);
+        var pbr = (Vector4[])_familyPbr.Clone();
+        for (var i = 0; i < pbr.Length; i++)
+            if (pbr[i].W > 0.5f) pbr[i].W = look.FamilyPbrW(i);
+        m.SetShaderParameter(PFamilyPbr, pbr);
+        m.SetShaderParameter(PReflClamp, _reflClamp);
+    }
+
+    /// <summary>F4: <paramref name="look"/> with FW1's fixed roles as its role table's first rows when it has no roles of
+    /// its own: each fixed swatch's colour (material-palette.json <c>fixed</c>, linear) drawn with its own class's T1 finish
+    /// (<see cref="DetailTables.SurfaceFinish"/>), exactly what ink_surface and ink_surface_finish carried. A notice of the
+    /// fill (no slot left) is said once.</summary>
+    private static LookFinish WithFixedRolesLocked(LookFinish look, DetailTables? t)
+    {
+        if (look.Roles.Count > 0) return look;
+        var n = LookFinish.DefaultRoleWords.Count;
+        var colours = new (float R, float G, float B)[n];
+        var finishes = new FinishSlot?[n];
+        for (var i = 0; i < n; i++)
+        {
+            var c = i < _inkSurface.Length ? _inkSurface[i] : Vector4.Zero;
+            colours[i] = (c.X, c.Y, c.Z);
+            if (t is not null && i < t.SurfaceFinish.Length && t.SurfaceFinish[i].W > 0.5f)
+                finishes[i] = new FinishSlot { Roughness = t.SurfaceFinish[i].X, Specular = t.SurfaceFinish[i].Y, Metallic = t.SurfaceFinish[i].Z };
+        }
+        var full = look.WithDefaultRoles(colours, finishes, out var notices);
+        foreach (var notice in notices)
+            if (_finishNoticeSaid.Add(notice)) GD.PushWarning(notice);
+        return full;
+    }
+
+    private static Vector4[] Vec4s(float[] f)
+    {
+        var v = new Vector4[f.Length / 4];
+        for (var i = 0; i < v.Length; i++) v[i] = new Vector4(f[4 * i], f[4 * i + 1], f[4 * i + 2], f[4 * i + 3]);
+        return v;
+    }
+
+    /// <summary>
+    /// F4: binds a look's (or a held item's) finish tables to its detail material (<see cref="DetailInstance"/>,
+    /// <see cref="HeldDetailInstance"/>) and re-applies them; null unbinds (the identity). The tables are the look
+    /// assembly's, built from the item's JSON through the colour model (F3) and the modifier stack (F5); a table the
+    /// shader cannot draw as written is refused (<see cref="LookFinish.Validate"/>, ArgumentException), never clamped.
+    /// Main thread.
+    /// </summary>
+    public static void SetLookFinish(ShaderMaterial material, LookFinish? finish)
+    {
+        ArgumentNullException.ThrowIfNull(material);
+        finish?.Validate();
+        lock (Gate)
+        {
+            if (finish is null) _lookFinishOf.Remove(material); else _lookFinishOf.AddOrUpdate(material, finish);
+            ApplyDetail(material);
+        }
+    }
+
+    /// <summary>F4: the finish tables every detail material draws with until a look binds its own: the identity with the
+    /// fixed roles filled in (their palette colours and T1 finishes). The starting point a look's builder appends its roles
+    /// and slots to, so the fixed roles keep their codes.</summary>
+    public static LookFinish DefaultLookFinish
+    {
+        get { lock (Gate) return WithFixedRolesLocked(LookFinish.Identity, _tables); }
+    }
+
+    /// <summary>
+    /// F4: the reflection clamp of every lit people material (refl_clamp, see GroundFragment): x the blend of the stylized
+    /// sky above the horizon (0: off, the shipped default), y the horizon light's factor it is capped at, z the night
+    /// floor (a grey radiance, linear), w the factor on the ground below the horizon (1: unchanged). Finish-board numbers:
+    /// F6 tunes them from material-palette.json rows beside groundReflection. Main thread.
+    /// </summary>
+    public static void SetReflectionClamp(Vector4 clamp)
+    {
+        if (!float.IsFinite(clamp.X) || !float.IsFinite(clamp.Y) || !float.IsFinite(clamp.Z) || !float.IsFinite(clamp.W)
+            || clamp.X is < 0f or > 1f || clamp.Y < 0f || clamp.Z < 0f || clamp.W is < 0f or > 1f)
+            throw new ArgumentException($"refl_clamp {clamp}: x and w in [0, 1], y and z at least 0", nameof(clamp));
+        lock (Gate)
+        {
+            _reflClamp = clamp;
+            foreach (var m in new[] { _solid, _dither, _held })
+                m?.SetShaderParameter(PReflClamp, clamp);
+            _detailInstances.RemoveAll(w => !w.TryGetTarget(out var dm) || !GodotObject.IsInstanceValid(dm));
+            foreach (var w in _detailInstances)
+                if (w.TryGetTarget(out var dm)) dm.SetShaderParameter(PReflClamp, clamp);
+        }
     }
 
     /// <summary>The packed region table (InkRegions.Pack's MaxRecords x 12 floats) as the shader's PD_INK_VEC4S vec4s; an
@@ -1899,8 +2354,10 @@ void vertex() {" + VertexBody + @"
     // made without them, never per material).
     private static bool _tablesWarned;
 
-    private static ShaderMaterial NewDetailLocked(Shader shader, string name, float[] inkTable, bool brightInk, MutedRule? muted = null)
+    private static ShaderMaterial NewDetailLocked(Shader shader, string name, float[] inkTable, bool brightInk, MutedRule? muted = null,
+                                                  LookFinish? finish = null)
     {
+        finish?.Validate();
         // Misses loud (D21; the tenet's item 8): a detail material made before ConfigureDetails (or with no library at all)
         // draws every INK region at factor 1 and no tier edge highlight - a look that silently lost its engraving and its
         // polish line. The caller still gets the material (the atlas field and the finish draw), and the session is told
@@ -1915,6 +2372,8 @@ void vertex() {" + VertexBody + @"
         var m = new ShaderMaterial { Shader = shader, ResourceName = name };
         // A villager's material is registered as muted BEFORE its first apply, so it never draws the player's tables.
         if (muted is not null) _mutedOf.AddOrUpdate(m, muted);
+        // F4: likewise its finish tables, so it never draws a frame with the identity's.
+        if (finish is not null) _lookFinishOf.AddOrUpdate(m, finish);
         ApplyDetail(m);
         m.SetShaderParameter(PInkRegions, RegionUniform(inkTable));
         m.SetShaderParameter(PInkBrightOn, brightInk ? 1f : 0f);
@@ -1931,16 +2390,18 @@ void vertex() {" + VertexBody + @"
     /// times the race's gearScale), so the edge highlight's worn width meets z in tiles. <paramref name="muted"/> (FW3b's
     /// second pass): a villager's muted rule, or null for a player's or a preview's look: the family look then draws with
     /// the muted tint and cavity tables and is capped at the rule's maxSaturation, D20 after the tint (D188, R6), as the
-    /// LOD1/LOD2 bake does. Null while the detail path is off (<see cref="DetailAvailable"/>): the caller keeps the mesh's
+    /// LOD1/LOD2 bake does. <paramref name="finish"/> (F4): the look's finish tables (<see cref="SetLookFinish"/>), null for
+    /// the identity. Null while the detail path is off (<see cref="DetailAvailable"/>): the caller keeps the mesh's
     /// lite material. Main thread.
     /// </summary>
-    public static ShaderMaterial? DetailInstance(float[] inkTable, bool dither, bool brightInk, float wornUnitTiles, MutedRule? muted = null)
+    public static ShaderMaterial? DetailInstance(float[] inkTable, bool dither, bool brightInk, float wornUnitTiles, MutedRule? muted = null,
+                                                 LookFinish? finish = null)
     {
         ArgumentNullException.ThrowIfNull(inkTable);
         lock (Gate)
         {
             if (!_detailRegistered || _detailShader is null || !EnsureAtlasLocked()) return null;
-            var m = NewDetailLocked(dither ? _detailDitherShader! : _detailShader, dither ? "PeopleDetailDither" : "PeopleDetail", inkTable, brightInk, muted);
+            var m = NewDetailLocked(dither ? _detailDitherShader! : _detailShader, dither ? "PeopleDetailDither" : "PeopleDetail", inkTable, brightInk, muted, finish);
             m.SetShaderParameter(PWornUnitTiles, wornUnitTiles);
             m.SetShaderParameter(PEdgeHeld, 0f);
             return m;
@@ -1951,15 +2412,17 @@ void vertex() {" + VertexBody + @"
     /// A held item's detail material (spec 3.9.14 item 7): PeopleHeldDetail with the item's packed region table, its sign
     /// (<paramref name="signShape"/> from <see cref="ShapeIndex"/>, -1 none) and its cartouche (the field region index of
     /// the cartouche's part, s0, s1, R; chart tiles); <paramref name="muted"/> a villager's muted rule, as on
-    /// <see cref="DetailInstance"/>. Null while the detail path is off. Main thread.
+    /// <see cref="DetailInstance"/>; <paramref name="finish"/> the item's finish tables, as there. Null while the detail
+    /// path is off. Main thread.
     /// </summary>
-    public static ShaderMaterial? HeldDetailInstance(float[] inkTable, int signShape, Vector4 cartouche, bool brightInk, MutedRule? muted = null)
+    public static ShaderMaterial? HeldDetailInstance(float[] inkTable, int signShape, Vector4 cartouche, bool brightInk, MutedRule? muted = null,
+                                                     LookFinish? finish = null)
     {
         ArgumentNullException.ThrowIfNull(inkTable);
         lock (Gate)
         {
             if (!_detailRegistered || _heldDetailShader is null || !EnsureAtlasLocked()) return null;
-            var m = NewDetailLocked(_heldDetailShader, "PeopleHeldDetail", inkTable, brightInk, muted);
+            var m = NewDetailLocked(_heldDetailShader, "PeopleHeldDetail", inkTable, brightInk, muted, finish);
             m.SetShaderParameter(PEdgeHeld, 1f);
             m.SetShaderParameter(PSignShape, signShape);
             m.SetShaderParameter(PSignCartouche, cartouche);

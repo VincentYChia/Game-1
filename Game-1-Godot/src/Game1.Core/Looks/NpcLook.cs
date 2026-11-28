@@ -167,6 +167,20 @@ public static partial class NpcLook
             }
             var step = Math.Clamp(Math.Min(ps.Step + bonus, cfg.StepBonus.Max), 1, 4);
             var variant = LookHash.Pick(Key("variant:" + slot), family.VariantsAt(step).Count);
+            // Revision 4 (review 2, RV4R2-11; spec 3.5, 4.8): with GearPath Layered, a preset slot whose family (after the
+            // people's layered family map) has an outfit is composed through GearLayers.Compose at the step WITH the role's
+            // step bonus, its variant drawn by the same preset key, exactly as GearLook composes an item's; every other
+            // slot, and every slot on Legacy, runs the revision-3 lines below unchanged.
+            if (ctx.GearPath == GearPathMode.Layered && ctx.Layers is GearLayersCatalog layers
+                && GearLook.LayeredOutfitId(slot, family.Name, race, layers) is { } outfitId)
+            {
+                var layered = GearLook.LayeredResult(GearLook.PresetItem(slot, family.Name, step, ps.Material), slot, outfitId,
+                                                     weight, step, Key("variant:" + slot), ps.Material, race, layers, ctx, notices);
+                pieces.AddRange(layered.Pieces);
+                slotMaterials[slot] = new SlotMaterials(ps.Material, GearLook.BaseMaterialOf(slot, outfitId, ctx) ?? ps.Material);
+                if (slot == "chestplate") chestSplay = layered.ArmSplayDeg;
+                continue;
+            }
             if (fit is not null)
             {
                 if (GearLook.MapFamily(fit, slot, family, step, variant, race, ctx, notices, $"role '{role}'") is not { } drawn)
@@ -194,7 +208,9 @@ public static partial class NpcLook
                 held.Add(HeldProp(where, propId, role, ctx, notices));
                 continue;
             }
-            pieces.AddRange(WornProp(propId, role, ctx, notices));
+            pieces.AddRange(LayeredProps(ctx) is { } wl && wl.Config.Props.TryGetValue(propId, out var archetype)
+                ? LayeredWorn(propId, archetype, WornMaterial(propId, ctx), PropTier(bonus, cfg), race, role, wl, ctx, notices)
+                : WornProp(propId, role, ctx, notices));
         }
 
         // 7. The emblem (D60, D87): the nation's, or for a canonical NPC its faction's, by the world's table.
@@ -202,7 +218,17 @@ public static partial class NpcLook
         {
             var name = !string.IsNullOrEmpty(facts.FactionPrimary) ? facts.FactionPrimary! : facts.Nation ?? "";
             var i = emblems.IndexOf(name);
-            if (i >= 0) pieces.AddRange(EmblemPieces(i, ctx, notices));
+            if (i >= 0)
+            {
+                // D183: on the layered path the tabard and its flaps are the over.tabard archetype (props), grown over
+                // whatever the chest wears; the emblems stay kit pieces, seated on the outermost layered surface.
+                var tabard = "tabard." + i.ToString(CultureInfo.InvariantCulture);
+                var layeredTabard = LayeredProps(ctx) is { } wl && wl.Config.Props.TryGetValue("faction.tabard", out var tabardArch)
+                    ? LayeredWorn("faction.tabard", tabardArch, tabard, PropTier(bonus, cfg), race, role, wl, ctx, notices).ToList()
+                    : null;
+                if (layeredTabard is not null) pieces.AddRange(layeredTabard);
+                pieces.AddRange(EmblemPieces(i, ctx, notices, withTabard: layeredTabard is null));
+            }
         }
 
         // 6. The tint: the role's (one per role, D15), muted (D20).
@@ -378,6 +404,56 @@ public static partial class NpcLook
            $"tags=[{string.Join(" ", f.Tags)}], title='{f.Title}', services=[{string.Join(" ", f.Services.Where(kv => kv.Value).Select(kv => kv.Key).OrderBy(k => k, StringComparer.Ordinal))}]); " +
            $"drawn as '{role}' with the dev marker";
 
+    /// <summary>The layered config a villager's worn props are composed from (D183): the context's, on the layered path
+    /// only; null on Legacy, where every worn prop is the kit piece it always was.</summary>
+    private static GearLayersCatalog? LayeredProps(LookContext ctx)
+        => ctx.GearPath == GearPathMode.Layered ? ctx.Layers as GearLayersCatalog : null;
+
+    /// <summary>A worn prop's tier: a villager's props are dressed at the role's step bonus over step 1, capped as its
+    /// gear is (spec 3.5, 3.8.14: the same outfits, muted, at steps 1-3 with the step bonus).</summary>
+    private static int PropTier(int bonus, NpcLooksConfig cfg) => Math.Clamp(Math.Min(1 + bonus, cfg.StepBonus.Max), 1, 4);
+
+    /// <summary>A worn prop's material: the revision-3 kit piece's fixed material when it has one (the pack's cloth),
+    /// else "unknown" (marked, D21). The layered archetype's own material rule then decides (spec 3.8.19.2).</summary>
+    private static string WornMaterial(string propId, LookContext ctx)
+        => ctx.Kit.Pieces.TryGetValue(propId, out var kp) && kp.Material is { } m ? m : "unknown";
+
+    /// <summary>
+    /// A worn prop as layered assets (D183, RA fix 8): its <c>props</c> archetype and every archetype named
+    /// <c>&lt;archetype&gt;.flap.&lt;x&gt;</c> (the tabard's and the apron's flaps, both sides of a <c>.X</c> one; the
+    /// revision-3 rule that wore a prop with its <c>.flap.</c> pieces, kept), each through GearLayers.ComposeWorn (the ONE
+    /// builder of props and straps), together as one worn outfit so LookOutfit resolves them with the gear: a tabard then
+    /// lies on a cuirass, never inside it. A miss in any of them is one notice and the prop is drawn as the revision-3 kit
+    /// piece it was (D21: never half a prop).
+    /// </summary>
+    private static IEnumerable<LookPiece> LayeredWorn(string propId, string archetype, string material, int tier, string race, string role,
+                                                      GearLayersCatalog layers, LookContext ctx, List<string> notices)
+    {
+        var ids = new List<string> { archetype };
+        foreach (var flap in layers.Config.Assets.Keys.Where(k => k.StartsWith(archetype + ".flap.", StringComparison.Ordinal))
+                                                     .OrderBy(k => k, StringComparer.Ordinal))
+            ids.AddRange(flap.EndsWith(".X", StringComparison.Ordinal) ? new[] { flap[..^1] + "R", flap[..^1] + "L" } : new[] { flap });
+        var instances = ids.Select(id => GearLayers.ComposeWorn(id, "prop", material, tier, race, null, ctx)).ToList();
+        if (instances.Any(l => l.Kind == GearLayers.PlaceholderKind))
+        {
+            notices.Add($"[layers] role '{role}': worn prop '{propId}' maps to '{archetype}', which does not compose as a weightless worn asset; drawn as the kit piece");
+            return WornProp(propId, role, ctx, notices).ToList();
+        }
+        // C-3: the flaps hang from the prop's hem, so the one hanger check runs over the worn outfit as it does over gear
+        // (a flap whose prop failed to compose is already the kit fallback above; this keeps a renamed hanger loud).
+        LayeredComposer.DanglingHangers(instances, $"worn.{propId}", notices);
+        var outfit = new LayeredOutfit("worn", propId, "", tier, -1, material, race,
+                                       instances.OrderBy(l => l.Ord).ThenBy(l => l.Ply).ThenBy(l => l.PieceId, StringComparer.Ordinal).ToList(),
+                                       "", Array.Empty<string>());
+        outfit = outfit with { StructureKey = ArmorSentence.Key(outfit) };
+        return outfit.Layers.Select(l => new LookPiece(l.PieceId, l.Material, l.Ord,
+                                                      l.Params["slot"] is JsonValue sv && sv.TryGetValue<string>(out var vs) ? vs : "TORSO",
+                                                      l.Surface, "", "")
+        {
+            Tier = l.Tier, Stratum = l.Stratum, Ply = l.Ply, Source = new LayerSource(outfit, l, null),
+        }).ToList();
+    }
+
     /// <summary>A worn prop (BACK, HEAD, TORSO): its kit piece plus the flaps authored as its companions
     /// ("&lt;prop&gt;.flap.X", the apron's, which section 3.1.6 lists in the prop's row), in its own fixed material.</summary>
     private static IEnumerable<LookPiece> WornProp(string propId, string role, LookContext ctx, List<string> notices)
@@ -397,7 +473,7 @@ public static partial class NpcLook
 
     /// <summary>Spec 4.5 step 7: the tabard (front and back), its two flaps and the emblem on its front and back,
     /// in the table index's tabard colour and emblem shape.</summary>
-    private static IEnumerable<LookPiece> EmblemPieces(int i, LookContext ctx, List<string> notices)
+    private static IEnumerable<LookPiece> EmblemPieces(int i, LookContext ctx, List<string> notices, bool withTabard = true)
     {
         var shapes = ctx.Npc.Emblems.Shapes;
         var shape = shapes[i % shapes.Count];
@@ -409,6 +485,7 @@ public static partial class NpcLook
                      ($"faction.emblem.{shape}", emblem), ($"faction.emblem.{shape}.back", emblem),
                  })
         {
+            if (!withTabard && id.StartsWith("faction.tabard", StringComparison.Ordinal)) continue;
             if (!ctx.Kit.Pieces.TryGetValue(id, out var kp))
             {
                 notices.Add($"[looks] faction piece '{id}' is not a humanoid-kit.json piece; not drawn");

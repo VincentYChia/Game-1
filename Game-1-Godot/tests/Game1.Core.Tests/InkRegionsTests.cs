@@ -593,6 +593,31 @@ public class InkRegionsTests
         Assert.NotEmpty(FootprintProblems(wanted, pieces, drawings, hullMap));
     }
 
+    /// <summary>
+    /// F4 (review4 PLAN row F4's done-when: "the heavy T4's 84 INK records still fit"): the role table changes what a
+    /// record's surface code POINTS AT, never the table. The real heavy T4 still joins to 84 records with no step under
+    /// the 252 cap; packed against the default role table it is FW1's floats exactly; packed against a full 16-role look
+    /// table that opens with the fixed roles it is the same floats again (every record of it names a fixed role or none,
+    /// and those keep their codes); and a record naming a role only the look carries takes the look's code.
+    /// </summary>
+    [Fact]
+    public void TheRealHeavyT4StillFitsWithTheRoleTable()
+    {
+        var (wanted, pieces) = RealHeavyT4();
+        var (table, steps, over) = InkRegions.Build(wanted, pieces, InkRegions.MaxRecords, out _);
+        Assert.Empty(steps);
+        Assert.False(over);
+        Assert.Equal(84, table.Count);
+        var words = MaterialPaletteConfig.FixedRoles.Concat(Enumerable.Range(0, LookFinish.MaxRoles - MaterialPaletteConfig.FixedRoles.Count).Select(i => $"role{i}")).ToList();
+        Assert.Equal(LookFinish.MaxRoles, words.Count);
+        var byDefault = InkRegions.Pack(table);
+        Assert.Equal(byDefault, InkRegions.Pack(table, MaterialPaletteConfig.FixedRoles));
+        Assert.Equal(byDefault, InkRegions.Pack(table, words));
+        var gilded = table.Select((r, i) => i == 0 ? r with { Surface = "role12" } : r).ToList();
+        Assert.Equal(16f, InkRegions.Pack(gilded, words)[InkRegions.OffSurface]);
+        Assert.Throws<ArgumentException>(() => InkRegions.Pack(gilded));
+    }
+
     /// <summary>The real heavy T4's records from <see cref="RealHeavyT4Text"/>, in look order, and each piece's count.</summary>
     private static (List<InkRegion> Wanted, List<int> Pieces) RealHeavyT4()
     {

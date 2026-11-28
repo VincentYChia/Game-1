@@ -9,7 +9,44 @@ namespace Game1.Core.Looks;
 /// depends on the whole outfit, which only PlayerLook and NpcLook see (spec 5.4).</summary>
 public sealed record GearLookResult(IReadOnlyList<LookPiece> Pieces, string Family, string Weight, int Step,
                                     int Variant, string Material, float ArmSplayDeg,
-                                    IReadOnlyList<FlairItem> Flair, IReadOnlyList<string> Notices);
+                                    IReadOnlyList<FlairItem> Flair, IReadOnlyList<string> Notices)
+{
+    /// <summary>Revision 4 (spec 4.8, AR1b): true when the pieces are a LAYERED outfit (GearPath Layered and the slot's
+    /// outfit found), false on the revision-3 path. Init-only, so every positional construction is unchanged.</summary>
+    public bool Layered { get; init; }
+
+    /// <summary>The layered outfit's seed-free structure key (D126, <see cref="ArmorSentence.Key"/>), "" on the
+    /// revision-3 path.</summary>
+    public string StructureKey { get; init; } = "";
+}
+
+/// <summary>
+/// Where an equipment item's fields send it (IT2, the item route table): <see cref="Kind"/> is one of the constants
+/// below, <see cref="Family"/> what draws it (an armor family, an accessory piece id, a held family, or "placeholder"
+/// for the loud miss), <see cref="PoseClass"/> the held pose class ("" for worn) and <see cref="Chose"/> one line per
+/// step naming the FIELD that chose it (slot, armor_type tag, subtype, type or a class word in its tags) and the
+/// gear-looks.json table that read it. Pure data, so a route sheet is the provenance the plan asks for.
+/// </summary>
+public sealed record ItemRoute(string Kind, string Family, string PoseClass)
+{
+    public const string Armor = "armor";
+    public const string Accessory = "accessory";
+    public const string Shield = "shield";
+    public const string Tool = "tool";
+    public const string ToolSwing = "toolSwing";
+    public const string Weapon = "weapon";
+    /// <summary>A word the sim leaves unswung, DRAWN by its fields (a synonyms row or a class word in its tags) and
+    /// swung bare-handed.</summary>
+    public const string Drawn = "drawn";
+    /// <summary>The loud miss: the marked placeholder, with a notice naming the field.</summary>
+    public const string Miss = "miss";
+    /// <summary>A slot slotMap does not list: nothing is drawn (with a notice).</summary>
+    public const string None = "none";
+
+    public IReadOnlyList<string> Chose { get; init; } = Array.Empty<string>();
+
+    public bool IsMiss => Kind == Miss;
+}
 
 /// <summary>
 /// An armor or accessory item to look entries (people spec 4.2, D56-D58, D66). Pure: the item and the context
@@ -19,8 +56,45 @@ public sealed record GearLookResult(IReadOnlyList<LookPiece> Pieces, string Fami
 /// </summary>
 public static class GearLook
 {
-    /// <summary>The armor slots families are keyed by (spec 3.1.7), in PlayerLook's slot order.</summary>
-    public static readonly IReadOnlyList<string> ArmorSlots = new[] { "helmet", "chestplate", "gauntlets", "leggings", "boots" };
+    /// <summary>
+    /// The armor slots families are keyed by (spec 3.1.7), in PlayerLook's slot order, READ FROM gear-looks.json as the
+    /// build embedded it (IT2; PLAN 2.6 "slot lists in code"): <see cref="ArmorSlotsOf"/> of
+    /// <see cref="GearLooksConfig.BuiltIn"/>. The callers that hold no look context (the layered config's parser, the
+    /// placer's slot order, NpcLook's preset walk) read this one list; a look function with a context reads
+    /// <see cref="ArmorSlotsOf"/> of its own <c>ctx.Gear</c>, so a slot added to the file is an armor slot of the game
+    /// at once and of the built-in after the next build.
+    /// </summary>
+    public static IReadOnlyList<string> ArmorSlots => BuiltInArmorSlots.Value;
+
+    private static readonly Lazy<IReadOnlyList<string>> BuiltInArmorSlots = new(() => ArmorSlotsOf(GearLooksConfig.BuiltIn));
+
+    /// <summary>
+    /// The worn equipment slots in their read order (spec 4.4 step 2, which step 6 breaks glint ties by): every slotCodes
+    /// slot whose slotMap look slot is not a held one (<c>held.*</c>), by its code (the codes are distinct: the config's
+    /// own lint), then by name. gear-looks.json writes helmet 1, chestplate 2, gauntlets 3, leggings 4, boots 5,
+    /// accessory 6, so the order is today's literal list exactly (ItemRouteTests).
+    /// </summary>
+    public static IReadOnlyList<string> WornSlotsOf(GearLooksConfig gear)
+    {
+        ArgumentNullException.ThrowIfNull(gear);
+        return gear.SlotCodes.Where(kv => gear.SlotMap.TryGetValue(kv.Key, out var look) && !look.StartsWith("held.", StringComparison.Ordinal))
+                   .OrderBy(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key).ToArray();
+    }
+
+    /// <summary>The armor slots: the worn slots whose look slot is a familyFor key (the accessory slot has no family
+    /// table; it draws accessorySubtypes' pieces).</summary>
+    public static IReadOnlyList<string> ArmorSlotsOf(GearLooksConfig gear)
+        => WornSlotsOf(gear).Where(s => gear.FamilyFor.ContainsKey(gear.SlotMap[s])).ToArray();
+
+    /// <summary>The equipment slot a held look slot (<c>held.main</c>, <c>held.off</c>) is equipped in, read from
+    /// slotMap (the first slot naming it, in file order), or null when slotMap names none.</summary>
+    public static string? HeldSlotOf(GearLooksConfig gear, string lookSlot)
+    {
+        ArgumentNullException.ThrowIfNull(gear);
+        foreach (var (slot, look) in gear.SlotMap)
+            if (look == lookSlot) return slot;
+        return null;
+    }
 
     /// <summary>The "placeholder.&lt;slot&gt;" band an armor item with no family draws (D21, spec 5.2), and
     /// "placeholder.wrist" for an accessory with no piece. The piece builder makes it; the kit holds no such id.</summary>
@@ -46,8 +120,10 @@ public static class GearLook
             notices.Add($"[looks] {item.ItemId} is equipped in '{equipSlot}', which gear-looks.json slotMap does not list; it draws nothing");
             return Empty(notices);
         }
-        if (equipSlot == "accessory") return Accessory(item, ctx, notices);
-        if (!ArmorSlots.Contains(equipSlot))
+        // The look slot is slotMap's word for the equipment slot (IT2): "accessory" takes accessorySubtypes' pieces; an
+        // armor slot is one whose look slot has a familyFor table; anything else is held.
+        if (ctx.Gear.SlotMap[equipSlot] == ItemRoute.Accessory) return Accessory(item, ctx, notices);
+        if (!ArmorSlotsOf(ctx.Gear).Contains(equipSlot))
         {
             notices.Add($"[looks] {item.ItemId} in '{equipSlot}' is a held slot; GearLook draws armor and accessories only");
             return Empty(notices);
@@ -82,39 +158,23 @@ public static class GearLook
         }
         else
         {
-            // Step 1: the weight is the item's own armor_type tag; else its subtype's default, logged (D57).
-            var tagged = item.Tags.FirstOrDefault(t => ctx.Gear.WeightTags.Contains(t));
-            if (tagged is not null) weight = tagged;
-            else if (ctx.Gear.SubtypeWeight.TryGetValue(item.Subtype, out var byDefault))
-            {
-                weight = byDefault;
-                notices.Add($"[looks] {item.ItemId} has no armor-weight tag; using the {item.Subtype} default {weight}");
-            }
-            else
-            {
-                notices.Add($"[looks] {item.ItemId} has no armor-weight tag and its subtype '{item.Subtype}' has no default weight; drawn as the placeholder");
-                return Placeholder(equipSlot, "", notices);
-            }
-
-            // Step 2: the family.
-            if (!ctx.Gear.FamilyFor.TryGetValue(equipSlot, out var weights) || !weights.TryGetValue(weight, out var list) || list.Count == 0)
-            {
-                notices.Add($"[looks] {item.ItemId}: no {equipSlot} family has weight '{weight}'; drawn as the placeholder");
-                return Placeholder(equipSlot, weight, notices);
-            }
-            familyName = FamilyOf(list, ctx.Gear.SubtypeFamily.TryGetValue(item.Subtype, out var named) ? named : null,
-                                  item.ItemId + ":family");
-            if (!TryFamily(ctx, equipSlot, familyName, out family))
-            {
-                notices.Add($"[looks] {item.ItemId}: the {equipSlot} family '{familyName}' is missing or invalid in humanoid-kit.json; drawn as the placeholder");
-                return Placeholder(equipSlot, weight, notices);
-            }
+            // Steps 1-2: the weight and the family, from the item's fields (the worn half of the route table, IT2).
+            if (WornFamily(item, equipSlot, ctx, notices, null, out weight, out familyName, out family) is { } miss) return miss;
 
             // Steps 3-5: the tier step, the variant, the material.
             step = StepOf(item.Tier, item.ItemId, notices);
             variant = LookHash.Pick(item.ItemId + ":" + equipSlot + ":variant", family!.VariantsAt(step).Count);
             material = MaterialOf(item, ctx, notices);
         }
+
+        // Revision 4 (spec 4.8, 14.1.2.7; D157): with GearPath Layered and the layered config loaded, a slot whose family
+        // (after the people's layered family map) has an outfit composes it; every other slot falls through to the
+        // revision-3 path below, unchanged. Nothing here runs on Legacy, so every legacy result is byte-equal.
+        if (ctx.GearPath == GearPathMode.Layered && ctx.Layers is GearLayersCatalog layers
+            && LayeredOutfitId(equipSlot, familyName, race, layers) is { } outfitId)
+            return LayeredResult(item, equipSlot, outfitId, weight, step,
+                                 TryPreview(item.ItemId, out _, out _, out _, out _) ? null : item.ItemId + ":" + equipSlot + ":variant",
+                                 material, race, layers, ctx, notices);
 
         // Revision 3: the race's family map, after the family, step and variant are chosen as for anyone, so the
         // item's own draw (its hash keys) is the same on every race and only the drawn family differs.
@@ -132,29 +192,234 @@ public static class GearLook
         return new GearLookResult(pieces, familyName, weight, step, variant, material, splay, flair, notices);
     }
 
-    /// <summary>D56: a preview's own material, then the override map, then the itemId's first token, then the
-    /// recipe hint, then "unknown" (marked, D21) plus a notice. A word that is not a palette key is "unknown" too.</summary>
+    /// <summary>
+    /// Spec 4.2 steps 1-2, the worn half of the item route table (IT2): the weight is the item's own armor_type tag
+    /// (gear-looks.json weightTags, the first of its tags that is one); else its subtype's default (subtypeWeight), with
+    /// a notice (D57); then the family is familyFor[slot][weight], the subtype's named family when the list holds it
+    /// (subtypeFamily). Null when a family is found; else the slot's placeholder result, its notice already added. The
+    /// optional <paramref name="chose"/> collects the field behind each step for <see cref="Route"/>.
+    /// </summary>
+    private static GearLookResult? WornFamily(EquipmentItem item, string equipSlot, LookContext ctx, List<string> notices,
+                                              List<string>? chose, out string weight, out string familyName, out KitFamily? family)
+    {
+        familyName = "";
+        family = null;
+        var tagged = item.Tags.FirstOrDefault(t => ctx.Gear.WeightTags.Contains(t));
+        if (tagged is not null)
+        {
+            weight = tagged;
+            chose?.Add($"tag '{tagged}' -> weight {weight} (weightTags)");
+        }
+        else if (ctx.Gear.SubtypeWeight.TryGetValue(item.Subtype, out var byDefault))
+        {
+            weight = byDefault;
+            chose?.Add($"subtype '{item.Subtype}' -> weight {weight} (subtypeWeight; no armor_type tag)");
+            notices.Add($"[looks] {item.ItemId} has no armor-weight tag; using the {item.Subtype} default {weight}");
+        }
+        else
+        {
+            weight = "";
+            chose?.Add($"no armor_type tag among [{string.Join(", ", item.Tags)}] and subtype '{item.Subtype}' has no subtypeWeight row");
+            notices.Add($"[looks] {item.ItemId} has no armor-weight tag and its subtype '{item.Subtype}' has no default weight; drawn as the placeholder");
+            return Placeholder(equipSlot, "", notices);
+        }
+
+        if (!ctx.Gear.FamilyFor.TryGetValue(equipSlot, out var weights) || !weights.TryGetValue(weight, out var list) || list.Count == 0)
+        {
+            notices.Add($"[looks] {item.ItemId}: no {equipSlot} family has weight '{weight}'; drawn as the placeholder");
+            return Placeholder(equipSlot, weight, notices);
+        }
+        var named = ctx.Gear.SubtypeFamily.TryGetValue(item.Subtype, out var n) ? n : null;
+        familyName = FamilyOf(list, named, item.ItemId + ":family");
+        chose?.Add(named is not null && list.Contains(named)
+            ? $"subtype '{item.Subtype}' -> family {familyName} (subtypeFamily, within familyFor.{equipSlot}.{weight})"
+            : $"familyFor.{equipSlot}.{weight} -> {familyName}");
+        if (!TryFamily(ctx, equipSlot, familyName, out family))
+        {
+            notices.Add($"[looks] {item.ItemId}: the {equipSlot} family '{familyName}' is missing or invalid in humanoid-kit.json; drawn as the placeholder");
+            return Placeholder(equipSlot, weight, notices);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// THE ITEM ROUTE (IT2): where an equipment item equipped in <paramref name="equipSlot"/> (its own slot field, as
+    /// the equipment database maps it) is sent by its fields alone. slotMap names the look slot; a held one
+    /// (<c>held.main</c>, <c>held.off</c>, <c>held.tool</c>) goes to <see cref="WeaponModelLook.Route"/> in that hand; the
+    /// accessory slot to its accessorySubtypes piece; an armor slot to its weight and family (<see cref="WornFamily"/>).
+    /// The notices are exactly the look functions' own. A D66 preview id is a loadout's statement, not an item, and is
+    /// not routed here (the look functions read it first, step 0).
+    /// </summary>
+    public static ItemRoute Route(EquipmentItem item, string equipSlot, LookContext ctx, List<string> notices)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        ArgumentNullException.ThrowIfNull(ctx);
+        var chose = new List<string>();
+        if (!ctx.Gear.SlotMap.TryGetValue(equipSlot, out var look))
+        {
+            notices.Add($"[looks] {item.ItemId} is equipped in '{equipSlot}', which gear-looks.json slotMap does not list; it draws nothing");
+            return new ItemRoute(ItemRoute.None, "", "") { Chose = new[] { $"slot '{equipSlot}': no slotMap row" } };
+        }
+        chose.Add($"slot '{equipSlot}' -> {look} (slotMap)");
+        if (look.StartsWith("held.", StringComparison.Ordinal))
+        {
+            var held = WeaponModelLook.Route(item, look["held.".Length..], ctx, notices);
+            return held with { Chose = chose.Concat(held.Chose).ToArray() };
+        }
+        if (look == ItemRoute.Accessory)
+        {
+            if (ctx.Gear.AccessorySubtypes.TryGetValue(item.Subtype, out var pieceId) && ctx.Kit.Pieces.ContainsKey(pieceId))
+            {
+                chose.Add($"subtype '{item.Subtype}' -> {pieceId} (accessorySubtypes)");
+                return new ItemRoute(ItemRoute.Accessory, pieceId, "") { Chose = chose };
+            }
+            chose.Add($"subtype '{item.Subtype}': no accessorySubtypes piece");
+            notices.Add($"[looks] {item.ItemId}: accessory subtype '{item.Subtype}' has no piece; drawn as the placeholder");
+            return new ItemRoute(ItemRoute.Miss, "placeholder", "") { Chose = chose };
+        }
+        if (!ArmorSlotsOf(ctx.Gear).Contains(equipSlot))
+        {
+            notices.Add($"[looks] {item.ItemId} in '{equipSlot}' is a held slot; GearLook draws armor and accessories only");
+            return new ItemRoute(ItemRoute.None, "", "") { Chose = chose };
+        }
+        var miss = WornFamily(item, equipSlot, ctx, notices, chose, out _, out var familyName, out _);
+        return miss is null
+            ? new ItemRoute(ItemRoute.Armor, familyName, "") { Chose = chose }
+            : new ItemRoute(ItemRoute.Miss, "placeholder", "") { Chose = chose };
+    }
+
+    /// <summary>
+    /// The layered outfit a slot's family draws for a race (spec 4.8): the people's layered <c>family</c> map
+    /// (<c>"&lt;slot&gt;.&lt;family&gt;"</c> to another family or a race-only outfit; not read with fits off), then the
+    /// outfit of that id in the shared files or the people's own; null when there is none (the slot then runs the
+    /// revision-3 path, spec 14.1.2.7).
+    /// </summary>
+    internal static string? LayeredOutfitId(string equipSlot, string family, string race, GearLayersCatalog layers)
+    {
+        var cfg = layers.Config;
+        var fit = layers.FitsOff ? null : cfg.Fit.GetValueOrDefault(race);
+        var id = family;
+        if (fit is not null && fit.Family.TryGetValue($"{equipSlot}.{family}", out var to))
+            id = to.StartsWith(equipSlot + ".", StringComparison.Ordinal) ? to[(equipSlot.Length + 1)..] : to;
+        if (cfg.Outfits.TryGetValue(equipSlot, out var shared) && shared.ContainsKey(id)) return id;
+        if (fit is not null && fit.Outfits.TryGetValue(equipSlot, out var own) && own.ContainsKey(id)) return id;
+        return null;
+    }
+
+    /// <summary>
+    /// One slot's layered result (spec 4.8): the outfit composed at the step, with its variant chosen among those whose
+    /// minStep the step reaches by <paramref name="variantKey"/>'s hash (the item's own key, as the revision-3 variant
+    /// is; a villager's preset key; null for a preview, which shows the plain form);
+    /// one <see cref="LookPiece"/> per layer instance with piece id <c>&lt;slot&gt;.&lt;outfit&gt;.&lt;assetId&gt;</c>,
+    /// its tier, stratum and ply, and its <see cref="LookPiece.Source"/> (LookOutfit resolves the whole look from it); a
+    /// MISS draws the slot's marked placeholder band (D21). Flair is the item's, players only, as on the revision-3 path.
+    /// </summary>
+    internal static GearLookResult LayeredResult(EquipmentItem item, string equipSlot, string outfitId, string weight, int step,
+                                                 string? variantKey, string material, string race, GearLayersCatalog layers,
+                                                 LookContext ctx, List<string> notices)
+    {
+        var row = layers.Config.Outfits.TryGetValue(equipSlot, out var shared) && shared.TryGetValue(outfitId, out var r) ? r
+                : layers.Config.Fit.TryGetValue(race, out var fit) && fit.Outfits.TryGetValue(equipSlot, out var own) ? own[outfitId] : null;
+        var variant = -1;
+        if (row is not null && variantKey is not null)
+        {
+            var eligible = Enumerable.Range(0, row.Variants.Count).Where(i => row.Variants[i].MinStep <= step).ToList();
+            var pick = LookHash.Pick(variantKey, eligible.Count);
+            variant = pick < 0 ? -1 : eligible[pick];
+        }
+        var o = GearLayers.Compose(item, equipSlot, outfitId, step, variant, material, race, ctx);
+        notices.AddRange(o.Notices);
+        var pieces = new List<LookPiece>();
+        foreach (var inst in o.Layers)
+        {
+            if (inst.Kind == GearLayers.PlaceholderKind)
+            {
+                if (!pieces.Any(p => p.PieceId == PlaceholderId(equipSlot))) pieces.Add(PlaceholderPiece(equipSlot));
+                continue;
+            }
+            var visual = inst.Params["slot"] is JsonValue sv && sv.TryGetValue<string>(out var vs) ? vs
+                       : KitCatalog.DefaultSlot.TryGetValue(equipSlot, out var ds) ? ds : "TORSO";
+            pieces.Add(new LookPiece(inst.PieceId, inst.Material, inst.Ord, visual, inst.Surface, equipSlot, "")
+            {
+                Tier = inst.Tier, Stratum = inst.Stratum, Ply = inst.Ply, Source = new LayerSource(o, inst, null),
+            });
+        }
+        var splay = equipSlot == "chestplate" ? (float)(row?.ArmSplayDeg ?? 0) : 0f;
+        var flair = ctx.IsPlayer ? ItemFlair(item, equipSlot, "armor", ctx, notices) : new List<FlairItem>();
+        return new GearLookResult(pieces, outfitId, weight, step, o.Variant, material, splay, flair, notices)
+        {
+            Layered = true,
+            StructureKey = o.StructureKey,
+        };
+    }
+
+    /// <summary>
+    /// The item a villager's preset slot stands for when it is composed as a layered outfit (spec 3.5, 4.8): D66's preview
+    /// id <c>preview:&lt;slot&gt;:&lt;family&gt;:&lt;step&gt;:&lt;material&gt;</c>, so the composer reads its weight from
+    /// the family (a preset has no armor tag) and no itemId token can choose a tag row (a preset has no item to speak).
+    /// </summary>
+    internal static EquipmentItem PresetItem(string equipSlot, string family, int step, string material)
+        => new()
+        {
+            ItemId = string.Create(CultureInfo.InvariantCulture, $"preview:{equipSlot}:{family}:{step}:{material}"),
+            Name = family, Tier = step, Rarity = "", Slot = equipSlot,
+        };
+
+    /// <summary>
+    /// The base material of a slot's family (review 2, RV4R2-22): what the revision-3 kit family's <c>baseMaterial</c>
+    /// says, or, on the layered path (<see cref="GearPathMode.Layered"/> with the layered config loaded), the outfit's of
+    /// that id when the gear-outfits files have one; null when neither knows the family. ONE lookup for PlayerLook's slot
+    /// materials and the armor loadout's preview material. PlayerLook passes its context, so AR8's cut-over moves it by
+    /// changing this function alone; the armor loadout (CombatWorld.Armor) calls the kit-only overload AFTER refusing a
+    /// family the kit lacks, so at the cut-over it must also pass the layered catalog and drop that kit-family gate
+    /// (recorded for AR8 in AR1b's appendix). Byte-equal on the legacy kit: there it is exactly
+    /// <c>kit.Families[slot][family].BaseMaterial</c>.
+    /// </summary>
+    public static string? BaseMaterialOf(string equipSlot, string family, LookContext ctx)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        return BaseMaterialOf(equipSlot, family, ctx.Kit, ctx.GearPath == GearPathMode.Layered ? ctx.Layers : null);
+    }
+
+    /// <summary><see cref="BaseMaterialOf(string, string, LookContext)"/> for a caller that holds the configs and no look
+    /// context (the armor loadout, which runs before any context exists): the kit, and the layered config only when the
+    /// caller runs the layered path.</summary>
+    public static string? BaseMaterialOf(string equipSlot, string family, KitCatalog? kit, IGearLayers? layered = null)
+    {
+        if (layered is GearLayersCatalog c && c.Config.Outfits.TryGetValue(equipSlot, out var bySlot) && bySlot.TryGetValue(family, out var o))
+            return o.BaseMaterial;
+        return kit is not null && kit.Families.TryGetValue(equipSlot, out var fams) && fams.TryGetValue(family, out var f) ? f.BaseMaterial : null;
+    }
+
+    /// <summary>
+    /// The item's material (D56 as F7 replaces it, PLAN_DELTA rev 3 section 3: "the recipe inputs ... the colour roles";
+    /// "never read an item id for a look"): a preview's own material (D66: a preview id IS its loadout's statement of
+    /// family, tier and material, never an item); else the recipe route, the look context's material hints, which hold
+    /// each recipe output's main colour (the top input of the field role, else of the palette's fieldFallback, by
+    /// RecipeMaterials); else the item has no recipe (or none whose inputs take a colour role), and it is drawn in its
+    /// tier's default material with ONE notice.
+    /// The id-keyed override map and the itemId's first token are gone: a look never reads a material out of an id (a
+    /// grep test in RecipeMaterialsTests holds it), so composite_longbow is its planks and fire_crystal_staff its
+    /// mithril because their recipes say so. An invented item would colour by what it was made of once its recipe reaches
+    /// the context's hints; today the game's context is built at load and never sees an injected invention, so an
+    /// invention takes this tier default (request F7-2). The tier default is read from the palette as the build embedded
+    /// it (RecipeMaterialsConfig.BuiltIn: Game1.Core.csproj embeds the file itself, so this is the file as built; RecipeMaterialsTests.TheBlockReadsStrictly holds the two equal) because
+    /// the look context carries no recipe-materials block of its own yet (request F7-1); a tierDefaults edited after the
+    /// build reaches RecipeMaterials.For, which reads the loaded file, but not this route until the context carries the
+    /// block. A word that is not a palette key is "unknown" (marked, D21) with a notice.
+    /// </summary>
     public static string MaterialOf(EquipmentItem item, LookContext ctx, ICollection<string>? notices = null)
     {
         ArgumentNullException.ThrowIfNull(item);
         var id = item.ItemId;
-        string? material;
-        if (TryPreview(id, out _, out _, out _, out var pm)) material = pm;
-        else if (ctx.Gear.MaterialOverrides.TryGetValue(id, out var over)) material = over;
-        else
-        {
-            var cut = id.IndexOf('_');
-            var token = cut < 0 ? id : id[..cut];
-            material = ctx.Gear.MaterialTokens.TryGetValue(token, out var byToken) ? byToken
-                     : ctx.MaterialHints.TryGetValue(id, out var hint) ? hint
-                     : null;
-        }
-        if (material is null)
-        {
-            notices?.Add($"[looks] {id} names no material (no override, token or recipe hint); drawn as 'unknown'");
-            return "unknown";
-        }
-        return PaletteKey(material, id, ctx, notices);
+        if (TryPreview(id, out _, out _, out _, out var pm)) return PaletteKey(pm, id, ctx, notices);
+        // The recipe join: a recipe's outputId is the item's id, the content's only link from an item to what it is
+        // made of. The hint is keyed by that join, never by a row written for one item.
+        if (ctx.MaterialHints.TryGetValue(id, out var hint)) return PaletteKey(hint, id, ctx, notices);
+        var (step, fallback, swatch) = RecipeMaterials.TierDefault(RecipeMaterialsConfig.BuiltIn, ctx.Palette, item.Tier);
+        notices?.Add($"[looks] {id} has no recipe (or none of its inputs takes a colour role); drawn in its tier " +
+                     $"{step.ToString(CultureInfo.InvariantCulture)} default material '{fallback}'");
+        return PaletteKey(swatch, id, ctx, notices);
     }
 
     /// <summary>

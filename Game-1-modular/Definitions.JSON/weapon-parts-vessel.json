@@ -1,0 +1,250 @@
+{
+  "metadata": {
+    "chassis": "vessel",
+    "version": 1,
+    "created": "2026-11-27",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The vessel chassis of the held grammar (PLAN row IT8d, the lab drill; review4/items.md 3.8): a lofted bottle round an opaque liquid core, a stopper, a seal, a neck band and a label plaque, in normalised slot-box units. A potion, an oil or a vial is a class or a form row here; nothing in it names an item. See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md sections 3.9.7 and 3.9.12.2.",
+    "owners": "Created by S2.IT8d (PLAN_DELTA rev 3, row IT8d). Its chassis row (weapon-models.json chassis.vessel) and the colourway rows of its glass, liquid and plaque roles (material-palette.json) arrived with it under request IT8d-1. The vessel catalog (the 16 consumables) is deferred until a use, hotbar or drop feature draws them (PLAN 5).",
+    "degrade": "STRICT (CBS D20): the loader (WeaponPartsConfig, glob weapon-parts-*.json) reads only this file family. A file that will not parse, whose metadata.chassis is not the file's own suffix, whose version is not 1, or whose blocks are not objects is ONE warning and the composed held items are unavailable; the legacy held models (weapon-models.json) are unaffected. Keys named metadata or why, and any key starting with _, are prose; any other unknown key is one notice naming its file and path."
+  },
+  "why": "IT8d (the lab drill: a mana potion). THE FRAME: +X runs up the bottle's axis from its foot to its mouth; the liquid is the root, its point.main on the fist (the chassis's root x 0), 0.35 of the box below and 0.15 above, so the fist closes round the bulb. THE GLASS READS BY ITS RIM (visual-designs.json colourRoles: glass 'reads by its rim and what shows through, never by bulk'): the shoulder, the neck, the lip and the foot are the glass role, and the bulb is the liquid role, the colour that shows through clear glass. That is the stylised potion read (stylise for readability, as animators do: the contents ARE the bottle's colour), and it is also the opaque tinted-glass fallback the row records, drawn with opaque surfaces only, because a held film part today draws only the energy membrane row (request IT8d-2): when a glass membrane row reaches held film parts, a thin glass skin over the bulb is one more kind here. Every glass edge sits at most a few thousandths of a tile proud of the liquid it meets: thin and finished, the information is in the role change, never in bulk. TIER IS FINISH AND FITTINGS INSIDE THE OUTLINE (PLAN 5, consumables: 'tier by vessel finish, from cork to wax to metal cap to gilt'): T1 a bare cork, T2 a wax dip over the cork and lip, T3 a metal cap and a nameplate on the bulb, T4 the same fittings, which the stack's tier rows finish (gilt is a finish row, never a shape here); the outline never grows (no business end, so no length law reaches a slot). Every seat is a number of tiles: each fitting sinks into what it sits on, so nothing floats.",
+  "classes": {
+    "flask": {
+      "_why": "The flask: a round-bellied bottle held upright in one fist (hold.flask pitch 0), its liquid the root. A PRESENTATION class (D181): no word of combat's map names it, so whatever holds it swings bare-handed and no combat number moves; its forms' words are the consumables' own subtype words. Its forms are its proportions, keyed on the item's subtype word (forms flask and phial). Surfaces are colour roles: the liquid and the glass their own roles (material-palette.json colourway derived), the cork the haft's wood, the seal and the cap the fittings' contrasting metal, the neck tie and the T2 wax the strap's leather (a role with a material, so its surface has a family: the swatch-sourced cord has none, and the detail shader draws a vertex with no family in the miss magenta, request IT8d-5), the nameplate the plaque.",
+      "standard": "flask",
+      "hands": 1,
+      "attach": "main",
+      "length": 0.25,
+      "styles": 4,
+      "distance": "outline",
+      "presentation": true,
+      "boxes": {
+        "liquid": { "L": 0.24, "W": 0.12, "T": 0.12 },
+        "glass": { "L": 0.24, "W": 0.12, "T": 0.12 },
+        "stopper": { "L": 0.03, "W": 0.036, "T": 0.036 },
+        "seal": { "L": 0.03, "W": 0.044, "T": 0.044 },
+        "band": { "L": 0.012, "W": 0.042, "T": 0.042 },
+        "plaque": { "L": 0.024, "W": 0.006, "T": 0.034 }
+      },
+      "ladder": {},
+      "signature": [],
+      "surfaces": {
+        "liquid": "liquid",
+        "glass": "glass",
+        "stopper": "haft",
+        "seal": "accentMetal",
+        "band": "strap",
+        "plaque": "plaque"
+      }
+    }
+  },
+  "forms": {
+    "flask": {
+      "_why": "The round-bellied flask: every potion subtype the content writes today (healing, buff, resistance) and the oils' utility word.",
+      "class": "flask",
+      "factor": 1.0,
+      "words": ["flask", "potion", "healing", "buff", "resistance", "utility"],
+      "kinds": {}
+    },
+    "phial": {
+      "_why": "THE DRILL'S ROW (IT8d): a mana potion is a slim phial, its subtype word 'mana'. Two kinds absent from the ladder (glass.phial, liquid.slim) replace the base at every tier (HeldGrammar's form law, step 4), so the fittings of every tier still arrive on its neck. Its colour is the effect row's (request IT8d-2), never this row's.",
+      "class": "flask",
+      "factor": 1.0,
+      "words": ["phial", "mana"],
+      "kinds": { "glass": "phial", "liquid": "slim" }
+    }
+  },
+  "latentForms": {},
+  "traits": {},
+  "kinds": {
+    "liquid.bulb": {
+      "why": "The root of the vessel overlap graph (spec 3.9.6): the round belly of liquid, one loft from the foot (0.35 L below the fist) to the fill line (0.15 L above it), widest a little below the fist, its ends flat (the foot ring and the glass shoulder cover them). The foot ring is the glass role (a part's own surface): the base rim of the bottle, 0.004 proud of the liquid. It publishes the fist, the foot, the fill line where the glass shoulder seats, and the label point on the belly's front surface.",
+      "consumes": "point.main",
+      "seat": 0,
+      "publishes": ["point.main", "point.base", "point.fill", "point.label"],
+      "anchors": {
+        "point.main": [0, 0, 0],
+        "point.base": [-0.35, 0, 0],
+        "point.fill": [0.15, 0, 0],
+        "point.label": [-0.12, 0, 0.458]
+      },
+      "parts": [
+        {
+          "id": "belly",
+          "kind": "loft",
+          "ctrl": [[-0.35, 0, 0], [0.15, 0, 0]],
+          "prof": [[0, 0.31, 0.31], [0.1, 0.43, 0.43], [0.45, 0.5, 0.5], [0.8, 0.47, 0.47], [1, 0.41, 0.41]],
+          "caps": ["flat", "flat"]
+        },
+        {
+          "id": "foot",
+          "kind": "loft",
+          "ctrl": [[-0.37, 0, 0], [-0.32, 0, 0]],
+          "prof": [[0, 0.3, 0.3], [0.4, 0.34, 0.34], [1, 0.33, 0.33]],
+          "caps": ["flat", "flat"],
+          "swatch": "glass"
+        }
+      ],
+      "elaboration": 1
+    },
+    "liquid.slim": {
+      "why": "The phial form's liquid (IT8d's drill): a slimmer belly, 0.34 L below the fist and 0.12 above, its foot ring the glass role as the bulb's is; with glass.phial it keeps the flask's overall length (T6: a form of factor 1 is its class's length within 3 %), so the phial reads by its slim belly and neck, never by size. The same four anchors, so every fitting seats on it unchanged.",
+      "consumes": "point.main",
+      "seat": 0,
+      "publishes": ["point.main", "point.base", "point.fill", "point.label"],
+      "anchors": {
+        "point.main": [0, 0, 0],
+        "point.base": [-0.34, 0, 0],
+        "point.fill": [0.12, 0, 0],
+        "point.label": [-0.11, 0, 0.377]
+      },
+      "parts": [
+        {
+          "id": "belly",
+          "kind": "loft",
+          "ctrl": [[-0.34, 0, 0], [0.12, 0, 0]],
+          "prof": [[0, 0.26, 0.26], [0.1, 0.36, 0.36], [0.5, 0.4, 0.4], [0.85, 0.38, 0.38], [1, 0.35, 0.35]],
+          "caps": ["flat", "flat"]
+        },
+        {
+          "id": "foot",
+          "kind": "loft",
+          "ctrl": [[-0.36, 0, 0], [-0.31, 0, 0]],
+          "prof": [[0, 0.25, 0.25], [0.4, 0.29, 0.29], [1, 0.28, 0.28]],
+          "caps": ["flat", "flat"],
+          "swatch": "glass"
+        }
+      ],
+      "elaboration": 1
+    },
+    "glass.flask": {
+      "why": "The flask's glass: shoulder, neck and a flared lip, one loft seated 0.010 into the liquid's fill line, its foot 0.001 proud of the liquid it meets (the rim that says glass), narrowing to a neck 0.15 of the box (0.018 tiles) and a lip 0.19 at the mouth. It publishes the neck (where the cord ties) and the mouth (where the stopper sinks).",
+      "consumes": "point.fill",
+      "seat": 0.01,
+      "publishes": ["point.neck", "point.mouth", "ring.neck"],
+      "anchors": {
+        "point.neck": [0.33, 0, 0],
+        "point.mouth": [0.47, 0, 0],
+        "ring.neck": [0.33, 0, 0]
+      },
+      "parts": [
+        {
+          "id": "neck",
+          "kind": "loft",
+          "ctrl": [[0, 0, 0], [0.47, 0, 0]],
+          "prof": [[0, 0.42, 0.42], [0.2, 0.38, 0.38], [0.45, 0.18, 0.18], [0.55, 0.15, 0.15], [0.9, 0.15, 0.15], [0.94, 0.19, 0.19], [1, 0.18, 0.18]],
+          "caps": ["flat", "flat"]
+        }
+      ],
+      "elaboration": 1
+    },
+    "glass.phial": {
+      "why": "The phial's glass (IT8d's drill): a lower shoulder and a slim neck 0.12 of the box (the flask's is 0.15), its lip 0.16, the same three anchors, so the stopper, seal and cord seat on it unchanged.",
+      "consumes": "point.fill",
+      "seat": 0.01,
+      "publishes": ["point.neck", "point.mouth", "ring.neck"],
+      "anchors": {
+        "point.neck": [0.37, 0, 0],
+        "point.mouth": [0.51, 0, 0],
+        "ring.neck": [0.37, 0, 0]
+      },
+      "parts": [
+        {
+          "id": "neck",
+          "kind": "loft",
+          "ctrl": [[0, 0, 0], [0.51, 0, 0]],
+          "prof": [[0, 0.36, 0.36], [0.15, 0.3, 0.3], [0.32, 0.13, 0.13], [0.92, 0.12, 0.12], [0.95, 0.16, 0.16], [1, 0.15, 0.15]],
+          "caps": ["flat", "flat"]
+        }
+      ],
+      "elaboration": 1
+    },
+    "stopper.cork": {
+      "why": "Every tier's stopper: a tapered cork sunk 0.008 into the mouth (its foot inside the neck), widening to the lip's width at its top, which it publishes for the seal.",
+      "consumes": "point.mouth",
+      "seat": 0.008,
+      "publishes": ["point.cap"],
+      "anchors": { "point.cap": [1, 0, 0] },
+      "parts": [
+        {
+          "id": "cork",
+          "kind": "loft",
+          "ctrl": [[0, 0, 0], [1, 0, 0]],
+          "prof": [[0, 0.36, 0.36], [0.3, 0.42, 0.42], [1, 0.5, 0.5]],
+          "caps": ["flat", "flat"]
+        }
+      ],
+      "elaboration": 1
+    },
+    "seal.wax": {
+      "why": "T2: a wax dip over the cork's top and the lip, its foot 0.024 below the cork's top and its crown only 0.0015 above it (flat caps, the crown rounded by the profile's taper: a round cap would reach its end radius past the last station, H9b's erratum 3), so the outline does not grow; the strap's leather role (a part's own surface), so it reads as a seal, not as metal. A colour role of its own for wax is request IT8d-3.",
+      "consumes": "point.cap",
+      "seat": 0.024,
+      "publishes": [],
+      "anchors": {},
+      "parts": [
+        {
+          "id": "wax",
+          "kind": "loft",
+          "ctrl": [[0, 0, 0], [0.85, 0, 0]],
+          "prof": [[0, 0.46, 0.46], [0.2, 0.5, 0.5], [0.7, 0.48, 0.48], [0.9, 0.42, 0.42], [1, 0.32, 0.32]],
+          "caps": ["flat", "flat"],
+          "swatch": "strap"
+        }
+      ],
+      "elaboration": 2
+    },
+    "seal.cap": {
+      "why": "T3 and T4: a metal cap crimped over the cork and the lip (a skirt and a flat crown, the crown chamfered), its foot 0.0285 below the cork's top and its crown 0.0015 above it, so the outline does not grow. T4's gilt is the stack's tier finish on the fittings' metal, never a shape here.",
+      "consumes": "point.cap",
+      "seat": 0.0285,
+      "publishes": [],
+      "anchors": {},
+      "parts": [
+        {
+          "id": "cap",
+          "kind": "loft",
+          "ctrl": [[0, 0, 0], [1, 0, 0]],
+          "prof": [[0, 0.5, 0.5], [0.25, 0.48, 0.48], [0.3, 0.45, 0.45], [0.9, 0.45, 0.45], [1, 0.38, 0.38]],
+          "caps": ["flat", "flat"]
+        }
+      ],
+      "elaboration": 3
+    },
+    "band.cord": {
+      "why": "Every tier: a leather tie round the neck (the band slot's strap role), 0.012 tiles tall, its outside about 0.003 proud of the neck, its inside buried in the glass.",
+      "consumes": "point.neck",
+      "seat": 0.004,
+      "publishes": [],
+      "anchors": {},
+      "parts": [
+        {
+          "id": "cord",
+          "kind": "loft",
+          "ctrl": [[0, 0, 0], [1, 0, 0]],
+          "prof": [[0, 0.42, 0.42], [0.5, 0.5, 0.5], [1, 0.42, 0.42]],
+          "caps": ["flat", "flat"]
+        }
+      ],
+      "elaboration": 1
+    },
+    "plaque.plate": {
+      "why": "T3 and T4: a small nameplate flush on the belly's front at its widest, 0.024 tall and 0.006 thick, its inner face buried in the liquid and its centre line about 0.0005 proud (its side edges stand off the curve by about 0.003, inside the belly's own width): a mark of quality inside the outline, never bulk. Seated by half its length, so it is centred on the label point.",
+      "consumes": "point.label",
+      "seat": 0.012,
+      "publishes": [],
+      "anchors": {},
+      "parts": [
+        {
+          "id": "plate",
+          "kind": "slab",
+          "center": [0.5, 0, 0],
+          "half": [0.5, 0.5, 0.5],
+          "bevel": 0.0009
+        }
+      ],
+      "elaboration": 3
+    }
+  },
+  "props": {}
+}

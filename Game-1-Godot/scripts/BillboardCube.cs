@@ -9,6 +9,11 @@ namespace Game1.Godot;
 /// the texture across faces as a net, which looks wrapped/sliced). Returns
 /// the body material and the four side materials for tinting (hit-flash,
 /// telegraph, corpse graying).
+///
+/// RETIRED FOR STATIONS (IT7, PLAN row IT7): the crafting stations were built from this cube, sized and collided by
+/// 1.1 + 0.12 x tier, which wrote tier as bulk; they are now templates on the held grammar's placed chassis
+/// (WorldBootstrap.BuildStations, station-looks.json). The enemies' sprite path and BodyLab's controls still use it,
+/// unchanged.
 /// </summary>
 public static class BillboardCube
 {
@@ -82,8 +87,8 @@ public static class BillboardCube
                     // face: albedo MULTIPLIES the art, so the flash colour - white - is exactly the
                     // resting colour, and the flash was invisible on every creature with a sprite.
                     // Brightening past the art means adding light, which is what emission is. Black
-                    // adds nothing, so a face at rest, and every station built from this cube,
-                    // looks exactly as it did; the enemy tint block lifts it for the flash window.
+                    // adds nothing, so a face at rest looks exactly as it did; the enemy tint block
+                    // lifts it for the flash window.
                     EmissionEnabled = true,
                     Emission = Colors.Black,
                 };

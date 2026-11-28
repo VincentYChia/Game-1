@@ -14,7 +14,9 @@ namespace Game1.Godot;
 /// <c>v = S x part length</c> and <c>u = theta / 2pi x N x basePeriod</c>, with ONE repeat count N per (asset, part)
 /// (<see cref="RepeatCount"/>), so mail rows wrap exactly at every ring and the period stretches smoothly with the
 /// section instead of tearing along a contour; its tangent; its distance to each published EDGE of its asset (at most
-/// <see cref="MaxEdgesPerAsset"/>, cached WITH the piece, never uploaded); its seam weight; its region indices; and, on
+/// <see cref="MaxEdgesPerAsset"/>, cached WITH the piece, never uploaded) - taken from the COVERAGE where the edge carries
+/// it (<see cref="EdgeLine.Cover"/>, W5: the cut-line evaluator's exact signed distance, so a scalloped hem's trim follows
+/// its scallop), else from its polyline; its seam weight; its region indices; and, on
 /// blobs and slabs at the detail levels, its bind-space position and normal, so biplanar patterns never swim when a
 /// joint bends. Exposure is NOT here (D177): <see cref="ExposedZ"/> picks the nearest exposed edge at assembly, so a
 /// helmet swap re-meshes no chest shell (T99).
@@ -163,7 +165,24 @@ public static class SurfaceChart
 
     /// <summary>One published EDGE of the piece's asset (spec 3.8.4) as a polyline in the piece's frame, with its full
     /// name (<c>edge.lower.2</c>) and class; the chart keeps each vertex's signed distance to it.</summary>
-    public sealed record EdgeLine(string Name, string EdgeClass, IReadOnlyList<Vector3> Points);
+    public sealed record EdgeLine(string Name, string EdgeClass, IReadOnlyList<Vector3> Points)
+    {
+        /// <summary>
+        /// W5 (PLAN rev 2 section 2.2, the SurfaceChart row: "its edge distance comes from coverage"): the coverage this
+        /// edge bounds, with the cut-line its family's ladder chose. Where set, every vertex on <see cref="CoverEdge.Part"/>
+        /// takes its distance from <see cref="CutOutline.SignedDistance"/> in the part's own metric (its charted length and
+        /// mean circumference, tiles), so the trim, the glint band and the inset border drawn from CUSTOM2.z follow a
+        /// scallop or a notch exactly, where a polyline sampled on the cell grid would draw the straight cell edge; a
+        /// vertex on another part keeps the polyline. Init-only beside the frozen positional shape (as
+        /// <see cref="PieceChart.WrapU"/>), so no publisher that does not cut changes.
+        /// </summary>
+        public CoverEdge? Cover { get; init; }
+    }
+
+    /// <summary>A coverage edge for the chart (W5): the coverage's canonical cells, the part the edge lies on, and the
+    /// cut-line on it (null: the cells' straight edges). The vertex's canonical (s, theta) is its chart position
+    /// (<see cref="AxisParam"/>, <see cref="Theta01"/>): the publisher hands cells already carried to the body it meshed.</summary>
+    public sealed record CoverEdge(IReadOnlyList<CoverCell> Cells, string Part, CutEdge? Cut);
 
     /// <summary>
     /// A piece's chart, cached with the piece: the side arrays in <see cref="PeopleArrays"/>' upload layout (so assembly
@@ -411,13 +430,29 @@ public static class SurfaceChart
         // The grain (the along-bone direction in the surface plane) and its handedness, per part.
         WriteTangents(arrays, side, byIndex, us, wrap, tangent);
 
-        // The signed distance of every vertex to every published edge, vertex-major, cached with the piece.
+        // The signed distance of every vertex to every published edge, vertex-major, cached with the piece. A coverage
+        // edge (W5) is compiled once per edge on its part's metric and answers for the vertices on that part.
         var names = new string[edges.Count];
         for (var e = 0; e < edges.Count; e++) names[e] = edges[e].Name;
+        var outlines = new CutOutline?[edges.Count];
+        for (var e = 0; e < edges.Count; e++)
+        {
+            if (edges[e].Cover is not { } ce) continue;
+            var host = parts.FirstOrDefault(p => string.Equals(p.PartId, ce.Part, StringComparison.Ordinal))
+                ?? throw new ArgumentException($"edge '{edges[e].Name}' bounds coverage on '{ce.Part}', which this piece does not chart", nameof(edges));
+            if (!(host.Length > 0) || !(host.MeanCircumference > 0))
+                throw new ArgumentException($"edge '{edges[e].Name}': part '{ce.Part}' has no length or circumference to measure its coverage in", nameof(edges));
+            outlines[e] = CutLines.Compile(ce.Cells, ce.Part, new PartMetric(host.Length, host.MeanCircumference / (2 * Math.PI)), ce.Cut);
+        }
         var dist = new float[n * edges.Count];
         for (var v = 0; v < n; v++)
+        {
+            var onPart = byIndex.GetValueOrDefault(side.VertexPart[v])?.PartId;
             for (var e = 0; e < edges.Count; e++)
-                dist[v * edges.Count + e] = SignedEdgeDistance(arrays.Positions[v], arrays.Normals[v], edges[e].Points);
+                dist[v * edges.Count + e] = outlines[e] is { } o && string.Equals(onPart, o.Part, StringComparison.Ordinal)
+                    ? (float)o.SignedDistance(AxisParam(side.PartLocal[v]), Theta01(side.PartLocal[v]) * 360.0)
+                    : SignedEdgeDistance(arrays.Positions[v], arrays.Normals[v], edges[e].Points);
+        }
 
         return new PieceChart(n, precision, c2, c3, uv, uv2, tangent, names, dist) { WrapU = wrap };
     }
@@ -801,48 +836,84 @@ public static class SurfaceChart
     /// The triangle count and order are kept (masks address triangles), only indices change; the copies are appended
     /// after every original vertex, so the original vertices keep their indices. <paramref name="source"/>[o] is the
     /// original vertex of output vertex o. Returns the inputs themselves when no triangle crosses.
+    ///
+    /// FW5w (request AR2b-1, 2026-10-18): A VERTEX EVERY ONE OF WHOSE CORNERS IS RE-POINTED IS MOVED, NOT COPIED. When
+    /// every triangle (solid or flame) that uses a low-side vertex crosses the seam, a copy would leave the original
+    /// referenced by nothing: an orphan that draws nothing but is uploaded and counted in every printed vertex number
+    /// (AR2b measured one on the bare Planoman base at LOD-H, 9,936 vertices of which 9,935 drawn, so an independent
+    /// recount disagreed with the printed count, D187). Such a vertex instead takes the one-wrap-higher u itself, in
+    /// place: it keeps its index and every other channel, and the split appends copies only for vertices a kept corner
+    /// still reads at their own u. So every output vertex is referenced by a triangle whenever every input vertex was.
+    ///
+    /// F8 (requests AR2b-1 and FW5-3, 2026-11-15): THE HIGH SIDE IS PUBLISHED, NOT INFERRED FROM <c>Source</c>. A moved
+    /// vertex keeps its index (<c>Source[v] == v</c>) and yet carries u one wrap up, so "a seam copy is Source[v] != v"
+    /// is no longer the rule for "u may lie in [wrap, 2 wrap]": WE's chart checker (T78) read it that way and went red
+    /// on the faceted T3 pommel the first time the move met track b. <c>HighSide</c>[o] is true exactly for the output
+    /// vertices the split raised one wrap, copied or moved, and is the one rule every consumer of the split reads.
     /// </summary>
-    public static (BodyArrays Arrays, byte[] Custom2, byte[] Custom3, float[] Uv, float[] Uv2, float[] Tangent, float[] WrapU, int[] Source)
+    public static (BodyArrays Arrays, byte[] Custom2, byte[] Custom3, float[] Uv, float[] Uv2, float[] Tangent, float[] WrapU, int[] Source, bool[] HighSide)
         SplitSeam(BodyArrays arrays, ChannelPrecision precision, byte[] custom2, byte[] custom3, float[] uv, float[] uv2,
                   float[] tangent, float[] wrapU)
     {
         ArgumentNullException.ThrowIfNull(arrays);
         var n = arrays.Positions.Length;
-        var copies = new Dictionary<int, int>();
-        var extra = new List<int>();
-        int[] Fix(int[] idx)
+        // Pass 1: which corners cross. A corner is RE-POINTED when its triangle spans more than half its part's wrap and
+        // the corner's vertex is on the low side; every other corner KEEPS its vertex at its own u.
+        bool[] Crossing(int[] idx)
         {
-            var o = (int[])idx.Clone();
-            for (var t = 0; t + 2 < o.Length; t += 3)
+            var re = new bool[idx.Length];
+            for (var t = 0; t + 2 < idx.Length; t += 3)
             {
-                var w = wrapU[o[t]];
-                if (!(w > 0) || wrapU[o[t + 1]] != w || wrapU[o[t + 2]] != w) continue;
-                float u0 = ReadC2(custom2, precision, o[t], 0), u1 = ReadC2(custom2, precision, o[t + 1], 0), u2 = ReadC2(custom2, precision, o[t + 2], 0);
+                var w = wrapU[idx[t]];
+                if (!(w > 0) || wrapU[idx[t + 1]] != w || wrapU[idx[t + 2]] != w) continue;
+                float u0 = ReadC2(custom2, precision, idx[t], 0), u1 = ReadC2(custom2, precision, idx[t + 1], 0), u2 = ReadC2(custom2, precision, idx[t + 2], 0);
                 if (Math.Max(u0, Math.Max(u1, u2)) - Math.Min(u0, Math.Min(u1, u2)) <= w * 0.5f) continue;
                 for (var k = 0; k < 3; k++)
+                    re[t + k] = ReadC2(custom2, precision, idx[t + k], 0) < w * 0.5f;
+            }
+            return re;
+        }
+        var reSolid = Crossing(arrays.IndicesCcw);
+        var reFlame = Crossing(arrays.FlameIndicesCcw);
+        var kept = new bool[n];
+        for (var i = 0; i < reSolid.Length; i++) if (!reSolid[i]) kept[arrays.IndicesCcw[i]] = true;
+        for (var i = 0; i < reFlame.Length; i++) if (!reFlame[i]) kept[arrays.FlameIndicesCcw[i]] = true;
+
+        // Pass 2: the target of each re-pointed vertex, in first-use order (deterministic): itself, moved, when no kept
+        // corner reads it (AR2b-1: a copy would orphan it); else one copy appended after every original vertex.
+        var copies = new Dictionary<int, int>();
+        var extra = new List<int>();
+        var moved = new List<int>();
+        int[] Fix(int[] idx, bool[] re)
+        {
+            var o = (int[])idx.Clone();
+            for (var i = 0; i < o.Length; i++)
+            {
+                if (!re[i]) continue;
+                var v = o[i];
+                if (!copies.TryGetValue(v, out var c))
                 {
-                    var v = o[t + k];
-                    if (ReadC2(custom2, precision, v, 0) >= w * 0.5f) continue;
-                    if (!copies.TryGetValue(v, out var c))
-                    {
-                        c = n + extra.Count;
-                        copies[v] = c;
-                        extra.Add(v);
-                    }
-                    o[t + k] = c;
+                    if (kept[v]) { c = n + extra.Count; extra.Add(v); }
+                    else { c = v; moved.Add(v); }
+                    copies[v] = c;
                 }
+                o[i] = c;
             }
             return o;
         }
-        var solid = Fix(arrays.IndicesCcw);
-        var flame = Fix(arrays.FlameIndicesCcw);
-        if (extra.Count == 0)
-            return (arrays, custom2, custom3, uv, uv2, tangent, wrapU, Enumerable.Range(0, n).ToArray());
+        var solid = Fix(arrays.IndicesCcw, reSolid);
+        var flame = Fix(arrays.FlameIndicesCcw, reFlame);
+        if (extra.Count == 0 && moved.Count == 0)
+            return (arrays, custom2, custom3, uv, uv2, tangent, wrapU, Enumerable.Range(0, n).ToArray(), new bool[n]);
 
         var total = n + extra.Count;
         var source = new int[total];
         for (var v = 0; v < n; v++) source[v] = v;
         for (var i = 0; i < extra.Count; i++) source[n + i] = extra[i];
+        // The published high side: every appended copy, and every moved original (the two ways u went one wrap up).
+        var high = new bool[total];
+        for (var i = n; i < total; i++) high[i] = true;
+        foreach (var v in moved) high[v] = true;
 
         T[] Grow<T>(T[] a, int per) where T : struct
         {
@@ -856,6 +927,8 @@ public static class SurfaceChart
         var c2 = Grow(custom2, c2Per);
         for (var i = 0; i < extra.Count; i++)
             WriteC2(c2, precision, n + i, 0, ReadC2(custom2, precision, extra[i], 0) + wrapU[extra[i]]);
+        foreach (var v in moved)
+            WriteC2(c2, precision, v, 0, ReadC2(custom2, precision, v, 0) + wrapU[v]);
         var split = new BodyArrays
         {
             Positions = Grow(arrays.Positions, 1),
@@ -871,7 +944,7 @@ public static class SurfaceChart
             Stats = arrays.Stats with { Verts = total },
             Rest = arrays.Rest,
         };
-        return (split, c2, Grow(custom3, 4), Grow(uv, 2), Grow(uv2, 2), Grow(tangent, 4), Grow(wrapU, 1), source);
+        return (split, c2, Grow(custom3, 4), Grow(uv, 2), Grow(uv2, 2), Grow(tangent, 4), Grow(wrapU, 1), source, high);
     }
 
     /// <summary>The octahedral bind normal as one float (D177): its two octahedral coordinates as unorm15 values a (x)

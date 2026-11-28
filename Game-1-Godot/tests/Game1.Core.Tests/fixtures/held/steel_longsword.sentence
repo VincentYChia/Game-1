@@ -1,0 +1,22 @@
+sword_1h/longsword T2 steel two [] sign=crescent style=1 struct=0xdd42c687
+  core     grip.round r2 ON point.main: L=0.210 (two) point.hilt@0.055
+             + fitting.end@ring.grip.top: roll(round) ALONG ring.grip.top superN=2.0 aspect=1.0
+  core     blank.taper r2 ON face.root seat 0.004: L=0.778 (0.72x1.06x1.02) W=0.093 T=0.010 sec=2.0 distal=0.65 crease=none
+  core     point.standard r2 ON point.tip: start=0.75 tip=0.097W
+  fittings guard.quillons r2 ON point.hilt seat 0.004: L=0.024 terminal=0
+             + crest(finial.bead) AT point.quillon.* along="repeat"
+  fittings ricasso.plain r2 ON face.root seat 0.004: L=0.030
+  fittings pommel.wheel r2 ON point.pommelSeat seat 0.2R: L=0.060
+             + roll(flat) ALONG ring.pommel.top superN=3.5 aspect=0.5
+  fittings sheath.scabbard r2 OVER blank +0.004 past 0.020: L=0.802 (blank 0.782+0.020) W=0.101 T=0.018 sec=2.0 surface=haft
+             + fitting.end@ring.sheath.locket: roll(round) ALONG ring.sheath.locket superN=2.0 aspect=1.0
+             + fitting.end@ring.sheath.chape: roll(round) ALONG ring.sheath.chape superN=2.0 aspect=1.0
+  bindings wrap.spiral r2 ON path.grip
+             + w.wrap(spiral) ALONG path.grip pitch=0.008 strip=0.004 relief=0.0012
+  surface  edge.bevel r2 ON edge.blade.*
+             + w.bevel(bevel) ALONG edge.blade.* ink.edge 0.006 x1.10
+  surface  fuller.single r2 ON path.spine
+             + w.fuller(groove) ALONG path.spine s=[0.06,0.61] w=0.35 count=1
+  ornament border: engrave(border, line, ink.mid) ALONG edge.blade.* inset 0.004
+  sign crescent: stamp(ring) OVER face.flat.* on blank s 0.02-0.08 R 0.016
+  finish metal r2: rough 0.47 spec 0.48 metal 0.90

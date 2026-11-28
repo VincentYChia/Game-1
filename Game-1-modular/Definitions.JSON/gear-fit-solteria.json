@@ -1,0 +1,12 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "created": "2026-10-13",
+    "purpose": "SYSTEM CONFIGURATION, not game content. What the Solteria wear, by RULES, never by a piece map: keep-outs, stratum substitutes and their dressing, pattern and module swaps, race-only outfits, and revision 3's family map, as-built props, hide rules and holsters. One file per people (D180). See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md section 3.8.16.",
+    "status": "Scaffold (task AR0): no rule yet, so this people draws the revision-3 kit."
+  },
+  "race": "solteria",
+  "fit": {},
+  "details": {},
+  "outfits": {}
+}

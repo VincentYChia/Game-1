@@ -1,0 +1,23 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "created": "2026-10-13",
+    "revised": "2026-11-15",
+    "purpose": "SYSTEM CONFIGURATION, not game content. What the Versyn wear, by RULES, never by a piece map: keep-outs, stratum substitutes and their dressing, pattern and module swaps, race-only outfits, and revision 3's family map, as-built props, hide rules and holsters. One file per people (D180). See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md section 3.8.16.",
+    "status": "K1 (keep-outs that can fail, request AR4h-2): the keep-outs of spec 3.8.19.2's printed fit, once, as rules. The crest and the trailers are the Versyn name features (the kit's groups crest and trailers); the talons and spurs are the parts the race adds. Each resolves through the joint the kit attaches it by to the coverage cells it rides, and a target that resolves to nothing is a load notice. The crest's stop names trim beside rigid and mail (request P1-1-4: a trim band's collar roll seated on the crest at T3 and T4). Substitutes, dress and swaps are D0's."
+  },
+  "race": "versyn",
+  "fit": {
+    "keepOuts": [
+      { "of": "group:crest", "pad": 0.010, "mode": "slit", "strata": ["soft", "over"] },
+      { "of": "group:crest", "pad": 0.010, "mode": "stop", "strata": ["rigid", "mail", "trim"] },
+      { "of": "group:trailers", "pad": 0.006, "mode": "ring" },
+      { "of": "part:talon.*", "pad": 0.004, "mode": "stop" },
+      { "of": "part:thumbtalon.*", "pad": 0.004, "mode": "stop" },
+      { "of": "part:toetalon.*", "pad": 0.004, "mode": "stop" },
+      { "of": "part:heelspur.*", "pad": 0.004, "mode": "stop" }
+    ]
+  },
+  "details": {},
+  "outfits": {}
+}

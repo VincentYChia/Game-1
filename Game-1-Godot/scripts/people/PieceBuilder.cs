@@ -151,6 +151,20 @@ public sealed class PieceBuilder
     public static ulong MaskKey(ulong outerRecipeHash, int lod, int maskVersion)
         => LookHash.Fnv1a64(string.Create(CultureInfo.InvariantCulture, $"mask|{outerRecipeHash:x16}|lod={lod}|v={maskVersion}"));
 
+    /// <summary>
+    /// The key a CONFORMAL layer surface is cached under (row W1; PLAN ledger 2.2, "the conformal mesh key = base level hash +
+    /// layer hash + version"): the base body's recipe hash AT THAT LEVEL (its one-level variant's for LOD-H and LOD-V, so
+    /// each level's surface is keyed apart, since each is offset from that level's own body mesh), the layer's hash (its
+    /// formed pieces' recipe hashes and the look's layered placements, so a moved coverage, thickness or any stratum the
+    /// layer stands on misses) and the emitter's version (LookAssembler.ConformalVersion, bumped with any change to
+    /// ConformalLayer's surface). The formed layer's own recipe and key are unchanged: the solid stays the logical layer.
+    /// The level index is in the key as well: LOD0, LOD1 and LOD2 of the base body share ONE recipe (and so one hash) and
+    /// differ only in the cell they were meshed at, so without it the three LODs would read one surface (W1's first
+    /// measurement did exactly that: equal pokes at LOD0, LOD1 and LOD2).
+    /// </summary>
+    public static ulong ConformalKey(ulong baseLevelHash, int level, ulong layerHash, int version)
+        => LookHash.Fnv1a64(string.Create(CultureInfo.InvariantCulture, $"conformal|{baseLevelHash:x16}|lod={level}|{layerHash:x16}|v={version}"));
+
     /// <summary>Whether a piece's geometry reads the head shape (spec 5.2): a shell or band on the head blob, a part on
     /// the <c>@head</c> anchor or seated on the head, or a piece that covers the head.</summary>
     public static bool IsHeadBuilt(KitPiece p)
@@ -241,6 +255,72 @@ public sealed class PieceBuilder
         if (level is null) return res;
         // Build returns a recipe made for this call (no recipe is cached here), so it is varied in place.
         return res with { Recipe = level.Apply(res.Recipe, Kit.Lattice(race, build), Kit.Config) };
+    }
+
+    /// <summary>
+    /// ADDED BY THE PEOPLE BUILD (PEOPLE_AND_GEAR_BUILD_SPEC revision 4, 3.8.3, 5.13.1; task AR2a): one LAYERED piece,
+    /// expanded exactly as a revision-3 piece is (the same <c>Run</c>, the same forms, frames, parser and palette), except
+    /// that the kit piece is GIVEN rather than looked up in humanoid-kit.json: a layered piece is
+    /// <see cref="LayerBuilder.BuildForms"/>'s output, made from a shared archetype at its weight row over the look's own
+    /// stack, so no catalog could list it (spec 5.13.1: "PieceBuilder then expands them exactly as it expands rev-3
+    /// forms").
+    ///
+    /// WHY NO PLACEMENT PARAMETERS ARE READ. A revision-3 piece reads its placement parameters (a layer-2 shell's floor,
+    /// each seat's t_out, a panel's top and hinge) from <see cref="LookPiece.Param"/>, a list of numbers LookOutfit's
+    /// placer wrote. A layered piece's Param is the layered placement text (<see cref="LayerPlacement.Format"/>: theta
+    /// keys per station, the hinges, the hem parts, the detail hash), which LayerBuilder has already turned into forms
+    /// that carry every number they stand at: shells and bands as t keys over the stack (its kit piece is layer 0, so no
+    /// floor is read), and every placed part in the bind frame (<see cref="LayerGeometry.BindFrame"/>). So the run reads an
+    /// empty stream, and the recipe id carries the Param, which is what every cache keys on, as every piece's id does.
+    /// <paramref name="sharpDeg"/> is the library's <c>levels.sharpDeg</c> (spec 5.12.2: a tiered recipe takes the
+    /// feature-vertex switch, so a plate's rim is the corner itself at every level), or null for none.
+    ///
+    /// Never throws for bad data: an invalid piece, a piece of another race and a form that fails to expand are the
+    /// marked placeholder with the reason (D21), exactly as the catalog path. Nothing a revision-3 piece reaches changes,
+    /// so every legacy byte holds (the legacy PieceBuilderTests, unedited).
+    /// </summary>
+    public PieceResult Build(string race, string build, string head, KitPiece piece, LookPiece look, bool muted,
+                             float? sharpDeg = null, LevelVariant? level = null)
+    {
+        ArgumentNullException.ThrowIfNull(race);
+        ArgumentNullException.ThrowIfNull(piece);
+        ArgumentNullException.ThrowIfNull(look);
+        var notices = new List<string>();
+        PieceResult res;
+        if (piece.InvalidReason is { } invalid)
+        {
+            notices.Add($"[people] layered piece '{piece.Id}' is invalid ({invalid}); drawn as the marked placeholder (D21)");
+            res = Placeholder(race, build, look, muted, invalid, notices);
+        }
+        else if (piece.Race is { } owner && owner != race)
+        {
+            var why = $"layered piece '{piece.Id}' belongs to race '{owner}', not '{race}'";
+            notices.Add($"[people] {why}; drawn as the marked placeholder (D21)");
+            res = Placeholder(race, build, look, muted, why, notices);
+        }
+        else
+        {
+            try
+            {
+                var lattice = Kit.LatticeHeadOf(race);
+                var headBuilt = IsHeadBuilt(piece) || ReadsTheHead(piece, Base(race, build, lattice));
+                var id = RecipeId(race, build, headBuilt ? head : "-", piece.Id, look.Material, muted, look.Param);
+                var geo = Base(race, build, headBuilt ? head : lattice);
+                var recipe = new Run(this, geo, piece, look with { Param = "" }, muted, id, notices).Execute();
+                if (sharpDeg is > 0f)
+                {
+                    recipe.SharpDeg = sharpDeg;
+                    recipe.Hash = recipe.ComputeHash();
+                }
+                res = new PieceResult(piece.Id, recipe, headBuilt, null, notices);
+            }
+            catch (Exception e) when (e is FormatException or ArgumentException or InvalidOperationException or KeyNotFoundException)
+            {
+                notices.Add($"[people] layered piece '{piece.Id}' could not be built ({e.Message}); drawn as the marked placeholder (D21)");
+                res = Placeholder(race, build, look, muted, e.Message, notices);
+            }
+        }
+        return level is null ? res : res with { Recipe = level.Apply(res.Recipe, Kit.Lattice(race, build), Kit.Config) };
     }
 
     /// <summary>
@@ -390,7 +470,8 @@ public sealed class PieceBuilder
     /// The baked swatch of one surface key of a piece (spec 5.2 "Palette", D18, D19, D20, section 2.3's sources):
     /// body, trim and hum take the piece's material (a material-palette.json key, or "tabard.&lt;i&gt;" /
     /// "emblem.&lt;i&gt;" for the faction pieces: the tabard colour, the emblem at emblemValue), void the fixed opening
-    /// colour, hair the key colour. Then, in this order: the trim value step for a trim surface, the slot's value band
+    /// colour, hair the key colour, and (F3) every other surface word of material-palette.json's surfaceRoles its role of
+    /// the colour model (<see cref="RoleSurfaceColour"/>). Then, in this order: the trim value step for a trim surface, the slot's value band
     /// and, when muted, the muted transform. A hum swatch emits the whole emitMax (Custom0.r arrives as 1.0, the hum
     /// mask), and none emits when muted. The miss swatches are neither banded nor muted: a miss must stay visible.
     /// </summary>
@@ -426,6 +507,15 @@ public sealed class PieceBuilder
         else if (key is "body" or "trim" or "hum" or "tabard" or "emblem")
         {
             (hex, mat) = MaterialColour(material, notices);
+        }
+        else if (RoleSurfaceColour(key, material, notices) is { } role)
+        {
+            // F3 (request AR3-3; PLAN row F3: "a strap module's leather role on a worn piece bakes from the colourway"):
+            // every OTHER surface word of material-palette.json's surfaceRoles - leather, grip, haft, thread, fur_dark,
+            // fur_light - bakes from the colour model, then takes the slot's band and the villager mute below exactly as a
+            // body surface does. Before F3 the piece builder knew only body, trim and hum, so a buckled strap on a cuisse
+            // (gear-details.json modules.strap.role leather) drew the MISS magenta, 320 notices over AR3's heavy slice.
+            (hex, mat) = role;
         }
         else
         {
@@ -474,6 +564,36 @@ public sealed class PieceBuilder
         }
         notices.Add($"[people] piece '{piece?.Id}' names fixed swatch '{name}', which its race's palette does not hold; drawn in the MISS magenta (D21)");
         return Swatch("fixed", Palette.Flair.Miss, MatClass.Matte, 0f);
+    }
+
+    /// <summary>
+    /// F3: the colour a surface WORD bakes in through the colour model, or null when the word is no row of
+    /// material-palette.json <c>surfaceRoles</c> (the caller then draws the MISS magenta with its notice, D21). A row naming
+    /// a colour role takes that role of the derived colourway of the piece's own material (MaterialPaletteConfig
+    /// .ColourwayFor: the strap role is the palette's leather, the cord the dark lacing leather, the haft dark wood), so
+    /// one rule colours every worn module whatever plate it rides; a row naming a fixed colour takes it (void the opening
+    /// dark, thread and the furs the identity swatches of the <c>fixed</c> block). A role the colourway cannot colour is
+    /// its marked <c>unknown</c>, and that role's notice is passed on.
+    /// </summary>
+    private (string Hex, string Mat)? RoleSurfaceColour(string key, string material, List<string> notices)
+    {
+        if (!Palette.SurfaceRoles.TryGetValue(key, out var row)) return null;
+        if (row.Fixed is { } fixedWord)
+        {
+            if (fixedWord == "void") return (Palette.Void, "matte");
+            if (Palette.Fixed.TryGetValue(fixedWord, out var f)) return (f.Hex, f.Mat);
+            notices.Add($"[people] surface '{key}' names fixed colour '{fixedWord}', which material-palette.json does not hold; drawn as 'unknown' (D21)");
+            return Palette.Materials.TryGetValue("unknown", out var u) ? (u.Hex, u.Mat) : (Palette.Flair.Miss, "matte");
+        }
+        var cw = Palette.ColourwayFor(material);
+        // Only the notices of the role this word bakes and of the roles it copies (Colourway.NoticesFor): a tabard or
+        // emblem piece is no palette material, so its field, second, mail and trim roles each miss, and a strap on it
+        // must not print those four lines for roles it never drew (review rv-S2.F3, finding 5).
+        if (row.Colour is { } wanted)
+            foreach (var n in cw.NoticesFor(wanted)) notices.Add("[people] " + n);
+        if (row.Colour is { } colour && cw[colour] is { } rc) return (rc.Albedo, rc.Mat);
+        notices.Add($"[people] surface '{key}' bakes colour role '{row.Colour}', which the derived colourway does not colour; drawn as 'unknown' (D21)");
+        return Palette.Materials.TryGetValue("unknown", out var miss) ? (miss.Hex, miss.Mat) : (Palette.Flair.Miss, "matte");
     }
 
     private (string Hex, string Mat) MaterialColour(string material, List<string> notices)
@@ -1121,9 +1241,54 @@ public sealed class PieceBuilder
             {
                 var caps = f.Json["caps"] is JsonArray ca ? ((string)ca[0]!, (string)ca[1]!) : CapsOf(_geo.Loft(basePart));
                 json = ShellJson(_geo, id, basePart, s0, s1, t, caps, _p.Surface, keys);
+                // AR2a, THE ONE PASS-THROUGH OF D174: a layered shell's or patch's theta keys, written by LayerBuilder in
+                // the layered grammar (canonical bone s, body theta: torso 0 front and 90 right, limbs 0 front and 90
+                // outer, spec 3.8.1) and laid onto THIS loft's sections (the loft's own s across the span, the section
+                // angle from N toward B of the very frame the mesher draws the shell in). Only a layered form carries the
+                // key, so no revision-3 shell's text moves.
+                if (f.Json["thetaT"] is JsonArray tt) json["thetaT"] = ThetaSections(tt, basePart, s0, s1);
             }
+            // AR2a (D175): a layered shell may be meshed at some levels only (the whole asset where a narrow cut is not
+            // made, the cut asset where it is) and carry its masked gap paint; both keys are passed as written, and no
+            // revision-3 shell form has either.
+            if (f.Json["lods"] is JsonValue lods) json["lods"] = lods.DeepClone();
+            if (f.Json["regions"] is JsonArray regions) json["regions"] = regions.DeepClone();
             Add(json, Path(n), true, n, f);
             ShellCompanions(f, n, basePart, id, s0, s1, t, keys);
+        }
+
+        /// <summary>
+        /// D174's pass-through (AR2a): the layered theta keys <c>[[s, [[theta, dt], ...]], ...]</c> (canonical bone s, body
+        /// theta in degrees) as this loft's <c>thetaT</c> <c>[[s', [[phi, dt], ...]], ...]</c>: s carried by the canonical
+        /// map like the span and the t keys (rule 1), then to the loft's own parameter s' = (s - s0) / (s1 - s0) (the
+        /// mesher's ThetaDt reads s'), and theta turned into the section angle phi, measured from N toward B of the frame the
+        /// mesher draws this shell along (<see cref="LayerGeometry.SectionAngleDeg"/>, the one conversion AssetField's
+        /// samples read too, so the field the keys make and the anchors published over it agree). A station outside the
+        /// span clamps to its end and a second station at one s' is dropped: the loader wants s' strictly rising.
+        /// </summary>
+        private JsonArray ThetaSections(JsonArray tt, string basePart, double s0, double s1)
+        {
+            var len = s1 - s0;
+            var sections = new JsonArray();
+            var last = double.NegativeInfinity;
+            foreach (var node in tt)
+            {
+                if (node is not JsonArray { Count: 2 } sec || sec[1] is not JsonArray keys || keys.Count == 0)
+                    throw new FormatException($"piece '{_p.Id}': a thetaT station is [s, [[theta, dt], ...]] (D174)");
+                var sBody = MapS(basePart, sec[0]!.GetValue<double>());
+                var sp = R6(len > 1e-9 ? Math.Clamp((sBody - s0) / len, 0, 1) : 0);
+                if (sp <= last) continue;
+                last = sp;
+                var mapped = new JsonArray();
+                foreach (var k in keys)
+                {
+                    var key = (JsonArray)k!;
+                    var phi = LayerGeometry.SectionAngleDeg(_geo, basePart, sBody, key[0]!.GetValue<double>());
+                    mapped.Add(new JsonArray(R6(phi), R6(key[1]!.GetValue<double>())));
+                }
+                sections.Add(new JsonArray(sp, mapped));
+            }
+            return sections;
         }
 
         /// <summary>BD (spec 3.1.5): a shell spanning [s - w/2, s + w/2], flat caps, a uniform t = t_out(s) + d, so it
@@ -1344,6 +1509,19 @@ public sealed class PieceBuilder
             if (!o.ContainsKey("swatch")) o["swatch"] = _p.Surface;
             mass = f.IsMass;
             var place = f.Place;
+            // AR2a: a layered part LayerBuilder computed in the BIND frame of this very body (a subtract fan, a hang's
+            // panel, a lame on a blob, a strap through its seats) is written as it is: its numbers already stand on the
+            // composed body after the canonical, posture and hanging frames, so turning them through those frames again
+            // (AbsolutePart's rule for an AUTHORED absolute point) would move them twice. Only its references are
+            // resolved. The marker key starts with '_' (stripped above), and no revision-3 form carries it.
+            if (place is null && f.Json[LayerGeometry.FrameKey] is JsonValue fk && fk.TryGetValue<string>(out var layerFrame)
+                && layerFrame == LayerGeometry.BindFrame)
+            {
+                if (o["rides"] is JsonValue brv && brv.TryGetValue<string>(out var brides)) o["rides"] = Side(brides);
+                if (o["join"] is JsonObject bjo && bjo["part"] is JsonValue bjp && bjp.TryGetValue<string>(out var bjpart))
+                    bjo["part"] = Side(bjpart);
+                return o;
+            }
             if (place is null)
             {
                 if (kind.StartsWith("gen:", StringComparison.Ordinal))

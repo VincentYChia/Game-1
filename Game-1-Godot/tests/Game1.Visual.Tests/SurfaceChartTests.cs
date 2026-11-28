@@ -19,7 +19,8 @@ namespace Game1.Visual.Tests;
 ///   * T98, one repeat count per (asset, part): on a cone whose circumference grows by 60% along its length every ring
 ///     wraps at the same u, N x basePeriod, so the rows never tear along a contour (OneRepeatCountPerAssetAndPart);
 ///   * T98, no vertex interpolates across the theta seam once SplitSeam has run, and the split keeps every triangle and
-///     every original vertex (NoTriangleInterpolatesAcrossTheThetaSeam);
+///     every original vertex (NoTriangleInterpolatesAcrossTheThetaSeam); a vertex every corner of which crosses is moved
+///     one wrap up in place, never copied into an orphan (request AR2b-1, FW5w: ASplitLeavesNoOrphanVertex);
 ///   * T98, the signed edge distance on a DIAGONAL LOD0 cut where no vertex lies on the edge: the per-vertex z
 ///     interpolates to the true signed distance inside every triangle, so its zero crossing is the edge and an inset band
 ///     keeps its exact width; it is clamped to +-4 cells and +4 cells where no edge is exposed
@@ -227,6 +228,72 @@ public class SurfaceChartTests
                 Assert.Equal(chart.Custom3[src * 4 + 1], split.Custom3[c * 4 + 1]);
             }
         }
+    }
+
+    /// <summary>
+    /// Request AR2b-1 (FW5w, 2026-10-31): the split leaves no vertex that no triangle references. AR2b measured one on the
+    /// bare Planoman base at LOD-H (9,936 vertices after the split, 9,935 referenced), so every printed LOD-H count was one
+    /// over an independent recount (D187). The orphan was an ORIGINAL vertex whose every corner crossed the seam: each
+    /// was re-pointed to its copy and nothing read the original any more. Two fixtures on one wrap of 1: (a) vertex 0 at
+    /// u 0.05 used only by a triangle reaching u 0.9 and 0.95 - it is moved to u 1.05 in place, no copy, four vertices
+    /// out of four in; (b) the same plus a triangle that keeps vertex 0 at its own u - a copy at u 1.05 is appended and
+    /// the original keeps 0.05. In both, every output vertex is referenced and no triangle spans more than half the
+    /// wrap. Red with the copy-always split restored: (a) then has five vertices and one orphan.
+    /// </summary>
+    [Fact]
+    public void ASplitLeavesNoOrphanVertex()
+    {
+        const SurfaceChart.ChannelPrecision prec = SurfaceChart.ChannelPrecision.Float;
+        (BodyArrays A, byte[] C2, float[] Wrap) Fixture(float[] u, int[] idx)
+        {
+            var n = u.Length;
+            var pos = Enumerable.Range(0, n).Select(i => new Vector3(i * 0.01f, 0, 0)).ToArray();
+            var nrm = Enumerable.Repeat(new Vector3(0, 0, 1), n).ToArray();
+            var c2 = new byte[n * 16];
+            for (var v = 0; v < n; v++) SurfaceChart.WriteC2(c2, prec, v, 0, u[v]);
+            return (ArraysOf(pos, nrm, idx), c2, Enumerable.Repeat(1f, n).ToArray());
+        }
+        void Check(float[] u, int[] idx, int wantVerts, string what)
+        {
+            var (a, c2, wrap) = Fixture(u, idx);
+            var n = u.Length;
+            var split = SurfaceChart.SplitSeam(a, prec, c2, new byte[n * 4], new float[n * 2], new float[n * 2], new float[n * 4], wrap);
+            var verts = split.Arrays.Positions.Length;
+            Assert.True(verts == wantVerts, $"{what}: {verts} vertices after the split, want {wantVerts}");
+            Assert.Equal(verts, split.Arrays.Stats.Verts);
+            var used = split.Arrays.IndicesCcw.Concat(split.Arrays.FlameIndicesCcw).ToHashSet();
+            var orphans = Enumerable.Range(0, verts).Where(v => !used.Contains(v)).ToList();
+            Assert.True(orphans.Count == 0, $"{what}: vertices {string.Join(", ", orphans)} are referenced by no triangle (an orphan the counts print)");
+            float U(int v) => SurfaceChart.ReadC2(split.Custom2, prec, v, 0);
+            for (var t = 0; t < split.Arrays.IndicesCcw.Length; t += 3)
+            {
+                var us = new[] { U(split.Arrays.IndicesCcw[t]), U(split.Arrays.IndicesCcw[t + 1]), U(split.Arrays.IndicesCcw[t + 2]) };
+                Assert.True(us.Max() - us.Min() <= 0.5f, $"{what}: triangle {t / 3} still spans u {us.Min()}-{us.Max()}");
+            }
+            Assert.Equal(idx.Length, split.Arrays.IndicesCcw.Length);
+        }
+        // (a) vertex 0 only in the crossing triangle: moved, never copied.
+        float[] ua = [0.05f, 0.9f, 0.95f, 0.6f];
+        int[] ia = [0, 1, 2, 1, 3, 2];
+        Check(ua, ia, 4, "(a) moved");
+        var (aa, ca, wa) = Fixture(ua, ia);
+        var sa = SurfaceChart.SplitSeam(aa, prec, ca, new byte[16], new float[8], new float[8], new float[16], wa);
+        Assert.Equal(1.05f, SurfaceChart.ReadC2(sa.Custom2, prec, 0, 0), 5);
+        Assert.Equal(new[] { 0, 1, 2, 3 }, sa.Source);
+        // F8 (request FW5-3): the moved vertex is on the published high side although it is no copy (Source[0] == 0).
+        Assert.Equal(new[] { true, false, false, false }, sa.HighSide);
+        Assert.Equal(0.05f, SurfaceChart.ReadC2(ca, prec, 0, 0), 5);   // the caller's array is never written
+        // (b) a second, non-crossing triangle keeps vertex 0 at its own u: one copy, and the original stays.
+        float[] ub = [0.05f, 0.9f, 0.95f, 0.6f, 0.1f, 0.2f];
+        int[] ib = [0, 1, 2, 1, 3, 2, 0, 4, 5];
+        Check(ub, ib, 7, "(b) copied");
+        var (ab, cb, wb) = Fixture(ub, ib);
+        var sb = SurfaceChart.SplitSeam(ab, prec, cb, new byte[24], new float[12], new float[12], new float[24], wb);
+        Assert.Equal(0.05f, SurfaceChart.ReadC2(sb.Custom2, prec, 0, 0), 5);
+        Assert.Equal(1.05f, SurfaceChart.ReadC2(sb.Custom2, prec, 6, 0), 5);
+        Assert.Equal(0, sb.Source[6]);
+        Assert.Equal(new[] { false, false, false, false, false, false, true }, sb.HighSide);
+        Assert.Equal(new[] { 6, 1, 2 }, sb.Arrays.IndicesCcw.Take(3));
     }
 
     // ---- the signed edge distance (T98) --------------------------------------------------------------------------------

@@ -93,6 +93,47 @@ public sealed class WeaponModelsCatalog
     public required IReadOnlyList<double> Cells { get; init; }
     public IReadOnlyList<string> Notices { get; internal set; } = Array.Empty<string>();
 
+    // ---- v2: the held grammar's blocks (people spec 3.9.12.1; D132, D148; WE1) ---------------------------------------
+    //
+    // Read beside the legacy blocks and used ONLY on the composed path (LookContext.HeldPath = Composed, D157): every
+    // legacy member above is parsed exactly as before, and a v2 block that is absent or refused leaves the legacy
+    // catalog, its notices and every legacy key untouched. A refused grammar is ONE warning in GrammarWarning, never a
+    // notice of the legacy catalog and never a load failure of the people (capsule mode is for a broken legacy file).
+
+    /// <summary><c>grammarVersion</c> (D148): 0 when the file has no v2 blocks, else the version every composed held key
+    /// carries (<see cref="HeldLook.Grammar"/>), so a grammar change re-meshes and a legacy key never moves.</summary>
+    public int GrammarVersion { get; init; }
+
+    /// <summary>The chassis rows by id, for lookup only (D132: data rows). Iterate <see cref="ChassisRows"/>.</summary>
+    public IReadOnlyDictionary<string, ChassisRow> Chassis { get; init; } = new Dictionary<string, ChassisRow>(StringComparer.Ordinal);
+
+    /// <summary>The chassis rows in file order (RW fix 21: a dictionary promises no order).</summary>
+    public IReadOnlyList<ChassisRow> ChassisRows { get; init; } = [];
+
+    /// <summary><c>cellsV</c>: the V level's recipe switches (D144, D175), or null without v2.</summary>
+    public HeldCellsV? CellsV { get; init; }
+
+    /// <summary><c>hand</c>: the fist's width and margin along a grip (D141), or null without v2.</summary>
+    public HeldHand? Hand { get; init; }
+
+    /// <summary><c>signs.missStamp</c>: the shape word the MISS row's stamp is drawn from (D21), "" without v2.</summary>
+    public string MissStamp { get; init; } = "";
+
+    /// <summary>The <c>weapon-parts-*.json</c> rows (<see cref="WeaponPartsConfig"/>), or null when they were not loaded
+    /// (<see cref="Parse(string)"/> alone reads no content root) or refused.</summary>
+    public WeaponPartsConfig? Parts { get; init; }
+
+    /// <summary>
+    /// Why the composed path is unavailable, or null when it is available: a v2 block that would not parse, a tier
+    /// constant written into the file (ONE LAW PER AXIS: the tier and finish rows are gear-details.json's), a parts file
+    /// that would not load, or the grammar's cross-checks (<see cref="HeldGrammar.LintGrammar"/>). The composed look path
+    /// prints it once per item and draws the legacy model, so a refused grammar is loud and never a broken sword.
+    /// </summary>
+    public string? GrammarWarning { get; internal set; }
+
+    /// <summary>Whether items can be composed: v2 present, the parts loaded and nothing refused.</summary>
+    public bool GrammarAvailable => GrammarVersion > 0 && Parts is not null && GrammarWarning is null;
+
     /// <summary>Held models have no variants in v1: a family is one model per step, variant 0. Section 4.3's
     /// floor(Hash01 x VariantCount) then always picks it, and a later variant only grows this number.</summary>
     public int VariantCount(string family, int step) => 1;
@@ -167,7 +208,10 @@ public sealed class WeaponModelsCatalog
         var path = Path.Combine(contentRoot, "Definitions.JSON", FileName);
         try
         {
-            var cat = Parse(File.ReadAllText(path));
+            // The v2 rows live in their own glob (weapon-parts-*.json, one file per chassis): a refused parts family
+            // refuses the composed path only (its warning becomes GrammarWarning), never the legacy catalog.
+            var (parts, partsWarning, _) = WeaponPartsConfig.Load(contentRoot);
+            var cat = Parse(File.ReadAllText(path), parts, partsWarning);
             return (cat, null, cat.Notices);
         }
         catch (Exception e)
@@ -178,7 +222,16 @@ public sealed class WeaponModelsCatalog
         }
     }
 
-    public static WeaponModelsCatalog Parse(string json) => new HeldParser(json).Run();
+    public static WeaponModelsCatalog Parse(string json) => new HeldParser(json).Run(null, null);
+
+    /// <summary>
+    /// The catalog with the held grammar's rows (WE1): the legacy blocks parsed exactly as <see cref="Parse(string)"/>
+    /// does, then the v2 blocks, the <paramref name="parts"/> rows and the grammar's cross-checks
+    /// (<see cref="HeldGrammar.LintGrammar"/>). <paramref name="partsWarning"/> is the parts loader's warning, carried into
+    /// <see cref="GrammarWarning"/>. Tests pass fixture parts here.
+    /// </summary>
+    public static WeaponModelsCatalog Parse(string json, WeaponPartsConfig? parts, string? partsWarning = null)
+        => new HeldParser(json).Run(parts, partsWarning);
 }
 
 internal sealed class HeldParser
@@ -190,11 +243,12 @@ internal sealed class HeldParser
 
     private void Notice(string text) => _r.Notice(text);
 
-    public WeaponModelsCatalog Run()
+    public WeaponModelsCatalog Run(WeaponPartsConfig? parts, string? partsWarning)
     {
         var root = _r.Root(_json);
         _r.OnlyKnown(root, "", "ladder", "weapons", "focus", "shields", "tools", "arrow", "props", "placeholder", "grip",
-                     "twoHand", "defaultHands", "holster", "hold", "holdVillager", "cells");
+                     "twoHand", "defaultHands", "holster", "hold", "holdVillager", "cells",
+                     "grammarVersion", "cellsV", "hand", "chassis", "signs");
         JsonObject Obj(string k) => _r.Obj(_r.Required(root, k, ""), k);
 
         var ladder = ReadLadder(Obj("ladder"));
@@ -259,14 +313,29 @@ internal sealed class HeldParser
         var holdVillager = _r.Map(Obj("holdVillager"), "holdVillager", Row);
         var cells = _r.List(_r.Required(root, "cells", ""), "cells", _r.Num);
 
+        // v2 (WE1), read by its own parser so a refused grammar never adds a notice to the legacy catalog.
+        var (v2, grammarWarning) = HeldV2Parser.Read(root, partsWarning);
         var cat = new WeaponModelsCatalog
         {
             Ladder = ladder, Families = families, Focus = focus, ArrowMaterial = arrowMat, Arrow = arrow, Props = props,
             Placeholder = placeholder, Grip = grip, TwoHand = twoHand, DefaultHandsMap = defaultHands, Holster = holster,
             Hold = hold, HoldVillager = holdVillager, Cells = cells,
+            GrammarVersion = v2?.Version ?? 0,
+            Chassis = v2?.ById ?? new Dictionary<string, ChassisRow>(StringComparer.Ordinal),
+            ChassisRows = v2?.Rows ?? [], CellsV = v2?.CellsV, Hand = v2?.Hand, MissStamp = v2?.MissStamp ?? "",
+            Parts = v2 is null ? null : parts, GrammarWarning = grammarWarning,
         };
         Lint(cat);
         cat.Notices = _r.Notices.ToArray();
+        // The grammar's cross-checks need the whole catalog (the chassis rows AND the parts rows), so they run last and
+        // only when everything parsed; any error refuses the composed path, every error listed in the one warning.
+        if (cat.GrammarVersion > 0 && cat.Parts is not null && cat.GrammarWarning is null)
+        {
+            var errors = HeldGrammar.LintGrammar(cat);
+            if (errors.Count > 0)
+                cat.GrammarWarning = $"[looks] the held grammar is refused ({errors.Count} error(s)); items are drawn with the legacy models:\n  "
+                                     + string.Join("\n  ", errors);
+        }
         return cat;
     }
 
@@ -533,5 +602,228 @@ internal sealed class HeldParser
             Notice("cells: three positive cells, coarser at each LOD");
         foreach (var f in c.Families.Values.Where(f => f.HasFocus && f.Kind != HeldKind.Weapon))
             Notice($"{f.Name}: only a weapon carries a focus");
+    }
+}
+
+/// <summary>
+/// The v2 blocks of weapon-models.json (people spec 3.9.12.1; WE1): <c>grammarVersion</c>, <c>cellsV</c>, <c>hand</c>,
+/// <c>chassis</c> and <c>signs</c>, parsed STRICTLY with a reader of their own, so a refused grammar costs the composed
+/// path and nothing else (the legacy catalog, its notices and every legacy key are the HeldParser's, untouched).
+///
+/// ONE LAW PER AXIS (spec 14.1.5 WE1's done-when): the tier numbers of held items are the shared library's
+/// (<c>gear-details.json</c> <c>tiers</c> and <c>finish</c>, read through TierQuality and FinishRow), so a tier block or
+/// a tier-axis key written here, at the top or inside a chassis row, is a LOAD ERROR of the grammar: a second constant on
+/// an axis is the bug the one table exists to prevent (VTL:230), and a notice would let it ship.
+/// </summary>
+internal static class HeldV2Parser
+{
+    internal sealed record V2(int Version, IReadOnlyList<ChassisRow> Rows, IReadOnlyDictionary<string, ChassisRow> ById,
+                              HeldCellsV CellsV, HeldHand Hand, string MissStamp);
+
+    /// <summary>The keys a chassis row may carry (spec 3.9.12.1, RW fixes 5, 10, 17, WE1's <c>root</c>).</summary>
+    internal static readonly string[] ChassisKeys =
+    [
+        "stations", "slots", "mountOrder", "layers", "root", "businessEnd", "signBounds", "subOf", "hum", "display",
+        "cartouche", "ornament", "edge", "ladder", "details", "firstPerson", "special",
+    ];
+
+    /// <summary>Words that would put a tier constant in this file: the seven tier axes and the two shared tier blocks.</summary>
+    internal static bool IsTierWord(string key) => key is "tiers" or "finish" || GearGrammar.QNumber(key) > 0;
+
+    public static (V2? Blocks, string? Warning) Read(JsonObject root, string? partsWarning)
+    {
+        if (!root.ContainsKey("grammarVersion") && !root.ContainsKey("chassis")) return (null, null);
+        var file = WeaponModelsCatalog.FileName;
+        try
+        {
+            foreach (var (key, _) in root)
+                if (IsTierWord(key))
+                    throw new FormatException($"{file} {key}: a tier constant in {file} (one law per axis: the tier and finish rows are gear-details.json's, read through TierQuality and FinishRow)");
+            var r = new LookConfigReader(file);
+            var version = r.Int(r.Required(root, "grammarVersion", ""), "grammarVersion");
+            if (version < 1) throw new FormatException($"{file} grammarVersion: {version} (1 or more; 0 means no grammar)");
+            var cv = r.Obj(r.Required(root, "cellsV", ""), "cellsV");
+            Strict(cv, "cellsV", "cell", "ringMax", "ringSnap", "creaseDeg");
+            var cellsV = new HeldCellsV(r.Num(r.Required(cv, "cell", "cellsV"), "cellsV.cell"), r.Int(r.Required(cv, "ringMax", "cellsV"), "cellsV.ringMax"),
+                                        r.Int(r.Required(cv, "ringSnap", "cellsV"), "cellsV.ringSnap"), r.Num(r.Required(cv, "creaseDeg", "cellsV"), "cellsV.creaseDeg"));
+            if (cellsV.Cell <= 0 || cellsV.RingMax < 3 || cellsV.RingSnap < 1 || cellsV.CreaseDeg <= 0)
+                throw new FormatException($"{file} cellsV: a positive cell and crease angle, a ring cap of at least 3 and a snap of at least 1");
+            var ho = r.Obj(r.Required(root, "hand", ""), "hand");
+            Strict(ho, "hand", "width", "margin");
+            var hand = new HeldHand(r.Num(r.Required(ho, "width", "hand"), "hand.width"), r.Num(r.Required(ho, "margin", "hand"), "hand.margin"));
+            if (hand.Width <= 0 || hand.Margin < 0) throw new FormatException($"{file} hand: a positive width and a margin of 0 or more");
+            var so = r.Obj(r.Required(root, "signs", ""), "signs");
+            Strict(so, "signs", "missStamp");
+            var missStamp = r.Str(r.Required(so, "missStamp", "signs"), "signs.missStamp");
+
+            var rows = new List<ChassisRow>();
+            var byId = new Dictionary<string, ChassisRow>(StringComparer.Ordinal);
+            foreach (var (id, n) in r.Entries(r.Obj(r.Required(root, "chassis", ""), "chassis")))
+            {
+                var row = ReadChassis(id, r.Obj(n, "chassis." + id), "chassis." + id, r);
+                rows.Add(row);
+                byId[id] = row;
+            }
+            if (rows.Count == 0) throw new FormatException($"{file} chassis: no chassis row");
+            var v2 = new V2(version, rows, byId, cellsV, hand, missStamp);
+            // A parts family that would not load refuses the composed path with its own warning; no parts at all
+            // (Parse(json) alone) is not a refusal, only an unavailable grammar (GrammarAvailable is false).
+            return (v2, partsWarning);
+        }
+        catch (FormatException e)
+        {
+            return (null, $"[looks] the held grammar's blocks of {file} would not load ({e.Message}), so items are drawn with the legacy models");
+        }
+    }
+
+    private static ChassisRow ReadChassis(string id, JsonObject o, string p, LookConfigReader r)
+    {
+        // The chassis's own 'ornament' block (its regions) is a region table, not the ornament tier rung: only a key the
+        // row does not know AND that names a tier axis or block is the second law this refuses.
+        foreach (var (key, _) in o)
+            if (IsTierWord(key) && Array.IndexOf(ChassisKeys, key) < 0)
+                throw new FormatException($"{WeaponModelsCatalog.FileName} {p}.{key}: a tier constant in a chassis row (one law per axis: the tier rows are gear-details.json's)");
+        Strict(o, p, ChassisKeys);
+        if (!WeaponPartsConfig.IsWord(id, allowDot: false)) throw new FormatException($"{WeaponModelsCatalog.FileName} {p}: '{id}' is not a chassis word");
+        IReadOnlyList<string> Words(string key, bool required = true)
+        {
+            if (!o.TryGetPropertyValue(key, out var n)) return required ? throw new FormatException($"{WeaponModelsCatalog.FileName} {p}.{key}: missing (a chassis row is well formed, T77)") : [];
+            return r.StrList(n, $"{p}.{key}");
+        }
+        var stations = Words("stations");
+        var slots = Words("slots");
+        var mountOrder = Words("mountOrder");
+        var layerOf = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (layer, ln) in r.Entries(r.Obj(r.Required(o, "layers", p), p + ".layers")))
+        {
+            if (!HeldGrammar.SlotLayers.Contains(layer))
+                throw new FormatException($"{WeaponModelsCatalog.FileName} {p}.layers.{layer}: not a slot layer ({string.Join(", ", HeldGrammar.SlotLayers)}; finish and flair are stages, never a slot's home)");
+            foreach (var slot in r.StrList(ln, $"{p}.layers.{layer}"))
+                if (!layerOf.TryAdd(slot, layer))
+                    throw new FormatException($"{WeaponModelsCatalog.FileName} {p}.layers: slot '{slot}' is in two layers");
+        }
+        var ro = r.Obj(r.Required(o, "root", p), p + ".root");
+        Strict(ro, p + ".root", "anchor", "x");
+        var rootX = r.Required(ro, "x", p + ".root");
+        var atHand = rootX is JsonValue xv && xv.GetValueKind() == JsonValueKind.String;
+        if (atHand && r.Str(rootX, p + ".root.x") != "hand")
+            throw new FormatException($"{WeaponModelsCatalog.FileName} {p}.root.x: 'hand' or a number of tiles");
+        var root = new HeldRoot(r.Str(r.Required(ro, "anchor", p + ".root"), p + ".root.anchor"), atHand, atHand ? 0 : r.Num(rootX, p + ".root.x"));
+
+        HeldRegion? Region(string key)
+        {
+            if (!o.TryGetPropertyValue(key, out var n) || n is null) return null;
+            var ko = r.Obj(n, $"{p}.{key}");
+            Strict(ko, $"{p}.{key}", "part", "face", "s");
+            var (s0, s1) = Span(ko, $"{p}.{key}", r);
+            return new HeldRegion(r.Str(r.Required(ko, "part", $"{p}.{key}"), $"{p}.{key}.part"),
+                                  ko.TryGetPropertyValue("face", out var f) ? r.Str(f, $"{p}.{key}.face") : null, s0, s1);
+        }
+        var co = r.Obj(r.Required(o, "cartouche", p), p + ".cartouche");
+        Strict(co, p + ".cartouche", "part", "face", "s", "R");
+        var (c0, c1) = Span(co, p + ".cartouche", r);
+        var cartouche = new HeldCartouche(r.Str(r.Required(co, "part", p + ".cartouche"), p + ".cartouche.part"),
+                                          co.TryGetPropertyValue("face", out var cf) ? r.Str(cf, p + ".cartouche.face") : null,
+                                          c0, c1, r.Num(r.Required(co, "R", p + ".cartouche"), p + ".cartouche.R"));
+        HeldOrnament? ornament = null;
+        if (o.TryGetPropertyValue("ornament", out var on) && on is not null)
+        {
+            var oo = r.Obj(on, p + ".ornament");
+            // No borderInset (WE1-fix): the border's inset and period are the shared engrave row's params.held (T54, one
+            // key per fact), read by the composer; a chassis that re-typed them could disagree with the row armor reads.
+            Strict(oo, p + ".ornament", "border", "borderMotif", "borderRole", "band", "field");
+            (HeldRegion? Region, IReadOnlyList<string> Motifs, string Role) Zone(string key)
+            {
+                if (!oo.TryGetPropertyValue(key, out var zn) || zn is null) return (null, [], "");
+                var zo = r.Obj(zn, $"{p}.ornament.{key}");
+                Strict(zo, $"{p}.ornament.{key}", "part", "face", "s", "motifs", "role");
+                var (z0, z1) = Span(zo, $"{p}.ornament.{key}", r);
+                var motifs = r.StrList(r.Required(zo, "motifs", $"{p}.ornament.{key}"), $"{p}.ornament.{key}.motifs");
+                foreach (var m in motifs)
+                    if (GearGrammar.MotifFamilyOf(m) is null)
+                        throw new FormatException($"{WeaponModelsCatalog.FileName} {p}.ornament.{key}.motifs: '{m}' is not one of the 12 motifs");
+                var role = r.Str(r.Required(zo, "role", $"{p}.ornament.{key}"), $"{p}.ornament.{key}.role");
+                return (new HeldRegion(r.Str(r.Required(zo, "part", $"{p}.ornament.{key}"), $"{p}.ornament.{key}.part"),
+                                       zo.TryGetPropertyValue("face", out var zf) ? r.Str(zf, $"{p}.ornament.{key}.face") : null, z0, z1),
+                        motifs, role);
+            }
+            var band = Zone("band");
+            var field = Zone("field");
+            var borderMotif = oo.TryGetPropertyValue("borderMotif", out var bm) ? r.Str(bm, p + ".ornament.borderMotif") : "line";
+            if (GearGrammar.MotifFamilyOf(borderMotif) is null)
+                throw new FormatException($"{WeaponModelsCatalog.FileName} {p}.ornament.borderMotif: '{borderMotif}' is not one of the 12 motifs");
+            ornament = new HeldOrnament(r.Str(r.Required(oo, "border", p + ".ornament"), p + ".ornament.border"), band.Region, field.Region)
+            {
+                BorderMotif = borderMotif,
+                BorderRole = oo.TryGetPropertyValue("borderRole", out var br) ? r.Str(br, p + ".ornament.borderRole") : "ink.mid",
+                BandMotifs = band.Motifs, BandRole = band.Role, FieldMotifs = field.Motifs, FieldRole = field.Role,
+            };
+        }
+        var ladder = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        foreach (var (slot, ln) in r.Entries(r.Obj(r.Required(o, "ladder", p), p + ".ladder")))
+        {
+            var cells = r.StrList(ln, $"{p}.ladder.{slot}");
+            if (cells.Count != GearGrammar.MaxTier)
+                throw new FormatException($"{WeaponModelsCatalog.FileName} {p}.ladder.{slot}: four cells, one per tier (T1-T4)");
+            foreach (var c in cells)
+                if (c != HeldGrammar.SignatureRung && !WeaponPartsConfig.IsWord(c))
+                    throw new FormatException($"{WeaponModelsCatalog.FileName} {p}.ladder.{slot}: '{c}' is not a kind word or {HeldGrammar.SignatureRung}");
+            ladder[slot] = cells;
+        }
+        var details = new List<HeldBinding>();
+        var da = r.Arr(r.Required(o, "details", p), p + ".details");
+        for (var i = 0; i < da.Count; i++)
+            details.Add(WeaponPartsConfig.ParseBinding(WeaponModelsCatalog.FileName, r.Obj(da[i], $"{p}.details[{i}]"), $"{p}.details[{i}]", r));
+        var fo = r.Obj(r.Required(o, "firstPerson", p), p + ".firstPerson");
+        Strict(fo, p + ".firstPerson", "show", "hide");
+        var firstPerson = new HeldFirstPerson(r.StrList(r.Required(fo, "show", p + ".firstPerson"), p + ".firstPerson.show"),
+                                              r.StrList(r.Required(fo, "hide", p + ".firstPerson"), p + ".firstPerson.hide"));
+        HeldBusinessEnd? businessEnd = null;
+        if (o.TryGetPropertyValue("businessEnd", out var ben) && ben is not null)
+        {
+            var bo = r.Obj(ben, p + ".businessEnd");
+            Strict(bo, p + ".businessEnd", "fromStation", "slots");
+            businessEnd = new HeldBusinessEnd(r.Str(r.Required(bo, "fromStation", p + ".businessEnd"), p + ".businessEnd.fromStation"),
+                                              r.StrList(r.Required(bo, "slots", p + ".businessEnd"), p + ".businessEnd.slots"));
+        }
+        HeldSignBounds? signBounds = null;
+        if (o.TryGetPropertyValue("signBounds", out var sbn) && sbn is not null)
+        {
+            var sb = r.Obj(sbn, p + ".signBounds");
+            Strict(sb, p + ".signBounds", "depth", "elong", "inner", "maxPerWord");
+            (double, double) Pair(string k)
+            {
+                var a = r.Arr(r.Required(sb, k, p + ".signBounds"), $"{p}.signBounds.{k}");
+                if (a.Count != 2) throw r.Bad($"{p}.signBounds.{k}", "[min, max]", a);
+                return (r.Num(a[0], $"{p}.signBounds.{k}[0]"), r.Num(a[1], $"{p}.signBounds.{k}[1]"));
+            }
+            signBounds = new HeldSignBounds(Pair("depth"), Pair("elong"), Pair("inner"), r.Int(r.Required(sb, "maxPerWord", p + ".signBounds"), p + ".signBounds.maxPerWord"));
+        }
+        return new ChassisRow(id, stations, slots, mountOrder, layerOf, Region("hum"), Region("display"), cartouche, ornament,
+                              Region("edge"), ladder, details, firstPerson)
+        {
+            BusinessEnd = businessEnd,
+            SignBounds = signBounds,
+            SubOf = o.TryGetPropertyValue("subOf", out var sub) ? r.Str(sub, p + ".subOf") : null,
+            Root = root,
+            Special = o.TryGetPropertyValue("special", out var spn) ? r.StrList(spn, p + ".special") : [],
+        };
+    }
+
+    private static (double S0, double S1) Span(JsonObject o, string p, LookConfigReader r)
+    {
+        var a = r.Arr(r.Required(o, "s", p), p + ".s");
+        if (a.Count != 2) throw r.Bad(p + ".s", "[s0, s1]", a);
+        var s0 = r.Num(a[0], p + ".s[0]");
+        var s1 = r.Num(a[1], p + ".s[1]");
+        if (s0 < 0 || s1 > 1 || s1 <= s0) throw new FormatException($"{WeaponModelsCatalog.FileName} {p}.s: 0 <= s0 < s1 <= 1 (part-local)");
+        return (s0, s1);
+    }
+
+    private static void Strict(JsonObject o, string p, params string[] known)
+    {
+        foreach (var (k, _) in o)
+            if (!LookConfigReader.IsProse(k) && Array.IndexOf(known, k) < 0)
+                throw new FormatException($"{WeaponModelsCatalog.FileName} {LookConfigReader.Join(p, k)}: an unknown key in the held grammar's blocks (they are strict; known: {string.Join(", ", known)})");
     }
 }

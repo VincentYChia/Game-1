@@ -1,0 +1,54 @@
+{
+  "metadata": {
+    "version": 1,
+    "created": "2026-11-27",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The station-look table (IT7, PLAN row IT7): how a crafting station's JSON fields choose its template on the placed chassis (weapon-parts-station.json), the placed frame that maps the composed station into the world, each template's FIXED footprint (its outline and its collision box, one size at every tier), and the world's starter placements. Read by Game1.Core StationLooks; drawn by WorldBootstrap.BuildStations.",
+    "degrade": "STRICT: a file that will not parse, or a key this reader does not know, refuses the table whole with ONE warning; the world then draws every station as a marked box of the miss footprint (fallbackFootprint is a constant of the reader, never a guess per station) and says so once. A route word naming no template, a template with no class row in weapon-parts-station.json, a placement type no route maps and a content station no route takes are each one notice, and that station is drawn marked."
+  },
+  "why": "THE JSON IS THE SOURCE OF TRUTH (PLAN_DELTA rev 3 section 3). A station's look is decided by its content record's fields - category, subtype, type, tier, tags - and its recipe's materials (the colourway's main material, RecipeMaterials through the look context's material hints); no row here names an item id. The routes read the fields in a fixed order: the subtype word, then the type word, then each metadata tag in the record's order; the first word a table maps wins, and a station whose words map nowhere is the loud miss. The footprint is the template's, never the tier's: tier is finish inside it (weapon-parts-station.json's why), so the collision box no longer grows with tier as the billboard's 1.1 + 0.12 x tier did.",
+  "frame": {
+    "_why": "The placed frame: which item-frame axis of the composed station is the world's UP and which is its FRONT (the world's +Z, toward the starter area at the origin, where the player first meets them). The third axis follows by the right-hand rule, so the station is turned, never mirrored. groundClear lifts the plinth a hair off the terrain mesh it is seated on (the billboard's 0.02); labelGap is the name label's height above the footprint's top.",
+    "chassis": "station",
+    "up": "x",
+    "front": "z",
+    "groundClear": 0.02,
+    "labelGap": 0.25
+  },
+  "routes": {
+    "_why": "Field words to a template (a class of weapon-parts-station.json). The content writes the same station two ways (items-smithing-2.JSON: type smithing, subtype forge; crafting-stations-1.JSON: type crafting, subtype smithing), so the subtype table holds both the station word and the discipline word, and the type table the discipline words; the tag table carries the words only a tag says (enchanting).",
+    "category": "station",
+    "subtypes": {
+      "forge": "forge", "smithing": "forge",
+      "refinery": "refinery", "refining": "refinery",
+      "alchemy_table": "alchemy_table", "alchemy": "alchemy_table",
+      "engineering_bench": "engineering_bench", "engineering": "engineering_bench",
+      "altar": "altar", "enchanting": "altar", "adornments": "altar"
+    },
+    "types": {
+      "smithing": "forge", "refining": "refinery", "alchemy": "alchemy_table", "engineering": "engineering_bench", "adornments": "altar"
+    },
+    "tags": {
+      "forge": "forge", "refinery": "refinery", "enchanting": "altar"
+    }
+  },
+  "templates": {
+    "_why": "Each template's footprint in tiles: width along the item frame's y (the world's X), depth along z (the world's Z), height along x (up). It is the outline every tier's composition stays inside and the collision box, so it carries no tier key (a tier key is a load error: the reader is strict).",
+    "forge":             { "footprint": { "width": 1.30, "depth": 1.00, "height": 1.50 } },
+    "refinery":          { "footprint": { "width": 1.10, "depth": 1.10, "height": 1.66 } },
+    "alchemy_table":     { "footprint": { "width": 1.36, "depth": 0.84, "height": 1.32 } },
+    "engineering_bench": { "footprint": { "width": 1.44, "depth": 0.90, "height": 1.14 } },
+    "altar":             { "footprint": { "width": 1.00, "depth": 1.00, "height": 1.40 } }
+  },
+  "placements": {
+    "_why": "The 20 free starter stations near the origin (world_system.py:671-692): one column per station type at its x tile, the tiers 1-4 in rows from z tile 'first' by 'step'. A station is centred on its tile. The type is the crafting screen's station word (CombatWorld.RegisterStation) and the content record's type field, so a new discipline's station is one column row here plus its template and route.",
+    "tiers": [1, 2, 3, 4],
+    "rows": { "first": -10, "step": -2 },
+    "columns": [
+      { "type": "smithing", "x": -8 },
+      { "type": "refining", "x": -4 },
+      { "type": "adornments", "x": 0 },
+      { "type": "alchemy", "x": 4 },
+      { "type": "engineering", "x": 8 }
+    ]
+  }
+}

@@ -185,4 +185,69 @@ public static class EnvelopeEstimate
         }
         return fit * best;
     }
+
+    // ---- revision 4: the layered stack (spec 4.8, 3.8.2, 3.8.15.1; AR1b) ------------------------------------------
+
+    /// <summary>
+    /// The layered stack at one region (spec 4.8's <c>StrataStack(region, look)</c>): at the region's centre on its host
+    /// (the middle of its span and arc), every surface worn there from the outermost down, each the layer that stands
+    /// outermost under the one above it (<see cref="StrataPlacer.Beneath"/>, every stratum and every ply, D170) with its
+    /// effective t over the skin; <c>Total</c> is the outermost surface's t. Inner first. The SAME function the theta keys
+    /// and the seats read (<see cref="StrataPlacer.TEff"/> through TOut), so the stack the envelope and the splay lint sum
+    /// is the stack the builder stands each layer on, to the bit. A region the config does not have is an empty stack.
+    /// It replaces W2c-F4's estimate rows, which summed a list of nominal deltas by hand and so could not see a ply, a
+    /// keyed delta (the gambeson's 0.034 belly) or a relief (the roll at the shoulder).
+    /// </summary>
+    public static (double Total, IReadOnlyList<(string PieceId, string Stratum, int Ply, double T)> Stack) StrataStack(
+        string region, LayeredLook look, GearLayersConfig cfg)
+    {
+        ArgumentNullException.ThrowIfNull(look);
+        ArgumentNullException.ThrowIfNull(cfg);
+        if (!cfg.Regions.TryGetValue(region, out var row) || ArmorSentence.CentreOf(row) is not { } c) return (0, Array.Empty<(string, string, int, double)>());
+        var stack = new List<(string, string, int, double)>();
+        var (ord, ply) = (StrataPlacer.AllStrata, 0);
+        while (StrataPlacer.Beneath(look, row.Host, c.S, c.Theta, ord, ply) is { } l)
+        {
+            stack.Add((l.PieceId, l.Stratum, l.Ply, StrataPlacer.TOut(look, row.Host, c.S, c.Theta, ord, ply)));
+            (ord, ply) = (l.Ord, l.Ply);
+        }
+        stack.Reverse();
+        return (stack.Count == 0 ? 0 : stack[^1].Item4, stack);
+    }
+
+    /// <summary>
+    /// A chest outfit's inner-arc stack on one side (spec 3.8.15.1): the <see cref="StrataStack"/> total on
+    /// <c>armpit.&lt;side&gt;</c>, the arm's inner arc, which hangs against the torso's <c>axilla</c> and <c>flank</c>. Rigid
+    /// strata never take the inner arc (armpit is a flexion zone), so plate on the arm never widens the splay: heavy's is
+    /// arming 0.016 + hauberk 0.010 = 0.026 at every step, the spec's own number. The torso's side stack (the cuirass's
+    /// flank straps) is the surface the arm is measured AGAINST, which the width model already carries as the body; adding
+    /// it here would count a plate the arm never touches when it hangs at its splay.
+    /// </summary>
+    public static double InnerArcStack(LayeredLook look, GearLayersConfig cfg, string side = "R")
+        => StrataStack("armpit." + side, look, cfg).Total;
+
+    /// <summary>
+    /// The splay that clears an inner-arc stack (spec 3.8.15.1, the splay rule): the arm hangs at splay theta about the
+    /// shoulder, so a point <c>body.HandDrop</c> below it moves out by drop x sin theta (<see cref="ArmLateral"/>'s own
+    /// model); the splay that moves it out by the stack is asin(stack / drop), in degrees. Heavy's 0.026 needs 3.5 degrees
+    /// of its 12.5; robes' 0.0169 (the robe and its bell's first rise) needs 2.3 of its 3.
+    /// </summary>
+    public static double SplayNeededDeg(double innerArcStack, EnvelopeBody body)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        return Math.Asin(Math.Clamp(innerArcStack / body.HandDrop, 0, 1)) * 180.0 / Math.PI;
+    }
+
+    /// <summary>
+    /// The splay lint (spec 3.8.15.1: "a family whose splay is under its estimate is a lint error"): null when
+    /// <paramref name="armSplayDeg"/> clears the inner-arc stack, else one line naming the outfit, its splay and what it
+    /// needs. Callers take the stack over every step they wear (the largest of <see cref="InnerArcStack"/> at steps 1-4).
+    /// </summary>
+    public static string? SplayLint(string outfit, double armSplayDeg, double innerArcStack, EnvelopeBody body)
+    {
+        var need = SplayNeededDeg(innerArcStack, body);
+        return armSplayDeg + 1e-9 >= need ? null
+            : string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"[layers] {outfit}: armSplayDeg {armSplayDeg:0.###} is under its inner-arc stack's {need:0.###} (stack {innerArcStack:0.###}, spec 3.8.15.1)");
+    }
 }

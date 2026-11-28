@@ -23,8 +23,12 @@ public readonly record struct PlayerLookState(string? ToolOut, string? RacePrevi
 /// </summary>
 public static class PlayerLook
 {
-    /// <summary>The worn slots in the order spec 4.4 step 2 reads them (and step 6 breaks glint ties by).</summary>
-    public static readonly IReadOnlyList<string> WornSlots = new[] { "helmet", "chestplate", "gauntlets", "leggings", "boots", "accessory" };
+    /// <summary>The worn slots in the order spec 4.4 step 2 reads them (and step 6 breaks glint ties by), READ FROM
+    /// gear-looks.json as the build embedded it (IT2: slotCodes' order over slotMap's worn slots,
+    /// <see cref="GearLook.WornSlotsOf"/>). <see cref="For"/> reads its own context's file the same way.</summary>
+    public static IReadOnlyList<string> WornSlots => BuiltInWornSlots.Value;
+
+    private static readonly Lazy<IReadOnlyList<string>> BuiltInWornSlots = new(() => GearLook.WornSlotsOf(GearLooksConfig.BuiltIn));
 
     /// <summary>The arm splay with no chest family: the light and robe families' 6 degrees (spec 4.4 step 7).</summary>
     public const float DefaultSplayDeg = 6f;
@@ -84,7 +88,7 @@ public static class PlayerLook
         var otherFlair = new List<FlairItem>();
         var slotMaterials = new Dictionary<string, SlotMaterials>(StringComparer.Ordinal);
         float? chestSplay = null;
-        foreach (var slot in WornSlots)
+        foreach (var slot in GearLook.WornSlotsOf(ctx.Gear))
         {
             if (!eq.Slots.TryGetValue(slot, out var item) || item is null) continue;
             var r = GearLook.For(item, slot, ctx, race);
@@ -93,19 +97,20 @@ public static class PlayerLook
             foreach (var f in r.Flair)
                 if (f.Anchor == "armor") armorFlair.Add((slot, f)); else otherFlair.Add(f);
             if (slot == "chestplate" && r.Family is not ("" or "placeholder")) chestSplay = r.ArmSplayDeg;
-            var baseMaterial = kit.Families.TryGetValue(slot, out var fams) && fams.TryGetValue(r.Family, out var fam) ? fam.BaseMaterial : r.Material;
+            var baseMaterial = GearLook.BaseMaterialOf(slot, r.Family, ctx) ?? r.Material;
             slotMaterials[slot] = new SlotMaterials(r.Material, baseMaterial);
         }
 
         // 3. What is held. With a tool out the tool is in the main hand and the main-hand weapon goes to its
         // holster (D50); the holstered weapon keeps its model but no flair, because flair anchors to a hand
         // (FlairItem's closed anchor set) and the hand is the tool's. Held items are in tiles and the same on every
-        // race (O17), so the race reaches none of this.
+        // race (O17), so the race reaches none of this. The two hands' equipment slots are slotMap's (IT2): the slot
+        // whose look slot is held.main or held.off; a file that names none draws that hand empty, with a notice.
         var held = new List<HeldLook>();
         var heldFlair = new List<FlairItem>();
-        var offItem = eq.Slots.GetValueOrDefault("offHand");
+        var offItem = HandItem(eq, ctx, "held.off", notices);
         var offHandEmpty = offItem is null;
-        var mainItem = eq.Slots.GetValueOrDefault("mainHand");
+        var mainItem = HandItem(eq, ctx, "held.main", notices);
         if (state.ToolOut is { } toolSlot)
         {
             var tool = WeaponModelLook.For(eq.Slots.GetValueOrDefault(toolSlot), "tool", offHandEmpty, ctx);
@@ -158,6 +163,15 @@ public static class PlayerLook
             DevMarker = false,
             Notices = notices,
         };
+    }
+
+    /// <summary>What is equipped in the slot slotMap sends to <paramref name="lookSlot"/>, or null; a file whose slotMap
+    /// names no such slot is one notice (that hand is drawn empty, never a guessed slot).</summary>
+    private static EquipmentItem? HandItem(EquipmentManager eq, LookContext ctx, string lookSlot, List<string> notices)
+    {
+        if (GearLook.HeldSlotOf(ctx.Gear, lookSlot) is { } slot) return eq.Slots.GetValueOrDefault(slot);
+        notices.Add($"[looks] gear-looks.json slotMap names no equipment slot for '{lookSlot}'; that hand is drawn empty");
+        return null;
     }
 
     private static void Add(HeldResult r, List<HeldLook> held, List<FlairItem> flair, List<string> notices)

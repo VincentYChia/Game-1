@@ -1115,6 +1115,9 @@ public static class PeopleLibrary
             {
                 recipes = new RecipeDatabase();
                 recipes.LoadFromFiles(root);
+                // F7: the installed updates' recipes as well, as CombatWorld boots them, so an update's items read their
+                // own recipes (RecipeMaterials) instead of their tier's default.
+                UpdateLoader.LoadAll(root, new EquipmentDatabase(), new SkillDatabase(), new MaterialDatabase(), recipes, new TitleDatabase());
             }
             catch (Exception e)
             {
@@ -1133,6 +1136,13 @@ public static class PeopleLibrary
         // Layers is the holder's own member (PeopleConfigSet.Layers, declared null by JF so that this frozen file never
         // needs an edit): null until AR1a fills it with the layered files' load, which then reaches every game look here.
         var ctx = created.WithPaths(GearPathMode.Legacy, HeldPathMode.Legacy, configs.Details, configs.Layers);
+        // VS2m (FOLD_IN 3.5): the modifier stack's catalog rides the one context, loaded ONCE here over the visual rows the
+        // context already carries, so the armor and held adapters (VS3a, VS3h) resolve against the very catalog the cache
+        // key hashes (PeopleCacheKey.Registry lists the same files) and never load their own. Carrying it changes no byte
+        // today: nothing reads it yet, and an identity resolution writes no mods segment (LookRecipe.ModsHash). Its load
+        // errors and review notices are the session's notices, printed once below; a refused row refuses only itself.
+        var (mods, modsNotices) = LookContext.LoadMods(root, VisualTheme.Rows);
+        ctx = ctx.WithMods(mods);
         var peopleKit = new PeopleKit(kit, cfg, VisualTheme.Rows, Par);
         var builder = new PieceBuilder(peopleKit, configs.Palette, configs.Npc.Muted);
         // The assembler reads the detail library for a tiered piece's finish, its field pattern and the look's INK region
@@ -1149,6 +1159,7 @@ public static class PeopleLibrary
         var disk = keyWarning is null ? OpenDisk(configHash, kit.KitVersion) : null;
         var st = new State(cfg, ctx, peopleKit, builder, assembler, disk, configHash, ranking);
         foreach (var n in ctxNotices) Notice(st, n);
+        foreach (var n in modsNotices) Notice(st, n);
         if (keyWarning is not null) Notice(st, keyWarning);
         if (rankWarning is not null) Notice(st, rankWarning);
         return st;
@@ -1381,6 +1392,10 @@ public static class PeopleLibrary
     ///   cache.idx and read by a NEW cache object, as the next boot reads them; then the cap set to one file's size must
     ///   evict exactly the stale file first and the less used current file second, and keep the most used one.</item>
     /// <item>review 2 (RV4R2-10): the game's context carries the detail library whenever gear-details.json exists.</item>
+    /// <item>VS2m (FOLD_IN 3.5): the game's context carries the modifier catalog whenever visual-designs.json exists, and
+    ///   its player copy (<see cref="LookContext.AsPlayer"/>, which every player look reads) carries the SAME catalog
+    ///   instance: <c>mods=loaded</c>, <c>MISSING</c> (the file is there and the context or its player copy lacks it, or
+    ///   holds another copy) or <c>absent</c> (no file, nothing to carry).</item>
     /// <item>REVISION 4 (spec 5.12.1, 5.12.9; F2f): THE CLOSE LEVEL through the library's own path - the player's bare look
     ///   built at LOD-H exactly as a ranked body's job builds it (BuildLookH: the .h variants, the level meshes, the channel
     ///   assembly), its carrier checked against the float-channel contract, the base body's one-level .h file read back
@@ -1446,14 +1461,18 @@ public static class PeopleLibrary
             // context takes it through WithPaths). A file present and a context without it is the defect this catches.
             var detailsFile = File.Exists(Path.Combine(root, "Definitions.JSON", GearDetailsConfig.FileName));
             var details = ctx.Details is not null ? "loaded" : detailsFile ? "MISSING" : "absent";
+            // VS2m: the same check for the modifier catalog, on the context AND its player copy, by reference, because a
+            // copy that rebuilt or dropped the catalog is exactly the defect (a player look resolved against another one).
+            var designsFile = File.Exists(Path.Combine(root, "Definitions.JSON", Game1.Core.Looks.Modifiers.ModifierCatalog.DesignsFile));
+            var mods = ctx.Mods is { } m && ReferenceEquals(ctx.AsPlayer.Mods, m) ? "loaded" : designsFile ? "MISSING" : "absent";
 
             var (closeOk, close, closeWhy) = LodHSelfTest(st, disk, look);
             var (levelsOk, levels, levelsWhy) = HeldLevelSelfTest();
 
             var line = Head + $"corrupt={(reported ? "reported" : "missed")} deleted={(deleted ? "yes" : "no")} " +
                        $"rebuilt={(rebuilt ? "yes" : "no")} confighash-moves={(moves ? "yes" : "no")} " +
-                       $"evict-order={(order ? "stale,least-used" : "WRONG")} details={details} {close} {levels}";
-            var pass = reported && deleted && rebuilt && moves && order && details != "MISSING" && closeOk && levelsOk;
+                       $"evict-order={(order ? "stale,least-used" : "WRONG")} details={details} mods={mods} {close} {levels}";
+            var pass = reported && deleted && rebuilt && moves && order && details != "MISSING" && mods != "MISSING" && closeOk && levelsOk;
             return line + (pass ? " RESULT PASS" : $" RESULT FAIL piece={piece.PieceId} warning={warning ?? "none"} reload={againWarning ?? "ok"} key={st.ConfigHash:x16}/{before:x16}/{after:x16} evict={orderWhy} lodh={closeWhy} heldlevels={levelsWhy}");
         }
         catch (Exception e)

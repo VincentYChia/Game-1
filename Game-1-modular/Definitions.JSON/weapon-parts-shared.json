@@ -1,0 +1,48 @@
+{
+  "metadata": {
+    "chassis": "shared",
+    "version": 1,
+    "purpose": "SYSTEM CONFIGURATION, not game content. The held grammar's SHARED rows (VAS 3, FOLD_IN 346 and 562; PLAN row H3): what every chassis reads by purpose rather than by chassis. slotPurposes names the purpose (a visual-designs.json purposes word) each held slot serves, once for every chassis, so a rule or a stack row written for a purpose (the guard's bevel and terminal, the end cap's terminal) reaches the bladed pommel and the hafted butt alike with no per-chassis row. The kinds shared by purpose (the end cap and the shaft core) join this file as rows. See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md 3.9.12.2."
+  },
+  "why": "Share by purpose and design, not by name (the owner, 2026-10-18): a pommel, a butt and a ferrule are one end-cap purpose; a grip, a haft and a pole shaft are one shaft purpose. The table is data so a new chassis or slot names its purpose here and every purpose-scoped rule reaches it.",
+  "slotPurposes": {
+    "grip": "shaft", "haft": "shaft", "shaft": "shaft",
+    "guard": "guard",
+    "pommel": "end-cap", "butt": "end-cap",
+    "blank": "blade", "bit": "blade",
+    "point": "point", "pick": "point",
+    "wrap": "wrap", "bindings": "wrap",
+    "rim": "rim-repeat"
+  },
+  "slotHosts": {
+    "_why": "The held host words each slot publishes (visual-designs.json hosts; FOLD_IN VS3h): a shared design family that consumes one (a crystal accretion on the guard or the tip) lands on any held item that has the slot, with no row naming the item.",
+    "guard": ["guard"],
+    "grip": ["grip"], "haft": ["grip"], "shaft": ["grip"],
+    "pommel": ["pommel"], "butt": ["pommel"],
+    "point": ["tip"], "pick": ["tip"],
+    "edge": ["edge"],
+    "rim": ["rim"],
+    "face": ["face"]
+  },
+  "holdModes": {
+    "_why": "The two-hand modes as rows (H3): offGrip axis puts the off hand on the item axis at x = -spacing (the class row writes the spacing); none is the bow's D12 grip. pose names the body's grip pose family (hilt, spaced, bow: the engine's closed vocabulary), so a new mode such as a crossbow's stock is one row here.",
+    "hilt": { "offGrip": "axis", "pose": "hilt" },
+    "spaced": { "offGrip": "axis", "pose": "spaced" },
+    "bow": { "offGrip": "none", "pose": "bow" }
+  },
+  "mirrorPlanes": {
+    "_why": "The mirror planes as rows (H3): negate names the item-frame axis the reflection flips (z: the flat of the blade, the quillon pair). A double-ended part (x: its copy further along the item axis) or any other plane is one more row, never a loader word.",
+    "z": { "negate": "z" }
+  },
+  "pieces": {
+    "_why": "The separate pieces as rows (request H4-1, written by H9a for request H4-8 item 1): each slot here is built and cached apart from the item's own mesh, and its show word says when WE5's node draws it: the scabbard and the axe's edge cover only while the item is holstered, the buckler's enarmes only while it is in hand. Exactly the old closed list, so no shipped byte moves (the show word is not in the canonical text); a quiver is one more row here when the bow types one (H9b).",
+    "sheath": { "show": "holster" },
+    "enarmes": { "show": "hand" }
+  },
+  "classes": {},
+  "forms": {},
+  "latentForms": {},
+  "traits": {},
+  "kinds": {},
+  "props": {}
+}

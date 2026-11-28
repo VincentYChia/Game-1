@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Game1.Core.Content;
 using Game1.Core.Data;
 
 namespace Game1.Core.Looks;
@@ -63,14 +64,88 @@ public sealed record FinishFamilyRow(string Family, FinishTriple Raw, FinishTrip
 /// (<c>tiers.edgeHighlight</c>), the luma cap of the brightening roles and which roles it caps.
 /// </summary>
 public sealed record InkRoleTable(IReadOnlyDictionary<string, double> Factors, string EdgeRow, double BrightLumaCap,
-                                  IReadOnlyList<string> BrightRoles);
+                                  IReadOnlyList<string> BrightRoles)
+{
+    /// <summary>
+    /// F4b (request F3-2, from F4-2 item 4 and P1-2-3): <c>inkRoles.roughness</c>, a ROUGHNESS factor per ink role in
+    /// [0, 1] (0 = none, the identity), so an ink role can read by roughness instead of only by value: P1-2-3 measured
+    /// that <c>ink.low</c> at x0.80 still draws a damask field as holes, and a role that roughens where it darkens less
+    /// reads as a finish change, not a cut. A role with no entry is 0, so a library without the block draws exactly what
+    /// it drew before (the shader's DetailTables.RoleRoughness is the identity at 0). Optional and an init member, so
+    /// every positional record is unchanged; the values are the finish board's (F6) to tune, rows only.
+    /// </summary>
+    public IReadOnlyDictionary<string, double> Roughness { get; init; } = new Dictionary<string, double>(StringComparer.Ordinal);
+}
 
 /// <summary>
 /// <c>patterns.&lt;id&gt;</c> (spec 3.7.6): a field pattern's period (plan units at density 1; every other period drawn on
 /// the same asset is an integer ratio of it, spec 5.12.3), its contrast, its grain anisotropy if any, and whether it is
 /// a layer of the detail atlas (<see cref="Atlas"/>) or analytic.
 /// </summary>
-public sealed record PatternRow(string Id, bool Atlas, double Period, double Contrast, double? Aniso);
+public sealed record PatternRow(string Id, bool Atlas, double Period, double Contrast, double? Aniso)
+{
+    /// <summary>F4b: the row's CELL when its atlas layer is drawn by the parametric cellular generator
+    /// (<see cref="CellPattern"/>); null for an analytic pattern and for a layer one of the atlas's own generators draws
+    /// (DetailAtlas.BuiltInLayerIds). An init member, so every positional record is unchanged.</summary>
+    public CellPattern? Cell { get; init; }
+}
+
+/// <summary>
+/// F4b (PLAN row F4b; request F3-1): <c>motifRows.&lt;id&gt;</c>, what one ornament motif IS: its family (where it is drawn,
+/// spec 3.7.6: along a border or band, over a field, or round a point), whether it is a layer of the detail atlas, and,
+/// for a layer the parametric generator draws, its cell. Until F4b the family was the motif's INDEX range in a C# list
+/// (<c>i &lt; 7</c> border, <c>i &lt; 11</c> field), so a new motif could only be a C# edit; now the word list
+/// (<c>motifs</c>, the shader's code order) says where it sits and this row says what it is.
+/// </summary>
+public sealed record MotifRow(string Id, GearGrammar.MotifFamily Family, bool Atlas)
+{
+    /// <summary>The motif's cell when the parametric cellular generator draws its layer; null otherwise.</summary>
+    public CellPattern? Cell { get; init; }
+}
+
+/// <summary>
+/// F4b (PLAN row F4b, "a parametric cellular generator"; PROPOSAL 3.2 step 6 and 4.5): ONE figure of a cellular pattern's
+/// cell, in the cell's own frame. A figure is a closed SHAPE (one of DetailAtlas.CellShapes: disc, ring, lozenge, scale,
+/// n-lobed rosette, cross), centred at (<see cref="AtU"/>, <see cref="AtV"/>) as shares of the cell (0.5, 0.5 its middle),
+/// <see cref="R"/> its radius as a share of the column pitch U, turned by <see cref="Turn"/> degrees. A rosette has
+/// <see cref="Lobes"/> lobes, each <see cref="LobeDepth"/> of its radius deep; <see cref="Width"/> is a lozenge's minor
+/// over major half-axis, a scale's flat top (the share of R above its centre it keeps) and a cross's arm half-width over
+/// R; <see cref="Inner"/> cuts a round hole of that share of R at the figure's centre (a ring's opening, a flower's eye).
+/// The figures of one cell UNION (their distances are min-combined), so a mon is a ring round a rosette round a dot, and
+/// a brocade floret is a lobed flower with an eye: new motifs are rows of these, never a C# generator.
+/// </summary>
+public sealed record CellFigure(string Shape, double R, double AtU, double AtV, double Turn, int Lobes, double LobeDepth,
+                                double Width, double Inner);
+
+/// <summary>
+/// F4b: a CELLULAR pattern, drawn into its atlas layer by the one parametric generator (DetailAtlas): figures repeated on a
+/// lattice of columns <see cref="U"/> texels apart and rows <see cref="RowStep"/> texels apart, every other row shifted by
+/// <see cref="Stagger"/> of U (0.5 a half-drop), each figure set off its lattice point by up to <see cref="Jitter"/> of U by
+/// an integer hash of the wrapped cell (<see cref="Salt"/>), so the tile is seamless whatever the wander.
+///
+/// THE GROUND AND THE FIGURE are the texel's two materials (the atlas's A channel, spec 5.12.5): the figure is 255 and the
+/// ground 0, so a painting row binds a colour role to each (W3's base suit: brocade {ground, figure}) and the INK roles act
+/// on the figure alone. <see cref="Relief"/> says how the figure stands: <c>raised</c> (woven or cast work: the figure's
+/// face is the top, height 1, stepping off a ground at <see cref="Ground"/> over a crisp bevel of <see cref="Bevel"/>
+/// texels, with an optional outline groove <see cref="Line"/> texels wide) or <c>carved</c> (engraving: the ground is the
+/// plate's own surface, height 1, the figure's outline is a groove <see cref="Line"/> wide and its face is sunk a touch,
+/// as the carved motifs are). Thin and finished: every number is a texel or a share, the figure is colour and a shallow
+/// relief, never bulk.
+/// </summary>
+public sealed record CellPattern(int U, int RowStep, double Stagger, double Jitter, string Relief, double Ground, double Bevel,
+                                 double Line, uint Salt, IReadOnlyList<CellFigure> Figures)
+{
+    /// <summary>The pattern's period along v in texels: one row, or two where the rows are staggered (the shift repeats
+    /// every second row). With <see cref="U"/> it is the layer's DetailAtlas.PeriodTexels entry.</summary>
+    public int V => Stagger == 0 ? RowStep : 2 * RowStep;
+
+    /// <summary>The canonical text of the cell (invariant culture, round-trip numbers, file order): what two readers of the
+    /// same row compare, since a record holding a list compares the list by reference.</summary>
+    public string Canonical =>
+        FormattableString.Invariant($"{U}x{RowStep} st{Stagger:R} j{Jitter:R} {Relief} g{Ground:R} b{Bevel:R} l{Line:R} s{Salt}: ") +
+        string.Join("; ", Figures.Select(f =>
+            FormattableString.Invariant($"{f.Shape} r{f.R:R} at{f.AtU:R},{f.AtV:R} t{f.Turn:R} n{f.Lobes} d{f.LobeDepth:R} w{f.Width:R} i{f.Inner:R}")));
+}
 
 /// <summary>
 /// A module's depth ladder over the five columns (D119, D173): each cell is one or more of
@@ -308,8 +383,12 @@ public sealed class GearDetailsConfig
     /// <summary>Q3's one substitutive row: a surface family to its field pattern at T1-T4 (<c>surfaces</c>).</summary>
     public required IReadOnlyDictionary<string, IReadOnlyList<string>> Surfaces { get; init; }
     public required IReadOnlyDictionary<string, PatternRow> Patterns { get; init; }
-    /// <summary>The 12 motifs as the file lists them (closed: equal to <see cref="GearGrammar.Motifs"/>).</summary>
+    /// <summary>The motifs as the file lists them, in the shader's code order (equal to <see cref="GearGrammar.Motifs"/>,
+    /// the process's vocabulary: F4b).</summary>
     public required IReadOnlyList<string> Motifs { get; init; }
+    /// <summary>F4b: each motif's row (<c>motifRows</c>: family, atlas flag, cell), by id. Not required, so a library
+    /// built in a test with no such block has none.</summary>
+    public IReadOnlyDictionary<string, MotifRow> MotifRows { get; init; } = new Dictionary<string, MotifRow>(StringComparer.Ordinal);
     /// <summary>Every module row, shared and extension, by id.</summary>
     public required IReadOnlyDictionary<string, ModuleRow> Modules { get; init; }
     /// <summary>Every trim kit, shared and extension, by id.</summary>
@@ -742,6 +821,8 @@ internal sealed class DetailFile
     {
         /// <summary>FW1: <c>finishByFamily</c>, in file order (empty when the file has none).</summary>
         public IReadOnlyList<FinishFamilyRow> FinishByFamily { get; init; } = [];
+        /// <summary>F4b: <c>motifRows</c>, in file order (empty when the file has none, which the lint refuses).</summary>
+        public IReadOnlyList<MotifRow> MotifRows { get; init; } = [];
     }
 
     // ---- lines -----------------------------------------------------------------------------------------------------
@@ -862,8 +943,8 @@ internal sealed class DetailFile
 
     private static readonly string[] SharedKeys =
     [
-        "depthsByPx", "tiers", "finish", "finishByFamily", "inkRoles", "byMaterial", "surfaces", "patterns", "motifs", "modules",
-        "trimKits", "keepouts", "levels", "budgets",
+        "depthsByPx", "tiers", "finish", "finishByFamily", "inkRoles", "byMaterial", "surfaces", "patterns", "motifs", "motifRows",
+        "modules", "trimKits", "keepouts", "levels", "budgets",
     ];
 
     public void ReadShared(string json)
@@ -914,6 +995,11 @@ internal sealed class DetailFile
                 if (Row(() => ReadPattern(id, node, "patterns." + id)) is { } pr) patterns.Add(pr);
 
             var motifs = Words(Required(root, "motifs", ""), "motifs");
+            // F4b (request F3-1): what each motif IS - its family, its atlas flag, its cell - is its row; the word list above
+            // stays the shader's code order. Required: a library with no rows could not say where any motif is drawn.
+            var motifRows = new List<MotifRow>();
+            foreach (var (id, node) in Entries(Obj(Required(root, "motifRows", ""), "motifRows")))
+                if (Row(() => ReadMotif(id, node, "motifRows." + id)) is { } mr) motifRows.Add(mr);
 
             ReadModules(Obj(Required(root, "modules", ""), "modules"));
             ReadKits(Obj(Required(root, "trimKits", ""), "trimKits"));
@@ -957,6 +1043,7 @@ internal sealed class DetailFile
             Shared = new SharedBlocks(version, depths, finish, ink, byMaterial, surfaces, patterns, motifs, keepOuts, levels, budgets)
             {
                 FinishByFamily = finishByFamily,
+                MotifRows = motifRows,
             };
         }
         catch (RowError e)
@@ -982,11 +1069,24 @@ internal sealed class DetailFile
         string? edgeRow = null;
         double cap = 0;
         IReadOnlyList<string> bright = [];
+        var roughness = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (var (k, v) in Entries(o))
         {
             var p = "inkRoles." + k;
             if (k == "brightLumaCap") cap = Num(v, p);
             else if (k == "brightRoles") bright = Words(v, p);
+            else if (k == "roughness")
+            {
+                // F4b (request F3-2): the roughness factor per ink role, optional; a word that is not an ink role is a load
+                // error exactly as a value factor's is (its range is ValidateInkRoles').
+                foreach (var (role, rv) in Entries(Obj(v, p)))
+                {
+                    var rp = p + "." + role;
+                    if (GearGrammar.IndexOf(GearGrammar.InkRoles, role) < 0)
+                        Error(rp, $"'{role}' is not an ink role; every INK roughness factor is one of {string.Join(", ", GearGrammar.InkRoles)} (spec 3.7.4, T54)");
+                    else roughness[role] = Num(rv, rp);
+                }
+            }
             else if (k == "ink.edge")
             {
                 // ink.edge's factor is the tier's edge highlight: the file names the row, never a number, so the one
@@ -1003,7 +1103,7 @@ internal sealed class DetailFile
             if (role != "ink.edge" && !factors.ContainsKey(role)) Error("inkRoles." + role, "missing: every ink role has its factor");
         if (edgeRow is null) Error("inkRoles.ink.edge", "missing: ink.edge names its tier row");
         if (!o.ContainsKey("brightLumaCap")) Error("inkRoles.brightLumaCap", "missing");
-        return new InkRoleTable(factors, edgeRow ?? "", cap, bright);
+        return new InkRoleTable(factors, edgeRow ?? "", cap, bright) { Roughness = roughness };
     }
 
     private static PatternRow ReadPattern(string id, JsonNode? node, string path)
@@ -1011,9 +1111,32 @@ internal sealed class DetailFile
         var o = Obj(node, path);
         double? aniso = o.TryGetPropertyValue("aniso", out var an) ? Num(an, path + ".aniso") : null;
         foreach (var (k, _) in Entries(o))
-            if (k is not ("atlas" or "period" or "contrast" or "aniso")) throw new RowError(Join(path, k), "unknown key in a pattern row");
+            if (k is not ("atlas" or "period" or "contrast" or "aniso" or "cell")) throw new RowError(Join(path, k), "unknown key in a pattern row");
         return new PatternRow(id, Bool(Required(o, "atlas", path), path + ".atlas"), Num(Required(o, "period", path), path + ".period"),
-                              Num(Required(o, "contrast", path), path + ".contrast"), aniso);
+                              Num(Required(o, "contrast", path), path + ".contrast"), aniso)
+        {
+            Cell = CellOf(id, o, path),
+        };
+    }
+
+    /// <summary>F4b: a motif row (<c>motifRows.&lt;id&gt;</c>): its family, its atlas flag (default false: analytic) and its
+    /// optional cell, read by the same reader the process's vocabulary uses (<see cref="PatternCells"/>).</summary>
+    private static MotifRow ReadMotif(string id, JsonNode? node, string path)
+    {
+        var o = Obj(node, path);
+        foreach (var (k, _) in Entries(o))
+            if (k is not ("family" or "atlas" or "cell")) throw new RowError(Join(path, k), "unknown key in a motif row");
+        var word = Str(Required(o, "family", path), path + ".family");
+        var family = PatternCells.FamilyOf(word) ?? throw new RowError(path + ".family", $"'{word}' is not a motif family ({string.Join(", ", PatternCells.FamilyWords)})");
+        return new MotifRow(id, family, o.TryGetPropertyValue("atlas", out var a) && Bool(a, path + ".atlas")) { Cell = CellOf(id, o, path) };
+    }
+
+    /// <summary>A row's <c>cell</c> block through the one cell reader, its errors as this file's row errors.</summary>
+    private static CellPattern? CellOf(string id, JsonObject o, string path)
+    {
+        if (!o.TryGetPropertyValue("cell", out var c)) return null;
+        try { return PatternCells.Read(id, c, path + ".cell"); }
+        catch (PatternCells.CellError e) { throw new RowError(e.Path, e.Message); }
     }
 
     // ---- an extension ----------------------------------------------------------------------------------------------
@@ -1030,12 +1153,13 @@ internal sealed class DetailFile
                 case "trimKits": Guarded(() => ReadKits(Obj(v, k))); break;
                 case "moduleVariants": Guarded(() => ReadModuleVariants(Obj(v, k))); break;
                 case "patterns":
-                    // The 17 field patterns are CLOSED (GearGrammar.FieldPatterns, the atlas's layers): an extension adds
-                    // none, as it adds no motif. A new surface is a Foundation request (spec 14.1.2.8).
+                    // The field patterns are the shared file's rows (F4b: gear-details.json patterns is the process's
+                    // vocabulary, GearGrammar.FieldPatterns, and the atlas's layers): an extension adds none, as it adds no
+                    // motif, because the shader's one code space is the shared file's order. A new surface is a row there.
                     Guarded(() =>
                     {
                         foreach (var (id, _) in Entries(Obj(v, k)))
-                            Error("patterns." + id, "the field patterns are closed (17, GearGrammar.FieldPatterns); an extension adds none");
+                            Error("patterns." + id, $"the field patterns are the shared file's rows ({GearGrammar.FieldPatterns.Count}, GearGrammar.FieldPatterns); an extension adds none");
                     });
                     break;
                 case "idioms" when Owner == GearGrammar.ModuleOwner.Armor:
@@ -1070,7 +1194,7 @@ internal sealed class DetailFile
                         ? "budgets are the held file's block (spec 3.9.12.4)"
                         : "idioms and tagDetails are the armor file's blocks (spec 3.8.19.3)");
                     break;
-                case "depthsByPx" or "finish" or "finishByFamily" or "inkRoles" or "byMaterial" or "surfaces" or "motifs" or "keepouts" or "levels":
+                case "depthsByPx" or "finish" or "finishByFamily" or "inkRoles" or "byMaterial" or "surfaces" or "motifs" or "motifRows" or "keepouts" or "levels":
                     Error(k, "a shared-only block: the tier, finish, surface and level rows are the Foundation's, in gear-details.json; " +
                              "a track files a request instead (spec 14.1.2.8)");
                     break;
@@ -1202,6 +1326,21 @@ internal sealed class DetailFile
                     throw new RowError(p, $"'{w}' is not a depth ({string.Join(", ", GearGrammar.LadderWords)})");
             if (cell.Count > 1 && cell.Any(w => w is GearGrammar.DepthNone or GearGrammar.DepthByDepth))
                 throw new RowError(p, "'none' and 'byDepth' stand alone in a cell, never in a list");
+            // W9 (the plan's lint table: "a detail rung that says ink at a level without a chart is a load error"; D168).
+            // LOD1 and LOD2 carry no surface chart, so a per-pixel record cannot draw there: a paint word in their cell
+            // promises a detail nothing keeps, and the module would vanish at distance with nothing said. Its far form is
+            // tint (the records baked into vertex colour) or none. And tint is ONLY that far form: at v, lodH or lod0 the
+            // records draw themselves (ink, film), so a tint there would be a bake nobody reads.
+            var chart = GearGrammar.IsChartColumn(col);
+            if (!chart && cell.Contains(GearGrammar.DepthFilm))
+                throw new RowError(p, $"a level with no surface chart (D168) cannot draw INK: '{GearGrammar.DepthFilm}' is a chart level's paint; its far rung is '{GearGrammar.DepthTint}' or 'none'");
+            // Every file keeps the rule, the held one included: its two rows that wrote `"lod1": "ink"` (w.wrap,
+            // w.lamination) write tint since request W9-3 (review2 N-S2-16 (5)), so the held exemption that kept the whole
+            // held extension from being refused (spec 3.8.19.1) is gone.
+            if (!chart && cell.Contains(GearGrammar.DepthWords[(int)GearGrammar.Depth.Ink]))
+                throw new RowError(p, $"a level with no surface chart (D168) cannot draw INK: its far rung is '{GearGrammar.DepthTint}' or 'none'");
+            if (chart && cell.Contains(GearGrammar.DepthTint))
+                throw new RowError(p, $"'{GearGrammar.DepthTint}' is the chartless levels' form (lod1, lod2: the records baked into vertex colour); at {col} the records draw as 'ink' or '{GearGrammar.DepthFilm}'");
             return cell;
         }
         var ladder = new DepthLadder(Cell("v"), Cell("lodH"), Cell("lod0"), Cell("lod1"), Cell("lod2"));
@@ -1470,25 +1609,51 @@ internal sealed class DetailFile
                 if (!view.Patterns.Contains(p)) Error("surfaces." + fam, $"'{p}' is not a field pattern of patterns");
         }
 
-        // patterns: exactly the closed 17, each atlas flag equal to the atlas's own layer list (API.md section 6).
+        // patterns and motifs (F4b; API.md section 6): the file's rows ARE the vocabulary, but the process reads ONE copy
+        // of it (PatternVocabulary.Shipped: the shader's pattern code space, the atlas's layers and every word list), so a
+        // library is held to that copy: each row a word of it, in its order, its atlas flag the atlas's own layer list and
+        // its cell the cell the atlas was built from. A library that differed would draw its words with another file's
+        // codes and layers - the silent plausible default the 2026-09-18 audit found everywhere - so it is refused here.
+        var vocab = PatternVocabulary.Shipped;
         foreach (var p in s.Patterns)
         {
             var path = "patterns." + p.Id;
+            var layer = DetailAtlas.LayerIndex(p.Id);
             if (GearGrammar.IndexOf(GearGrammar.FieldPatterns, p.Id) < 0)
-                Error(path, $"'{p.Id}' is not one of the 17 field patterns (GearGrammar.FieldPatterns, closed)");
-            if (p.Atlas != DetailAtlas.LayerIndex(p.Id) >= 0)
+                Error(path, $"'{p.Id}' is not one of the {GearGrammar.FieldPatterns.Count} field patterns (GearGrammar.FieldPatterns, the process's vocabulary: {vocab.Source})");
+            if (p.Atlas != layer >= 0)
                 Error(path, $"atlas is {p.Atlas.ToString().ToLowerInvariant()}, but the detail atlas {(p.Atlas ? "has no" : "has a")} layer '{p.Id}' (DetailAtlas.LayerIds)");
+            else if (layer >= 0 && (p.Cell?.Canonical ?? "") != (vocab.LayerCells[layer]?.Canonical ?? ""))
+                Error(path, $"its cell is not the cell the detail atlas was built from ({vocab.Source})");
             if (p.Id != "plain" && p.Period <= 0) Error(path, "a pattern's period is above 0");
             if (p.Contrast is < 0 or > 1) Error(path, "a contrast is 0-1");
             if (p.Aniso is < 0 or > 1) Error(path, "an anisotropy is 0-1");
         }
         foreach (var id in GearGrammar.FieldPatterns)
             if (!view.Patterns.Contains(id)) Error("patterns", $"the field pattern '{id}' has no row");
+        if (s.Patterns.Count == GearGrammar.FieldPatterns.Count && !s.Patterns.Select(p => p.Id).SequenceEqual(GearGrammar.FieldPatterns, StringComparer.Ordinal))
+            Error("patterns", $"the field patterns are listed in the vocabulary's order (the shader's pattern codes): {string.Join(", ", GearGrammar.FieldPatterns)}");
 
         if (!s.Motifs.SequenceEqual(GearGrammar.Motifs, StringComparer.Ordinal))
-            Error("motifs", $"the motifs are closed and listed in the grammar's order: {string.Join(", ", GearGrammar.Motifs)}");
+            Error("motifs", $"the motifs are listed in the vocabulary's order (the shader's pattern codes): {string.Join(", ", GearGrammar.Motifs)}");
         foreach (var m in s.Motifs)
+        {
             if (_lint.Reserved.Collision(m) is { } c) Error("motifs", $"the motif '{m}' is {c}, which already means something on screen (C2, T-D7)");
+            if (s.MotifRows.All(r => r.Id != m)) Error("motifRows", $"the motif '{m}' has no row (its family and atlas flag)");
+            if (GearGrammar.IndexOf(GearGrammar.FieldPatterns, m) >= 0) Error("motifs", $"'{m}' is a field pattern too: one code space names each word once");
+        }
+        foreach (var r in s.MotifRows)
+        {
+            var path = "motifRows." + r.Id;
+            var layer = DetailAtlas.LayerIndex(r.Id);
+            if (!s.Motifs.Contains(r.Id, StringComparer.Ordinal)) Error(path, $"'{r.Id}' is not in motifs (the word list is the code order; a row without a word is never drawn)");
+            else if (GearGrammar.MotifFamilyOf(r.Id) is { } fam && fam != r.Family)
+                Error(path, $"family {PatternCells.Word(r.Family)} differs from the process's vocabulary ({PatternCells.Word(fam)}, {vocab.Source})");
+            if (r.Atlas != layer >= 0)
+                Error(path, $"atlas is {r.Atlas.ToString().ToLowerInvariant()}, but the detail atlas {(r.Atlas ? "has no" : "has a")} layer '{r.Id}' (DetailAtlas.LayerIds)");
+            else if (layer >= 0 && (r.Cell?.Canonical ?? "") != (vocab.LayerCells[layer]?.Canonical ?? ""))
+                Error(path, $"its cell is not the cell the detail atlas was built from ({vocab.Source})");
+        }
 
         foreach (var g in s.KeepOuts.GlyphReserves)
             if (g.S0 < 0 || g.S1 > 1 || g.S0 >= g.S1 || g.Theta0 >= g.Theta1)
@@ -1640,6 +1805,8 @@ internal sealed class DetailFile
         if (ink.BrightLumaCap is <= 0 or > 1) Error("inkRoles.brightLumaCap", "a luma cap is in (0, 1]");
         foreach (var r in ink.BrightRoles)
             if (GearGrammar.IndexOf(GearGrammar.InkRoles, r) < 0) Error("inkRoles.brightRoles", $"'{r}' is not an ink role");
+        foreach (var (role, f) in ink.Roughness)
+            if (f is < 0 or > 1) Error("inkRoles.roughness." + role, "a roughness factor is 0-1 (0 = none)");
     }
 
     /// <summary>A module row in the one schema (D173), in its namespace, its role a role, its size blocks the ones its
@@ -1791,7 +1958,7 @@ internal sealed class DetailFile
             case "motif":
             {
                 var w = Str(v, path);
-                if (GearGrammar.MotifFamilyOf(w) is null) throw new RowError(path, $"'{w}' is not one of the 12 motifs (closed, spec 3.7.6)");
+                if (GearGrammar.MotifFamilyOf(w) is null) throw new RowError(path, $"'{w}' is not one of the {GearGrammar.Motifs.Count} motifs (gear-details.json motifs, spec 3.7.6)");
                 break;
             }
             case "region":
@@ -2004,6 +2171,7 @@ internal sealed class DetailFile
             Surfaces = s.Surfaces.ToDictionary(x => x.Family, x => x.Patterns, StringComparer.Ordinal),
             Patterns = s.Patterns.ToDictionary(p => p.Id, p => p, StringComparer.Ordinal),
             Motifs = s.Motifs,
+            MotifRows = s.MotifRows.ToDictionary(m => m.Id, m => m, StringComparer.Ordinal),
             Modules = modules,
             TrimKits = kits,
             KeepOuts = s.KeepOuts,
@@ -2034,5 +2202,330 @@ internal sealed class DetailFile
                 foreach (var v in a) Materialize(v);
                 break;
         }
+    }
+}
+
+/// <summary>
+/// F4b (PLAN row F4b; requests F3-1 and F3-2): the ONE reader of a cellular pattern's <c>cell</c> block and of the motif
+/// family words, shared by the library's loader (<see cref="DetailFile"/>) and the process's vocabulary
+/// (<see cref="PatternVocabulary"/>), so the two can never read one row two ways. Everything here is a load error by name:
+/// a cell shape outside <see cref="DetailAtlas.CellShapes"/>, a lattice that does not divide the tile at every mip, a
+/// figure that would draw nothing. Pure: no clock, no RNG (the default salt is a hash of the row's own id).
+/// </summary>
+public static class PatternCells
+{
+    /// <summary>A cell block that will not read: its path and why (the loader turns it into one error line).</summary>
+    public sealed class CellError(string path, string message) : Exception(message)
+    {
+        public string Path { get; } = path;
+    }
+
+    /// <summary>The motif family words as written in <c>motifRows.&lt;id&gt;.family</c>, in
+    /// <see cref="GearGrammar.MotifFamily"/> order.</summary>
+    public static readonly IReadOnlyList<string> FamilyWords = ["border", "field", "radial"];
+
+    /// <summary>The family of a word, or null.</summary>
+    public static GearGrammar.MotifFamily? FamilyOf(string word)
+    {
+        var i = GearGrammar.IndexOf(FamilyWords, word);
+        return i < 0 ? null : (GearGrammar.MotifFamily)i;
+    }
+
+    /// <summary>The word of a family.</summary>
+    public static string Word(GearGrammar.MotifFamily family) => FamilyWords[(int)family];
+
+    private static readonly string[] CellKeys = ["texels", "stagger", "jitter", "relief", "ground", "bevel", "line", "salt", "figures"];
+    private static readonly string[] FigureKeys = ["shape", "r", "at", "turn", "lobes", "lobeDepth", "width", "inner"];
+
+    /// <summary>
+    /// Reads one <c>cell</c> block. <c>texels</c> is [U, rowStep], each a power of two from 4 to 256 (a period that does
+    /// not divide the tile shows a seam, and only a power of two keeps dividing every mip: R3, FP's probe 2), and a
+    /// staggered lattice needs two rows to fit the tile, so its doubled period still divides it. <c>stagger</c> is 0-0.5
+    /// of U, <c>jitter</c> 0-0.25 of U, <c>relief</c> raised or carved, <c>ground</c> the raised ground's height (0-0.9,
+    /// default 0.4), <c>bevel</c> the raised step's width (0.5-8 texels, default 1.5), <c>line</c> the outline groove
+    /// (0-6 texels; a carved cell needs one), <c>salt</c> an optional whole number (default: FNV-1a 32 of the id).
+    /// <c>figures</c> is a list of 1-8 figures: <c>shape</c>, <c>r</c> in (0, 1] of U, <c>at</c> [u, v] in [0, 1]
+    /// (default the middle), <c>turn</c> degrees, a rosette's <c>lobes</c> (3-16) and <c>lobeDepth</c> (0-0.9],
+    /// <c>width</c> (lozenge, scale and cross; 0.05-1), <c>inner</c> a centred hole (0-0.95 of r; a ring needs one).
+    /// </summary>
+    public static CellPattern Read(string id, JsonNode? node, string path)
+    {
+        var o = node as JsonObject ?? throw new CellError(path, "a cell is an object");
+        foreach (var (k, _) in o)
+            if (!SelectorParser.IsProse(k) && Array.IndexOf(CellKeys, k) < 0) throw new CellError(path + "." + k, "unknown key in a cell");
+        var tex = o["texels"] as JsonArray ?? throw new CellError(path + ".texels", "missing: [U, rowStep] in texels");
+        if (tex.Count != 2) throw new CellError(path + ".texels", "[U, rowStep]: two numbers");
+        var u = Whole(tex[0], path + ".texels[0]");
+        var rowStep = Whole(tex[1], path + ".texels[1]");
+        foreach (var (v, p) in new[] { (u, "[0]"), (rowStep, "[1]") })
+            if (v < 4 || v > DetailAtlas.Size || (v & (v - 1)) != 0)
+                throw new CellError(path + ".texels" + p, $"{v} is not a power of two from 4 to {DetailAtlas.Size}: it would not divide the tile at every mip (R3)");
+        var stagger = Opt(o, "stagger", path, 0);
+        if (stagger is < 0 or > 0.5) throw new CellError(path + ".stagger", "a stagger is 0-0.5 of the column pitch");
+        if (stagger != 0 && 2 * rowStep > DetailAtlas.Size)
+            throw new CellError(path + ".texels[1]", "a staggered lattice repeats every second row, so two rows must fit the tile");
+        var jitter = Opt(o, "jitter", path, 0);
+        if (jitter is < 0 or > 0.25) throw new CellError(path + ".jitter", "a jitter is 0-0.25 of the column pitch");
+        var relief = o["relief"] is JsonValue rv && rv.GetValueKind() == JsonValueKind.String ? rv.GetValue<string>() : null;
+        if (relief is null || GearGrammar.IndexOf(DetailAtlas.CellReliefs, relief) < 0)
+            throw new CellError(path + ".relief", $"'{relief}' is not a relief ({string.Join(", ", DetailAtlas.CellReliefs)})");
+        var ground = Opt(o, "ground", path, 0.4);
+        if (ground is < 0 or > 0.9) throw new CellError(path + ".ground", "a ground height is 0-0.9 (the figure's face is 1)");
+        var bevel = Opt(o, "bevel", path, 1.5);
+        if (bevel is < 0.5 or > 8) throw new CellError(path + ".bevel", "a bevel is 0.5-8 texels");
+        var line = Opt(o, "line", path, 0);
+        if (line is < 0 or > 6) throw new CellError(path + ".line", "an outline is 0-6 texels");
+        if (relief == "carved" && line <= 0) throw new CellError(path + ".line", "a carved cell is drawn by its outline groove: line above 0");
+        var salt = o["salt"] is { } sn ? (uint)Whole(sn, path + ".salt", 0, int.MaxValue) : Fnv32(id);
+        var figs = o["figures"] as JsonArray ?? throw new CellError(path + ".figures", "missing: a cell draws at least one figure");
+        if (figs.Count is < 1 or > 8) throw new CellError(path + ".figures", "a cell has 1-8 figures");
+        var figures = new List<CellFigure>();
+        for (var i = 0; i < figs.Count; i++) figures.Add(ReadFigure(figs[i], $"{path}.figures[{i}]"));
+        return new CellPattern(u, rowStep, stagger, jitter, relief, ground, bevel, line, salt, figures);
+    }
+
+    private static CellFigure ReadFigure(JsonNode? node, string path)
+    {
+        var o = node as JsonObject ?? throw new CellError(path, "a figure is an object");
+        foreach (var (k, _) in o)
+            if (!SelectorParser.IsProse(k) && Array.IndexOf(FigureKeys, k) < 0) throw new CellError(path + "." + k, "unknown key in a figure");
+        var shape = o["shape"] is JsonValue sv && sv.GetValueKind() == JsonValueKind.String ? sv.GetValue<string>() : null;
+        if (shape is null || GearGrammar.IndexOf(DetailAtlas.CellShapes, shape) < 0)
+            throw new CellError(path + ".shape", $"'{shape}' is not a cell shape ({string.Join(", ", DetailAtlas.CellShapes)}); a new shape is a generator in DetailAtlas");
+        var r = Opt(o, "r", path, double.NaN);
+        if (!(r > 0 && r <= 1)) throw new CellError(path + ".r", "a figure's radius is in (0, 1] of the column pitch");
+        double au = 0.5, av = 0.5;
+        if (o["at"] is { } at)
+        {
+            var a = at as JsonArray ?? throw new CellError(path + ".at", "[u, v] in shares of the cell");
+            if (a.Count != 2) throw new CellError(path + ".at", "[u, v]: two numbers");
+            au = Number(a[0], path + ".at[0]");
+            av = Number(a[1], path + ".at[1]");
+            if (au is < 0 or > 1 || av is < 0 or > 1) throw new CellError(path + ".at", "a figure sits inside its cell: u and v are 0-1");
+        }
+        var turn = Opt(o, "turn", path, 0);
+        if (turn is < -360 or > 360) throw new CellError(path + ".turn", "a turn is -360 to 360 degrees");
+        var lobes = o["lobes"] is { } ln ? Whole(ln, path + ".lobes", 3, 16) : 0;
+        var lobeDepth = Opt(o, "lobeDepth", path, 0);
+        if (shape == "rosette" && (lobes == 0 || !(lobeDepth > 0 && lobeDepth <= 0.9)))
+            throw new CellError(path, "a rosette has lobes (3-16) and a lobeDepth in (0, 0.9]");
+        if (shape != "rosette" && (lobes != 0 || lobeDepth != 0)) throw new CellError(path, "only a rosette has lobes");
+        var widthed = shape is "lozenge" or "scale" or "cross";
+        var width = Opt(o, "width", path, shape switch { "lozenge" => 0.6, "scale" => 0.3, "cross" => 0.3, _ => 0 });
+        if (widthed && width is < 0.05 or > 1) throw new CellError(path + ".width", "a width is 0.05-1");
+        if (!widthed && width != 0) throw new CellError(path + ".width", $"a {shape} has no width");
+        var inner = Opt(o, "inner", path, 0);
+        if (inner is < 0 or > 0.95) throw new CellError(path + ".inner", "a hole is 0-0.95 of the radius");
+        if (shape == "ring" && inner <= 0) throw new CellError(path + ".inner", "a ring is open: inner above 0");
+        return new CellFigure(shape, r, au, av, turn, lobes, lobeDepth, width, inner);
+    }
+
+    private static double Opt(JsonObject o, string key, string path, double fallback)
+        => o.TryGetPropertyValue(key, out var n) ? Number(n, path + "." + key) : fallback;
+
+    private static double Number(JsonNode? n, string path)
+        => n is JsonValue v && v.GetValueKind() == JsonValueKind.Number && v.TryGetValue<double>(out var d) && double.IsFinite(d)
+            ? d
+            : throw new CellError(path, "expected a number");
+
+    private static int Whole(JsonNode? n, string path, int lo = int.MinValue, int hi = int.MaxValue)
+    {
+        var d = Number(n, path);
+        if (d != Math.Floor(d) || d < lo || d > hi)
+            throw new CellError(path, lo == int.MinValue ? "expected a whole number" : $"expected a whole number {lo}-{hi}");
+        return (int)d;
+    }
+
+    /// <summary>FNV-1a 32 over the id's UTF-8 bytes: the default salt, so two cellular rows never share a hash stream and
+    /// the stream is the row's own (renaming a row re-rolls its jitter, the honest reading of a new pattern).</summary>
+    public static uint Fnv32(string id)
+    {
+        var h = 2166136261u;
+        foreach (var b in System.Text.Encoding.UTF8.GetBytes(id))
+        {
+            h ^= b;
+            h *= 16777619u;
+        }
+        return h;
+    }
+}
+
+/// <summary>
+/// F4b (PLAN row F4b, "LayerIds read from gear-details.json patterns"; request F3-1): the PATTERN VOCABULARY of the
+/// process - the field patterns, the motifs and their families, and the detail atlas's layers with their cells - read
+/// from the shipped gear-details.json (<c>patterns</c>, <c>motifs</c>, <c>motifRows</c>) once, and shared by every reader
+/// that needs a word list without a library in hand: GearGrammar.FieldPatterns / Motifs / MotifFamilyOf, the shader's
+/// pattern code space (InkRegions.PatternCode, PeopleShaders' pattern tables) and DetailAtlas.LayerIds. Until F4b these
+/// were C# lists (17 patterns, 12 motifs with their family by index range, 21 layer ids), so a new brocade or mon was a
+/// C# edit in three files; now it is a row.
+///
+/// THE LAYER ORDER is the atlas rows in file order, the field patterns first and then the motifs in their word order, so
+/// a new motif appended to <c>motifs</c> appends a layer and every existing layer keeps its index and its bytes. A row
+/// with <c>atlas: true</c> and a <c>cell</c> is drawn by the parametric cellular generator; one without a cell must be a
+/// layer the atlas has its own generator for (DetailAtlas.BuiltInLayerIds: the mail, leather, weave, fur, metal and wood
+/// fields and the eight carved motifs); either way a layer past DetailAtlas.MaxLayers is refused loudly.
+///
+/// THE CODE ORDER is the file's: field pattern i is code i, motif j is code FieldPatterns.Count + j (InkRegions). So a new
+/// motif appended to the word list keeps every existing code, and a new MOTIF is rows only. A new FIELD pattern is NOT a
+/// row yet, and is refused here (<see cref="ShaderFieldPatterns"/>): the people detail shader still splits the code space
+/// with literals - <c>pd_pc &lt; 17</c> (PeopleShaders.cs: per-element variation, holes, gradient, slope variance, field
+/// value, cavity and aniso) and <c>pd_pc &gt; 0</c> (code 0 is plain, no element) - so an 18th field pattern would load
+/// clean, take code 17 and draw silently as a motif (an ink-role value factor only), and every motif after it would shift
+/// by one. Until the shader composes that split from the vocabulary (request F4b-4: a PD_FIELD_PATTERNS define from
+/// FieldPatterns.Count, as PD_PATTERNS is), the field patterns are exactly 17 with plain first, and a file that says
+/// otherwise is a load error naming the shader line, never a plausible wrong draw.
+///
+/// WHY READ FROM THE CONTENT ROOT. Every other look config's process copy is the file the build embeds (F0's BuiltIn), and
+/// this one should be too: gear-details.json is not embedded yet and Game1.Core.csproj is not this row's file, so the
+/// vocabulary is read where the game reads the library itself (ContentPaths: GAME1_CONTENT_ROOT, else the walk up to
+/// Game-1-modular), and request F4b-1 asks for the one EmbeddedResource line. A missing or broken file is a loud
+/// exception naming the file on first use, never a silent closed list: with no vocabulary there is no word any gear could
+/// draw.
+/// </summary>
+public sealed class PatternVocabulary
+{
+    /// <summary>The field patterns in the shader's code order (codes 0 to Count - 1).</summary>
+    public required IReadOnlyList<string> FieldPatterns { get; init; }
+    /// <summary>The motifs in the shader's code order (codes FieldPatterns.Count + i).</summary>
+    public required IReadOnlyList<string> Motifs { get; init; }
+    /// <summary>Each motif's family, in <see cref="Motifs"/> order.</summary>
+    public required IReadOnlyList<GearGrammar.MotifFamily> MotifFamilies { get; init; }
+    /// <summary>The detail atlas's layer ids in layer order.</summary>
+    public required IReadOnlyList<string> LayerIds { get; init; }
+    /// <summary>Each layer's cell (the parametric generator's), or null for a layer the atlas's own generator draws.</summary>
+    public required IReadOnlyList<CellPattern?> LayerCells { get; init; }
+    /// <summary>Where the vocabulary was read from (a path, or the caller's label): every lint that holds a library to it
+    /// names it.</summary>
+    public required string Source { get; init; }
+
+    /// <summary>
+    /// The number of field patterns the people detail shader can tell from motifs: its split is the literal
+    /// <c>pd_pc &lt; 17</c> (PeopleShaders.cs, four sites) with <c>pd_pc &gt; 0</c> for plain, so the vocabulary refuses any
+    /// other count, and a first field pattern other than <see cref="ShaderPlainPattern"/>, by name (request F4b-4 makes the
+    /// split a define composed from the count; then this pin goes).
+    /// </summary>
+    public const int ShaderFieldPatterns = 17;
+
+    /// <summary>The field pattern the shader treats as code 0 (no element, no atlas sample: <c>pd_pc &gt; 0</c>).</summary>
+    public const string ShaderPlainPattern = "plain";
+
+    /// <summary>The process's vocabulary, read once on first use (thread-safe) from the content root's gear-details.json.
+    /// A failure is re-thrown to every reader with the file's name and every error.</summary>
+    public static PatternVocabulary Shipped => ShippedCopy.Value;
+
+    private static readonly Lazy<PatternVocabulary> ShippedCopy = new(LoadShipped, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    private static PatternVocabulary LoadShipped()
+    {
+        const string rel = "Definitions.JSON/" + GearDetailsConfig.FileName;
+        var path = ContentPaths.TryGetResource(rel)
+                   ?? throw new InvalidOperationException($"[details] the pattern vocabulary ({rel}: patterns, motifs, motifRows) could not be located, " +
+                                                          "so no field pattern, motif or atlas layer exists. Check GAME1_CONTENT_ROOT.");
+        return Parse(File.ReadAllText(path), path.Replace('\\', '/'));
+    }
+
+    /// <summary>
+    /// The vocabulary of one gear-details.json text (its <c>patterns</c>, <c>motifs</c> and <c>motifRows</c>; every other
+    /// block is the library's loader's). Every problem is collected and thrown as ONE InvalidDataException listing them
+    /// all, because a half-read vocabulary would renumber every pattern code after the first bad row.
+    /// </summary>
+    public static PatternVocabulary Parse(string json, string source)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        var errors = new List<string>();
+        JsonObject root;
+        try { root = GearDetailsConfig.ParseWhole(json) as JsonObject ?? throw new JsonException("the file is not a JSON object"); }
+        catch (JsonException e) { throw new InvalidDataException($"[details] {source}: not valid JSON: {e.Message}"); }
+
+        var fields = new List<string>();
+        var layers = new List<(string Id, CellPattern? Cell)>();
+        var motifLayers = new List<(string Id, CellPattern? Cell)>();
+        void Layer(List<(string, CellPattern?)> into, string id, JsonObject row, string path)
+        {
+            var atlas = row["atlas"] is JsonValue av && av.GetValueKind() is JsonValueKind.True;
+            CellPattern? cell = null;
+            if (row.ContainsKey("cell"))
+            {
+                try { cell = PatternCells.Read(id, row["cell"], path + ".cell"); }
+                catch (PatternCells.CellError e) { errors.Add($"{e.Path}: {e.Message}"); return; }
+            }
+            var builtIn = GearGrammar.IndexOf(DetailAtlas.BuiltInLayerIds, id) >= 0;
+            if (cell is not null && !atlas) errors.Add($"{path}: a cell is drawn into the detail atlas, so its row says atlas: true");
+            else if (cell is not null && builtIn) errors.Add($"{path}: '{id}' is drawn by the atlas's own generator; a cell would be a second drawing of it");
+            else if (atlas && cell is null && !builtIn)
+                errors.Add($"{path}: atlas: true but no cell, and the atlas has no generator of its own for '{id}' (a new layer is a cell row)");
+            else if (atlas) into.Add((id, cell));
+        }
+
+        if (root["patterns"] is JsonObject patterns)
+        {
+            foreach (var (id, node) in patterns)
+            {
+                if (SelectorParser.IsProse(id)) continue;
+                fields.Add(id);
+                if (node is JsonObject row) Layer(layers, id, row, "patterns." + id);
+                else errors.Add($"patterns.{id}: a pattern row is an object");
+            }
+        }
+        else errors.Add("patterns: missing (an object of field pattern rows)");
+        // The shader's split (ShaderFieldPatterns): counted on the words, so a 17th pattern renamed or reordered off code 0
+        // is caught as well as an 18th added. Collected with the rest, so the file's other problems still print.
+        if (root["patterns"] is JsonObject && fields.Count != ShaderFieldPatterns)
+            errors.Add($"patterns: {fields.Count} field patterns, but the people detail shader splits field patterns from motifs at code " +
+                       $"{ShaderFieldPatterns} (PeopleShaders.cs pd_pc < {ShaderFieldPatterns}), so pattern {ShaderFieldPatterns} and on would draw as a motif: " +
+                       "a new field pattern waits for the shader to read the count (request F4b-4); a new motif is a motifs word and its motifRows row");
+        else if (fields.Count > 0 && fields[0] != ShaderPlainPattern)
+            errors.Add($"patterns: the first field pattern is '{fields[0]}', but the people detail shader treats code 0 as '{ShaderPlainPattern}' " +
+                       "(PeopleShaders.cs pd_pc > 0: no element variation), so plain stays first (request F4b-4)");
+
+        var motifs = new List<string>();
+        if (root["motifs"] is JsonArray words)
+        {
+            for (var i = 0; i < words.Count; i++)
+            {
+                if (words[i] is JsonValue wv && wv.GetValueKind() == JsonValueKind.String && wv.GetValue<string>() is { Length: > 0 } w) motifs.Add(w);
+                else errors.Add($"motifs[{i}]: expected a word");
+            }
+        }
+        else errors.Add("motifs: missing (the motif words in code order)");
+
+        var families = new List<GearGrammar.MotifFamily>();
+        var rows = root["motifRows"] as JsonObject;
+        if (rows is null) errors.Add("motifRows: missing (each motif's family and atlas flag)");
+        foreach (var m in motifs)
+        {
+            if (rows?[m] is not JsonObject row)
+            {
+                if (rows is not null) errors.Add($"motifRows.{m}: the motif '{m}' has no row");
+                families.Add(GearGrammar.MotifFamily.Border);
+                continue;
+            }
+            var word = row["family"] is JsonValue fv && fv.GetValueKind() == JsonValueKind.String ? fv.GetValue<string>() : "";
+            if (PatternCells.FamilyOf(word) is { } fam) families.Add(fam);
+            else
+            {
+                errors.Add($"motifRows.{m}.family: '{word}' is not a motif family ({string.Join(", ", PatternCells.FamilyWords)})");
+                families.Add(GearGrammar.MotifFamily.Border);
+            }
+            Layer(motifLayers, m, row, "motifRows." + m);
+        }
+
+        foreach (var dup in fields.Concat(motifs).GroupBy(w => w, StringComparer.Ordinal).Where(g => g.Count() > 1))
+            errors.Add($"'{dup.Key}' is named twice in patterns and motifs: one code space names each word once");
+        layers.AddRange(motifLayers);
+        if (layers.Count > DetailAtlas.MaxLayers)
+            errors.Add($"the detail atlas would hold {layers.Count} layers, past its {DetailAtlas.MaxLayers} " +
+                       $"({DetailAtlas.MaxLayers} x {DetailAtlas.BytesPerLayer} B, DetailAtlas.MaxLayers): a wider atlas is a recorded decision, never a row");
+        if (errors.Count > 0)
+            throw new InvalidDataException($"[details] {source}: the pattern vocabulary will not read ({errors.Count} error(s)):\n  " + string.Join("\n  ", errors));
+        return new PatternVocabulary
+        {
+            FieldPatterns = fields,
+            Motifs = motifs,
+            MotifFamilies = families,
+            LayerIds = layers.Select(l => l.Id).ToArray(),
+            LayerCells = layers.Select(l => l.Cell).ToArray(),
+            Source = source,
+        };
     }
 }

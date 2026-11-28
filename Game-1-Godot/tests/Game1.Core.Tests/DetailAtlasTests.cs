@@ -1,5 +1,8 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
 using Game1.Core.Looks;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Game1.Core.Tests;
 
@@ -19,11 +22,20 @@ namespace Game1.Core.Tests;
 ///   * each layer is a picture, not a blank: a full height range, a slope energy, and the mail layers' true cavities;
 ///     riveted and butted mail differ (the closure is drawn), and no two layers are one;
 ///   * the law: the tail of an atlas pattern comes from its 1x1 mip, an analytic pattern's from its contrast, plain's is
-///     (1, 0); SlopeVarianceOf is 1 - L^2; ToksvigRoughness is the identity at zero variance, monotone and capped at 1.
+///     (1, 0); SlopeVarianceOf is 1 - L^2; ToksvigRoughness is the identity at zero variance, monotone and capped at 1;
+///   * F4b (patterns as rows): the layer list is gear-details.json's rows, the 21 built-in layers lead it byte-equal, the
+///     atlas is pinned at 48 layers in the source, and every CELL layer (the shipped cell rows, whatever they are, and two
+///     test-local fixtures that pin the parametric generator by golden) passes the cell gate: a figure on a ground that
+///     still reads at the mip where its period draws fully, and repeats by its cell. No case names a shipped cell row, so
+///     a new brocade or mon is rows with no test edit.
 /// </summary>
 public class DetailAtlasTests
 {
     private static readonly Lazy<byte[][]> Atlas = new(() => DetailAtlas.Build(DetailAtlas.Version));
+
+    private readonly ITestOutputHelper _out;
+
+    public DetailAtlasTests(ITestOutputHelper output) => _out = output;
 
     /// <summary>The goldens, one per layer in layer order, typed from a separate process's build (F2d, 2026-10-13).</summary>
     private static readonly (string Id, ulong Hash)[] Goldens =
@@ -37,6 +49,8 @@ public class DetailAtlasTests
         ("diaper", 0x32C0FDE37B252892), ("foliate", 0x08ADC5B8DD27F6F3), ("damask", 0xFBDFA13145E2BADE),
     ];
 
+    /// <summary>The hash of the 21 built-in layers in order (DetailAtlas.Hash's law): the whole atlas's golden before F4b,
+    /// so it still is the atlas's first 21 layers' after it, byte for byte.</summary>
     private const ulong AtlasGolden = 0xF6283CC13FAFA746;
 
     [Fact]
@@ -49,18 +63,47 @@ public class DetailAtlasTests
         // The concatenated chain ends exactly at the 1x1 mip's four bytes (the layout Image.CreateFromData reads).
         Assert.Equal(DetailAtlas.BytesPerLayer, DetailAtlas.MipOffset(DetailAtlas.MipLevels - 1) + 4);
         Assert.Equal(DetailAtlas.LayerIds.Count, DetailAtlas.PeriodTexels.Count);
+        Assert.Equal(DetailAtlas.LayerIds.Count, DetailAtlas.ElementKinds.Count);
     }
 
+    /// <summary>
+    /// The 21 layers the atlas draws with its own generators are byte-equal to F2d's goldens and lead the layer list in
+    /// their order (F4b's done-when: "the 21 existing layers are byte-equal"). F4b made the layer list DATA (gear-details.json
+    /// rows), so a cell row the file appends is a 22nd layer and never moves these: the test names no appended id, which is
+    /// what lets a new motif be rows only. Mutation (records): moving a generator constant names its layer; reordering two
+    /// shipped atlas rows, or putting a new atlas row before the motifs' end, fails the order.
+    /// </summary>
     [Fact]
     public void EveryLayerHasItsGoldenHash()
     {
         var atlas = Atlas.Value;
-        Assert.Equal(Goldens.Select(g => g.Id), DetailAtlas.LayerIds);
+        Assert.Equal(Goldens.Select(g => g.Id), DetailAtlas.LayerIds.Take(Goldens.Length));
+        Assert.Equal(Goldens.Select(g => g.Id), DetailAtlas.BuiltInLayerIds);
         var wrong = Goldens.Select((g, i) => (g.Id, Want: g.Hash, Got: DetailAtlas.LayerHash(atlas[i])))
                            .Where(r => r.Want != r.Got)
                            .Select(r => $"{r.Id}: golden 0x{r.Want:X16}, built 0x{r.Got:X16}").ToArray();
         Assert.True(wrong.Length == 0, "layers moved:\n" + string.Join("\n", wrong));
-        Assert.Equal(AtlasGolden, DetailAtlas.Hash(atlas));
+        Assert.Equal(AtlasGolden, DetailAtlas.Hash(atlas.Take(Goldens.Length).ToArray()));
+        // Every layer after them is a cell row: the parametric generator's, never a 22nd C# generator.
+        var vocab = PatternVocabulary.Shipped;
+        for (var i = Goldens.Length; i < vocab.LayerIds.Count; i++)
+            Assert.True(vocab.LayerCells[i] is not null, $"{vocab.LayerIds[i]}: an appended layer is a cell row");
+    }
+
+    /// <summary>
+    /// F4b's source test: the atlas is pinned at 48 layers x 349,524 B = 16,777,152 B (16.8 MB of VRAM with every mip;
+    /// PLAN section 6's risk row), in the source text as well as by value, so widening it is an edit a review sees, never a
+    /// drive-by. A 49th layer is refused loudly by the vocabulary (PatternRowsTests.AFortyNinthLayerIsRefusedLoudly).
+    /// </summary>
+    [Fact]
+    public void TheAtlasIsPinnedAtFortyEightLayers()
+    {
+        Assert.Equal(48, DetailAtlas.MaxLayers);
+        Assert.Equal(349_524, DetailAtlas.BytesPerLayer);
+        Assert.Equal(16_777_152L, (long)DetailAtlas.MaxLayers * DetailAtlas.BytesPerLayer);
+        var src = File.ReadAllText(Path.Combine(HeldGlobAudit.FindSourceRoot(), "src", "Game1.Core", "Looks", "Details", "DetailAtlas.cs"));
+        Assert.Contains("public const int MaxLayers = 48;", src, StringComparison.Ordinal);
+        Assert.True(DetailAtlas.LayerIds.Count <= DetailAtlas.MaxLayers);
     }
 
     [Fact]
@@ -266,5 +309,208 @@ public class DetailAtlasTests
         Assert.True(DetailAtlas.ToksvigRoughness(0.3f, 0.02f) < DetailAtlas.ToksvigRoughness(0.5f, 0.02f));
         // The worked number: mail at 0.45 with its tail reads rougher at range, never a mirror.
         Assert.Equal(MathF.Sqrt(MathF.Sqrt(0.45f * 0.45f * 0.45f * 0.45f + 0.04f)), DetailAtlas.ToksvigRoughness(0.45f, 0.04f));
+    }
+
+    // ---- F4b: the parametric cellular generator ---------------------------------------------------------------------
+    //
+    // Two FIXTURE cells (test-local rows, never shipped) cover all six shapes, both reliefs, the stagger, the jitter and the
+    // turn, so the generator is pinned by its own goldens whatever the shipped file holds: a designer adding or tuning a
+    // cell row in gear-details.json edits no test (the drill's empty *.cs diff), while a moved generator constant still
+    // names itself here. The shipped cell rows are held by the data-driven gates below (read, repeat, equal to the atlas).
+
+    /// <summary>The fixture cells as rows of the one reader (PatternCells.Read), by id.</summary>
+    private static readonly (string Id, string Json)[] FixtureCells =
+    [
+        ("fixture.raised", """
+            { "texels": [32, 16], "stagger": 0.5, "jitter": 0.08, "relief": "raised", "ground": 0.35, "line": 0.8,
+              "figures": [ { "shape": "rosette", "r": 0.3, "lobes": 6, "lobeDepth": 0.4, "inner": 0.25 },
+                           { "shape": "disc", "r": 0.06 },
+                           { "shape": "lozenge", "r": 0.12, "width": 0.5, "at": [0, 0], "turn": 30 } ] }
+            """),
+        ("fixture.carved", """
+            { "texels": [64, 64], "relief": "carved", "line": 1.5,
+              "figures": [ { "shape": "ring", "r": 0.45, "inner": 0.85 },
+                           { "shape": "cross", "r": 0.3, "width": 0.18, "turn": 45 },
+                           { "shape": "scale", "r": 0.15, "width": 0.3, "at": [0.5, 0.75] } ] }
+            """),
+    ];
+
+    /// <summary>The fixture layers' goldens, typed from a separate process's build (F4b, 2026-11-19).</summary>
+    private static readonly (string Id, ulong Hash)[] FixtureGoldens =
+    [
+        ("fixture.raised", 0xEF58BB755183AE6A), ("fixture.carved", 0x80B5B9AEA89ADBB5),
+    ];
+
+    private static CellPattern Fixture(string id)
+        => PatternCells.Read(id, JsonNode.Parse(FixtureCells.Single(f => f.Id == id).Json), "fixture");
+
+    private static readonly Lazy<(string Id, CellPattern Cell, byte[] Layer)[]> FixtureLayers =
+        new(() => FixtureCells.Select(f => (f.Id, Fixture(f.Id), DetailAtlas.BuildCellLayer(Fixture(f.Id)))).ToArray());
+
+    /// <summary>Every cellular layer there is to judge: the shipped cell rows (from the vocabulary, whatever they are) and
+    /// the two fixtures.</summary>
+    private static IEnumerable<(string Id, CellPattern Cell, byte[] Layer)> CellLayers()
+    {
+        var vocab = PatternVocabulary.Shipped;
+        for (var i = 0; i < vocab.LayerIds.Count; i++)
+            if (vocab.LayerCells[i] is { } cell) yield return (vocab.LayerIds[i], cell, Atlas.Value[i]);
+        foreach (var f in FixtureLayers.Value) yield return f;
+    }
+
+    [Fact]
+    public void TheCellGeneratorHasItsGoldenHashes()
+    {
+        var got = FixtureLayers.Value.Select(f => (f.Id, Hash: DetailAtlas.LayerHash(f.Layer))).ToArray();
+        foreach (var (id, h) in got) _out.WriteLine($"[cellgolden] {id} 0x{h:X16}");
+        var wrong = FixtureGoldens.Zip(got).Where(p => p.First.Hash != p.Second.Hash)
+                                  .Select(p => $"{p.First.Id}: golden 0x{p.First.Hash:X16}, built 0x{p.Second.Hash:X16}").ToArray();
+        Assert.True(wrong.Length == 0, "the cell generator moved:\n" + string.Join("\n", wrong));
+        // A second build of one cell is the same bytes (no state, no clock), and a shipped cell row's layer is exactly what
+        // BuildCellLayer draws for it: one generator, one path.
+        Assert.True(DetailAtlas.BuildCellLayer(Fixture("fixture.raised")).AsSpan().SequenceEqual(FixtureLayers.Value[0].Layer));
+        var vocab = PatternVocabulary.Shipped;
+        for (var i = 0; i < vocab.LayerIds.Count; i++)
+            if (vocab.LayerCells[i] is { } cell)
+                Assert.True(DetailAtlas.BuildCellLayer(cell).AsSpan().SequenceEqual(Atlas.Value[i]), vocab.LayerIds[i]);
+    }
+
+    /// <summary>
+    /// THE CELL GATE (F4b; delta section 2: a text gate, its thresholds fixed in PROGRESS.md before the first measure): every
+    /// cellular layer is a FIGURE ON A GROUND that still reads where its period draws fully. At mip 0: a height range of at
+    /// least 48 and a slope energy above 0.02 (the bars every layer meets), and a figure share (the mask's mean) of 0.15-0.75,
+    /// so both the ground and the figure are there for their colour roles. At the mip where one cell has shrunk to the
+    /// depthsByPx <c>inkFullPeriodPx</c> footprint (the distance at which an INK pattern is drawn in full, from gear-details.json),
+    /// the mask's and the height's spread keep at least 0.5 and 0.4 of their mip-0 spread: the figure has not dissolved into
+    /// its mean where the INK law still promises it. This is the "draws at eye8" read as numbers: eye8 samples a layer at the
+    /// mip its record's period and the pixel footprint select, and from that footprint on the pattern fades by law.
+    /// </summary>
+    [Fact]
+    public void EveryCellularLayerReadsWhereItsPeriodDrawsFully()
+    {
+        var full = InkFullPeriodPx();
+        var bad = new List<string>();
+        foreach (var (id, cell, layer) in CellLayers())
+        {
+            var (line, pass) = CellGate(id, cell, layer, full);
+            _out.WriteLine(line);
+            if (!pass) bad.Add(line);
+        }
+        Assert.True(bad.Count == 0, "cellular layers outside the gate:\n" + string.Join("\n", bad));
+    }
+
+    private static double InkFullPeriodPx() => GearDetailsConfig.Load(LookConfigTests.Root).Config!.Depths.InkFullPeriodPx;
+
+    /// <summary>The cell gate on one layer: its printed line and whether every bar holds (the thresholds above, fixed
+    /// before F4b's first measure; one predicate, so the negative cases below judge exactly what the gate judges).</summary>
+    private static (string Line, bool Pass) CellGate(string id, CellPattern cell, byte[] layer, double full)
+    {
+        var k = 0;
+        while (k + 1 < DetailAtlas.MipLevels && (cell.U >> (k + 1)) >= full) k++;
+        var (h0, m0, share, lo, hi) = Spread(layer, 0);
+        var (hk, mk, _, _, _) = Spread(layer, k);
+        var energy = DetailAtlas.SlopeEnergy(layer).Energy;
+        var line = string.Create(CultureInfo.InvariantCulture,
+            $"[cellgate] {id} U={cell.U} V={cell.V} height {lo}-{hi} energy {energy:F3} figure share {share:F3}; mip {k} (cell {cell.U >> k} texels, inkFullPeriodPx {full}): mask spread {mk / m0:F3} of mip 0, height spread {hk / h0:F3}");
+        var pass = hi - lo >= 48 && energy > 0.02 && share is >= 0.15 and <= 0.75 && mk >= 0.5 * m0 && hk >= 0.4 * h0;
+        return (line, pass);
+    }
+
+    /// <summary>
+    /// F4b-fix (review minor): both new gates are shown able to fail, on cells built for it, so a green gate is a reading
+    /// and not a tautology. The cell gate refuses a disc of radius 0.05 (a figure share far under its 0.15 floor: a speck
+    /// on a ground, no figure for a colour role to bind). The repeat check refuses a staggered cell judged by one row
+    /// (U, RowStep) instead of its true period (U, 2 x RowStep): the half-cell shift is a seam it must see.
+    /// </summary>
+    [Fact]
+    public void TheCellGatesRefuseALayerBuiltToFailThem()
+    {
+        var speck = PatternCells.Read("negative.speck", JsonNode.Parse("""
+            { "texels": [32, 32], "relief": "raised", "figures": [ { "shape": "disc", "r": 0.05 } ] }
+            """), "negative");
+        var (line, pass) = CellGate("negative.speck", speck, DetailAtlas.BuildCellLayer(speck), InkFullPeriodPx());
+        _out.WriteLine(line);
+        Assert.False(pass, "a speck of a figure passed the cell gate: " + line);
+        Assert.True(Spread(DetailAtlas.BuildCellLayer(speck), 0).Share < 0.15, line);
+
+        var staggered = PatternCells.Read("negative.stagger", JsonNode.Parse("""
+            { "texels": [32, 32], "stagger": 0.5, "relief": "raised", "figures": [ { "shape": "disc", "r": 0.3 } ] }
+            """), "negative");
+        Assert.Equal(0, staggered.Jitter);
+        Assert.Equal(2 * staggered.RowStep, staggered.V);
+        var layer = DetailAtlas.BuildCellLayer(staggered);
+        var (offTrue, worstTrue) = RepeatDiff(layer, staggered.U, staggered.V);
+        var (offRow, worstRow) = RepeatDiff(layer, staggered.U, staggered.RowStep);
+        _out.WriteLine($"[cellrepeat] negative.stagger by ({staggered.U}, {staggered.V}): {offTrue} differ, worst {worstTrue}; by one row ({staggered.U}, {staggered.RowStep}): {offRow} differ, worst {worstRow}");
+        Assert.True(RepeatHolds(offTrue, worstTrue), "the staggered cell does not repeat by its true period");
+        Assert.False(RepeatHolds(offRow, worstRow), "the repeat check passed a staggered cell judged by one row");
+    }
+
+    /// <summary>The spread (standard deviation, bytes) of the height (B) and the mask (A) over mip <paramref name="k"/>,
+    /// the mask's mean as a share of 255, and mip 0's height range.</summary>
+    private static (double Height, double Mask, double Share, int Lo, int Hi) Spread(byte[] layer, int k)
+    {
+        var size = DetailAtlas.Size >> k;
+        var off = DetailAtlas.MipOffset(k);
+        double sh = 0, shh = 0, sm = 0, smm = 0;
+        int lo = 255, hi = 0, n = size * size;
+        for (var t = 0; t < n; t++)
+        {
+            double h = layer[off + 4 * t + 2], m = layer[off + 4 * t + 3];
+            sh += h; shh += h * h; sm += m; smm += m * m;
+            lo = Math.Min(lo, (int)h);
+            hi = Math.Max(hi, (int)h);
+        }
+        double mh = sh / n, mm = sm / n;
+        return (Math.Sqrt(Math.Max(0, shh / n - mh * mh)), Math.Sqrt(Math.Max(0, smm / n - mm * mm)), mm / 255, lo, hi);
+    }
+
+    /// <summary>A cellular layer with no jitter repeats exactly by its cell (U, V): the lattice and its stagger wrap by the
+    /// tile, so a wrong period would draw a seam where the shader wraps it. Data-driven over the shipped cell rows and the
+    /// fixtures (a jittered layer wraps by the tile instead, which its cells' wrapped hash makes seamless).</summary>
+    [Fact]
+    public void EveryCellularLayerWithoutJitterRepeatsByItsCell()
+    {
+        foreach (var (id, cell, layer) in CellLayers())
+        {
+            if (cell.Jitter != 0) continue;
+            var (off, worst) = RepeatDiff(layer, cell.U, cell.V);
+            _out.WriteLine($"[cellrepeat] {id} by ({cell.U}, {cell.V}): {off} channel bytes differ, worst {worst}");
+            Assert.True(RepeatHolds(off, worst), $"{id}: {off} channel bytes differ under its repeat, worst {worst}");
+        }
+    }
+
+    /// <summary>How many mip-0 channel bytes differ from the byte (<paramref name="du"/>, <paramref name="dv"/>) texels on
+    /// (wrapped by the tile), and the worst difference.</summary>
+    private static (int Off, int Worst) RepeatDiff(byte[] layer, int du, int dv)
+    {
+        int worst = 0, off = 0;
+        for (var y = 0; y < DetailAtlas.Size; y++)
+            for (var x = 0; x < DetailAtlas.Size; x++)
+                for (var c = 0; c < 4; c++)
+                {
+                    var d = Math.Abs(layer[4 * (y * DetailAtlas.Size + x) + c]
+                                     - layer[4 * (((y + dv) % DetailAtlas.Size) * DetailAtlas.Size + (x + du) % DetailAtlas.Size) + c]);
+                    worst = Math.Max(worst, d);
+                    if (d != 0) off++;
+                }
+        return (off, worst);
+    }
+
+    /// <summary>The repeat bar: at most one step of rounding in at most 64 channel bytes of the tile.</summary>
+    private static bool RepeatHolds(int off, int worst) => worst <= 1 && off <= 64;
+
+    /// <summary>The generator's one trigonometric call is a fixed polynomial: equal to the platform's within 1e-14 over a
+    /// full sweep, exact at zero (an unturned figure never meets it), and the same double whatever the call order.</summary>
+    [Fact]
+    public void TheTurnIsAFixedPolynomial()
+    {
+        Assert.Equal((1.0, 0.0), DetailAtlas.CosSinDegrees(0));
+        for (var d = -360.0; d <= 360.0; d += 7.5)
+        {
+            var (c, s) = DetailAtlas.CosSinDegrees(d);
+            Assert.InRange(c - Math.Cos(d * Math.PI / 180), -1e-14, 1e-14);
+            Assert.InRange(s - Math.Sin(d * Math.PI / 180), -1e-14, 1e-14);
+        }
+        Assert.Equal(DetailAtlas.CosSinDegrees(30), DetailAtlas.CosSinDegrees(390));
     }
 }
