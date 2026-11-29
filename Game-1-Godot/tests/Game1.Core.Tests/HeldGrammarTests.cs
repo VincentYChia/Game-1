@@ -679,6 +679,19 @@ internal static class HeldKit
 
     public static VisualRows Rows => GameEquipment.Rows.Value;
 
+    /// <summary>The placed device chassis (weapon-models.json chassis.device, IT9d): the turrets' template. The shared kit
+    /// names it, so T61's route words (<see cref="FormsWithNoWord"/>) and the device drill read one name and the kit never
+    /// depends on a drill file.</summary>
+    public const string DeviceChassis = "device";
+
+    /// <summary>The shipped material records (the placeable devices among them), loaded once for every T61 call.</summary>
+    private static readonly Lazy<MaterialDatabase> ShippedMaterials = new(() =>
+    {
+        var db = new MaterialDatabase();
+        db.LoadFromFiles(LookTestKit.Root);
+        return db;
+    });
+
     /// <summary>The shipped material palette (the finish's shading class, WE1-fix).</summary>
     public static MaterialPaletteConfig Palette => LookTestKit.Shipped.Value.Palette;
 
@@ -754,12 +767,17 @@ internal static class HeldKit
 
     /// <summary>The non-latent forms that name no word of their class's maps and declare no presentation class (T61).
     /// IT7: a station template's map is station-looks.json's subtype routes (the placed chassis is routed there, never by
-    /// the held maps), so its words join the maps.</summary>
+    /// the held maps), so its words join the maps. IT9d: a placed device's class is its content record's type (or a
+    /// class word among its tags) and its form the record's subtype (the device drill's route), so the subtype words the
+    /// shipped device records carry join the maps: a device form whose word no shipped device carries stays red.</summary>
     public static IReadOnlyList<string> FormsWithNoWord(WeaponPartsConfig parts)
     {
         var gear = LookTestKit.Shipped.Value.Gear;
         var stations = StationLooksConfig.Load(LookTestKit.Root).Config?.Subtypes ?? new Dictionary<string, string>();
-        var maps = WeaponClass.WordMap.Concat(gear.ShieldSubtypes).Concat(gear.ToolSubtypes).Concat(stations).ToArray();
+        var devices = ShippedMaterials.Value.Materials.Values
+            .Where(m => m.Category == "device" && m.ItemSubtype.Length > 0 && parts.ClassOf(m.ItemType) is { Chassis: DeviceChassis })
+            .Select(m => new KeyValuePair<string, string>(m.ItemSubtype, m.ItemType));
+        var maps = WeaponClass.WordMap.Concat(gear.ShieldSubtypes).Concat(gear.ToolSubtypes).Concat(stations).Concat(devices).ToArray();
         return parts.Files.SelectMany(f => f.Forms)
             .Where(f => parts.ClassOf(f.Class) is not { Presentation: true }
                         && !f.Words.Any(w => maps.Any(kv => kv.Key == w && kv.Value == f.Class)))

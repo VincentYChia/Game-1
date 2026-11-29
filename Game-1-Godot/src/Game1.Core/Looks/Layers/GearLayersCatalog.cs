@@ -376,7 +376,7 @@ public sealed class GearLayersCatalog : IGearLayers
     {
         LayersVersion = c.LayersVersion, Strata = strata, Layering = c.Layering, Regions = c.Regions, Groups = c.Groups,
         Kinds = c.Kinds, Assets = c.Assets, Outfits = c.Outfits, Fit = fit, Hide = c.Hide, Budgets = c.Budgets,
-        Props = c.Props, HolsterWear = c.HolsterWear, Files = c.Files,
+        Props = c.Props, HolsterWear = c.HolsterWear, Files = c.Files, Bulk = c.Bulk,
     };
 }
 
@@ -470,8 +470,32 @@ public static class GearLayersLint
             n.AddRange(IdiomBindings(cfg, details));
             n.AddRange(TagRows(details));
             n.AddRange(KitLadder(details));
+            n.AddRange(OverrideLadder(cfg, details));
         }
         return n;
+    }
+
+    // ---- row W6: no absolute thickness literal -------------------------------------------------------------------------
+
+    /// <summary>
+    /// ROW W6's lint ("no absolute thickness literal; overrides counted as relative rows", PLAN section 6): every
+    /// thickness literal of the layer files is a fraction of its host radius (<see cref="BulkRow"/>), so one armor row and
+    /// one radius re-scale every layer they reach. A file with no <c>bulk</c> block is one line (all its literals are
+    /// plan units); otherwise each plain number the unit pass found in a thickness key is one line naming its path (an
+    /// outfit's override among them: an override is a relative row of its archetype, never a second plan number).
+    ///
+    /// WHY THE TESTS RUN IT, NOT THE LOAD. A plain number is still READ correctly (plan units, as written), so it is a
+    /// breach of the method, never a misread: the frozen fixtures (gear-layers-toy.json) and the probes that paste plan
+    /// numbers into a copy of the shipped file (review3's thin settings) must keep loading with no notice, while the
+    /// shipped files are held to none by the test that calls this (RelativeBulkTests), as <see cref="Coverage"/> is.
+    /// </summary>
+    public static IReadOnlyList<string> AbsoluteBulk(GearLayersConfig cfg)
+    {
+        ArgumentNullException.ThrowIfNull(cfg);
+        if (cfg.Bulk is not { } bulk)
+            return [$"{GearLayersConfig.LayersFile}: no {BulkUnits.Key} block, so every thickness literal is an absolute plan number (row W6: each is a fraction of its host radius)"];
+        return bulk.Absolute.Select(path => (path.Contains(' ') ? path : $"{GearLayersConfig.LayersFile} {path}") +
+                                            ": an absolute thickness literal; write it as a fraction of its host radius (<f>r, row W6)").ToList();
     }
 
     // ---- K1: keep-outs that can fail (request AR4h-2) --------------------------------------------------------------
@@ -961,7 +985,9 @@ public static class GearLayersLint
     /// T48 (a), the data half of R3b: across steps 2-4 no thickness source of a worn asset changes (a step's <c>set</c>
     /// carrying a <see cref="ThicknessKeys"/> key is red: "a delta grown at step 3", "a tier relief bump"); a step never
     /// adds a second tier of a hang already hung from the same hanger ("an added standoff tier at step 3"); and an
-    /// added <c>drape</c> stands at 0.002 with a thickness at most <c>deltaMin</c>. The sampled half (the outermost
+    /// added <c>drape</c> stands at its kind row's standoff (<c>kinds.drape.standoff</c>, 0.002 as shipped; row W6: the lint
+    /// reads its floor from the config, so the one armor row that thins the drape thins what it is judged against) with a
+    /// thickness at most <c>deltaMin</c>. The sampled half (the outermost
     /// t_eff over each step-1 region) is the composer's and runs at AR4h and AR7b.
     /// </summary>
     public static IReadOnlyList<string> TierIsQuality(GearLayersConfig cfg)
@@ -1001,8 +1027,9 @@ public static class GearLayersLint
                     {
                         var standoff = (e.Overrides["standoff"] ?? a.Geometry["standoff"] ?? cfg.Kinds.GetValueOrDefault("drape")?["standoff"]) is JsonValue sv ? sv.GetValue<double>() : double.NaN;
                         var thick = (e.Overrides["thick"] ?? a.Geometry["thick"]) is JsonValue tv ? tv.GetValue<double>() : 0;
-                        if (!(Math.Abs(standoff - 0.002) <= 1e-9) || thick > cfg.Layering.DeltaMin + 1e-9)
-                            n.Add(Fmt($"{sp}.add {e.Asset}: an added drape stands at 0.002 and is at most deltaMin thick (R3b; T48 a)"));
+                        var kindStandoff = cfg.Kinds.GetValueOrDefault("drape")?["standoff"] is JsonValue kv ? kv.GetValue<double>() : double.NaN;
+                        if (!(Math.Abs(standoff - kindStandoff) <= 1e-9) || thick > cfg.Layering.DeltaMin + 1e-9)
+                            n.Add(Fmt($"{sp}.add {e.Asset}: an added drape stands at {kindStandoff} (the drape kind's standoff) and is at most deltaMin thick (R3b; T48 a)"));
                     }
                 }
             }
@@ -1013,22 +1040,74 @@ public static class GearLayersLint
     // ---- T49: the kit ladder -------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// T49's kit half ("the kit prefix law", spec 3.8.10): for every idiom and every edge class it dresses, its kit's
-    /// module multiset at tier t is contained in tier t+1's, and is strictly larger from T1 to T2 and from T2 to T3 (T4
-    /// adds the signature). Containment holds by the call's shape (a call enters at its <c>from</c> and stays; it may
-    /// change only its own variant by a rung), so the lint checks what data can break: the strict growth.
+    /// T49's kit half, "NEVER LESS ELABORATE" (row W6; PROPOSAL rev 2 4.3: "T49 relaxed to never less elaborate"): for every
+    /// idiom and every edge class it dresses, its kit's module multiset at tier t+1 CONTAINS tier t's (a module may change
+    /// form only by a variant rung of its own call, spec 3.8.10), so a higher tier never drops what a lower one drew. An
+    /// equal multiset is accepted: a one-tier kit (the meander trim, black at every tier) reads its tier in FINISH, through
+    /// the modifier stack's tier rows (polish, crispness, glimmer, the cut-line rung), which is the method's tier channel;
+    /// the old "strictly larger to T3" made such a kit a load notice and pushed tier back into added geometry
+    /// (review3/modularity/logs/run1.log: a.edge.tosei refused).
+    /// THIS HALF IS A STRUCTURAL ASSERTION, NOT A DATA GATE (rv-S2.W6 finding 2): <see cref="KitAt"/> takes the calls whose
+    /// <c>from</c> is at or below the tier, so a kit's call set only grows with tier, and <see cref="Dropped"/> compares
+    /// module ids with the variant stripped, so no trim-kit row the schema can express makes this return a line. It stays
+    /// because it states the law next to the shape that makes it true: a schema change that lets a call LEAVE at a tier (a
+    /// "to" rung) would make it live, and Core's TierLadderTests pins it on the shipped library. The half data CAN break,
+    /// and the one that refuses, is <see cref="OverrideLadder"/>; the accept case is judged on the full load
+    /// (RelativeBulkTests.T49AcceptsAOneTierTrimKit reads <see cref="GearLayersCatalog.Create"/>'s notices).
     /// </summary>
     public static IReadOnlyList<string> KitLadder(GearDetailsConfig details)
     {
         var n = new List<string>();
         foreach (var (kitId, kit) in KitsOfIdioms(details))
+            for (var t = GearGrammar.MinTier; t < GearGrammar.MaxTier; t++)
+                if (Dropped(KitAt(kit, t), KitAt(kit, t + 1)) is { Count: > 0 } lost)
+                    n.Add($"{OwnerFile(kit)} trimKits.{kitId}: its tier-{t + 1} kit drops {string.Join(", ", lost)} of tier {t}'s; a higher tier is never less elaborate (T49)");
+        return n;
+    }
+
+    /// <summary>
+    /// T49 on an outfit's <c>idiomOverrides</c> (row W6): the kit an edge class actually draws at each tier, the outfit's
+    /// override at the highest override tier at or below it (StrataPlacer.OverrideKit's rule) else its idiom's own, holds
+    /// every module the tier below drew. This is where a higher tier CAN be less elaborate in data: an override that
+    /// swaps a T4 rim to a kit without the T3 engrave and rivets ("a T3 kit that drops T2's roll", spec 11.4's named
+    /// mutation). An override that names no kit or an idiom the library lacks is T91's line, not this one.
+    /// </summary>
+    public static IReadOnlyList<string> OverrideLadder(GearLayersConfig cfg, GearDetailsConfig details)
+    {
+        var n = new List<string>();
+        foreach (var (o, p) in AllOutfits(cfg))
         {
-            var counts = Enumerable.Range(GearGrammar.MinTier, GearGrammar.MaxTier).Select(t => kit.Calls.Count(c => c.FromTier <= t)).ToArray();
-            for (var t = 1; t < 3; t++)
-                if (counts[t] <= counts[t - 1])
-                    n.Add($"{OwnerFile(kit)} trimKits.{kitId}: its tier-{t + 1} kit adds no module to tier {t}'s ({string.Join(", ", KitAt(kit, t + 1))}); each tier to T3 is strictly more elaborate (T49)");
+            if (o.IdiomOverrides.Count == 0) continue;
+            details.Idioms.TryGetValue(o.Idiom, out var idiom);
+            foreach (var (cls, byTier) in o.IdiomOverrides.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+            {
+                IReadOnlyList<string>? At(int t)
+                {
+                    string? kitId = null;
+                    foreach (var k in byTier.Keys.OrderBy(k => k))
+                        if (k <= t) kitId = byTier[k];
+                    kitId ??= idiom is not null && idiom.Edges.TryGetValue(cls, out var own) ? own : null;
+                    return kitId is not null && details.TrimKits.TryGetValue(kitId, out var kit) ? KitAt(kit, t) : kitId is null ? [] : null;
+                }
+                for (var t = GearGrammar.MinTier; t < GearGrammar.MaxTier; t++)
+                    if (At(t) is { } lo && At(t + 1) is { } hi && Dropped(lo, hi) is { Count: > 0 } lost)
+                        n.Add($"{p}.idiomOverrides.{cls}: at tier {t + 1} the edge draws {(hi.Count == 0 ? "nothing" : string.Join(", ", hi))}, dropping {string.Join(", ", lost)} of tier {t}'s; a higher tier is never less elaborate (T49)");
+            }
         }
         return n;
+    }
+
+    /// <summary>The modules of <paramref name="lower"/> that <paramref name="higher"/> lacks, by module id and count (a
+    /// variant change inside a call is a change of form, never a drop), in the lower kit's order.</summary>
+    internal static List<string> Dropped(IReadOnlyList<string> lower, IReadOnlyList<string> higher)
+    {
+        static string Module(string word) => word[..word.LastIndexOf('.')];
+        var left = higher.Select(Module).GroupBy(m => m, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+        var lost = new List<string>();
+        foreach (var m in lower.Select(Module))
+            if (left.TryGetValue(m, out var c) && c > 0) left[m] = c - 1;
+            else lost.Add(m);
+        return lost;
     }
 
     /// <summary>A kit's module multiset at <paramref name="tier"/>, as <c>module.variant</c> words in call order.</summary>

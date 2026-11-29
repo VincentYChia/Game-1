@@ -25,9 +25,10 @@ public class WeaponPartsConfigTests
         Assert.Empty(w.Parts!.Notices);
         Assert.Empty(HeldGrammar.LintGrammar(w));
         Assert.Empty(HeldGrammar.LintLibrary(w, HeldKit.Details.Value, MaterialPaletteConfig.Load(LookTestKit.Root).Config));
-        // IT7 adds the placed chassis (the crafting stations' templates) after the five held ones, and IT8d the vessel
-        // chassis (weapon-parts-vessel.json, request IT8d-1) after it: a chassis is a DATA row (D132), listed in file order.
-        Assert.Equal(new[] { "bladed", "hafted", "pole", "limbed", "board", "station", "vessel" }, w.ChassisRows.Select(c => c.Id));
+        // IT7 adds the placed chassis (the crafting stations' templates) after the five held ones, IT8d the vessel
+        // chassis (weapon-parts-vessel.json, request IT8d-1) after it, and IT9d the placed device chassis (the turrets,
+        // weapon-parts-device.json, request IT9d-1) after that: a chassis is a DATA row (D132), listed in file order.
+        Assert.Equal(new[] { "bladed", "hafted", "pole", "limbed", "board", "station", "vessel", "device" }, w.ChassisRows.Select(c => c.Id));
         Assert.Equal(new HeldCellsV(0.004, 48, 4, 35), w.CellsV);
         Assert.Equal(new HeldHand(0.09, 0.01), w.Hand);
         var sword = w.Parts.ClassOf("sword_1h")!;

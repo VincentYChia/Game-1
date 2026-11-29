@@ -1,0 +1,112 @@
+{
+  "metadata": {
+    "chassis": "device",
+    "version": 1,
+    "created": "2026-11-28",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The placed device chassis of the held grammar (IT9d, the lab drill: a frost turret T3): the engineering devices' class rows - the turret first - their forms, and the part kinds with their interfaces, in normalised slot-box units (x of L, y of T, z of W). The chassis row is weapon-models.json chassis.device; the frame is IT7's placed frame (+X up, ground root).",
+    "owners": "IT9d (PLAN row IT9d). A new device is a class row, a form row per subtype word and its boxes here: rows only, no C#. Its element, tier and rarity are the modifier stack's rows, read from the item's own fields; nothing here names an item id.",
+    "degrade": "STRICT (CBS D20): the loader (WeaponPartsConfig, glob weapon-parts-*.json) refuses a broken file whole and the composed path is off for every held item, loudly (one warning), never a silent half-read device."
+  },
+  "why": "THE FRAME (weapon-models.json chassis.device): +X is UP, the device 'main' is the ground contact at x = 0, item y is the device's WIDTH and item z its DEPTH, its business face (the muzzle) at +z. Every kind is seated ON the anchor below or behind it (the seat rule puts a kind's lowest point on the line through its anchor at the anchor minus its seat). THE FOOTPRINT: each class's base box is its footprint in plan and its length is its height (base + housing + head), every other box sits inside them, and no box, kind or rung reads the tier, so the outline is one size from T1 to T4. TIER IS FINISH (the method): the bevel law turns soft edges at T1 into crisp ones at T4 on every slab (gear-details.json tiers.bevel); the chassis ladder adds the rim rung round the housing - a band at T2, its repeated rivets at T3, two framing beads at T4 - each a thin layer inside the outline, and the stack's tier.finish rows polish the roles. COLOUR ROLES, never fixed colours: body (the recipe's main metal) the housing and the head, second (the same material a ply darker) the base plate, haft (the colourway's wood) the bolt magazine, accentMetal the rim, emitter the crystal heart. The element is the item's own fields through the stack: element.film leans the film of every field, second and accentMetal surface toward the element's hue, element.emitter turns the emitter to it, and element.frost.gloss polishes the hard roles, so a frost turret is the turret class plus its tags, and a fire or a lightning turret is the same rows with another element word.",
+  "classes": {
+    "turret": {
+      "_why": "The turret (an engineering device whose JSON says type turret, with the class word turret in its metadata.tags): a square base plate on the ground, a round housing drum, a head turned to the front and the head's feed behind it, the emitter at its muzzle. Its subtype word picks the form (projectile: a bolt thrower). 0.92 tiles tall on a 0.80-tile footprint: a squat, broad mass that reads as a fixture, not a person, at the far rung. The base takes second, not the ground role base: base is a swatch with no surface family, which the held detail shader draws as the MISS magenta (request IT7-5).",
+      "standard": "projectile", "hands": 1, "attach": "main", "length": 0.92, "styles": 1, "distance": "outline",
+      "boxes": {
+        "base":    { "L": 0.10, "W": 0.80, "T": 0.80 },
+        "housing": { "L": 0.46, "W": 0.48, "T": 0.48 },
+        "head":    { "L": 0.36, "W": 0.60, "T": 0.64 },
+        "feed":    { "L": 0.16, "W": 0.18, "T": 0.30 },
+        "emitter": { "L": 0.10, "W": 0.10, "T": 0.10 },
+        "rim":     { "L": 0.05, "W": 0.40, "T": 0.40 }
+      },
+      "ladder": {},
+      "signature": [],
+      "surfaces": { "base": "second", "housing": "body", "head": "body", "feed": "haft", "emitter": "emitter", "rim": "accentMetal" }
+    }
+  },
+  "forms": {
+    "projectile": { "class": "turret", "factor": 1.00, "words": ["projectile"], "kinds": { "head": "crossbow", "feed": "magazine" } }
+  },
+  "latentForms": {},
+  "traits": {},
+  "kinds": {
+    "base.plain": {
+      "why": "The root of the device's overlap graph: one plate from the ground (x = 0, the main station) to the deck, the footprint in plan. Its edges soften at T1 and sharpen at T4 by the bevel law.",
+      "consumes": "point.main", "seat": 0,
+      "publishes": ["point.main", "point.deck"],
+      "anchors": { "point.main": [0, 0, 0], "point.deck": [1, 0, 0] },
+      "parts": [ { "id": "plate", "kind": "slab", "center": [0.5, 0, 0], "half": [0.5, 0.5, 0.5], "bevelLaw": 1.0 } ],
+      "elaboration": 1
+    },
+    "housing.drum": {
+      "why": "The housing: a round drum (superN 2) on the deck, sunk 0.004 into it, flaring at its foot and drawn in a little to its crown; it publishes the rim's line low on its side and the crown the head turns on.",
+      "consumes": "point.deck", "seat": 0.004,
+      "publishes": ["point.band", "point.crown"],
+      "anchors": { "point.band": [0.45, 0, 0], "point.crown": [1, 0, 0] },
+      "parts": [ { "id": "drum", "kind": "loft", "ctrl": [[0, 0, 0], [1, 0, 0]],
+                   "prof": [[0, 0.5, 0.5], [0.18, 0.40, 0.40], [1, 0.36, 0.36]], "caps": ["flat", "flat"], "superN": 2.0 } ],
+      "elaboration": 1
+    },
+    "head.block": {
+      "why": "The chassis's default head (a class whose form names no head of its own): a slab on the housing's crown, sunk 0.01 into it; its feed's mount on its back face and its muzzle on its front face, both at mid height.",
+      "consumes": "point.crown", "seat": 0.01,
+      "publishes": ["point.mount", "point.muzzle"],
+      "anchors": { "point.mount": [0.45, 0, -0.49], "point.muzzle": [0.5, 0, 0.49] },
+      "parts": [ { "id": "block", "kind": "slab", "center": [0.5, 0, 0], "half": [0.5, 0.5, 0.5], "bevelLaw": 0.5 } ],
+      "elaboration": 1
+    },
+    "head.crossbow": {
+      "why": "The projectile form's head, a bolt thrower: a body block set back on the crown, a barrel run forward from its front and a thin prod (the bow arms) across the barrel's front, the full width of the head box. Everything stays inside the head box, so the form adds no width or depth to the footprint. The mount is on the block's back face and the muzzle on the barrel's front face at its centre height.",
+      "consumes": "point.crown", "seat": 0.01,
+      "publishes": ["point.mount", "point.muzzle"],
+      "anchors": { "point.mount": [0.45, 0, -0.49], "point.muzzle": [0.55, 0, 0.49] },
+      "parts": [ { "id": "block", "kind": "slab", "center": [0.5, 0, -0.08], "half": [0.5, 0.30, 0.42], "bevelLaw": 0.5 },
+                 { "id": "barrel", "kind": "slab", "center": [0.55, 0, 0.36], "half": [0.10, 0.08, 0.14], "bevelLaw": 1.0 },
+                 { "id": "prod", "kind": "slab", "center": [0.55, 0, 0.40], "half": [0.05, 0.5, 0.04], "bevelLaw": 1.0 } ],
+      "elaboration": 1
+    },
+    "feed.magazine": {
+      "why": "The projectile form's feed: a bolt magazine standing on the head's back mount, straddling the back face (half of it inside the head), so it reads as the head's own box and never floats.",
+      "consumes": "point.mount", "seat": 0,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "box", "kind": "slab", "center": [0.5, 0, 0], "half": [0.5, 0.5, 0.5], "bevelLaw": 0.5 } ],
+      "elaboration": 1
+    },
+    "emitter.lens": {
+      "why": "The device's heart (the emitter colour role): a crystal lens at the muzzle, half sunk into the face it sits on. Its hue is the element's (element.emitter) and its value the recipe's crystal; it is present at every tier, because the emitter is what the device IS, not a finish rung.",
+      "consumes": "point.muzzle", "seat": "0.5L",
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "lens", "kind": "blob", "center": [0.5, 0, 0], "radii": [0.5, 0.5, 0.5] } ],
+      "elaboration": 1
+    },
+    "rim.band": {
+      "why": "T2 (tier as finish): a thin metal band round the housing on its rim line, 0.014 proud of the drum, inside the footprint.",
+      "consumes": "point.band", "seat": 0,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "band", "kind": "loft", "ctrl": [[0, 0, 0], [1, 0, 0]], "prof": [[0, 0.5, 0.5], [1, 0.5, 0.5]], "caps": ["flat", "flat"], "superN": 2.0 } ],
+      "elaboration": 2
+    },
+    "rim.studded": {
+      "why": "T3 (tier as finish): the band and its repeated rivets (the rim-repeat purpose of the shared slot table), one rivet head on the band's face echoed eight times about the item axis (the kind's origin is on the axis, so the echo turns round the drum; W equals T on the rim box), each half sunk into the band.",
+      "consumes": "point.band", "seat": 0,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "band", "kind": "loft", "ctrl": [[0, 0, 0], [1, 0, 0]], "prof": [[0, 0.5, 0.5], [1, 0.5, 0.5]], "caps": ["flat", "flat"], "superN": 2.0 },
+                 { "id": "rivet", "kind": "blob", "center": [0.5, 0.5, 0], "radii": [0.35, 0.07, 0.07] } ],
+      "echo": { "parts": ["rivet"], "count": 8 },
+      "elaboration": 3
+    },
+    "rim.gilt": {
+      "why": "T4 (tier as finish): the studded band framed by two thin beads at its top and bottom edges, 0.004 proud of the band: an elaborated edge, not a thicker one.",
+      "consumes": "point.band", "seat": 0,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "band", "kind": "loft", "ctrl": [[0, 0, 0], [1, 0, 0]], "prof": [[0, 0.5, 0.5], [1, 0.5, 0.5]], "caps": ["flat", "flat"], "superN": 2.0 },
+                 { "id": "rivet", "kind": "blob", "center": [0.5, 0.5, 0], "radii": [0.35, 0.07, 0.07] },
+                 { "id": "bead.lo", "kind": "loft", "ctrl": [[0, 0, 0], [0.18, 0, 0]], "prof": [[0, 0.51, 0.51], [1, 0.51, 0.51]], "caps": ["flat", "flat"], "superN": 2.0 },
+                 { "id": "bead.hi", "kind": "loft", "ctrl": [[0.82, 0, 0], [1, 0, 0]], "prof": [[0, 0.51, 0.51], [1, 0.51, 0.51]], "caps": ["flat", "flat"], "superN": 2.0 } ],
+      "echo": { "parts": ["rivet"], "count": 8 },
+      "elaboration": 4
+    }
+  },
+  "props": {}
+}

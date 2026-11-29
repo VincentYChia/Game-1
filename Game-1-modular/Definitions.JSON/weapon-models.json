@@ -636,6 +636,25 @@
       },
       "details": [],
       "firstPerson": { "show": ["point.mouth", "ring.neck"], "hide": [] }
+    },
+    "device": {
+      "why": "IT9d (PLAN row IT9d; PLAN 5's engineering devices row: 'a device chassis with a ground root (base, housing, head, emitter, feed, rim repeats)'): the PLACED chassis of the engineering devices that stand in the world (the turrets first; weapon-parts-device.json), on the held grammar in IT7's placed frame: +X is UP and the root is the GROUND (the device 'main' is the ground contact at x = 0), item y is the device's width and item z its depth, its business face (the muzzle) at +z. Each class's base box is its footprint in plan and its length its height; no box, kind or rung reads the tier, so the outline (and the collision box the placement consumer will read) is one size from T1 to T4. Nothing scales with tier (no business end): tier is FINISH - the bevel law's soft edges at T1 and crisp ones at T4, and the rim rung round the housing: a metal band at T2, the band with its repeated rivets at T3 (the shared rim-repeat purpose, so a density row reaches it), the band framed by two beads at T4 - every rung a thin layer inside the outline, never bulk. The element reads in the colour roles' film and the emitter's hue through the modifier stack's element rows (visual-modifiers-elements.json), never in a row here.",
+      "stations": ["main", "deck", "band", "crown", "mount", "muzzle"],
+      "slots": ["base", "housing", "head", "feed", "emitter", "rim"],
+      "mountOrder": ["base", "housing", "head", "feed", "emitter", "rim"],
+      "layers": { "core": ["base", "housing", "head"], "fittings": ["feed", "emitter"], "bindings": ["rim"] },
+      "root": { "anchor": "point.main", "x": 0 },
+      "cartouche": { "part": "housing", "s": [0.40, 0.60], "R": 0.050 },
+      "ladder": {
+        "base": ["plain", "plain", "plain", "plain"],
+        "housing": ["drum", "drum", "drum", "drum"],
+        "head": ["block", "block", "block", "block"],
+        "feed": ["none", "none", "none", "none"],
+        "emitter": ["lens", "lens", "lens", "lens"],
+        "rim": ["none", "band", "studded", "gilt"]
+      },
+      "details": [],
+      "firstPerson": { "show": [], "hide": [] }
     }
   },
   "signs": {

@@ -8,20 +8,23 @@ namespace Game1.Core.Tests;
 /// <summary>
 /// T49, the Core half: density and elaboration per tier (PEOPLE_AND_GEAR_BUILD_SPEC revision 4, 3.7.8, 3.8.10, 11.4.1;
 /// D120; task AR1a; the Visual half, placed pitches and pixels, is AR2a's). For every idiom and every edge class it
-/// dresses, the kit's module multiset at tier t is contained in tier t+1's and strictly larger from T1 to T2 and from
-/// T2 to T3 (the kit prefix law); the count law, the density row, the jitter row and the finish rows climb with tier.
+/// dresses, the kit's module multiset at tier t is contained in tier t+1's: a higher tier is NEVER LESS ELABORATE (row
+/// W6; PROPOSAL rev 2 4.3, "T49 relaxed to never less elaborate"; the old "strictly larger from T1 to T2 and from T2 to
+/// T3" pushed tier back into added geometry, and an equal kit now reads its tier in finish through the modifier stack);
+/// the count law, the density row, the jitter row and the finish rows climb with tier.
 ///
-/// HOW EACH CAN FAIL (the named mutations, each a case): 3.8.19.3's literal <c>a.edge.quilted</c> (its T3 only turns the
-/// T2 stitch to thread, a change of form and no addition: red, which is why AR1a's kit adds the inner thread row at T3,
-/// a spec erratum); a kit whose roll enters at T3 instead of T2 (T2 adds nothing to T1); a finish class whose polished
-/// roughness is above its raw one.
+/// HOW EACH CAN FAIL (the named mutations, each a case): spec 11.4's "a T3 kit that drops T2's roll (substitutive)",
+/// which in data is an outfit's idiomOverrides swapping the hem to a kit without the roll at T3 (a kit's own calls enter
+/// at their from and stay, so only an override can drop a module: GearLayersLint.OverrideLadder); a finish class whose
+/// polished roughness is above its raw one. The two old strict-growth mutations, 3.8.19.3's literal a.edge.quilted (T3
+/// only turns the T2 stitch to thread) and a kit whose roll enters at T3, are now ACCEPTED cases (request W6-1).
 /// </summary>
 public class TierLadderTests
 {
     private static GearDetailsConfig Shipped => GearDetailsConfig.Load(LookConfigTests.Root).Config!;
 
     [Fact]
-    public void EveryIdiomsKitsClimbStrictlyToTierThree()
+    public void EveryIdiomsKitsAreNeverLessElaborateWithTier()
     {
         var details = Shipped;
         Assert.Empty(GearLayersLint.KitLadder(details));
@@ -39,15 +42,36 @@ public class TierLadderTests
         Assert.Equal(["roll.round", "stitch.row", "stitch.row"], GearLayersLint.KitAt(details.TrimKits["a.edge.quilted"], 3));
     }
 
+    /// <summary>3.8.19.3's literal quilted kit (its T3 only turns the T2 stitch to thread, no addition) is accepted: T3
+    /// equals T2 in modules and reads its tier in finish (row W6's relaxed T49).</summary>
     [Fact]
-    public void TheLiteralQuiltedKitIsRed()
-        => AssertNotice(f => f[GearDetailsConfig.ArmorFileName]["trimKits"]!["a.edge.quilted"]!["calls"]!.AsArray().RemoveAt(2),
-                        "trimKits.a.edge.quilted: its tier-3 kit adds no module to tier 2's");
+    public void TheLiteralQuiltedKitIsAccepted()
+        => AssertNoT49(f => f[GearDetailsConfig.ArmorFileName]["trimKits"]!["a.edge.quilted"]!["calls"]!.AsArray().RemoveAt(2));
 
+    /// <summary>A kit whose roll enters at T3 instead of T2 (T2 adds nothing to T1) is accepted: it never drops a module.</summary>
     [Fact]
-    public void AKitWhoseRollEntersLateIsRed()
-        => AssertNotice(f => f[GearDetailsConfig.ArmorFileName]["trimKits"]!["a.edge.cloth"]!["calls"]![0]!["from"] = 3,
-                        "trimKits.a.edge.cloth: its tier-2 kit adds no module to tier 1's");
+    public void AKitWhoseRollEntersLateIsAccepted()
+        => AssertNoT49(f => f[GearDetailsConfig.ArmorFileName]["trimKits"]!["a.edge.cloth"]!["calls"]![0]!["from"] = 3);
+
+    /// <summary>Spec 11.4's named mutation, "a T3 kit that drops T2's roll (substitutive)": the robes outfit's hem is
+    /// overridden at T3 to the mail kit with its roll entering only at T4, so at T3 the hem draws the mail row edge
+    /// without the roll the robe kit drew at T2: LESS elaborate than T2, red through GearLayersLint.OverrideLadder, one
+    /// line naming the dropped roll. (Each kit alone still never loses a module; only the swap does.)</summary>
+    [Fact]
+    public void AT3KitThatDropsT2sRollIsRed()
+        => AssertNotice(f =>
+        {
+            f[GearDetailsConfig.ArmorFileName]["trimKits"]!["a.edge.mail"]!["calls"]![0]!["from"] = 4;
+            f[LayerToy.OutfitsFile]["outfits"]!["chestplate"]!["robes"]!["idiomOverrides"] = JsonNode.Parse("""{ "hem": { "3": "a.edge.mail" } }""");
+        }, "idiomOverrides.hem: at tier 3 the edge draws a.mail.rowEdge, dropping roll of tier 2's");
+
+    /// <summary>The toy loads, and no notice is a T49 line.</summary>
+    private static void AssertNoT49(Action<IDictionary<string, JsonObject>> edit)
+    {
+        using var toy = LayerToy.Load(edit);
+        Assert.NotNull(toy.CatalogOrNull);
+        Assert.DoesNotContain(toy.Notices, n => n.Contains("(T49)", StringComparison.Ordinal));
+    }
 
     /// <summary>The density and precision axes and the count law, typed for every tier (D120): the count of an echo
     /// (a lame stack's n1 = 2) never falls and rises from T1 to T4; the pitch is pitch1 over the density; jitter falls.</summary>

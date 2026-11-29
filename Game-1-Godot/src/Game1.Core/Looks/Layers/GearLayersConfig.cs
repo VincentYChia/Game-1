@@ -325,6 +325,41 @@ public sealed record LayerBudgets(LookShare LookShare, LookShare? LookShareH)
         new LookShare([9500, 3000, 1150], [3000, 500, 0], [1500, 500, 250]), null);
 }
 
+/// <summary>
+/// <c>bulk</c> (row W6, relative bulk; PROPOSAL rev 2 3.3 and 3.10, VAS 2.1 "thickness is relative and thin"): the unit
+/// every thickness literal of gear-layers.json is written in, and what the load resolved. A literal written <c>&lt;f&gt;r</c>
+/// is f times its host's radius (<see cref="HostRadius"/>): an archetype value's host is the archetype's own <c>host</c>
+/// (a <c>deltaKeys</c> or <c>relief</c> map's, its part key), a stratum, layering or kind row's the <see cref="Reference"/>.
+/// The reader resolves each to plan units once, <c>round(f x radius x step, 6)</c>, so every builder and every lint reads
+/// plan units exactly as before and a value-preserving rewrite moves no byte.
+///
+/// WHY ONE STEP AND NOT A NUMBER PER ROW. The owner's "everything should be more thin" is ONE knob (PROPOSAL 3.3: "one
+/// armor-domain row scales the whole catalog"): visual-modifiers-armor.json's <c>armor.thin</c>, which selects every armor
+/// purpose with one <c>mul</c>. <see cref="Step"/> is that row's value, handed to <see cref="GearLayersConfig.Load(string?, double)"/>
+/// by whoever folds the stack (W7's LayerStack on the game path); 1 when nothing passes it. Every relative literal is a
+/// step, so the one row multiplies every one of them, the step floor (<c>layering.deltaMin</c>) and the strata's ranges
+/// with them, and an outfit's steps halve together instead of meeting an absolute floor half-way.
+///
+/// WHAT STAYS PLAN UNITS. Gate and sampler numbers (<c>layering.stackCap</c>, <c>noFloat</c>, <c>sector</c>,
+/// <c>hideGrow</c>, <c>interAo</c>: what a layer is judged against, never what it is built at), extents (a hang's
+/// <c>top</c>, <c>length</c>, <c>width</c>, a band's <c>w</c>, a drape's <c>width</c> and <c>ends</c>), and a free child's
+/// <c>parts</c> and module <c>params</c>, which take the race's gearScale (D100 rule 4, K5). A plain number in a thickness
+/// key is read as written (plan units), so a fixture or a probe may still set one; <see cref="Absolute"/> lists each such
+/// literal for <see cref="GearLayersLint.AbsoluteBulk"/>, which holds the shipped file to none.
+/// </summary>
+/// <param name="Unit">The unit word, <c>hostRadius</c> (the one unit; another word is a load error).</param>
+/// <param name="Reference">The host word of the strata, layering and kind rows (<c>torso</c>: the plan's own reference,
+/// "% of torso r").</param>
+/// <param name="HostRadius">Each host word's radius in plan units: Planoman's base body measured (a loft part's widest
+/// section's smaller radius, a blob's smallest radius; RelativeBulkTests pins the table to humanoid-kit.json).</param>
+/// <param name="Step">The one armor-domain row's multiplier this load applied (1 unless a caller passed one).</param>
+/// <param name="Relative">How many relative literals the load resolved, in every file.</param>
+/// <param name="Absolute">The path of every plain number left in a thickness key, in file order (0 is unit-free and never
+/// listed).</param>
+/// <param name="Hosts">Each archetype's host word, by archetype id (an archetype with no thickness key may name none).</param>
+public sealed record BulkRow(string Unit, string Reference, IReadOnlyDictionary<string, double> HostRadius, double Step, int Relative,
+                             IReadOnlyList<string> Absolute, IReadOnlyDictionary<string, string> Hosts);
+
 /// <summary><c>holsterWear</c> (D184): the strap archetype a look wears for each holster point it uses.</summary>
 public sealed record HolsterWearRow(string Back, string Hip)
 {
@@ -376,6 +411,10 @@ public sealed class GearLayersConfig
     public static readonly IReadOnlyList<string> LayersKeys =
         ["strata", "layering", "regions", "groups", "kinds", "assets", "hide", "budgets", "props", "holsterWear"];
 
+    /// <summary>The top-level keys of gear-layers.json read when present (row W6): <c>bulk</c>, the unit of its thickness
+    /// literals (<see cref="BulkRow"/>). Absent, every literal is plan units, as a frozen fixture copy writes them.</summary>
+    public static readonly IReadOnlyList<string> OptionalLayersKeys = [BulkUnits.Key];
+
     /// <summary>The top-level keys of an outfit file (besides <c>metadata</c>): <c>outfits</c> only. An <c>assets</c>
     /// block there is an error (every archetype lives in gear-layers.json, D171).</summary>
     public static readonly IReadOnlyList<string> OutfitsKeys = ["outfits"];
@@ -389,7 +428,11 @@ public sealed class GearLayersConfig
          "seats", "material", "ply", "state"];
 
     /// <summary>D171's geometry keys: set in an outfit they are overrides, counted against <c>layering.oneOffCap</c> with
-    /// <c>idiomOverrides</c> and listed in the outfit's sentence (T44).</summary>
+    /// <c>idiomOverrides</c> and listed in the outfit's sentence (T44). Row W6: an override's thickness keys
+    /// (<see cref="BulkUnits.RowKeys"/>) are RELATIVE ROWS of the archetype they override, written as fractions of that
+    /// archetype's own host radius and resolved through it (<see cref="BulkUnits.ResolveOverrides"/>), so the one armor
+    /// row thins an override with everything else; a plan number there is <see cref="GearLayersLint.AbsoluteBulk"/>'s
+    /// line.</summary>
     public static readonly IReadOnlyList<string> GeometryKeys =
         ["delta", "deltaKeys", "relief", "shape", "crown", "thick", "flare", "standoff", "n1", "size", "raise", "d"];
 
@@ -449,6 +492,11 @@ public sealed class GearLayersConfig
     /// <summary>D184: the strap archetype per holster point.</summary>
     public required HolsterWearRow HolsterWear { get; init; }
 
+    /// <summary>Row W6: the unit the thickness literals were written in and what the load resolved, or null for a file with
+    /// no <c>bulk</c> block (every literal plan units). Init-only beside the required members, so a config built around
+    /// the loader (a test's) needs no unit.</summary>
+    public BulkRow? Bulk { get; init; }
+
     /// <summary>The file names read, in load order (gear-layers.json, then the outfit files, then the fit files, each
     /// glob sorted ordinally), so a dump and the tests can say exactly what the config was made of.</summary>
     public required IReadOnlyList<string> Files { get; init; }
@@ -488,14 +536,27 @@ public sealed class GearLayersConfig
     /// 7), so PeopleConfigs hands every loader the one root it resolved (GAME1_CONTENT_ROOT first).
     /// </summary>
     public static (GearLayersConfig? Config, string? Warning, IReadOnlyList<string> Notices) Load(string? contentRoot)
+        => Load(contentRoot, 1.0);
+
+    /// <summary>
+    /// <see cref="Load(string?)"/> with the ONE armor-domain bulk row applied (row W6): every relative thickness literal of
+    /// the layer, outfit and fit files resolves at <c>f x hostRadius x step</c> (<see cref="BulkRow"/>), so
+    /// <c>armor.thin</c>'s <c>mul 0.5</c>, folded by its caller and passed here, halves every outfit's steps and moves
+    /// nothing else. <paramref name="step"/> is the folded multiplier, finite and above 0 (a caller's bug otherwise, so it
+    /// throws rather than load a config of zero-thickness armor). A file with no <c>bulk</c> block has no relative
+    /// literal, so the step moves nothing there: the frozen fixtures read exactly as before.
+    /// </summary>
+    public static (GearLayersConfig? Config, string? Warning, IReadOnlyList<string> Notices) Load(string? contentRoot, double step)
     {
+        if (!double.IsFinite(step) || step <= 0)
+            throw new ArgumentOutOfRangeException(nameof(step), step, "the armor bulk step is a multiplier above 0 (armor.thin's mul)");
         if (contentRoot is null)
             return (null, $"[looks] no content root: {LayersFile} could not be located, so the layered armor is off and " +
                           "every armor slot draws the revision-3 kit (D127). Check GAME1_CONTENT_ROOT.", Array.Empty<string>());
 
         var dir = Path.Combine(contentRoot, "Definitions.JSON");
         var layersPath = Path.Combine(dir, LayersFile);
-        var reader = new GearLayersFileReader();
+        var reader = new GearLayersFileReader(step);
         JsonObject layersRoot;
         try
         {
@@ -541,9 +602,13 @@ public sealed class GearLayersConfig
 /// <see cref="GearLayersLint"/>'s (T44, T48 a, T49's kit half, T91), run by <see cref="GearLayersCatalog.Create"/> and the
 /// tests, so each rule has one home and a reader never half-applies one.
 /// </summary>
-internal sealed class GearLayersFileReader
+internal sealed class GearLayersFileReader(double step = 1.0)
 {
     public readonly List<string> Notices = new();
+
+    // Row W6: the unit pass of gear-layers.json (null until it has read, and for a file with no bulk block), which every
+    // later file's geometry overrides resolve through, so an outfit's "0.5r" is a fraction of its archetype's own host.
+    private BulkUnits? _bulk;
 
     private int _layersVersion;
     private readonly List<string> _files = new();
@@ -618,7 +683,11 @@ internal sealed class GearLayersFileReader
         // unusable: the caller's one warning, a null config, and every armor slot on the revision-3 kit.
         if (_layersVersion != 1)
             throw new InvalidDataException($"metadata.layersVersion is {_layersVersion}; this build reads version 1 only");
-        r.OnlyKnown(root, "", [.. GearLayersConfig.LayersKeys]);
+        r.OnlyKnown(root, "", [.. GearLayersConfig.LayersKeys, .. GearLayersConfig.OptionalLayersKeys]);
+        // Row W6, BEFORE every row reader: each relative thickness literal becomes its plan-unit number in place and each
+        // archetype's host word is taken off its row, so the readers, the lints and the builders below see the very
+        // shapes and numbers a plan-unit file gives them (one resolution, never a second reader per key).
+        _bulk = BulkUnits.Read(r, root, step);
         foreach (var key in GearLayersConfig.LayersKeys)
             r.Required(root, key, "");
         // The blocks in dependency order (assets name strata; groups name regions), each block's rows in file order.
@@ -651,6 +720,7 @@ internal sealed class GearLayersFileReader
             var root = r.Root(File.ReadAllText(path));
             r.Obj(r.Required(root, "metadata", ""), "metadata");
             var outfits = r.Obj(r.Required(root, "outfits", ""), "outfits");
+            _bulk?.ResolveOverrides(r, file, outfits);
             if (root.ContainsKey("assets"))
                 r.Notice("assets: an outfit file holds outfits only; every archetype lives in gear-layers.json (D171), " +
                          "so this block is ignored");
@@ -708,6 +778,7 @@ internal sealed class GearLayersFileReader
             var fitNode = r.Obj(r.Required(root, "fit", ""), "fit");
             var details = r.Obj(r.Required(root, "details", ""), "details");
             var outfits = r.Obj(r.Required(root, "outfits", ""), "outfits");
+            _bulk?.ResolveOverrides(r, file, outfits);
             var bySlot = new Dictionary<string, IReadOnlyDictionary<string, OutfitRow>>(StringComparer.Ordinal);
             foreach (var (slot, node) in r.Entries(outfits))
             {
@@ -778,6 +849,7 @@ internal sealed class GearLayersFileReader
         Props = new Dictionary<string, string>(_props, StringComparer.Ordinal),
         HolsterWear = _holsterWear,
         Files = [.. _files],
+        Bulk = _bulk?.Row(),
     };
 
     // ---- gear-layers.json: the blocks ------------------------------------------------------------------------------
@@ -1732,5 +1804,327 @@ internal sealed class GearLayersFileReader
     private void Collect(string file, LookConfigReader r)
     {
         foreach (var n in r.Notices) Notices.Add($"{file} {n}");
+    }
+}
+
+/// <summary>
+/// ROW W6: THE UNIT PASS OF THE LAYER FILES (relative bulk; PROPOSAL rev 2 3.3 "every step is a base fraction of the host
+/// radius", 3.10, VAS 2.1). It runs on each file's parsed JSON BEFORE the row readers, so it is the one place a relative
+/// literal exists: every thickness literal written <c>&lt;f&gt;r</c> (f times its host's radius) becomes its plan-unit
+/// number, <c>round(f x radius x step, 6)</c>, in place, and each archetype's <c>host</c> word is taken off its row. The
+/// readers, the lints, StrataPlacer and the builders then see the shapes and numbers a plan-unit file gives them, so a
+/// value-preserving rewrite of the file moves no byte, and a new relative key needs no second reader anywhere.
+///
+/// WHY ROUND TO SIX DECIMALS. A fraction of a radius is not a short decimal (0.016 of a 0.0852 torso is 0.1878r), so the
+/// product carries a few 1e-17 of binary noise; rounded to the micro-plan grid (1e-6 plan, about 1.5 micrometres at the
+/// standard build, far under any LOD cell and under the W4 placement text's five decimals) it is the exact number the
+/// plan-unit file wrote, and two machines read the same bits. The fractions are written with enough digits that the
+/// rounded product is the plan number (RelativeBulkTests reads the whole file back against its plan-unit original).
+///
+/// WHAT IS A THICKNESS LITERAL (<see cref="RowKeys"/>, <see cref="StratumKeys"/>, <see cref="LayeringKeys"/>,
+/// <see cref="KindKeys"/>): what a layer is BUILT at: an archetype's delta, deltaKeys, relief, shape, crown, thick,
+/// standoff, raise and d, a lame's flare (a hang's flare is an angle and stays degrees), a head shell's <c>R+(...)</c>
+/// terms; a stratum's delta and deltaMax, the step floor <c>layering.deltaMin</c>, the lame kind's flare bounds and the
+/// drape kind's standoff. Everything else stays as written: gates and samplers (what a layer is JUDGED against: stackCap,
+/// noFloat, sector, hideGrow, interAo; a gate that moved with the bulk could never fail), extents, and a free child's
+/// parts and module params (gearScale's, D100 rule 4).
+/// </summary>
+internal sealed class BulkUnits
+{
+    /// <summary>The top-level key of gear-layers.json that declares the unit.</summary>
+    public const string Key = "bulk";
+
+    /// <summary>The one unit word.</summary>
+    public const string Unit = "hostRadius";
+
+    /// <summary>The micro-plan grid a resolved literal is rounded to (see the class remarks).</summary>
+    public const int Decimals = 6;
+
+    /// <summary>The thickness keys of an archetype row, a weight row and an outfit's geometry override (a subset of
+    /// <see cref="GearLayersConfig.GeometryKeys"/>: <c>n1</c> is a count; <c>flare</c> is a thickness on a lame only).</summary>
+    public static readonly IReadOnlyList<string> RowKeys =
+        ["delta", "deltaKeys", "relief", "shape", "crown", "thick", "standoff", "raise", "d", "size", "flare"];
+
+    /// <summary>A stratum row's thickness keys.</summary>
+    public static readonly IReadOnlyList<string> StratumKeys = ["delta", "deltaMax"];
+
+    /// <summary><c>layering</c>'s thickness key: the step floor (D117's, now a fraction like the steps it bounds).</summary>
+    public static readonly IReadOnlyList<string> LayeringKeys = ["deltaMin"];
+
+    /// <summary>The kind rows' thickness keys, by kind.</summary>
+    public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> KindKeys = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+    {
+        ["lames"] = ["flareMin", "flareMax"],
+        ["drape"] = ["standoff"],
+    };
+
+    private static readonly System.Text.RegularExpressions.Regex Relative =
+        new(@"^-?(\d+(\.\d*)?|\.\d+)r$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private readonly string _reference;
+    private readonly Dictionary<string, double> _radius;
+    private readonly double _step;
+    private readonly Dictionary<string, string> _hosts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _kinds = new(StringComparer.Ordinal);
+    private readonly List<string> _absolute = new();
+    private int _relative;
+
+    private BulkUnits(string reference, Dictionary<string, double> radius, double step)
+    {
+        _reference = reference;
+        _radius = radius;
+        _step = step;
+    }
+
+    /// <summary>What this load resolved, for <see cref="GearLayersConfig.Bulk"/>.</summary>
+    public BulkRow Row() => new(Unit, _reference, new Dictionary<string, double>(_radius, StringComparer.Ordinal), _step, _relative,
+                                [.. _absolute], new Dictionary<string, string>(_hosts, StringComparer.Ordinal));
+
+    /// <summary>
+    /// gear-layers.json's pass: null for a file with no <c>bulk</c> block (its literals are plan units, as written). A
+    /// broken block (another unit word, a reference with no radius, a radius that is no positive number) leaves EVERY
+    /// literal unreadable, so it throws, and the loader turns it into the file's one warning (the layered armor off): a
+    /// guessed unit would build every layer at a plausible wrong thickness. A broken literal or host is one notice on its
+    /// row; the row reader then meets a word where it wants a number and leaves the row out (D21).
+    /// </summary>
+    public static BulkUnits? Read(LookConfigReader r, JsonObject root, double step)
+    {
+        if (!root.TryGetPropertyValue(Key, out var node)) return null;
+        var o = r.Obj(node, Key);
+        r.OnlyKnown(o, Key, "unit", "reference", "hostRadius");
+        var unit = r.Str(r.Required(o, "unit", Key), Key + ".unit");
+        if (unit != Unit) throw new InvalidDataException($"{Key}.unit: \"{unit}\" is not a unit this build reads ({Unit})");
+        var radius = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var (host, rn) in r.Entries(r.Obj(r.Required(o, "hostRadius", Key), Key + ".hostRadius")))
+        {
+            var v = r.Num(rn, $"{Key}.hostRadius.{host}");
+            if (!(v > 0) || !double.IsFinite(v)) throw new InvalidDataException($"{Key}.hostRadius.{host}: a radius is a positive number");
+            radius[host] = v;
+        }
+        var reference = r.Str(r.Required(o, "reference", Key), Key + ".reference");
+        if (!radius.ContainsKey(reference)) throw new InvalidDataException($"{Key}.reference: \"{reference}\" has no hostRadius");
+        var u = new BulkUnits(reference, radius, step);
+        u.Rows(r, root);
+        return u;
+    }
+
+    private void Rows(LookConfigReader r, JsonObject root)
+    {
+        if (root["strata"] is JsonObject strata)
+            foreach (var (word, sn) in strata)
+                if (!LookConfigReader.IsProse(word) && sn is JsonObject s)
+                    foreach (var key in StratumKeys)
+                        if (s.ContainsKey(key)) Put(s, key, Value(r, s[key], _reference, $"strata.{word}.{key}"));
+        if (root["layering"] is JsonObject layering)
+            foreach (var key in LayeringKeys)
+                if (layering.ContainsKey(key)) Put(layering, key, Value(r, layering[key], _reference, $"layering.{key}"));
+        if (root["kinds"] is JsonObject kinds)
+            foreach (var (kind, keys) in KindKeys)
+                if (kinds[kind] is JsonObject k)
+                    foreach (var key in keys)
+                        if (k.ContainsKey(key)) Put(k, key, Value(r, k[key], _reference, $"kinds.{kind}.{key}"));
+        if (root["assets"] is not JsonObject assets) return;
+        foreach (var (id, an) in assets)
+        {
+            if (LookConfigReader.IsProse(id) || an is not JsonObject a) continue;
+            var p = "assets." + id;
+            var kind = a["kind"] is JsonValue kv && kv.TryGetValue<string>(out var kw) ? kw : "";
+            _kinds[id] = kind;
+            string? host = null;
+            if (a.TryGetPropertyValue("host", out var hn))
+            {
+                a.Remove("host");
+                if (hn is JsonValue hv && hv.TryGetValue<string>(out var hw) && _radius.ContainsKey(hw)) host = hw;
+                else r.Notice($"{p}.host: {hn?.ToJsonString() ?? "null"} is no host word of {Key}.hostRadius ({string.Join(", ", _radius.Keys)}), so its relative literals cannot resolve");
+            }
+            if (host is not null) _hosts[id] = host;
+            Row(r, a, host, kind, p);
+            if (a["byWeight"] is JsonObject bw)
+                foreach (var (weight, wn) in bw)
+                    if (!LookConfigReader.IsProse(weight) && wn is JsonObject w) Row(r, w, host, kind, $"{p}.byWeight.{weight}");
+        }
+    }
+
+    /// <summary>
+    /// The geometry overrides of an outfit or fit file's outfits (<c>outfits.&lt;slot&gt;.&lt;id&gt;</c>: wear entries,
+    /// each step's and variant's adds and sets): each thickness key of an entry resolves through its ARCHETYPE's host,
+    /// so an override is a relative row of the archetype it overrides ("overrides are relative rows", PLAN 2.1). A
+    /// relative literal on an archetype that names no host is one notice (it cannot resolve, so the reader refuses it).
+    /// </summary>
+    public void ResolveOverrides(LookConfigReader r, string file, JsonObject outfits)
+    {
+        foreach (var (slot, sn) in outfits)
+        {
+            if (LookConfigReader.IsProse(slot) || sn is not JsonObject rows) continue;
+            foreach (var (id, on) in rows)
+            {
+                if (LookConfigReader.IsProse(id) || on is not JsonObject o) continue;
+                var p = $"{file} outfits.{slot}.{id}";
+                void Entries(JsonNode? list, string lp)
+                {
+                    if (list is not JsonArray arr) return;
+                    for (var i = 0; i < arr.Count; i++)
+                        if (arr[i] is JsonObject e && e["asset"] is JsonValue av && av.TryGetValue<string>(out var asset))
+                            Override(r, e, asset, $"{lp}[{i}]");
+                }
+                void Sets(JsonNode? sets, string sp)
+                {
+                    if (sets is not JsonObject so) return;
+                    foreach (var (asset, en) in so)
+                        if (!LookConfigReader.IsProse(asset) && en is JsonObject e) Override(r, e, asset, $"{sp}.{asset}");
+                }
+                Entries(o["wear"], p + ".wear");
+                if (o["steps"] is JsonObject steps)
+                    foreach (var (n, st) in steps)
+                    {
+                        if (st is not JsonObject step) continue;
+                        Entries(step["add"], $"{p}.steps.{n}.add");
+                        Sets(step["set"], $"{p}.steps.{n}.set");
+                    }
+                if (o["variants"] is JsonArray variants)
+                    for (var i = 0; i < variants.Count; i++)
+                        if (variants[i] is JsonObject v)
+                        {
+                            Entries(v["add"], $"{p}.variants[{i}].add");
+                            Sets(v["set"], $"{p}.variants[{i}].set");
+                        }
+            }
+        }
+    }
+
+    private void Override(LookConfigReader r, JsonObject entry, string asset, string p)
+    {
+        // The archetype by its id, or its .X row for a sided entry (cop.shoulder.R wears cop.shoulder.X).
+        var key = _kinds.ContainsKey(asset) ? asset : GearLayersLint.ToX(asset);
+        Row(r, entry, _hosts.GetValueOrDefault(key), _kinds.GetValueOrDefault(key) ?? "", p);
+    }
+
+    /// <summary>One row's thickness keys, resolved in place through <paramref name="host"/> (a keyed map's part key
+    /// gives its own host).</summary>
+    private void Row(LookConfigReader r, JsonObject row, string? host, string kind, string p)
+    {
+        foreach (var key in RowKeys)
+        {
+            if (!row.TryGetPropertyValue(key, out var v) || v is null) continue;
+            var kp = p + "." + key;
+            switch (key)
+            {
+                case "flare" when kind != "lames":
+                    // A hang's flare is its angle off the host edge, in degrees: never a fraction of a radius.
+                    if (IsRelative(v) || v is JsonObject fa && fa.Any(kv => IsRelative(kv.Value)))
+                        r.Notice($"{kp}: a {kind}'s flare is an angle in degrees, never a fraction of a radius; it cannot resolve");
+                    break;
+                case "deltaKeys":
+                    if (v is JsonObject dk)
+                        foreach (var (part, keys) in dk)
+                            if (!LookConfigReader.IsProse(part)) Keyed(r, keys, HostOfPart(r, part, kp), $"{kp}.{part}");
+                    break;
+                case "relief":
+                    if (v is JsonObject rl)
+                        foreach (var (part, named) in rl)
+                            if (!LookConfigReader.IsProse(part) && named is JsonObject byName)
+                            {
+                                var ph = HostOfPart(r, part, kp);
+                                foreach (var (name, keys) in byName)
+                                    if (!LookConfigReader.IsProse(name)) Keyed(r, keys, ph, $"{kp}.{part}.{name}");
+                            }
+                    break;
+                case "shape":
+                    Keyed(r, v, host, kp);
+                    break;
+                case "size":
+                    if (v is JsonValue sv && sv.TryGetValue<string>(out var text)) Put(row, key, Size(r, text, host, kp));
+                    break;
+                default:
+                    if (v is JsonObject byAngle)
+                    {
+                        foreach (var angle in byAngle.Select(kv => kv.Key).ToList())
+                            if (!LookConfigReader.IsProse(angle)) Put(byAngle, angle, Value(r, byAngle[angle], host, $"{kp}.{angle}"));
+                    }
+                    else Put(row, key, Value(r, v, host, kp));
+                    break;
+            }
+        }
+    }
+
+    /// <summary>An (s, value) key list's values, resolved in place.</summary>
+    private void Keyed(LookConfigReader r, JsonNode? keys, string? host, string p)
+    {
+        if (keys is not JsonArray arr) return;
+        for (var i = 0; i < arr.Count; i++)
+            if (arr[i] is JsonArray k && k.Count == 2 && Value(r, k[1], host, $"{p}[{i}]") is var nv && !ReferenceEquals(nv, k[1])) k[1] = nv;
+    }
+
+    /// <summary>A head shell's <c>R+(dx,dy,dz)</c>, each term resolved; written back with at least three decimals so a
+    /// plan-unit size reads back as its own text (<c>R+(0.040,0.050,0.050)</c>).</summary>
+    private JsonNode Size(LookConfigReader r, string text, string? host, string p)
+    {
+        var t = text.Replace(" ", "", StringComparison.Ordinal);
+        if (!t.StartsWith("R+(", StringComparison.Ordinal) || !t.EndsWith(')')) return JsonValue.Create(text)!;
+        var terms = t[3..^1].Split(',');
+        if (!terms.Any(x => Relative.IsMatch(x)))
+        {
+            if (terms.Any(x => double.TryParse(x, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) && d != 0))
+                _absolute.Add(p);
+            return JsonValue.Create(text)!;
+        }
+        var outTerms = new string[terms.Length];
+        for (var i = 0; i < terms.Length; i++)
+        {
+            var node = Value(r, JsonValue.Create(terms[i]), host, $"{p}[{i}]");
+            outTerms[i] = node is JsonValue nv && nv.TryGetValue<double>(out var d)
+                ? d.ToString("0.000######", System.Globalization.CultureInfo.InvariantCulture) : terms[i];
+        }
+        return JsonValue.Create("R+(" + string.Join(",", outTerms) + ")")!;
+    }
+
+    /// <summary>Writes a resolved literal back, only when it IS a new node: the kept node is already its row's child, and
+    /// System.Text.Json refuses a node a second parent (even its own slot).</summary>
+    private static void Put(JsonObject o, string key, JsonNode? value)
+    {
+        if (!ReferenceEquals(o[key], value)) o[key] = value;
+    }
+
+    private static bool IsRelative(JsonNode? v) => v is JsonValue jv && jv.TryGetValue<string>(out var s) && Relative.IsMatch(s);
+
+    /// <summary>
+    /// One literal: a relative word becomes <c>round(f x radius x step, 6)</c> (a negative one, a shape, is not stepped:
+    /// see the body); a plain number is kept (plan units, read
+    /// as written) and, unless it is 0 (unit-free), listed for the lint; anything else is kept for the row reader to
+    /// judge. A relative word with no host is one notice and kept as written, so the row reader refuses the row loudly.
+    /// </summary>
+    private JsonNode? Value(LookConfigReader r, JsonNode? v, string? host, string p)
+    {
+        if (v is not JsonValue jv) return v;
+        if (jv.TryGetValue<string>(out var s) && Relative.IsMatch(s))
+        {
+            if (host is null || !_radius.TryGetValue(host, out var radius))
+            {
+                r.Notice($"{p}: \"{s}\" is a fraction of a host radius, but its row names no host of {Key}.hostRadius, so it cannot resolve");
+                return v;
+            }
+            var f = double.Parse(s[..^1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture);
+            _relative++;
+            // A NEGATIVE literal is a shape, never a step: it pulls a shell in or down (the straw hat's flat crown,
+            // R+(..,-1.139r,..); the great helm's raise, sat on the gorget). A step is a thickness added outward, so only it
+            // takes the bulk row; scaled too, a thinned catalog would raise the great helm and swell the hat's crown.
+            var scale = f < 0 ? 1.0 : _step;
+            return JsonValue.Create(Math.Round(f * radius * scale, Decimals, MidpointRounding.AwayFromZero));
+        }
+        if (jv.GetValueKind() == System.Text.Json.JsonValueKind.Number && jv.TryGetValue<double>(out var d) && d != 0)
+            _absolute.Add(p);
+        return v;
+    }
+
+    /// <summary>A keyed map's part key as its host word: the part with its side taken off (<c>arm.X</c> is <c>arm</c>,
+    /// <c>leg.R</c> is <c>leg</c>), or null (one notice) when no radius is declared for it.</summary>
+    private string? HostOfPart(LookConfigReader r, string part, string p)
+    {
+        var host = part;
+        foreach (var side in new[] { ".X", ".R", ".L", ".*" })
+            if (host.EndsWith(side, StringComparison.Ordinal)) host = host[..^side.Length];
+        if (_radius.ContainsKey(host)) return host;
+        r.Notice($"{p}.{part}: the part's host \"{host}\" has no {Key}.hostRadius, so its relative literals cannot resolve");
+        return null;
     }
 }

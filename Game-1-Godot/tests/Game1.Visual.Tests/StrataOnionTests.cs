@@ -353,11 +353,20 @@ public sealed class StrataOnionTests
         {
             ["arm.X"] = new JsonObject { ["roll"] = K([0, 0.006], [0.07, 0.008], [0.14, 0.001]), ["puff"] = K([0.14, 0.001], [0.30, 0.004], [0.44, 0.001], [0.55, 0]) },
         });
+        // Row W6 writes the shipped standoff as a fraction of the archetype's host radius, "<f>r" (gear-layers.json bulk);
+        // the probe divides the PLAN number, so it reads the string as the loader does at step 1, round(f x hostRadius, 6),
+        // and a plain number as plan units (request W6-5). The probe then writes the very numbers it wrote before W6.
+        var hostRadius = root["bulk"]?["hostRadius"] as JsonObject;
+        var skirtHost = A("soft.skirt")?["host"]?.GetValue<string>() ?? root["bulk"]?["reference"]?.GetValue<string>() ?? "torso";
+        double PlanUnits(JsonNode node)
+            => node is JsonValue v && v.TryGetValue<string>(out var rel) && rel.EndsWith('r') && hostRadius?[skirtHost] is JsonValue r
+               ? Math.Round(double.Parse(rel[..^1], CultureInfo.InvariantCulture) * r.GetValue<double>(), 6)
+               : node.GetValue<double>();
         foreach (var w in (A("soft.skirt")?["byWeight"] as JsonObject)?.Select(kv => kv.Value as JsonObject).ToList() ?? [])
         {
             Set(w, "thick", 0.003);
-            if (w?["standoff"] is JsonObject so) Set(w, "standoff", new JsonObject(so.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)Math.Round(kv.Value!.GetValue<double>() / 3, 4)))));
-            else if (w?["standoff"] is JsonValue sv) Set(w, "standoff", Math.Round(sv.GetValue<double>() / 3, 4));
+            if (w?["standoff"] is JsonObject so) Set(w, "standoff", new JsonObject(so.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)Math.Round(PlanUnits(kv.Value!) / 3, 4)))));
+            else if (w?["standoff"] is JsonValue sv) Set(w, "standoff", Math.Round(PlanUnits(sv) / 3, 4));
         }
         Set(A("mail.skirt"), "thick", 0.003);
         Set(A("mail.skirt"), "standoff", new JsonObject { ["0"] = 0.003, ["60"] = 0.008, ["180"] = 0.003 });
