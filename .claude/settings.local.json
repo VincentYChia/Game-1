@@ -22,7 +22,12 @@
       "Bash(pkill -f \"python -c\")",
       "Bash(pkill -f \"unittest world_system.wes\")",
       "Bash(taskkill //IM python.exe //F)",
-      "Bash(python -m unittest world_system.wes.tests.test_dataclasses world_system.wes.tests.test_async_runner world_system.wes.tests.test_xml_batch_parser world_system.wes.tests.test_tool_registry)"
+      "Bash(python -m unittest world_system.wes.tests.test_dataclasses world_system.wes.tests.test_async_runner world_system.wes.tests.test_xml_batch_parser world_system.wes.tests.test_tool_registry)",
+      "Read(//c/Users/vipVi/Game1Work/w19/MGH7/**)",
+      "Bash(cp logs/controls.txt logs/controls.run1.txt)",
+      "Bash(sed -i 's|\"\\\\$N/c9.txt\"|\"$N/c9.in.txt\"|g; s|\"c9.txt:\\\\$L/selfcheck.txt\"|\"c9.in.txt:$L/selfcheck.txt\"|; s|diff \"\\\\$N/\\\\$f\" \"\\\\$src\"|diff --strip-trailing-cr \"$N/$f\" \"$src\"|; s|cmp -s \"\\\\$N/\\\\$f\" \"\\\\$src\"|diff -q --strip-trailing-cr \"$N/$f\" \"$src\" >/dev/null|' controls.sh)",
+      "Bash(rm -f neg/*)",
+      "Bash(bash controls.sh)"
     ],
     "additionalDirectories": [
       "\\tmp"

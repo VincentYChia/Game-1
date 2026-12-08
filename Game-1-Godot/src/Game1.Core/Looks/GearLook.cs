@@ -120,9 +120,10 @@ public static class GearLook
             notices.Add($"[looks] {item.ItemId} is equipped in '{equipSlot}', which gear-looks.json slotMap does not list; it draws nothing");
             return Empty(notices);
         }
-        // The look slot is slotMap's word for the equipment slot (IT2): "accessory" takes accessorySubtypes' pieces; an
-        // armor slot is one whose look slot has a familyFor table; anything else is held.
-        if (ctx.Gear.SlotMap[equipSlot] == ItemRoute.Accessory) return Accessory(item, ctx, notices);
+        // The look slot is slotMap's word for the equipment slot (IT2): "accessory" takes accessorySubtypes' pieces (or,
+        // on the layered path, a jewellery family of gear-layers.json props, row IT6); an armor slot is one whose look
+        // slot has a familyFor table; anything else is held.
+        if (ctx.Gear.SlotMap[equipSlot] == ItemRoute.Accessory) return Accessory(item, race, ctx, notices);
         if (!ArmorSlotsOf(ctx.Gear).Contains(equipSlot))
         {
             notices.Add($"[looks] {item.ItemId} in '{equipSlot}' is a held slot; GearLook draws armor and accessories only");
@@ -557,9 +558,49 @@ public static class GearLook
         return tail.All(char.IsAsciiDigit) && int.TryParse(tail, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 1;
     }
 
-    private static GearLookResult Accessory(EquipmentItem item, LookContext ctx, List<string> notices)
+    /// <summary>
+    /// Row IT6 (PLAN review4 4; PLAN_DELTA 2-3): on the layered path, an accessory whose subtype names a jewellery
+    /// family (gear-layers.json <c>props.accessory.&lt;subtype&gt;</c>: ring, amulet, bracelet) draws that family's
+    /// ribbon band (and, where the family carries one, its setting gem) through <see cref="GearLayers.ComposeWorn"/>,
+    /// the one builder of props and straps (NpcLook.LayeredWorn's pattern, D21: never half a prop, so a family that
+    /// fails to compose falls through to the revision-3 kit piece below, one notice naming it). Legacy, or a subtype
+    /// the props map does not name, is the kit piece untouched, so every legacy accessory stays byte-equal.
+    /// </summary>
+    private static GearLookResult Accessory(EquipmentItem item, string race, LookContext ctx, List<string> notices)
     {
         var material = MaterialOf(item, ctx, notices);
+        if (ctx.GearPath == GearPathMode.Layered && ctx.Layers is GearLayersCatalog layers
+            && layers.Config.Props.TryGetValue("accessory." + item.Subtype, out var archetypeId))
+        {
+            var tier = StepOf(item.Tier, item.ItemId, notices);
+            var instance = GearLayers.ComposeWorn(archetypeId, "prop", material, tier, race, null, ctx);
+            if (instance.Kind != GearLayers.PlaceholderKind)
+            {
+                var outfit = new LayeredOutfit("accessory", item.Subtype, "", tier, -1, material, race,
+                                               new[] { instance }, "", Array.Empty<string>());
+                outfit = outfit with { StructureKey = ArmorSentence.Key(outfit) };
+                var jewel = new LookPiece(instance.PieceId, instance.Material, instance.Ord,
+                                          instance.Params["slot"] is JsonValue sv && sv.TryGetValue<string>(out var vs) ? vs : "WRIST",
+                                          instance.Surface, "accessory", "")
+                {
+                    Tier = instance.Tier, Stratum = instance.Stratum, Ply = instance.Ply, Source = new LayerSource(outfit, instance, null),
+                };
+                var jflair = new List<FlairItem>();
+                if (ctx.IsPlayer)
+                {
+                    var jrow = ctx.Rows.Resolve(item.Tags);
+                    if (!jrow.IsMiss && jrow.Rank >= ctx.Gear.Hum.MinRank) jflair.Add(new FlairItem("accessory", "hum", jrow.Key, 0));
+                    jflair.AddRange(ItemFlair(item, "accessory", "accessory", ctx, notices));
+                }
+                return new GearLookResult(new[] { jewel }, archetypeId, "", 0, -1, material, 0f, jflair, notices)
+                {
+                    Layered = true,
+                    StructureKey = outfit.StructureKey,
+                };
+            }
+            notices.Add($"[looks] {item.ItemId}: accessory subtype '{item.Subtype}' maps to '{archetypeId}', which does not compose as a weightless worn asset; drawn as the kit piece");
+        }
+
         LookPiece piece;
         if (ctx.Gear.AccessorySubtypes.TryGetValue(item.Subtype, out var pieceId) && ctx.Kit.Pieces.TryGetValue(pieceId, out var kp))
             piece = new LookPiece(pieceId, kp.Material ?? material, kp.Layer, kp.Slot, kp.Surface, "accessory", "");

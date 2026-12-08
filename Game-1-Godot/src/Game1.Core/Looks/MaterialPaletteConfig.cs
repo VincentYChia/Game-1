@@ -16,6 +16,16 @@ public sealed record MaterialSwatch(string Hex, string Mat)
     /// #C4C7CA). Optional: a metal without one reads by its albedo, as before; the shader term that takes it is F4's.
     /// </summary>
     public string? F0 { get; init; }
+
+    /// <summary>
+    /// F9: the surface FAMILY a FIXED palette role (<see cref="MaterialPaletteConfig.Fixed"/>: thread, the furs) carries
+    /// when nothing material-of-role's chain can name one (a fixed colour has no material to look a family up by).
+    /// Null for a <see cref="MaterialPaletteConfig.Materials"/> or <see cref="MaterialPaletteConfig.Swatches"/> row (a
+    /// real material's family comes from its own <c>byMaterial</c> row, F7m), so the one column means one thing: the
+    /// held bake's <c>FamilyOfKey</c> reads it instead of a hand list of fixed-role words (audit MOD-A: "a word list
+    /// that must be kept in step with the fixed table by hand" is the kind of copy this row closes).
+    /// </summary>
+    public string? Family { get; init; }
 }
 
 /// <summary>The flair and miss swatches (section 3.4): glyph, glint and miss colours with their emission
@@ -167,6 +177,29 @@ public sealed record GroundReflectionRow(double Strength, double HorizonSoft, do
     /// <summary>FW4w: "#RRGGBB" (sRGB), the least light the edge sheen reflects: the night sky's horizon, lifted to a
     /// moonlit value and kept cool (a stylised key light, rule 4). "#000000" leaves the sky's own horizon.</summary>
     public string EdgeSheenFloor { get; init; } = "#000000";
+
+    /// <summary>
+    /// FL (request F6-1; checkpoint A decision 3, "physical steel, but never alone ... a stylized reflection that darkens at
+    /// every angle"; checkpoint B's B1 (b), F6's runB): THE REFLECTION CLAMP's row, which PeopleShaders.Configure hands to
+    /// every lit people material (refl_clamp, F4's GroundFragment). WHY. A physical-F0 metal mirrors the raw sky, and the
+    /// game's noon sky is pale: polished metal washed out into it on the finish board (87 of 144 cells with no dark side,
+    /// VI-35). The clamp replaces the sky a metal reflects above the horizon with a stylized one: blended in by
+    /// <see cref="ClampSky"/>, capped at the horizon light times <see cref="ClampCap"/>, never below
+    /// <see cref="ClampNightFloor"/> (a grey radiance, linear: metal at night keeps a bounded value instead of a black
+    /// mirror), and the ground below the horizon scaled by <see cref="ClampGround"/>. All four keys are optional; absent,
+    /// each is the shader's own identity (0, 0.55, 0, 1), so a palette written before them draws exactly what it drew.
+    /// </summary>
+    public double ClampSky { get; init; }
+
+    /// <summary>See <see cref="ClampSky"/>: the horizon light's factor the stylized sky is capped at, at least 0.</summary>
+    public double ClampCap { get; init; } = 0.55;
+
+    /// <summary>See <see cref="ClampSky"/>: the night floor, a grey radiance (linear), at least 0. B1 (b) raises it only
+    /// until Drill 3's game14 night contrast reaches 1.35, never brighter than noon (W11's measure).</summary>
+    public double ClampNightFloor { get; init; }
+
+    /// <summary>See <see cref="ClampSky"/>: the factor on the ground a metal reflects below the horizon, in [0, 1].</summary>
+    public double ClampGround { get; init; } = 1.0;
 }
 
 /// <summary>
@@ -768,7 +801,8 @@ public sealed class MaterialPaletteConfig
         var ground = r.Field(root, "groundReflection", "", () => d().GroundReflection, (n, p) =>
         {
             var o = r.Obj(n, p);
-            r.OnlyKnown(o, p, "strength", "horizonSoft", "roughWiden", "saturation", "edgeSheen", "edgeSheenPower", "edgeSheenFloor");
+            r.OnlyKnown(o, p, "strength", "horizonSoft", "roughWiden", "saturation", "edgeSheen", "edgeSheenPower", "edgeSheenFloor",
+                        "clampSky", "clampCap", "clampNightFloor", "clampGround");
             GroundReflectionRow g() => d().GroundReflection;
             // FW4w: the edge sheen's three keys are optional; a block written before them has no sheen (FW3b's response),
             // not the built-in's, so an older palette draws exactly what it drew.
@@ -778,6 +812,11 @@ public sealed class MaterialPaletteConfig
                 EdgeSheen = o["edgeSheen"] is { } es ? r.Num(es, p + ".edgeSheen") : 0.0,
                 EdgeSheenPower = o["edgeSheenPower"] is { } ep ? r.Num(ep, p + ".edgeSheenPower") : 3.0,
                 EdgeSheenFloor = o["edgeSheenFloor"] is { } ef ? r.Hex(ef, p + ".edgeSheenFloor") : "#000000",
+                // FL: the reflection clamp's four keys, each optional; absent is the shader's identity (ClampSky's note).
+                ClampSky = o["clampSky"] is { } cs ? r.Num(cs, p + ".clampSky") : 0.0,
+                ClampCap = o["clampCap"] is { } cc ? r.Num(cc, p + ".clampCap") : 0.55,
+                ClampNightFloor = o["clampNightFloor"] is { } cn ? r.Num(cn, p + ".clampNightFloor") : 0.0,
+                ClampGround = o["clampGround"] is { } cg ? r.Num(cg, p + ".clampGround") : 1.0,
             };
         });
         var membranes = r.Field(root, "membranes", "", () => d().Membranes, (n, p) => r.Map(n, p, (e, ep) =>
@@ -800,9 +839,14 @@ public sealed class MaterialPaletteConfig
         var fixedRoles = r.Field(root, "fixed", "", () => d().Fixed, (n, p) => r.Map(n, p, (e, ep) =>
         {
             var o = r.Obj(e, ep);
-            r.OnlyKnown(o, ep, "hex", "mat");
+            // F9: "family" is optional (a fixed row written before it keeps no family, so FamilyOfKey's fallback stays
+            // "" exactly as the hand list it replaced did for an unlisted fixed word).
+            r.OnlyKnown(o, ep, "hex", "mat", "family");
             return new MaterialSwatch(r.Hex(r.Required(o, "hex", ep), ep + ".hex"),
-                                      r.Str(r.Required(o, "mat", ep), ep + ".mat"));
+                                      r.Str(r.Required(o, "mat", ep), ep + ".mat"))
+            {
+                Family = o["family"] is { } fam ? r.Str(fam, ep + ".family") : null,
+            };
         }));
 
         // ---- F3: the colour model (PLAN row F3 as amended by PLAN_DELTA rev 3; PROPOSAL 3.4) ----
@@ -1051,6 +1095,16 @@ public sealed class MaterialPaletteConfig
             r.Notice($"groundReflection.edgeSheen: {LookConfigReader.F(ground.EdgeSheen)} is outside [0, 1]");
         if (!(ground.EdgeSheenPower >= 1))
             r.Notice($"groundReflection.edgeSheenPower: {LookConfigReader.F(ground.EdgeSheenPower)} is not >= 1, so the sheen would cover the face, not the edge");
+        // FL: the clamp's ranges are the ones PeopleShaders.SetReflectionClamp refuses: the two blends are fractions, the cap
+        // and the night floor are radiances (never negative). The shader holds a value to its range; the notice says it.
+        if (ground.ClampSky is < 0 or > 1 || double.IsNaN(ground.ClampSky))
+            r.Notice($"groundReflection.clampSky: {LookConfigReader.F(ground.ClampSky)} is outside [0, 1]");
+        if (!(ground.ClampCap >= 0))
+            r.Notice($"groundReflection.clampCap: {LookConfigReader.F(ground.ClampCap)} is not >= 0");
+        if (!(ground.ClampNightFloor >= 0))
+            r.Notice($"groundReflection.clampNightFloor: {LookConfigReader.F(ground.ClampNightFloor)} is not >= 0");
+        if (ground.ClampGround is < 0 or > 1 || double.IsNaN(ground.ClampGround))
+            r.Notice($"groundReflection.clampGround: {LookConfigReader.F(ground.ClampGround)} is outside [0, 1]");
         // FW3b: the film surface draws FilmRow, so a palette without it leaves every film unconfigured; each row's numbers
         // are the shader's fractions, its pattern a word of the closed set, its period positive.
         if (!membranes.ContainsKey(FilmRow))

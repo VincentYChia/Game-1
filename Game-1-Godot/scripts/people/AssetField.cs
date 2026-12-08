@@ -174,6 +174,15 @@ public static class AssetField
     /// </summary>
     public static IReadOnlyList<DetailBuilder.KeepOut> KeepOuts(RaceLayerFit? fit, LayerInstance asset, LayerBody body, PeopleKit kit,
                                                                  GearLayersCatalog layers, List<string>? notices)
+        => KeepOuts(fit, asset, body, kit, layers, notices, MergeStep);
+
+    /// <summary>
+    /// <see cref="KeepOuts(RaceLayerFit?, LayerInstance, LayerBody, PeopleKit, GearLayersCatalog, List{string}?)"/> with the
+    /// feature keep-outs merged on a grid of <paramref name="step"/> pads (<see cref="MergeKeepOuts"/>); a negative step
+    /// keeps one keep-out per cell, as K1 emitted them (the probe's baseline, never a shipped path).
+    /// </summary>
+    internal static IReadOnlyList<DetailBuilder.KeepOut> KeepOuts(RaceLayerFit? fit, LayerInstance asset, LayerBody body, PeopleKit kit,
+                                                                   GearLayersCatalog layers, List<string>? notices, double step)
     {
         ArgumentNullException.ThrowIfNull(asset);
         ArgumentNullException.ThrowIfNull(body);
@@ -190,12 +199,21 @@ public static class AssetField
                 var targets = KeepOutCells(k.Of, cfg, kit, body.Race, geo, LayerGeometry.Canon(kit, body.Race, body.Build, body.Head), out var why);
                 if (targets.Count == 0 && why is not null)
                     notices?.Add($"[layers] {asset.PieceId}: keep-out '{k.Of}' of the {body.Race} fit holds no cell ({why}); it protects nothing");
+                // One rule's padded cells, by part in first-cell order, then merged per part (D0-3): K1 handed the
+                // builder one keep-out PER CELL, and a crown that resolves to a thousand overlapping station cells cut
+                // every INK record of a heavy helm into slivers round each of them (DetailBuilder.ClipInk), past the
+                // 252-record table (lineup.nerrus.helmet.heavy 1114 records, S2.D0 cap2).
+                var byPart = new List<(string Part, double PadS, double PadTh, List<DetailBuilder.KeepOut> Cells)>();
                 foreach (var cell in targets)
                 {
                     if (!parts.Contains(cell.Part, StringComparer.Ordinal)) continue;
                     var (padS, padTh) = PadOf(geo, cell, k.Pad);
-                    list.Add(Keep($"feature.{k.Of}", cell, padS, padTh));
+                    var at = byPart.FindIndex(x => x.Part == cell.Part);
+                    if (at < 0) byPart.Add((cell.Part, padS, padTh, [Keep($"feature.{k.Of}", cell, padS, padTh)]));
+                    else byPart[at].Cells.Add(Keep($"feature.{k.Of}", cell, padS, padTh));
                 }
+                foreach (var (_, padS, padTh, cells) in byPart)
+                    list.AddRange(step < 0 ? cells : MergeKeepOuts(cells, step * padS, step * padTh));
             }
         // The gap keep-outs: every flexion region the asset's span crosses and its coverage leaves open must show the
         // stratum beneath (spec 3.8.6), so no module of this asset may sit in it.
@@ -291,7 +309,14 @@ public static class AssetField
                                                                  (float)(s.Theta - dth), (float)(s.Theta + dth)));
                 }
         }
-        return extra is null ? keepOuts : keepOuts.Concat(extra).ToList();
+        if (extra is null) return keepOuts;
+        // D0-3 (review2 N-S2-17 (2)): the crossing samples' boxes, one per grid sample, are merged per reason and part as
+        // the rule's own cells are (MergeKeepOuts), so a greathelm whose neck face crosses onto the head shell under a crown
+        // is not handed one rectangle per sample to cut its INK records round. EXACT (no snap, step 0): the boxes already
+        // lie on the face's own sample grid, so equal rows and columns join whole, and A1's snap is a rule's pad, which
+        // a crossing box does not carry. Same union, fewer rectangles, none thinner than a box.
+        var merged = extra.GroupBy(k => (k.Reason, k.Part)).SelectMany(g => MergeKeepOuts(g.ToList(), 0, 0));
+        return keepOuts.Concat(merged).ToList();
     }
 
     // ---- added by AR2a beside the frozen entry points ----------------------------------------------------------------
@@ -877,7 +902,14 @@ public static class AssetField
         {
             // The surfaces the part may sit on: every host (and companion) of a region that rides the part's joint and
             // that this composed body has, in id order so equal bodies pick equal hosts.
-            var hosts = cfg.Regions.Values.Where(r => string.Equals(r.Rides, f.Rides, StringComparison.Ordinal))
+            // D0-2 (review2 N-S2-17 (3)): a part whose own joint no region rides (a Solteria wing part rides a WING joint)
+            // is read on the regions of the first joint up its PARENT chain that one rides (wing.R.1 -> wing.R.0 ->
+            // spine.2, where back.upper and the chest ride), so a wing keeps armour off the back it grows from. The far
+            // stations stay out by the stack-cap reach below; a part whose own joint is ridden reads exactly as before.
+            // The walk is Core's (GearLayersLint.RiddenJoint, request D0-4), the same call the load lint makes, so a
+            // keep-out the lint passes is one the cells honour.
+            var joint = GearLayersLint.RiddenJoint(cfg, kit.Catalog, race, f.Rides);
+            var hosts = cfg.Regions.Values.Where(r => joint is not null && string.Equals(r.Rides, joint, StringComparison.Ordinal))
                            .SelectMany(r => r.With.Select(w => w.Host).Prepend(r.Host))
                            .Where(geo.Parts.ContainsKey).Distinct(StringComparer.Ordinal).OrderBy(h => h, StringComparer.Ordinal).ToList();
             // The stations the worn stack can meet: the root always (a feature grows from the skin), and every other
@@ -934,6 +966,21 @@ public static class AssetField
                 }
                 case BlobDef b:
                     list.Add((b.Center, Math.Max(b.Radii.X, Math.Max(b.Radii.Y, b.Radii.Z))));
+                    break;
+                case MembraneDef m:
+                    // D0-2: a film between its spars has no section, so its stations walk each spar from its root at
+                    // most StationStep apart with the film's half thickness; the first spar's root is the part's root
+                    // (the Solteria root vane's spars run from the wing root in to the spine at the shoulder blades,
+                    // and only the stations within the stack cap of the back resolve, as for a loft).
+                    foreach (var spar in m.Spars.Where(sp => sp.Length > 0))
+                    {
+                        if (list.Count == 0) list.Add((spar[0], m.Thickness / 2.0));
+                        for (var i = 1; i < spar.Length; i++)
+                        {
+                            var n = Math.Max(1, (int)Math.Ceiling((spar[i] - spar[i - 1]).Length() / StationStep));
+                            for (var k = 1; k <= n; k++) list.Add((spar[i - 1] + (spar[i] - spar[i - 1]) * (k / (float)n), m.Thickness / 2.0));
+                        }
+                    }
                     break;
             }
             return list;
@@ -1055,6 +1102,108 @@ public static class AssetField
     private static DetailBuilder.KeepOut Keep(string reason, CoverCell c, double padS, double padTh)
         => new(reason, c.Part, (float)(c.S0 - padS), (float)(c.S1 + padS),
                (float)(c.Th1 - c.Th0 >= 360 - 1e-9 ? 0 : c.Th0 - padTh), (float)(c.Th1 - c.Th0 >= 360 - 1e-9 ? 360 : c.Th1 + padTh));
+
+    /// <summary>
+    /// THE MERGE GRID (A1, the owner's call of 2026-11-28 on request D0-5; one named control): a rule's padded cells are
+    /// snapped OUTWARD to a grid of this many of that rule's pads on that part before they are merged (0 would merge them
+    /// exactly, with no snap). WHY ONE PAD: merged exactly, a crown's or a crest's stations stay hundreds of rectangles a
+    /// fraction of a pad apart, and the builder cuts every INK record round each one (DetailBuilder.ClipInk), so the Nerrus
+    /// and Versyn heavy greathelms kept 360 and 384 records against the 252-record table (S2.D0 t16). Snapped to one pad,
+    /// neighbouring stations share their edges and join whole. The cost is bounded: a feature keeps detail off at most one
+    /// more pad round it, never less (RaceKeepOutsTests prints the added area per rule). It is one rule for every people
+    /// and every future feature, and it is reversible here; option B (ClipInk dropping the slivers it cuts) stays open in
+    /// MOD-F.
+    /// </summary>
+    internal const double MergeStep = 1.0;
+
+    /// <summary>One rectangle of <see cref="MergeKeepOuts"/>, in double precision until it is handed out.</summary>
+    private readonly record struct MergeRect(double S0, double S1, double T0, double T1)
+    {
+        public bool Holds(MergeRect o) => S0 <= o.S0 && o.S1 <= S1 && T0 <= o.T0 && o.T1 <= T1;
+
+        /// <summary>The union of the two when it is itself a rectangle (equal s bounds and theta spans that overlap or
+        /// abut, or the same across), or one holds the other; null otherwise.</summary>
+        public MergeRect? Join(MergeRect o)
+        {
+            if (Holds(o)) return this;
+            if (o.Holds(this)) return o;
+            if (S0 == o.S0 && S1 == o.S1 && o.T0 <= T1 && T0 <= o.T1) return this with { T0 = Math.Min(T0, o.T0), T1 = Math.Max(T1, o.T1) };
+            if (T0 == o.T0 && T1 == o.T1 && o.S0 <= S1 && S0 <= o.S1) return this with { S0 = Math.Min(S0, o.S0), S1 = Math.Max(S1, o.S1) };
+            return null;
+        }
+
+        public static int Order(MergeRect a, MergeRect b)
+        {
+            var c = a.S0.CompareTo(b.S0);
+            if (c == 0) c = a.T0.CompareTo(b.T0);
+            if (c == 0) c = a.S1.CompareTo(b.S1);
+            return c != 0 ? c : a.T1.CompareTo(b.T1);
+        }
+    }
+
+    /// <summary>
+    /// ONE RULE'S PADDED CELLS ON ONE PART AS A FEW WHOLE RECTANGLES (D0-3, review2 N-S2-17 (2); the joining rule is D0c's).
+    /// Each cell is first grown OUTWARD to the grid of <paramref name="stepS"/> in s and <paramref name="stepTh"/> degrees
+    /// in theta (a step of 0 keeps its edges). Then two rectangles join when their union is itself a rectangle (equal s
+    /// bounds and theta spans that overlap or abut, or equal theta bounds and s spans that overlap or abut), and a
+    /// rectangle another holds whole is dropped, until nothing joins. So every rectangle handed out is a union of whole
+    /// snapped cells: the union is the snapped cells' union, never less, and NO RECTANGLE IS THINNER THAN THE THINNEST CELL
+    /// IT JOINS. Rectangles may overlap; the builder reads their union (KeepOutHit, ClipInk).
+    /// WHY THAT RULE (D0c's profile): D0's first form cut the union into bands between every two consecutive s edges, so
+    /// two cells a hair apart left a band a hair tall (0.00029 in s on the Solteria toe trim, whose cells are 0.0244). The
+    /// builder re-samples a line at a quarter of the thinnest keep-out the line can meet (DetailBuilder.KeepOutStep), so
+    /// every strap and seam near a toe was walked eighty times finer: the Solteria heavy boot took 49.6 s against 5.4 s,
+    /// the Versyn heavy build 9.3 times as long, and every detail on those lines moved with the finer walk. A keep-out the
+    /// builder is handed must mean what a cell means, a reserve at least as large as the feature's own step.
+    /// A cell's theta is first moved by whole turns to start in [0, 360) (the builder reads a keep-out modulo one turn:
+    /// KeepOutHit, ClipInk's whole-turn shifts), so a cell written across theta 0 joins its neighbours; a float bound the
+    /// cast would narrow is pushed one float outward, so the float rectangle still holds its cells. Never more rectangles
+    /// than cells. WHY IN THE RESOLVER, NOT THE BUILDER: the cut is the builder's, and a keep-out it is handed is a
+    /// rectangle it must honour; only here is it known that a thousand rectangles are one feature's strip. Deterministic:
+    /// the joins run over a sorted list, so equal inputs give equal lists.
+    /// </summary>
+    internal static List<DetailBuilder.KeepOut> MergeKeepOuts(IReadOnlyList<DetailBuilder.KeepOut> cells, double stepS, double stepTh)
+    {
+        ArgumentNullException.ThrowIfNull(cells);
+        if (cells.Count <= 1) return cells.ToList();
+        var (reason, part) = (cells[0].Reason, cells[0].Part);
+        static double Down(double x, double q) => q > 0 ? Math.Min(x, Math.Floor(x / q) * q) : x;
+        static double Up(double x, double q) => q > 0 ? Math.Max(x, Math.Ceiling(x / q) * q) : x;
+        var rects = new List<MergeRect>(cells.Count);
+        foreach (var c in cells)
+        {
+            if (c.Reason != reason || c.Part != part)
+                throw new ArgumentException($"one merge takes one rule's cells on one part ('{reason}' on {part}), not '{c.Reason}' on {c.Part}", nameof(cells));
+            double t0 = c.Theta0, t1 = c.Theta1;
+            if (t1 - t0 >= 360) (t0, t1) = (0, 360);
+            else
+            {
+                var turns = Math.Floor(t0 / 360);
+                (t0, t1) = (t0 - turns * 360, t1 - turns * 360);
+            }
+            rects.Add(new MergeRect(Down(c.S0, stepS), Up(c.S1, stepS), Down(t0, stepTh), Up(t1, stepTh)));
+        }
+        // To a fixed point: a pass sorts, then joins every pair it can; a rectangle that grew is tested again against every
+        // later one at once, and against the earlier ones by the next pass.
+        for (var joined = true; joined;)
+        {
+            joined = false;
+            rects.Sort(MergeRect.Order);
+            for (var i = 0; i < rects.Count; i++)
+                for (var j = i + 1; j < rects.Count; j++)
+                {
+                    if (rects[i].Join(rects[j]) is not { } u) continue;
+                    rects[i] = u;
+                    rects.RemoveAt(j);
+                    j = i;
+                    joined = true;
+                }
+        }
+        // A bound narrowed by the float cast is pushed one float outward, so the float rectangle still holds the cell.
+        static float Lo(double x) => (float)x > x ? MathF.BitDecrement((float)x) : (float)x;
+        static float Hi(double x) => (float)x < x ? MathF.BitIncrement((float)x) : (float)x;
+        return rects.Select(r => new DetailBuilder.KeepOut(reason, part, Lo(r.S0), Hi(r.S1), Lo(r.T0), Hi(r.T1))).ToList();
+    }
 
     // =================================================================================================================
     // The derivation

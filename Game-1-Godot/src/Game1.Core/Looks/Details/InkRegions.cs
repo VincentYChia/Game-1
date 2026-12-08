@@ -620,6 +620,10 @@ public static class InkRegions
     public const string TokPatterns = "PD_PATTERNS", TokPatternLast = "PD_PATTERN_LAST", TokRoles = "PD_ROLES",
                         TokRoleLast = "PD_ROLE_LAST", TokFinishVec4s = "PD_FINISH_VEC4S", TokFinishLast = "PD_FINISH_LAST";
 
+    /// <summary>FL: where the detail shaders define the metal lift's hue step: <see cref="ComposeShader"/> writes
+    /// <see cref="MetalLift.GlslToward"/> there, so the shader's rule is MetalLift.cs's text, the one the bake runs.</summary>
+    public const string TokMetalToward = "PD_METAL_TOWARD_FN";
+
     /// <summary>F4: the pattern codes there are (<see cref="PatternCode"/>: the field patterns, then the motifs), the
     /// length of the detail shaders' pattern tables.</summary>
     public static int PatternCount => GearGrammar.FieldPatterns.Count + GearGrammar.Motifs.Count;
@@ -650,9 +654,11 @@ public static class InkRegions
                        .Replace(TokRoleLast, (LookFinish.MaxRoles - 1).ToString(inv), StringComparison.Ordinal)
                        .Replace(TokRoles, LookFinish.MaxRoles.ToString(inv), StringComparison.Ordinal)
                        .Replace(TokFinishVec4s, (LookFinish.MaxSlots * LookFinish.Vec4sPerSlot).ToString(inv), StringComparison.Ordinal)
-                       .Replace(TokFinishLast, (LookFinish.MaxSlots - 1).ToString(inv), StringComparison.Ordinal);
+                       .Replace(TokFinishLast, (LookFinish.MaxSlots - 1).ToString(inv), StringComparison.Ordinal)
+                       // FL: the metal lift's hue step, from its one source.
+                       .Replace(TokMetalToward, MetalLift.GlslToward, StringComparison.Ordinal);
         foreach (var tok in new[] { TokInkVec4s, TokInkRecords, TokInkMiss, TokShapeVec4s, TokShapeLast, TokPatterns, TokPatternLast,
-                                    TokRoles, TokRoleLast, TokFinishVec4s, TokFinishLast })
+                                    TokRoles, TokRoleLast, TokFinishVec4s, TokFinishLast, TokMetalToward })
             if (text.Contains(tok, StringComparison.Ordinal))
                 throw new InvalidOperationException($"the composed shader still names {tok}");
         return text;
@@ -724,7 +730,8 @@ public static class SignStamp
 //   - the ROLE TABLE (role_table): up to MaxRoles colour roles, each a linear colour and a finish slot; an INK record's
 //     surface code is 1 + its role's index (InkRegions.SurfaceCode). It replaces FW1's three fixed swatches
 //     (ink_surface[3] and ink_surface_finish[3]), which are now its first three rows, in their order;
-//   - the FINISH SLOTS (finish_rows): up to MaxSlots resolved finishes, four vec4 each; slot 0 is the identity (every
+//   - the FINISH SLOTS (finish_rows): up to MaxSlots resolved finishes, five vec4 each (FL added the fifth: the metal lift's
+//     f0 target); slot 0 is the identity (every
 //     term off) and is what every surface family draws until a look binds it. A family takes its slot through
 //     family_pbr.w = 1 + slot (that component was a 0/1 "has a row" flag: 0 still draws the miss), so the binding costs
 //     no new uniform;
@@ -744,13 +751,15 @@ public sealed record SurfaceRole(string Word, float R, float G, float B, int Fin
 /// <summary>
 /// F4: one finish slot of a look - the look's resolved finish for the surface families bound to it and for the colour
 /// roles that name it. Every amount is a fraction, 0 is off, and the identity (<see cref="Identity"/>) turns every term
-/// off. Packed as four vec4 (<see cref="LookFinish.PackSlots"/>):
+/// off. Packed as five vec4 (<see cref="LookFinish.PackSlots"/>):
 /// <list type="number">
 /// <item>(<see cref="Variation"/>, <see cref="EdgeWear"/>, <see cref="Glimmer"/>, <see cref="Clearcoat"/>);</item>
 /// <item>the tarnish colour (linear) and <see cref="Tarnish"/>;</item>
 /// <item>the film tint (linear; only its hue is used, its value is kept) and <see cref="Film"/>;</item>
 /// <item>the INK-surface finish (<see cref="Roughness"/>, <see cref="Specular"/>, <see cref="Metallic"/>: what a role that
-///   names this slot draws with, FW1's ink_surface_finish) and <see cref="MetalLift"/>.</item>
+///   names this slot draws with, FW1's ink_surface_finish) and <see cref="MetalLift"/>;</item>
+/// <item>FL: the lift's target, the metal's own reflectance (<see cref="F0R"/>, <see cref="F0G"/>, <see cref="F0B"/>, linear),
+///   and a spare 0.</item>
 /// </list>
 /// </summary>
 public sealed record FinishSlot
@@ -791,11 +800,29 @@ public sealed record FinishSlot
     public float Specular { get; init; }
     /// <summary>See <see cref="Roughness"/>.</summary>
     public float Metallic { get; init; }
-    /// <summary>Physical metal F0 as a value gain on METALLIC pixels: albedo x (1 + lift x metallic). WHY a gain and not
-    /// an F0 colour: the bake's value structure (the ply step, the ramp, the tone of each element) must survive; the
-    /// lift is luma(f0) / luma(swatch) - 1 of the slot's material, and the hue stays the swatch's (checkpoint A decision
-    /// 3: physical steel, "but never alone": the dark base role, the clamp, the glimmer and the film go with it).</summary>
+    /// <summary>Physical metal F0 on METALLIC pixels (checkpoint A decision 3: physical steel, "but never alone": the dark
+    /// base role, the clamp, the glimmer and the film go with it): the lift k = luma(f0) / luma(swatch) - 1 of the slot's
+    /// material, drawn by THE ONE RULE (<see cref="Looks.MetalLift"/>): the value gain 1 + k x metallic, keeping the bake's
+    /// value structure (the ply step, the ramp, the tone of each element), then the move toward <see cref="F0R"/>'s hue
+    /// (FL, question 7: steel reads its own near-neutral reflectance, not its albedo's blue raised). Set it with
+    /// <see cref="LiftedToward"/>, never by hand.</summary>
     public float MetalLift { get; init; }
+    /// <summary>FL: the metal's own reflectance (linear rgb, the palette's <c>f0</c>) that the lift's second step moves the
+    /// hue toward. All zero (a slot written before FL, or a fixture naming only a lift) keeps the value gain alone.</summary>
+    public float F0R { get; init; }
+    /// <summary>See <see cref="F0R"/>.</summary>
+    public float F0G { get; init; }
+    /// <summary>See <see cref="F0R"/>.</summary>
+    public float F0B { get; init; }
+
+    /// <summary>FL: this slot with the metal lift of a material whose albedo is <paramref name="albedoHex"/> and whose
+    /// reflectance is <paramref name="f0Hex"/> (null: not bare metal, no lift), from the one rule
+    /// (<see cref="Looks.MetalLift.Of"/>): the lift and its f0 target together, so no slot can carry one without the other.</summary>
+    public FinishSlot LiftedToward(string albedoHex, string? f0Hex)
+    {
+        var (lift, r, g, b) = Looks.MetalLift.Of(albedoHex, f0Hex);
+        return this with { MetalLift = lift, F0R = r, F0G = g, F0B = b };
+    }
 
     /// <summary>Every term off: what a surface family draws until a look binds it to a slot.</summary>
     public static FinishSlot Identity { get; } = new();
@@ -819,11 +846,18 @@ public sealed record LookFinish
     /// brocade ground and figure, mail ground and rings, plus the fixed thread and furs).</summary>
     public const int MaxRoles = 16;
     /// <summary>Finish slots per look, slot 0 the identity: a look wears a handful of distinct finishes (polished plate,
-    /// mail, matte leather, cloth, a gilded trim). Sized by the uniform block: 8 x 64 B = 512 B (PeopleShaderSourceTests
-    /// holds every detail variant under 16,384 B).</summary>
-    public const int MaxSlots = 8;
-    /// <summary>vec4 per finish slot (see <see cref="FinishSlot"/>).</summary>
-    public const int Vec4sPerSlot = 4;
+    /// mail, matte leather, cloth, a gilded trim) -- 5 named examples, well under this. Sized by the uniform block, the
+    /// held variant the tight one (its own sign/shape/stamp fields leave the least room): 7 x 80 B = 560 B. FL (request,
+    /// B1 a): adding the lift's f0 target as a 5th vec4 per slot (Vec4sPerSlot 4 -> 5) pushed the held variant from
+    /// 16,288 B to 16,416 B, 32 B over the guaranteed 16,384 (PeopleShaderSourceTests.TheDetailUniformBlockFitsTheGuaranteedRange,
+    /// the authoritative measure: it parses the composed shader text, so it catches what a hand count of the base block
+    /// misses). One slot less (8 -> 7) returns 80 B, the smallest fix that keeps every slot's new vec4 (a slot still
+    /// carries ANY finish a role or family names, never fewer terms per slot) rather than shrinking the f0 target or
+    /// breaking the shader's one stride formula (PD_FINISH_VEC4S / (PD_FINISH_LAST + 1), InkRegionsTests's own law).</summary>
+    public const int MaxSlots = 7;
+    /// <summary>vec4 per finish slot (see <see cref="FinishSlot"/>): four since F4, five since FL (the lift's f0 target).
+    /// The shader's stride reads it through PD_FINISH_VEC4S / (PD_FINISH_LAST + 1), never a literal.</summary>
+    public const int Vec4sPerSlot = 5;
     /// <summary>Surface-family slots (CUSTOM3.g's sixteen sub-class codes: SurfaceChart.SubClasses, the spares and the
     /// marked 15), the length of <see cref="FamilySlots"/>.</summary>
     public const int Families = 16;
@@ -899,7 +933,8 @@ public sealed record LookFinish
             foreach (var (x, what) in new[] { (s.Variation, "variation"), (s.EdgeWear, "edge wear"), (s.Glimmer, "glimmer"), (s.Clearcoat, "clearcoat"),
                                                (s.TarnishR, "tarnish red"), (s.TarnishG, "tarnish green"), (s.TarnishB, "tarnish blue"), (s.Tarnish, "tarnish"),
                                                (s.FilmR, "film red"), (s.FilmG, "film green"), (s.FilmB, "film blue"), (s.Film, "film"),
-                                               (s.Roughness, "roughness"), (s.Specular, "specular"), (s.Metallic, "metallic"), (s.MetalLift, "metal lift") })
+                                               (s.Roughness, "roughness"), (s.Specular, "specular"), (s.Metallic, "metallic"), (s.MetalLift, "metal lift"),
+                                               (s.F0R, "lift f0 red"), (s.F0G, "lift f0 green"), (s.F0B, "lift f0 blue") })
                 Finite(x, what);
         if (FamilySlots.Count != Families) throw new ArgumentException($"finish table: {FamilySlots.Count} family slots, not {Families}");
         foreach (var f in FamilySlots)
@@ -949,6 +984,7 @@ public sealed record LookFinish
             f[o + 4] = s.TarnishR; f[o + 5] = s.TarnishG; f[o + 6] = s.TarnishB; f[o + 7] = s.Tarnish;
             f[o + 8] = s.FilmR; f[o + 9] = s.FilmG; f[o + 10] = s.FilmB; f[o + 11] = s.Film;
             f[o + 12] = s.Roughness; f[o + 13] = s.Specular; f[o + 14] = s.Metallic; f[o + 15] = s.MetalLift;
+            f[o + 16] = s.F0R; f[o + 17] = s.F0G; f[o + 18] = s.F0B;
         }
         return f;
     }

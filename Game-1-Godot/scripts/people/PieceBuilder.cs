@@ -469,9 +469,10 @@ public sealed class PieceBuilder
     /// <summary>
     /// The baked swatch of one surface key of a piece (spec 5.2 "Palette", D18, D19, D20, section 2.3's sources):
     /// body, trim and hum take the piece's material (a material-palette.json key, or "tabard.&lt;i&gt;" /
-    /// "emblem.&lt;i&gt;" for the faction pieces: the tabard colour, the emblem at emblemValue), void the fixed opening
-    /// colour, hair the key colour, and (F3) every other surface word of material-palette.json's surfaceRoles its role of
-    /// the colour model (<see cref="RoleSurfaceColour"/>). Then, in this order: the trim value step for a trim surface, the slot's value band
+    /// "emblem.&lt;i&gt;" for the faction pieces: the tabard colour, the emblem at emblemValue), hair the key colour,
+    /// and (F3; F9's one resolver, <see cref="RoleSurfaceColour"/>) every other surface word of material-palette.json's
+    /// surfaceRoles its role of the colour model, void (the fixed opening colour) included. Then, in this order: the
+    /// trim value step for a trim surface, the slot's value band
     /// and, when muted, the muted transform. A hum swatch emits the whole emitMax (Custom0.r arrives as 1.0, the hum
     /// mask), and none emits when muted. The miss swatches are neither banded nor muted: a miss must stay visible.
     /// </summary>
@@ -499,13 +500,15 @@ public sealed class PieceBuilder
         }
         string hex;
         string mat;
-        if (key == "void")
+        if (key is "body" or "trim" or "hum" or "tabard" or "emblem")
         {
-            hex = Palette.Void;
-            mat = "matte";
-        }
-        else if (key is "body" or "trim" or "hum" or "tabard" or "emblem")
-        {
+            // Kept on the material-direct path (never SurfaceColour): tabard and emblem are no material-palette.json
+            // material or role, but the faction piece's own convention (tabard.<i> / emblem.<i>, MaterialColour's early
+            // return); body, trim and hum are byte-for-byte MaterialColour's read too (F3's "field" and "trim" roles
+            // source the item's own material at value 1 and trimValue with no ply, so the two paths agree, but a role
+            // route would round through an extra hex at the colourway and lose a bit a legacy fixture pins exactly,
+            // ColourRoleBakeTests.EverySurfaceWordBakesFromTheColourModel's Assert.Equal). "void" is no longer special
+            // here: it is a surfaceRoles fixed word like any other, read by RoleSurfaceColour below (F9).
             (hex, mat) = MaterialColour(material, notices);
         }
         else if (RoleSurfaceColour(key, material, notices) is { } role)
@@ -567,33 +570,32 @@ public sealed class PieceBuilder
     }
 
     /// <summary>
-    /// F3: the colour a surface WORD bakes in through the colour model, or null when the word is no row of
-    /// material-palette.json <c>surfaceRoles</c> (the caller then draws the MISS magenta with its notice, D21). A row naming
-    /// a colour role takes that role of the derived colourway of the piece's own material (MaterialPaletteConfig
-    /// .ColourwayFor: the strap role is the palette's leather, the cord the dark lacing leather, the haft dark wood), so
-    /// one rule colours every worn module whatever plate it rides; a row naming a fixed colour takes it (void the opening
-    /// dark, thread and the furs the identity swatches of the <c>fixed</c> block). A role the colourway cannot colour is
-    /// its marked <c>unknown</c>, and that role's notice is passed on.
+    /// F9 (<see cref="SurfaceColour.Resolve"/>, the one resolver PieceBuilder and HeldBuilder.RoleColourOf both call
+    /// now: the audit's "worn and held keep two copies with different rules"): the colour a surface WORD bakes in
+    /// through the colour model, or null when the word is neither a row of material-palette.json <c>surfaceRoles</c>
+    /// nor itself a colour role of <c>roles</c> (the caller then draws the MISS magenta with its notice, D21). A word
+    /// naming a colour role takes that role of the derived colourway of the piece's own material (the strap role is
+    /// the palette's leather, the cord the dark lacing leather, the haft dark wood), so one rule colours every worn
+    /// module whatever plate it rides; a word naming a fixed colour takes it (void the opening dark, thread and the
+    /// furs the identity swatches of the <c>fixed</c> block). A role the colourway does not colour reads the same
+    /// generic miss as held's (rv-S2.F9: the two paths no longer disagree on this edge, which no shipped row reaches).
     /// </summary>
     private (string Hex, string Mat)? RoleSurfaceColour(string key, string material, List<string> notices)
     {
-        if (!Palette.SurfaceRoles.TryGetValue(key, out var row)) return null;
-        if (row.Fixed is { } fixedWord)
+        var r = SurfaceColour.Resolve(key, material, Palette);
+        if (r.Fixed is { } fixedWord)
         {
             if (fixedWord == "void") return (Palette.Void, "matte");
             if (Palette.Fixed.TryGetValue(fixedWord, out var f)) return (f.Hex, f.Mat);
             notices.Add($"[people] surface '{key}' names fixed colour '{fixedWord}', which material-palette.json does not hold; drawn as 'unknown' (D21)");
             return Palette.Materials.TryGetValue("unknown", out var u) ? (u.Hex, u.Mat) : (Palette.Flair.Miss, "matte");
         }
-        var cw = Palette.ColourwayFor(material);
+        if (r.Role is null) return null;
         // Only the notices of the role this word bakes and of the roles it copies (Colourway.NoticesFor): a tabard or
         // emblem piece is no palette material, so its field, second, mail and trim roles each miss, and a strap on it
         // must not print those four lines for roles it never drew (review rv-S2.F3, finding 5).
-        if (row.Colour is { } wanted)
-            foreach (var n in cw.NoticesFor(wanted)) notices.Add("[people] " + n);
-        if (row.Colour is { } colour && cw[colour] is { } rc) return (rc.Albedo, rc.Mat);
-        notices.Add($"[people] surface '{key}' bakes colour role '{row.Colour}', which the derived colourway does not colour; drawn as 'unknown' (D21)");
-        return Palette.Materials.TryGetValue("unknown", out var miss) ? (miss.Hex, miss.Mat) : (Palette.Flair.Miss, "matte");
+        foreach (var n in r.Notices) notices.Add("[people] " + n);
+        return (r.Role.Albedo, r.Role.Mat);
     }
 
     private (string Hex, string Mat) MaterialColour(string material, List<string> notices)

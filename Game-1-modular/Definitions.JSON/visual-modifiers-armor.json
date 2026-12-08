@@ -7,7 +7,7 @@
   },
   "rows": {
     "armor.thin": {
-      "why": "The owner's 'everything should be more thin' as ONE knob (PROPOSAL 3.3): a multiplier on every armor layer step. It ships at 1 because the families' bases are already the thin targets of PROPOSAL 3.3 (VS3a writes them); tune the whole catalog here, never per outfit.",
+      "why": "The owner's 'everything should be more thin' as ONE knob (PROPOSAL 3.3): a multiplier on every armor layer step. W6t (PLAN_DELTA rev 3, LANE-A): 0.35 lands the soft stratum's base at 4-7% of the torso radius (0.0575r, today's 0.16432r x 0.35) and the rigid stratum's at 4-6% (0.0493r, today's 0.140845r x 0.35), the PROPOSAL 3.3 band; gear-layers.json and every outfit file stay byte-unchanged (GearLayersConfig.ArmorThinStep folds this row alone into the loader's step, W6t). Tune the whole catalog here, never per outfit.",
       "when": {
         "domain": "armor"
       },
@@ -30,7 +30,7 @@
             ]
           },
           "param": "step",
-          "mul": 1.0
+          "mul": 0.35
         }
       ]
     }

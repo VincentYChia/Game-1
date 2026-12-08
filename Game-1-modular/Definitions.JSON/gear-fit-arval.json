@@ -3,10 +3,24 @@
     "version": "1.0",
     "created": "2026-10-13",
     "purpose": "SYSTEM CONFIGURATION, not game content. What the Arval wear, by RULES, never by a piece map: keep-outs, stratum substitutes and their dressing, pattern and module swaps, race-only outfits, and revision 3's family map, as-built props, hide rules and holsters. One file per people (D180). See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md section 3.8.16.",
-    "status": "Scaffold (task AR0): no rule yet, so this people draws the revision-3 kit."
+    "status": "D0 (each people's keep-out rules, final; requests W1-2 and W3-2 item 2): the Arval's keep-outs, once, as rules over its own features. The bony ridge (group:ridge, the chevron or double plates from the brow over the crown to the nape) parts every layer that meets it (slit), and the ears (group:ears) keep every layer and every rivet, roll and INK mark off their roots (ring). The cranium has NO keep-out: spec 3.8.16 K4 joins it to every head shell (shellWith: head), so a helm covers the teardrop dome rather than ringing it (SPIKE-W's part:cranium ring seed is dropped for that reason). No per-outfit row: substitutes, dress and swaps stay empty.",
+    "revised": "2026-12-06"
   },
   "race": "arval",
-  "fit": {},
+  "fit": {
+    "keepOuts": [
+      {
+        "of": "group:ridge",
+        "pad": 0.006,
+        "mode": "slit"
+      },
+      {
+        "of": "group:ears",
+        "pad": 0.004,
+        "mode": "ring"
+      }
+    ]
+  },
   "details": {},
   "outfits": {}
 }

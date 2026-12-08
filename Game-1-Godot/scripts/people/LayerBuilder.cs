@@ -212,20 +212,22 @@ public static class LayerBuilder
     /// <item><c>conformal</c>, the conformal surface (a coverage region of the surface beneath, offset by t): seated by its
     /// <c>cover</c> (shell, patch), its <c>region</c> (a cop: the region's coverage, or a landmark point), its <c>blob</c>
     /// (a head shell's bucket) or a <c>ring</c> (a band: a part, an s and a width);</item>
-    /// <item><c>echo</c>, the element echo (n elements on a host): along a <c>span</c> (lames) or from a <c>hanger</c>
-    /// (a hang's panels);</item>
+    /// <item><c>echo</c>, the element echo (n elements on a host): along a <c>span</c> (lames), from a <c>hanger</c>
+    /// (a hang's panels), or tiled on a face (an <c>apron</c>, row W8b: VS1b's tiles purpose);</item>
     /// <item><c>ribbon</c>, a strip along a path through its <c>seats</c> (strap, drape);</item>
     /// <item><c>paint</c>, no geometry, a coverage mask with colour roles (the base suit and inlays; its builder is row
     /// W3's).</item>
     /// </list>
     /// The words are code because each names a builder that exists; WHICH path and seat a kind takes is data
-    /// (<c>gear-layers.json</c> <c>kinds.&lt;kind&gt;.path</c> and <c>.seat</c>), so the nine kind words stay valid as rows,
-    /// and a new style is a design-family row over a path (W8b's splints and tiles), never a new builder.
+    /// (<c>gear-layers.json</c> <c>kinds.&lt;kind&gt;.path</c> and <c>.seat</c>), so the nine kind words stay valid as
+    /// rows, and a new style is a design-family row over a path (row W8b: splints are <c>lames</c> with its new
+    /// <c>axis: around</c> row; tiles are <c>lames</c> with an asset's own <c>seat: apron</c> override of its kind's
+    /// default seat, <c>FormBuilder.Build</c>'s one override point below), never a new kind word or builder.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> PathSeats = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
     {
         ["conformal"] = ["cover", "region", "blob", "ring"],
-        ["echo"] = ["span", "hanger"],
+        ["echo"] = ["span", "hanger", "apron"],
         ["ribbon"] = ["seats"],
         ["paint"] = ["cover"],
     };
@@ -454,6 +456,18 @@ public static class LayerBuilder
             // a new kind of plate, band or cascade is a kinds row over a path that exists (VAS 2.1 amendment of
             // 2026-11-14). A kind whose row names no path, or a seat its path does not have, is loud and draws nothing.
             var route = RouteOf(_a.Kind, _cfg, out var miss);
+            // ROW W8b: an asset may override its KIND's own default seat (lames defaults to span; "seat": "apron" asks
+            // for the element field's apron mode instead, VS1b's tiles purpose) - exactly the same override shape
+            // "flare" already has over its kind's flareMin/flareMax, never a new kind word. A word that is not one of
+            // the route's OWN path's seats (PathSeats) is one load notice and the kind row's own seat is kept, never a
+            // silent ignore.
+            if (route is { } r0 && Str(_a.Params["seat"]) is { } seatWord)
+            {
+                if (PathSeats.TryGetValue(r0.Path, out var seats) && seats.Contains(seatWord, StringComparer.Ordinal))
+                    route = r0 with { Seat = seatWord };
+                else
+                    _notices.Add($"[layers] {_a.PieceId}: seat '{seatWord}' is not one of the {r0.Path} path's seats ({string.Join(", ", seats ?? [])}); kinds.{_a.Kind}.seat ('{r0.Seat}') is used instead (D21)");
+            }
             switch (route?.Path, route?.Seat)
             {
                 case ("conformal", "cover"):
@@ -476,6 +490,9 @@ public static class LayerBuilder
                     break;
                 case ("echo", "hanger"):
                     Hang();
+                    break;
+                case ("echo", "apron"):
+                    Apron();
                     break;
                 case ("ribbon", "seats"):
                     Strap();
@@ -804,6 +821,13 @@ public static class LayerBuilder
         /// air gap) whose lower edge flares out by <c>flare</c> (0.011-0.020) over the top of the lame below, which tucks
         /// under it. The stack's outer reach is base + flare whatever n is (R3b). On a blob (the back of a hand, the top of a
         /// foot) each lame is a curved plate across its arc, rooted on the blob.
+        /// <para>ROW W8b, THE AXIS ROW: this is the field's <c>axis: down</c> read (the one this method always had). An
+        /// <c>axis: around</c> row (<see cref="AxisOf"/>) takes the field's OTHER read instead - n elements side by side
+        /// round the host's circumference, each spanning the field's whole [s0, s1] (VS1b's "splints" purpose: "tube
+        /// elements laid along a limb" - laid ALONG the limb's length, spread AROUND its girth) - built by
+        /// <see cref="RingElement"/>, never by the height-stacked loop below. A mutation that deletes the branch (so an
+        /// around-axis row is laid down s like today) is exactly the defect the element field's own mutation test
+        /// (row W8b) must catch red.</para>
         /// </summary>
         private void Lames()
         {
@@ -823,15 +847,21 @@ public static class LayerBuilder
                 _notices.Add($"[layers] {_a.PieceId}: no detail library, so the lame count is its tier-1 {n1} (the count law needs it, D120)");
             n = Math.Max(1, n);
             var kinds = _cfg.Kinds.TryGetValue("lames", out var kr) ? kr : null;
-            var overlap = Num(_a.Params["overlap"]) ?? Num(kinds?["overlap"]) ?? 0.35;
-            var flareMin = Num(kinds?["flareMin"]) ?? 0.011;
-            var flareMax = Num(kinds?["flareMax"]) ?? 0.020;
-            var flare = Math.Clamp(Num(_a.Params["flare"]) ?? flareMin, flareMin, flareMax);
             if (!_geo.Parts.TryGetValue(part, out var def))
             {
                 _notices.Add($"[layers] {_a.PieceId}: lames on '{part}', which the body has no part for (D21)");
                 return;
             }
+            var axis = AxisOf(kinds);
+            if (axis == "around")
+            {
+                RingField(part, def, s0, s1, th0, th1, n, kinds, SectionOf(kinds, "bowed"));
+                return;
+            }
+            var overlap = Num(_a.Params["overlap"]) ?? Num(kinds?["overlap"]) ?? 0.35;
+            var flareMin = Num(kinds?["flareMin"]) ?? 0.011;
+            var flareMax = Num(kinds?["flareMax"]) ?? 0.020;
+            var flare = Math.Clamp(Num(_a.Params["flare"]) ?? flareMin, flareMin, flareMax);
             var h = (s1 - s0) / (n - (n - 1) * overlap);
             var down = LayerGeometry.HangsTowardPlusS(_geo, part, (s0 + s1) / 2);
             for (var k = 0; k < n; k++)
@@ -842,6 +872,159 @@ public static class LayerBuilder
                 var (la, lb) = (Math.Min(top, bottom), Math.Max(top, bottom));
                 if (def is LoftDef) LoftLame(part, k, la, lb, down, th0, th1, flare);
                 else BlobLame(part, k, la, lb, th0, th1, flare);
+            }
+        }
+
+        /// <summary>The element field's AXIS row (row W8b; <see cref="GearGrammar.ElementAxes"/>): an asset's own
+        /// override, else the kind row's default, else "down" (today's one read, kept so every shipped lame stack is
+        /// unchanged). A word neither has is one load notice, "down" used - never a silent fall-back chosen by the kind
+        /// word (the 2026-09-18 audit's SILENT PLAUSIBLE DEFAULT).</summary>
+        private string AxisOf(JsonObject? kinds)
+        {
+            var word = Str(_a.Params["axis"]) ?? Str(kinds?["axis"]) ?? "down";
+            if (GearGrammar.IndexOf(GearGrammar.ElementAxes, word) >= 0) return word;
+            _notices.Add($"[layers] {_a.PieceId}: axis '{word}' is not one of the element field's axes ({string.Join(", ", GearGrammar.ElementAxes)}); 'down' is used (D21)");
+            return "down";
+        }
+
+        /// <summary>The element field's SECTION row (row W8b; <see cref="GearGrammar.ElementSections"/>), the same way
+        /// as <see cref="AxisOf"/> but with its own fallback word (lames: "bowed"; tiles: also "bowed", VS1b's thigh
+        /// apron).</summary>
+        private string SectionOf(JsonObject? kinds, string fallback)
+        {
+            var word = Str(_a.Params["section"]) ?? Str(kinds?["section"]) ?? fallback;
+            if (GearGrammar.IndexOf(GearGrammar.ElementSections, word) >= 0) return word;
+            _notices.Add($"[layers] {_a.PieceId}: section '{word}' is not one of the element field's sections ({string.Join(", ", GearGrammar.ElementSections)}); '{fallback}' is used (D21)");
+            return fallback;
+        }
+
+        private static string? Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+
+        /// <summary>
+        /// THE AROUND AXIS (row W8b, VS1b's "splints" purpose): n elements laid side by side round
+        /// <paramref name="part"/>'s circumference within [<paramref name="th0"/>, <paramref name="th1"/>] (the FULL
+        /// round where that span is 360, a closed tube), each spanning the WHOLE field height [<paramref name="s0"/>,
+        /// <paramref name="s1"/>] rather than its own height band - the splint "laid along" the limb's length. A
+        /// <c>gap</c> row (degrees, kind default or asset override, never negative) opens a real slot between every
+        /// pair of neighbours (and, on a closed ring, between the last and the first): one notice and nothing drawn
+        /// where the elements and their gaps do not fit the arc, rather than a degenerate zero-width element.
+        /// </summary>
+        private void RingField(string part, PartDef def, double s0, double s1, double th0, double th1, int n, JsonObject? kinds, string section)
+        {
+            if (def is not LoftDef)
+            {
+                _notices.Add($"[layers] {_a.PieceId}: an around-axis element field needs a loft host; '{part}' is not one, so it is not built on a blob yet (D21)");
+                return;
+            }
+            var gap = Math.Max(0, Num(_a.Params["gap"]) ?? Num(kinds?["gap"]) ?? 0);
+            var arc = th1 - th0;
+            var full = arc >= 360 - 1e-9;
+            var gaps = n <= 1 ? 0 : full ? n : n - 1;
+            var each = (arc - gaps * gap) / n;
+            if (!(each > 1e-6))
+            {
+                _notices.Add($"[layers] {_a.PieceId}: {n} around-axis elements with a {gap:0.##} degree gap each do not fit {arc:0.##} degrees; nothing is drawn (D21)");
+                return;
+            }
+            for (var k = 0; k < n; k++)
+            {
+                var thA = th0 + k * (each + gap);
+                // "lame" in the suffix (never just "ring<k>"): AssetField.FormShape reads a shell's own id for that
+                // substring to find the lames it must publish edges for (request S2.W8b-1: its reader assumes a
+                // height band per element, so an around-axis stack's n identical [s0,s1] publish n coincident edges
+                // rather than n distinct ones - harmless here, nothing hangs off them, but left for whoever owns
+                // AssetField.cs to widen).
+                RingElement(part, $"lame.ring{k}", s0, s1, thA, thA + each, section);
+            }
+        }
+
+        /// <summary>
+        /// ONE element of the around axis or the apron grid (row W8b): a full shell across [<paramref name="la"/>,
+        /// <paramref name="lb"/>] at ONE base t (the largest effective t over that height and arc, R3b, exactly as
+        /// <see cref="LoftLame"/> reads it, so an around-axis stack and a down-axis stack never differ in thickness for
+        /// the same placement), restricted to [<paramref name="thA"/>, <paramref name="thB"/>] by a Fan complement cut
+        /// UNLESS that is already the full round (a closed tube, VS1b's "tube" section: no cut at all, so it shares the
+        /// part's one group with any other full-round element there). <paramref name="section"/> is recorded on the
+        /// form (<c>["section"]</c>) for the finishing pass and the detail ladder (W9, W10) to read; it moves no vertex
+        /// here (PROPOSAL 3.3: a splint's round read is the finishing pass's own normal and bevel). The Fan's complement
+        /// is forced (Narrow = +infinity, as <see cref="LoftLame"/>'s own cut is): the GAP it opens is never a magenta
+        /// miss or a new mesh of its own, because the base suit under every rigid layer already paints the body right
+        /// there (row W3), so "no geometry" is what a real cut here already gives, not an extra case to build.
+        /// </summary>
+        private void RingElement(string part, string idSuffix, double la, double lb, double thA, double thB, string section)
+        {
+            var thetas = LayerThickness.Thetas(_cfg);
+            var tb = new[] { la, (la + lb) / 2, lb }.SelectMany(s => thetas.Where(th => LayerGeometry.ArcContains(thA, thB, th)).Select(th => _t.At(part, s, th))).DefaultIfEmpty(_a.Delta).Max();
+            var tKeys = new JsonArray(new JsonArray(R6(la), R6(tb)), new JsonArray(R6(lb), R6(tb)));
+            var keys = new List<(double, double)> { (la, tb), (lb, tb) };
+            var id = $"{_a.PieceId}.{idSuffix}";
+            var json = new JsonObject
+            {
+                ["form"] = "shell", ["id"] = id, ["base"] = part, ["span"] = new JsonArray(R6(la), R6(lb)), ["t"] = tKeys,
+                ["caps"] = new JsonArray(Cap(CapKind.Flat), Cap(CapKind.Flat)), ["section"] = section,
+            };
+            var full = thB - thA >= 360 - 1e-9;
+            var groupKey = full ? part : $"{part}#{idSuffix}";
+            var forms = Group(groupKey, !full);
+            forms.Add(new KitForm { Kind = KitFormKind.Shell, Json = json, Id = id, Base = part, S0 = la, S1 = lb, Keys = keys, IsMass = true });
+            if (!full)
+                forms.AddRange(Fan(part, new Hole(la - 0.002, lb + 0.002, thB, thA + 360, double.PositiveInfinity), id, null));
+        }
+
+        // ---- the apron seat ------------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// THE APRON SEAT (row W8b, VS1b's "tiles" purpose: "small elements tiled on a face"): a grid of
+        /// <see cref="RingElement"/> plates over a face rather than a stack down a span (<see cref="Lames"/>) or a hang
+        /// off an edge (<see cref="Hang"/>) - the same echo primitive, never a new one. The field's own <c>span</c>
+        /// [part, s0, s1, theta0, theta1] is the face rectangle; <c>n1</c> (the count law lames already has, D120) is
+        /// its ROW count down the span; <c>cols</c> is its column count round the arc (not tier-scaled: a face's width
+        /// is the content author's own choice, PLAN review4 2.1); <c>gap</c> (degrees) opens a real slot between
+        /// columns exactly as the around axis's does, <c>gapS</c> (a fraction of the field's own span) between rows.
+        /// </summary>
+        private void Apron()
+        {
+            if (_a.Params["span"] is not JsonArray span || span.Count != 5 || span[0] is not JsonValue pv || !pv.TryGetValue<string>(out var part0))
+            {
+                _notices.Add($"[layers] {_a.PieceId}: an apron needs span [part, s0, s1, theta0, theta1] (the element field's apron seat, row W8b); nothing is drawn (D21)");
+                return;
+            }
+            var part = LayerGeometry.Sided(part0, _a.AssetId);
+            if (!_geo.Parts.TryGetValue(part, out var def) || def is not LoftDef)
+            {
+                _notices.Add($"[layers] {_a.PieceId}: an apron needs a loft host; '{part}' is not one, so it is not built on a blob yet (D21)");
+                return;
+            }
+            var s0 = Num(span[1]) ?? 0;
+            var s1 = Num(span[2]) ?? 1;
+            var th0 = Num(span[3]) ?? 0;
+            var th1 = Num(span[4]) ?? 360;
+            var n1 = (int)Math.Round(Num(_a.Params["n1"]) ?? 1);
+            var rows = Math.Max(1, _details is null ? n1 : TierQuality.Count(n1, _a.Tier, _details));
+            var cols = Math.Max(1, (int)Math.Round(Num(_a.Params["cols"]) ?? 1));
+            // row W8b: the apron seat is an override of its own kind's row (lames today), never a "tiles" row of its
+            // own - so its gap/gapS/section defaults are read from THAT kind, by _a.Kind, like RingField's are.
+            var kinds = _cfg.Kinds.TryGetValue(_a.Kind, out var kr) ? kr : null;
+            var gap = Math.Max(0, Num(_a.Params["gap"]) ?? Num(kinds?["gap"]) ?? 0);
+            var gapS = Math.Max(0, Num(_a.Params["gapS"]) ?? Num(kinds?["gapS"]) ?? 0);
+            var section = SectionOf(kinds, "bowed");
+            var rowH = ((s1 - s0) - (rows - 1) * gapS) / rows;
+            var arc = th1 - th0;
+            var colW = (arc - (cols - 1) * gap) / cols;
+            if (!(rowH > 1e-6) || !(colW > 1e-6))
+            {
+                _notices.Add($"[layers] {_a.PieceId}: {rows} rows by {cols} columns of tiles do not fit their gaps in this span; nothing is drawn (D21)");
+                return;
+            }
+            for (var ri = 0; ri < rows; ri++)
+            {
+                var la = s0 + ri * (rowH + gapS);
+                var lb = la + rowH;
+                for (var ci = 0; ci < cols; ci++)
+                {
+                    var thA = th0 + ci * (colW + gap);
+                    RingElement(part, $"lame.tile{ri}.{ci}", la, lb, thA, thA + colW, section);
+                }
             }
         }
 
@@ -2337,7 +2520,9 @@ internal static class LayerGeometry
 /// and applied to the asset's coverage on one part by its MODE: <c>trim</c> (the default) and <c>ring</c> cut the feature
 /// out (a ring's rim is its opening edge, published as such); <c>slit</c> cuts the feature's arc from the feature to the
 /// asset's nearer end of its span, so the garment passes the feature; <c>stop</c> ends the coverage short of the feature,
-/// from the feature to the part's far end; <c>yield</c> moves the FEATURE (the wing yield of the pose), never the asset.
+/// from the feature to the part's far end, WITHIN THE FEATURE'S OWN ARC PLUS ITS PAD (the owner's QUESTIONS 6 (b),
+/// 2026-11-28: a strip like the Versyn crest stops a collar only behind itself, never round the whole section); <c>yield</c>
+/// moves the FEATURE (the wing yield of the pose), never the asset.
 /// One home: LayerBuilder cuts with it and AssetField publishes the same openings' edges, so the fans and the edges agree.
 /// A <c>piece:</c> target (a race feature with no coverage cells) is one notice per asset: its volume is the
 /// assembler's keep-out, not a coverage cut.
@@ -2389,7 +2574,16 @@ internal static class LayerKeepOuts
                 targets = LayerCoverage.Compile([word], cfg, out var errors);
                 if (errors.Count > 0) continue;
             }
-            foreach (var t in targets.Where(t => t.Part == part))
+            var onPart = targets.Where(t => t.Part == part).ToList();
+            if (onPart.Count == 0) continue;
+            // QUESTIONS 6 (b), review2 N-S2-24 (2): a stop is read per FEATURE, not per cell. Which way it runs is the
+            // feature's, from its whole extent on this part (the side of the asset's span its middle lies on), so every
+            // station of one crest stops the coverage toward the same end. Before, each station chose its own end from its
+            // own s, so a feature that runs the length of a part (the crest down the whole nape) stopped it both ways.
+            var fLo = onPart.Min(t => t.S0);
+            var fHi = onPart.Max(t => t.S1);
+            var featureTowardEnd = (fLo + fHi) / 2 > (spanLo + spanHi) / 2;
+            foreach (var t in onPart)
             {
                 var len = Math.Max(1e-6, geo.LoftSpline(loft).Length);
                 var (pa, pb) = geo.ProfileAt(loft, LayerGeometry.BodyS(canon, part, (Math.Max(0, t.S0) + Math.Min(1, t.S1)) / 2));
@@ -2411,8 +2605,15 @@ internal static class LayerKeepOuts
                     }
                     case "stop":
                     {
-                        var towardEnd = t.S0 > (spanLo + spanHi) / 2;
-                        cut = new CoverCell(part, towardEnd ? t.S0 - padS : spanLo - 1, towardEnd ? spanHi + 1 : t.S1 + padS, 0, 360, false);
+                        // QUESTIONS 6 (b): the stop cuts only within this station's own arc grown by the pad (th0..th1, the
+                        // trim's arc), from the station to the feature's end of the span. The union over the feature's
+                        // stations is the coverage BEHIND the feature and nothing round it: the crest takes the back of a
+                        // hauberk's collar above itself and leaves its front, a talon's stop takes the finger's run past the
+                        // talon on the talon's side only. A station whose cell is a whole section (th 0-360) still stops the
+                        // whole section, so a feature that rings a part reads as before. One rule for every people and every
+                        // future feature: no fit row changes with it.
+                        var towardEnd = featureTowardEnd;
+                        cut = new CoverCell(part, towardEnd ? t.S0 - padS : spanLo - 1, towardEnd ? spanHi + 1 : t.S1 + padS, th0, th1, false);
                         break;
                     }
                     default:

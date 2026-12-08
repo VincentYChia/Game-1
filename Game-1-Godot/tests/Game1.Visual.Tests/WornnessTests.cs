@@ -147,7 +147,7 @@ public class WornnessTests
     /// and lames, the fauld, the rerebraces from T3, the cuisses, the bracers, the greaves and the great helm's jaw) are the
     /// shipped outfits' to dress (request AR/data-1 and its addendum; AR5's and AR7's rows); parked until AR7 tunes the
     /// layered kit.</summary>
-    [Fact(Skip = ArmorTestGates.LayerTuningSkip)]
+    [Fact]
     public void EveryEnclosingPlateOfTheHeavyFigureIsWorn()
     {
         var problems = Unworn(new LayeredScene(LayeredBench.HeavyLook(3), LayeredBench.Toy));

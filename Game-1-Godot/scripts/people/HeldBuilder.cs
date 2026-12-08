@@ -193,9 +193,6 @@ public static class HeldBuilder
     /// <summary>The value band of a held item's swatches (material-palette.json valueBands.HELD, spec 5.2 "Palette").</summary>
     public const string HeldBand = "HELD";
 
-    /// <summary>The fixed materials of the held surface roles (spec 3.3, 3.7.4): the grip's leather and the haft's wood.
-    /// Palette keys, read through material-palette.json like every other material.</summary>
-    public const string GripMaterial = "leather", HaftMaterial = "wood_dark", LeatherMaterial = "leather";
 
     /// <summary>The miss swatch (D21): a part that would not parse, a marked placeholder.</summary>
     public const string MissSwatch = "miss";
@@ -248,31 +245,28 @@ public static class HeldBuilder
     // differ by role and hue, not by darkness (PROPOSAL 3.4 item 3). The shipped words resolve to the same materials as
     // before (body and trim the item's, grip and leather the palette's leather, haft its dark wood), so a shipped item's
     // swatches are the old ones (HeldRepresentativesTests pins it per material).
+    //
+    // F9 (audit MOD-A, 2026-11-28): the table above is now Core.Looks.SurfaceColour, the ONE resolver PieceBuilder's
+    // RoleSurfaceColour calls too (worn and held were two copies with different rules; W7's future worn modifier-stack
+    // adapter would have been a third). This method is kept as the HeldSpec-shaped shim every held call site here
+    // already deconstructs (MaterialOfRole, GlintOf, SwatchOf, and the test and drill call sites that read a held
+    // part's colour role directly).
 
     /// <summary>
-    /// A held surface key's colour (H4): a <c>surfaceRoles</c> word names its colour role or a fixed colour; any other key
-    /// that is a colour role of the palette's <c>roles</c> table is that role; the role is read from the item's derived
-    /// colourway. <c>hum</c> is the field (a hum is a REGION of the item's own surface, never a role of its own; the legacy
-    /// key is kept so an old part list still bakes). Returns the resolved role (null when the key is neither, or the
-    /// colourway does not colour it), the fixed word (null unless the key is a fixed colour) and the colourway's notices
-    /// for that role alone (<see cref="Colourway.NoticesFor"/>).
+    /// A held surface key's colour (H4; F9: <see cref="SurfaceColour.Resolve"/>): a <c>surfaceRoles</c> word names its
+    /// colour role or a fixed colour; any other key that is a colour role of the palette's <c>roles</c> table is that
+    /// role; the role is read from the item's derived colourway. <c>hum</c> is the field (a hum is a REGION of the
+    /// item's own surface, never a role of its own; the legacy key is kept so an old part list still bakes). Returns the
+    /// resolved role (null when the key is neither, or the colourway does not colour it), the fixed word (null unless
+    /// the key is a fixed colour) and the colourway's notices for that role alone (<see cref="Colourway.NoticesFor"/>).
     /// </summary>
     public static (RoleColour? Role, string? Fixed, IReadOnlyList<string> Notices) RoleColourOf(string key, HeldSpec spec, MaterialPaletteConfig palette)
     {
-        ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(spec);
-        ArgumentNullException.ThrowIfNull(palette);
-        string? colour;
-        if (key == "hum") colour = palette.SurfaceRoles.TryGetValue(GearGrammar.SurfaceRoles[0], out var body) ? body.Colour : null;
-        else if (palette.SurfaceRoles.TryGetValue(key, out var row))
-        {
-            if (row.Fixed is { } fixedWord) return (null, fixedWord, []);
-            colour = row.Colour;
-        }
-        else colour = palette.Roles.ContainsKey(key) ? key : null;
-        if (colour is null) return (null, null, []);
-        var cw = palette.ColourwayFor(spec.Key.Material);
-        return (cw[colour], null, cw.NoticesFor(colour).ToArray());
+        // F9: the one resolver (Core.Looks.SurfaceColour), shared with PieceBuilder.RoleSurfaceColour; held keeps only
+        // the thin HeldSpec-to-material shim and the tuple shape every call site here already deconstructs.
+        var r = SurfaceColour.Resolve(key, spec.Key.Material, palette);
+        return (r.Role, r.Fixed, r.Notices);
     }
 
     /// <summary>The palette MATERIAL a held surface key takes its finish row and surface family from: its role's source,
@@ -330,31 +324,41 @@ public static class HeldBuilder
     // shader itself draws a host surface with, family_pbr.w), so every lift and film the shader would have drawn on a
     // host is baked here, and MaterialShare, which zeroes the two on every slot, removes nothing the bake does not carry.
     // Nothing here reads an item id, a tier or a tag: the share is whatever the item's finish says, and with no finish,
-    // or a key whose role and family both draw slot 0 (the identity), the swatch is byte for byte today's. PhysicalLift
-    // is the one definition of a bare metal's lift (FinishSlot.MetalLift's: luma(f0) / luma(albedo) - 1, in linear
-    // light), so the finish's builder and this bake cannot disagree on what "physical F0" means.
+    // or a key whose role and family both draw slot 0 (the identity), the swatch is byte for byte today's. The lift is
+    // THE ONE RULE (Core's MetalLift, FL): BakeShare calls it, and the slot it reads was lifted by it (FinishSlot.LiftedToward), so
+    // the finish's builder, this bake and the shader cannot disagree on what "physical F0" means.
     //
     // THE MATH is the shader's two terms (PeopleShaders DetailFragment, F4 d and e), on the vertex colour in linear light:
-    // albedo x (1 + lift x METALLIC), then the film: mix(c, luma(c) x tint / luma(tint), film), which moves the hue at the
-    // surface's own value. It is NOT the shader's whole order: the shader applies the two after the family tint and the
+    // the metal lift (MetalLift.Apply: the value gain 1 + lift x METALLIC, then the move toward the metal's own f0 hue;
+    // FL, question 7), then the film: mix(c, luma(c) x tint / luma(tint), film), which moves the hue at the surface's own
+    // value. It is NOT the shader's whole order: the shader applies the two after the family tint and the
     // cavity mix, scales both by people_detail and the film by 1 - edge wear, and turns the film's hue by iridescence over
     // the view; a vertex colour can carry none of those, so the baked share is the two terms at full detail on an unworn,
     // face-on surface. WHAT IS LOST under MaterialShare until the held channel carries a role code (request H5-3, which
     // needs PeopleShaders): the film's iridescent turn and its lift-off at worn edges (the shader's film is zero there, so
     // the baked tint stays on a worn edge), at V and LOD0; LOD1 and LOD2 never drew them.
 
-    /// <summary>H5: one colour role's held share of finish: the metal lift (a value gain on METALLIC, FinishSlot's) and
+    /// <summary>H5: one colour role's held share of finish: the metal lift (FinishSlot's, with its f0 target: FL) and
     /// the film tint (linear rgb; only its hue is used) at its strength.</summary>
     public sealed record HeldShare(float MetalLift, float FilmR, float FilmG, float FilmB, float Film)
     {
+        /// <summary>FL: the lift's f0 target (linear rgb, FinishSlot.F0R's); all zero keeps the value gain alone.</summary>
+        public float F0R { get; init; }
+        /// <summary>See <see cref="F0R"/>.</summary>
+        public float F0G { get; init; }
+        /// <summary>See <see cref="F0R"/>.</summary>
+        public float F0B { get; init; }
+
         /// <summary>No lift and no film: the swatch is baked exactly as without a finish.</summary>
         public bool IsIdentity => MetalLift <= 0f && Film <= 0f;
 
         public static HeldShare Identity { get; } = new(0f, 0f, 0f, 0f, 0f);
 
-        /// <summary>The share's canonical text (invariant, 6 decimals), what <see cref="ShareText"/> joins.</summary>
+        /// <summary>The share's canonical text (invariant, 6 decimals), what <see cref="ShareText"/> joins. The f0 target is
+        /// appended only when it is set, so a share written before FL keeps its text (and every held cache key its bytes).</summary>
         public string Text => string.Create(CultureInfo.InvariantCulture,
-            $"lift={MetalLift:0.######} film={Film:0.######} tint={FilmR:0.######},{FilmG:0.######},{FilmB:0.######}");
+            $"lift={MetalLift:0.######} film={Film:0.######} tint={FilmR:0.######},{FilmG:0.######},{FilmB:0.######}")
+            + (F0R == 0f && F0G == 0f && F0B == 0f ? "" : string.Create(CultureInfo.InvariantCulture, $" f0={F0R:0.######},{F0G:0.######},{F0B:0.######}"));
     }
 
     /// <summary>
@@ -372,7 +376,7 @@ public static class HeldBuilder
         var slot = ShareSlotOf(key, spec, palette, finish, details);
         if (slot <= 0) return HeldShare.Identity;
         var s = finish.Slots[slot];
-        return new HeldShare(Math.Max(0f, s.MetalLift), s.FilmR, s.FilmG, s.FilmB, Math.Clamp(s.Film, 0f, 1f));
+        return new HeldShare(Math.Max(0f, s.MetalLift), s.FilmR, s.FilmG, s.FilmB, Math.Clamp(s.Film, 0f, 1f)) { F0R = s.F0R, F0G = s.F0G, F0B = s.F0B };
     }
 
     /// <summary>
@@ -411,38 +415,26 @@ public static class HeldBuilder
 
     /// <summary>
     /// H5: the surface family a held surface key's vertices carry (CUSTOM3.g's word): byMaterial of the material its colour
-    /// role takes (<see cref="MaterialOfRole"/>), the fixed cloth and fur families for thread and the furs, "" for any
-    /// other fixed colour or with no detail library. The one definition the mesh's packing (Plan.FamilyOf) and the bake's
-    /// slot (<see cref="ShareSlotOf"/>) share, so the family the bake reads is the vertex's.
+    /// role takes (<see cref="MaterialOfRole"/>), else the FAMILY COLUMN of the fixed palette row <paramref name="key"/>
+    /// names (F9: <see cref="MaterialSwatch.Family"/>, material-palette.json's <c>fixed</c> table; thread and the furs
+    /// today, a new fixed role tomorrow with no code change here), "" for a fixed colour with no family or with no
+    /// detail library. The one definition the mesh's packing (Plan.FamilyOf) and the bake's slot (<see cref="ShareSlotOf"/>)
+    /// share, so the family the bake reads is the vertex's.
     /// </summary>
     public static string FamilyOfKey(string key, HeldSpec spec, MaterialPaletteConfig palette, GearDetailsConfig? details)
     {
         ArgumentNullException.ThrowIfNull(key);
         var mat = MaterialOfRole(key, spec, palette);
         if (mat is null)
-            return key is "thread" or "fur_dark" or "fur_light" ? (key.StartsWith("fur", StringComparison.Ordinal) ? "fur" : "cloth") : "";
+            return palette.Fixed.TryGetValue(key, out var fx) ? fx.Family ?? "" : "";
         return details?.ByMaterial.TryGetValue(mat, out var f) == true ? f : "";
     }
 
     /// <summary>
-    /// H5: a bare metal role's physical lift (FinishSlot.MetalLift's definition): the linear luminance of its reflectance
-    /// over that of its albedo, less one, so albedo x (1 + lift) has the value of the metal's F0 while keeping the bake's
-    /// hue and value structure (checkpoint A decision 3: physical steel). 0 for a role that is not bare metal (a coat, a
-    /// leather, a fixed colour: <see cref="RoleColour.F0"/> null) or whose reflectance is not above its albedo.
-    /// </summary>
-    public static float PhysicalLift(RoleColour role)
-    {
-        ArgumentNullException.ThrowIfNull(role);
-        if (role.F0 is not { } f0) return 0f;
-        var a = LookColor.FromHex(role.Albedo).LinearLuminance;
-        var f = LookColor.FromHex(f0).LinearLuminance;
-        return a > 1e-6 && f > a ? (float)(f / a - 1.0) : 0f;
-    }
-
-    /// <summary>
     /// H5: a swatch colour (sRGB hex) with a share baked on it, by the detail shader's own two steps (F4 d and e) in linear
-    /// light: the value gain 1 + lift x <paramref name="metallic"/>, then the film's hue at the surface's own luminance by
-    /// the film's strength. Channels past 1 clamp, as the 8-bit swatch must; the shader keeps them until its own output,
+    /// light: the metal lift (THE ONE RULE, <see cref="Game1.Core.Looks.MetalLift.Apply"/>: the value gain 1 + lift x
+    /// <paramref name="metallic"/>, then the move toward the share's f0 hue), then the film's hue at the surface's own
+    /// luminance by the film's strength. Channels past 1 clamp, as the 8-bit swatch must; the shader keeps them until its own output,
     /// so a share that overshoots (a large lift under a saturated film tint: HeldShareTests prints the unclamped peak)
     /// reads a little darker in that channel than the shader would draw it. Choosing a tint and a lift that stay in gamut
     /// is the finish builder's (the sheen tuning), never a clamp moved here.
@@ -452,9 +444,7 @@ public static class HeldBuilder
         ArgumentNullException.ThrowIfNull(hex);
         ArgumentNullException.ThrowIfNull(share);
         var c = LookColor.FromHex(hex);
-        double r = Lin(c.R), g = Lin(c.G), b = Lin(c.B);
-        var gain = 1.0 + share.MetalLift * Math.Clamp(metallic, 0f, 1f);
-        r *= gain; g *= gain; b *= gain;
+        var (r, g, b) = Game1.Core.Looks.MetalLift.Apply(Lin(c.R), Lin(c.G), Lin(c.B), share.MetalLift, metallic, share.F0R, share.F0G, share.F0B);
         var tl = 0.2126 * share.FilmR + 0.7152 * share.FilmG + 0.0722 * share.FilmB;
         if (share.Film > 0f && tl > 1e-4)
         {
@@ -476,14 +466,15 @@ public static class HeldBuilder
 
     /// <summary>
     /// H5: the finish the HELD MATERIAL binds when <paramref name="finish"/> was baked into the mesh (Build's
-    /// <c>finish</c>): the same tables with every slot's metal lift and film off, because the swatches already carry them;
+    /// <c>finish</c>): the same tables with every slot's metal lift (and its f0 target, FL) and film off, because the
+    /// swatches already carry them;
     /// binding the whole finish would lift and tint the baked colour a second time at V and LOD0. Everything else (the
     /// role table, variation, tarnish, wear, glimmer, sparkles, clearcoat, the tier terms) stays the shader's. The
     /// iridescent turn acts only through the film (F4 e), so it is off with it for a baked held film (a flag for its owner,
     /// PROPOSAL 8.2 question 4). Null for null.
     /// </summary>
     public static LookFinish? MaterialShare(LookFinish? finish)
-        => finish is null ? null : finish with { Slots = finish.Slots.Select(s => s with { MetalLift = 0f, Film = 0f }).ToArray() };
+        => finish is null ? null : finish with { Slots = finish.Slots.Select(s => s with { MetalLift = 0f, F0R = 0f, F0G = 0f, F0B = 0f, Film = 0f }).ToArray() };
 
     /// <summary>
     /// H5: the text of the shares <paramref name="finish"/> gives an item's surface keys, one <c>key: share</c> per key that
@@ -1257,7 +1248,10 @@ public static class HeldBuilder
             (arrays, side) = Plan.TipSections(recipe, arrays, side);
             if (crease) arrays = Plan.Bevel(recipe, arrays, side);
             if (crease) (arrays, side) = Plan.Crease(recipe, arrays, side, DrawnTier(ctx.Spec.Key), ctx.Details);
-            arrays = ContactShade(arrays, side);
+            // H4b: the shared strength row (weapon-parts-shared.json jointShade) darkens the contact shade ONLY at
+            // V (level == DetailLevel.V); LOD0's bytes stay exactly ContactShade's floor (strength 1.0), per H4b's
+            // own done-when.
+            arrays = ContactShade(arrays, side, strengthen: level == GearGrammar.DetailLevel.V);
             var used = side.VertexPart.Distinct().OrderBy(i => i).ToArray();
             var traces = SurfaceChart.AxisTraces(arrays, side, used);
             var parts = new List<HeldChannelPart>();
@@ -1275,7 +1269,9 @@ public static class HeldBuilder
         {
             var side = new SurfaceChart.MeshSide(rep.PartLocal, rep.VertexPart, rep.VertexSecond, rep.VertexD1, rep.VertexD2, rep.MassVertexCount);
             (arrays, side) = Plan.TipSections(recipe, arrays, side);
-            arrays = ContactShade(arrays, side);
+            // H4b's strength row is V-only (above); the Lite path (LOD1-LOD2) never strengthens, so its bytes are
+            // likewise unaffected by the row.
+            arrays = ContactShade(arrays, side, strengthen: false);
             var tier = DrawnTier(ctx.Spec.Key);
             var parts = side.VertexPart.Distinct().ToDictionary(pi => pi, pi =>
                 Plan.ChannelPart(pi, recipe, new SurfaceChart.ChartPart(pi, recipe.Parts[pi].Id, "", 1, 1, 0, false), [], [], ctx.Details, tier, notices, lite: lod));
@@ -1296,10 +1292,21 @@ public static class HeldBuilder
         /// (order-free, never brighter). Module parts (a roll, a wrap's strip) neither tap nor occlude: they are details
         /// seated ON a surface, and their own seat is T63's. Every byte is a function of the vertex and the parts, so the
         /// bytes are equal across thread counts (InterLayerAo.Bake's rule).
+        ///
+        /// H4b (checkpoint B's call B3): the T4 guard's block-to-arm joint read only 8.3% darker than its faces at V,
+        /// under H4's 10% floor (H7's reading), and the plan's fallback -- a V-only geometric fuse -- was overruled:
+        /// there is no notch to fillet, only a shade too faint. So <paramref name="strengthen"/> (true only at V;
+        /// <see cref="Channels(BodyRecipe,BodyArrays,BodyMesher.MeshReport,GearGrammar.DetailLevel,float,Dictionary{int,SurfaceChart.ChartPart},IReadOnlyList{InkRegion},List{string},bool,out HeldLevelSide)"/>
+        /// passes it, the Lite path never does) reads ONE shared row (<c>weapon-parts-shared.json</c>
+        /// <c>jointShade.strength</c>, <see cref="WeaponPartsConfig.JointShadeStrength"/>) and multiplies every
+        /// vertex's darkening fraction <c>(1 - ao)</c> by it before the min-combine, so a strength of 1.0 (the
+        /// default when no row exists) is this method's floor, byte-equal to before H4b, and every held joint's
+        /// shade darkens alike through the one number, never one kind's.
         /// </summary>
-        public BodyArrays ContactShade(BodyArrays a, SurfaceChart.MeshSide side)
+        public BodyArrays ContactShade(BodyArrays a, SurfaceChart.MeshSide side, bool strengthen)
         {
             var row = (PeopleConfigs.Current.Layers as GearLayersCatalog)?.Config.Layering.InterAo ?? LayeringRow.Defaults.InterAo;
+            var strength = strengthen ? ctx.Weapons.Parts?.JointShadeStrength ?? 1.0 : 1.0;
             var baseParts = Plan.Defs.Length;
             var shapes = Geo.Shapes;
             var drawn = Enumerable.Range(0, Math.Min(baseParts, shapes.Count)).Where(i => side.VertexPart.Contains(i)).ToArray();
@@ -1315,6 +1322,10 @@ public static class HeldBuilder
                     if (tap[v] && bytes[v] < InterLayerAo.Open)
                     {
                         var ao = bytes[v] / 255f;
+                        // H4b: strength amplifies the SHADE (1 - ao), never the open-air floor, so a tap that found
+                        // no occluder (ao == 1, excluded above by bytes[v] < Open) is never touched and strength ==
+                        // 1.0 reproduces ao exactly (LOD0 and the Lite path stay byte-equal).
+                        if (strength > 1.0) ao = 1f - Math.Clamp((1f - ao) * (float)strength, 0f, 1f);
                         if (ao < colors[v].A) colors[v] = new Color(colors[v].R, colors[v].G, colors[v].B, ao);
                     }
             }

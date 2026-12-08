@@ -74,6 +74,23 @@ public sealed record HeldHoldMode(string Id, bool OffGripOnAxis, string Pose);
 public sealed record HeldMirrorPlane(string Id, int Axis);
 
 /// <summary>
+/// THE HELD JOINT'S CONTACT-SHADE STRENGTH (H4b; PLAN_DELTA row H4b, checkpoint B's call B3): one shared row,
+/// <c>weapon-parts-shared.json</c> <c>jointShade</c> (an object, not a per-word table: there is one contact shade for
+/// every held joint, never a family of them). <see cref="Strength"/> multiplies the shade's darkening fraction
+/// (<c>1 - ao</c>, H4's inter-layer AO term, <see cref="HeldBuilder"/>'s <c>ContactShade</c>) before it is combined
+/// with the mesher's own AO by min, so <c>1.0</c> is the floor (identity: today's bytes, unchanged) and a value above
+/// it darkens every held joint alike, through the one row, never one kind (the method: a fix is a rule for every
+/// item, never per item). Applied ONLY at V (<c>HeldBuilder.Channels</c> strengthens only
+/// <see cref="GearGrammar.DetailLevel.V"/>), so LOD0 (and the Lite path, LOD1-LOD2) stay byte-equal, which is H4b's
+/// own done-when: checkpoint B's B3 overruled the V-only fuse (review4's held spike: a geometric fuse fillets the
+/// notch at V but is lumpy at LOD0) precisely because there is no notch to fillet, only a contact shade too faint at
+/// V (H7's reading: the T4 guard's block-to-arm joint darkens 8.3% there, under H4's 10% floor). Bounded [1.0, 4.0]
+/// (<see cref="WeaponPartsConfig.ParseFile"/>): 1.0 is the floor (a lower value would LIGHTEN a joint, against the
+/// owner's "nothing floats"); 4.0 is an owner-set ceiling against a strength so high a joint reads as a black seam.
+/// </summary>
+public sealed record HeldJointShade(double Strength);
+
+/// <summary>
 /// One part of a signature candidate (spec 3.9.7; D139; RW fix 1): a slot and EXACTLY ONE of a kind word
 /// (<c>guard.lunate</c> is slot <c>guard</c>, kind <c>lunate</c>) or a module call bound in that slot (the sickle's
 /// <c>edge &lt;- w.serration</c>, the tower's <c>rim &lt;- edgeProfile(crenel)</c>). WE1's parser refuses both or
@@ -312,6 +329,10 @@ public sealed record WeaponPartsFile(string FileName, string Chassis, int Versio
     /// <c>pieces</c> block (see <see cref="WeaponPartsConfig.PieceTable"/> for what the catalog then reads), and always
     /// null for a chassis file.</summary>
     public IReadOnlyDictionary<string, HeldPieceRow>? Pieces { get; init; }
+
+    /// <summary>The held joints' shared contact-shade strength row (H4b), the shared file's alone; null when no file
+    /// declares it (<see cref="WeaponPartsConfig.JointShadeStrength"/> then reads 1.0, today's bytes).</summary>
+    public HeldJointShade? JointShade { get; init; }
 }
 
 /// <summary>
@@ -345,10 +366,10 @@ public sealed class WeaponPartsConfig
     /// <summary>The row blocks a file must carry (each an object, empty allowed), in the spec's order (3.9.12.2).</summary>
     public static readonly IReadOnlyList<string> RequiredBlocks = ["classes", "forms", "latentForms", "traits", "kinds", "props"];
     /// <summary>The blocks a file may carry: the per-word sign overrides of D185 (a pole file's; review 2).</summary>
-    public static readonly IReadOnlyList<string> OptionalBlocks = ["signs", "slotPurposes", "slotHosts", "holdModes", "mirrorPlanes", "pieces"];
+    public static readonly IReadOnlyList<string> OptionalBlocks = ["signs", "slotPurposes", "slotHosts", "holdModes", "mirrorPlanes", "pieces", "jointShade"];
 
     /// <summary>The blocks only the shared file may carry (one table each for every chassis).</summary>
-    public static readonly IReadOnlyList<string> SharedOnlyBlocks = ["slotPurposes", "slotHosts", "holdModes", "mirrorPlanes", "pieces"];
+    public static readonly IReadOnlyList<string> SharedOnlyBlocks = ["slotPurposes", "slotHosts", "holdModes", "mirrorPlanes", "pieces", "jointShade"];
 
     /// <summary>The host words a held slot publishes (the shared file's <c>slotHosts</c>; visual-designs.json hosts:
     /// guard, grip, pommel, tip, edge, rim, face, ...), so a shared design family that consumes a host word (a crystal
@@ -415,6 +436,14 @@ public sealed class WeaponPartsConfig
     /// <summary>The piece row of a slot (request H4-1): non-null when the slot is a SEPARATE piece, built and cached
     /// apart from the item (<c>HeldBuilder.BuildPiece</c>), null when its parts are the item's own.</summary>
     public HeldPieceRow? PieceOf(string slot) => PieceTable.TryGetValue(slot, out var p) ? p : null;
+
+    /// <summary>
+    /// The held joints' shared contact-shade strength (H4b): the shared file's <c>jointShade.strength</c>, or
+    /// <c>1.0</c> (the floor, today's bytes) when no file declares the row. One number for every held joint and
+    /// every chassis (<see cref="HeldJointShade"/>'s own doc), read by <c>HeldBuilder.ContactShade</c> and applied
+    /// only at V.
+    /// </summary>
+    public double JointShadeStrength => Files.Select(f => f.JointShade).FirstOrDefault(j => j is not null)?.Strength ?? 1.0;
 
     /// <summary>
     /// The shared file's chassis word (FOLD_IN 346: "a new weapon-parts-shared.json for kinds shared across chassis. The
@@ -713,6 +742,19 @@ public sealed class WeaponPartsConfig
                 pieceRows[Slot(fileName, slot, "pieces")] = new HeldPieceRow(slot, show);
             }
         }
+        // jointShade (H4b; checkpoint B's B3): ONE object, never a per-word table (HeldJointShade's own doc). strength
+        // is bounded [1.0, 4.0] here, before HeldBuilder.ContactShade ever reads it, so a broken row is a load error
+        // at the file, never a silent clamp at the builder.
+        HeldJointShade? jointShade = null;
+        if (blocks.Remove("jointShade", out var js))
+        {
+            const string jp = "jointShade";
+            Strict(fileName, js, jp, "strength");
+            var strength = r.Num(r.Required(js, "strength", jp), jp + ".strength");
+            if (!(strength >= 1.0) || !(strength <= 4.0))
+                throw new FormatException($"{fileName} {jp}.strength: {strength} is not in [1.0, 4.0] (1.0 is the floor: a lower value would lighten a joint; 4.0 is the owner's ceiling against a black seam)");
+            jointShade = new HeldJointShade(strength);
+        }
         var slotHosts = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
         if (blocks.Remove("slotHosts", out var sh))
             foreach (var (slot, n) in r.Entries(sh))
@@ -732,7 +774,7 @@ public sealed class WeaponPartsConfig
         var file = rowCount == 0
             ? new WeaponPartsFile(fileName, chassis, version, [], [], [], [], [], [], [])
             : ParseRows(fileName, chassis, version, blocks, r);
-        return (file with { SlotPurposes = purposes, SlotHosts = slotHosts, HoldModes = modes, MirrorPlanes = planes, Pieces = pieceRows }, r.Notices.Select(t => $"{fileName}: {t}").ToArray());
+        return (file with { SlotPurposes = purposes, SlotHosts = slotHosts, HoldModes = modes, MirrorPlanes = planes, Pieces = pieceRows, JointShade = jointShade }, r.Notices.Select(t => $"{fileName}: {t}").ToArray());
     }
 
     /// <summary>

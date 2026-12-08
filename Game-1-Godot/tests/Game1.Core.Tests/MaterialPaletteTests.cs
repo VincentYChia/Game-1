@@ -237,9 +237,11 @@ public class MaterialPaletteTests
     public void TheFixedRolesAreIdentityColoursOutsideTheMaterials()
     {
         var cfg = Shipped;
-        Assert.Equal(new MaterialSwatch("#5A5048", "matte"), cfg.Fixed["thread"]);
-        Assert.Equal(new MaterialSwatch("#3A2E26", "matte"), cfg.Fixed["fur_dark"]);
-        Assert.Equal(new MaterialSwatch("#6E6052", "matte"), cfg.Fixed["fur_light"]);
+        // F9 (request F9-1): "family" names the surface family HeldBuilder.FamilyOfKey reads for this fixed role
+        // (thread cloth, the furs fur), replacing a hand list that had to be kept in step with this very table.
+        Assert.Equal(new MaterialSwatch("#5A5048", "matte") { Family = "cloth" }, cfg.Fixed["thread"]);
+        Assert.Equal(new MaterialSwatch("#3A2E26", "matte") { Family = "fur" }, cfg.Fixed["fur_dark"]);
+        Assert.Equal(new MaterialSwatch("#6E6052", "matte") { Family = "fur" }, cfg.Fixed["fur_light"]);
         Assert.Equal(MaterialPaletteConfig.FixedRoles.OrderBy(k => k, StringComparer.Ordinal), cfg.Fixed.Keys.OrderBy(k => k, StringComparer.Ordinal));
         // Outside 'materials' on purpose (spec 3.8.19.4): T33's read-apart rule never sees them, and no material lookup can
         // land on one. They still read as cloth-dark identity colours under the luma ceiling every albedo keeps.
@@ -302,7 +304,11 @@ public class MaterialPaletteTests
         foreach (var cfg in new[] { Shipped, MaterialPaletteConfig.BuiltIn })
         {
             // FW4w: the edge sheen (spec 16 #77) on the same row, and the bold energy film (rule 4; JC3-6).
-            Assert.Equal(new GroundReflectionRow(0.85, 0.30, 0.6, 0.35) { EdgeSheen = 1.0, EdgeSheenPower = 2.0, EdgeSheenFloor = "#7890C0" }, cfg.GroundReflection);
+            // FL (request FL-1): the shipped row now carries F6's measured runB clamp values on purpose (FL's own
+            // Done-when: "an older palette draws what it draws today" -- this palette is no longer older), not the
+            // C# identity defaults (ClampSky 0 / ClampCap 0.55 / ClampGround 1) read when the four clamp keys are
+            // absent (see ReflectionClampRowTests.AbsentKeysAreTheShadersIdentity for that absent-keys case).
+            Assert.Equal(new GroundReflectionRow(0.85, 0.30, 0.6, 0.35) { EdgeSheen = 1.0, EdgeSheenPower = 2.0, EdgeSheenFloor = "#7890C0", ClampSky = 1.0, ClampCap = 0.2, ClampGround = 0.2 }, cfg.GroundReflection);
             Assert.Equal(new[] { "energy" }, cfg.Membranes.Keys.ToArray());
             Assert.Equal(new MembraneRow("#FFFFFF", 0.8, 0.95, 2.0, 1.2, 2.6, "filaments", 0.06, 0.35) { Saturate = 1.9, VeinEmit = 1.2, EdgeWhite = 0.45 },
                          cfg.Membranes[MaterialPaletteConfig.FilmRow]);

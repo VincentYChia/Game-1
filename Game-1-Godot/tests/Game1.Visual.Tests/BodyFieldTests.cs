@@ -357,4 +357,67 @@ public class BodyFieldTests
         Assert.Equal(new[] { BodyField.LimbGroup }, f.Encloses(tube).ToArray());
         Assert.Empty(f.Encloses(plate));
     }
+
+    /// <summary>The reflected handle on Core's internal <c>LayeredComposer.EnclosesLimb(IReadOnlyList&lt;CoverCell&gt;,
+    /// GearLayersConfig?)</c> (request F2-1(b)'s required agreement test; Core grants no InternalsVisibleTo, so it is
+    /// reached the way <c>EnvelopeTests.CoreLooks</c> reaches every other Core-internal step this suite needs, never a
+    /// second copy of the rule). <c>EnclosesLimb</c> and the <c>HostMatches</c> that calls it are declared in
+    /// <c>LayeredComposer</c> (the file <c>StrataPlacer.cs</c> also carries the unrelated <c>StrataPlacer</c> class
+    /// (closes line 1214) and part of the <c>GearLayers</c> partial class (closes line 1337) before
+    /// <c>LayeredComposer</c> opens at line 1380; the routing notes that call this "StrataPlacer.HostMatches" name the
+    /// FILE, not the C# class).</summary>
+    private static readonly Lazy<System.Reflection.MethodInfo> CoreEnclosesLimb = new(() =>
+    {
+        var t = typeof(LayerInstance).Assembly.GetType("Game1.Core.Looks.LayeredComposer", throwOnError: true)!;
+        return t.GetMethods(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            .SingleOrDefault(m => m.Name == "EnclosesLimb" && m.GetParameters().Length == 2)
+            ?? throw new InvalidOperationException("Game1.Core.Looks.LayeredComposer.EnclosesLimb(IReadOnlyList<CoverCell>, GearLayersConfig?) is gone; F2-1(b)'s agreement test has nothing to compare");
+    });
+
+    private static bool CoreEncloses(IReadOnlyList<CoverCell> cover) => (bool)CoreEnclosesLimb.Value.Invoke(null, new object?[] { cover, Cfg })!;
+
+    /// <summary>
+    /// Request F2-1(b) (2026-11-28 orchestrator routing, quoted in full): "port the <c>encloses</c> reading to
+    /// <c>StrataPlacer.HostMatches</c> ... Add a test that the Core reading and <c>AssetField.PeopleField.Encloses</c>
+    /// agree on every rigid layer of the heavy figure at T1-T4." This is that test, using
+    /// <see cref="EnclosesLimbIsExactlyTheClosedLimbTubes"/>'s own ground truth (the four shipped tube archetypes, by
+    /// name, never the cuirass) as what "agree" is checked against, on every rigid layer the heavy figure actually wears
+    /// at each tier - not only the four named tubes, so a layer F2-1(b) did not anticipate (a cop, a lame stack, the
+    /// cuirass itself) is covered too.
+    ///
+    /// The two implementations are NOT textually identical in their cap-vs-tube exclusion: the engine
+    /// (<c>AssetField.EnclosedGroups</c>) excludes a part when the COVERAGE holds a separate blob riding the SAME BONE as
+    /// that part (a shoulder cop's deltoid-ball companion over the joint, read on a different cover-cell Part than the
+    /// loft it rides); Core's <c>EnclosesLimb</c> excludes a part only when that SAME part's own cover cells include a
+    /// blob cell (Core's <c>CoverCell</c> carries no bone, so it cannot ask "rides the same bone" at all). This test
+    /// proves the two readings coincide on every rigid layer of the shipped heavy figure despite that difference, rather
+    /// than assuming it from <c>EnclosesLimb</c>'s own doc comment ("mirrored here so the two readings can never drift").
+    /// A future archetype whose blob companion sits on a DIFFERENT cover-cell part than the loft it rides (the engine's
+    /// rule would exclude it as a cap, Core's would not) is exactly the drift this test exists to catch; none of the
+    /// shipped archetypes does that today, which is the fact under test, not an assumption.
+    /// </summary>
+    [Fact]
+    public void CoreEnclosesLimbAgreesWithThePeopleFieldOnTheHeavyFigure()
+    {
+        var f = People(LayeredBench.Body.Race);
+        var compared = 0;
+        var agreeingTubes = 0;
+        for (var tier = 1; tier <= 4; tier++)
+        {
+            var rigid = LayeredBench.HeavyLook(tier).Layers.Where(l => l.Stratum == "rigid").ToList();
+            foreach (var l in rigid)
+            {
+                var engine = f.Encloses(l.Cover).Contains(BodyField.LimbGroup);
+                var core = CoreEncloses(l.Cover);
+                Assert.True(engine == core, $"T{tier} {l.AssetId}: engine encloses-limb reads {engine}, Core's EnclosesLimb reads {core}");
+                if (Tubes.Any(t => l.AssetId.StartsWith(t + ".", StringComparison.Ordinal))) { Assert.True(engine); agreeingTubes++; }
+                compared++;
+            }
+            // The torso case too: Core never reads a cuirass as a limb, exactly as the engine does not.
+            var cuirass = Assert.Single(rigid, l => l.AssetId == "rigid.cuirass");
+            Assert.False(CoreEncloses(cuirass.Cover));
+        }
+        Assert.True(compared >= 4 * 6, $"only {compared} rigid layers were compared over the four tiers");
+        Assert.True(agreeingTubes >= 4 * 6, $"only {agreeingTubes} of the four tube archetypes agreed as limb-enclosing over the four tiers");
+    }
 }

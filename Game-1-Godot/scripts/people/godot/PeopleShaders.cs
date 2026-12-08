@@ -313,9 +313,11 @@ void fragment() {
     //                     where its line is on, under the same desaturate and lean as the body; its first rows are FW1's
     //                     fixed roles (thread, fur_dark, fur_light, in material-palette.json `fixed` order), so a record
     //                     packed before F4 draws its swatch exactly as it did (edge.leather's contrast stitching from T3).
-    //   finish_rows       F4: the look's FINISH SLOTS, LookFinish.MaxSlots x 4 vec4 (PD_FINISH_VEC4S; Core's FinishSlot):
-    //                     (variation.amount, wear.edge, glimmer, clearcoat), (tarnish rgb, wear.tarnish), (film rgb, film),
-    //                     (the INK-surface roughness, specular, metallic; the metal lift). Slot 0 is the identity (zeros):
+    //   finish_rows       F4: the look's FINISH SLOTS, LookFinish.MaxSlots x LookFinish.Vec4sPerSlot vec4 (PD_FINISH_VEC4S;
+    //                     Core's FinishSlot): (variation.amount, wear.edge, glimmer, clearcoat), (tarnish rgb, wear.tarnish),
+    //                     (film rgb, film), (the INK-surface roughness, specular, metallic; the metal lift), and FL's fifth,
+    //                     (the lift's f0 target, linear rgb; a spare 0). The stride is PD_FINISH_VEC4S / (PD_FINISH_LAST + 1),
+    //                     so a slot that grows a vec4 moves no literal here. Slot 0 is the identity (zeros):
     //                     every term off. A surface family draws the slot family_pbr.w - 1 names; a colour role the slot its
     //                     w - 1 names, and where its record is on it takes that slot's INK-surface finish (FW1's thread is
     //                     matte cloth on boiled leather, not a dark mirror of the sky), slot 0 keeping the host's.
@@ -540,6 +542,7 @@ float pd_vnoise(vec2 p, uint a) {
     float n11 = pd_hash01(a, pd_cell(i + vec2(1.0, 1.0)), 977u);
     return mix(mix(n00, n10, f.x), mix(n01, n11, f.x), f.y);
 }
+PD_METAL_TOWARD_FN
 vec3 pd_hue(vec3 c, float a) {
     vec3 k = vec3(0.57735027);
     float ca = cos(a);
@@ -660,8 +663,11 @@ void vertex() {
     //     its own tilted normal at roughness term_shape.z, so the lit model's own N.H makes a few of them catch the light
     //     (no EMISSION, no clock: they move only as the body and the camera do). Both are exempt from the reflection clamp
     //     (people_exempt), so they catch the full sky.
-    //  d. PHYSICAL F0 AS A LIFT (checkpoint A decision 3): a metal's albedo, which Godot reads as its F0, is lifted by the
-    //     slot's metal lift times METALLIC, keeping the bake's value structure and hue.
+    //  d. PHYSICAL F0 AS A LIFT (checkpoint A decision 3), BY THE ONE RULE (Core's MetalLift; FL, question 7): a metal's
+    //     albedo, which Godot reads as its F0, is gained by 1 + k (k the slot's metal lift x METALLIC), keeping the bake's
+    //     value structure, then moved toward the slot's f0 hue by k / (1 + k) (pd_metal_toward, the text MetalLift.cs
+    //     composes in through PD_METAL_TOWARD_FN): steel reads its own near-neutral reflectance, never its albedo's blue
+    //     raised. A slot with no f0 target keeps the gain alone (F4's rule).
     //  e. THE FILM (the owner: "a blue-ish hue"): the slot's tint moves the hue at the surface's own value (its luma kept),
     //     turned by iridescence over 1 - N.V; the turn's fade is fwidth of that angle term, so a silhouette never rings.
     //  f. TARNISH (coloured per material): the slot's colour in the surface's occlusion (the AO just composed: baked AO,
@@ -688,10 +694,12 @@ void vertex() {
     int pd_tier = (pd_g & 64) != 0 ? ((pd_g >> 4) & 3) + 1 : 0;
     vec4 pd_fam = family_pbr[pd_sub];
     int pd_slot = clamp(int(pd_fam.w + 0.5) - 1, 0, PD_FINISH_LAST);
-    vec4 pd_k0 = finish_rows[pd_slot * 4];
-    vec4 pd_k1 = finish_rows[pd_slot * 4 + 1];
-    vec4 pd_k2 = finish_rows[pd_slot * 4 + 2];
-    vec4 pd_k3 = finish_rows[pd_slot * 4 + 3];
+    int pd_fstride = PD_FINISH_VEC4S / (PD_FINISH_LAST + 1);
+    vec4 pd_k0 = finish_rows[pd_slot * pd_fstride];
+    vec4 pd_k1 = finish_rows[pd_slot * pd_fstride + 1];
+    vec4 pd_k2 = finish_rows[pd_slot * pd_fstride + 2];
+    vec4 pd_k3 = finish_rows[pd_slot * pd_fstride + 3];
+    vec4 pd_k4 = finish_rows[pd_slot * pd_fstride + 4];
     vec4 pd_tt = pd_tier >= 1 ? tier_finish[pd_tier - 1] : vec4(1.0, 1.0, 1.0, 0.0);
     AO_LIGHT_AFFECT = clamp(family_resp[pd_sub].x, 0.0, 1.0);
     float pd_seam = clamp(v_c3ba.y, 0.0, 1.0);
@@ -831,7 +839,7 @@ void vertex() {
             vec4 pd_role = role_table[clamp(pd_bs - 1, 0, PD_ROLE_LAST)];
             int pd_rs = clamp(int(pd_role.w + 0.5) - 1, 0, PD_FINISH_LAST);
             pd_surf = pd_role.rgb;
-            pd_surf_fin = pd_rs > 0 ? vec4(finish_rows[pd_rs * 4 + 3].xyz, 1.0) : vec4(0.0);
+            pd_surf_fin = pd_rs > 0 ? vec4(finish_rows[pd_rs * pd_fstride + 3].xyz, 1.0) : vec4(0.0);
             pd_surf_w = pd_bw;
             if (pd_role.w < 0.5) pd_miss = true;
         } else if (pd_brr.z > 0.5) pd_bright *= mix(1.0, pd_bf, pd_bw); else pd_value *= mix(1.0, pd_bf, pd_bw);
@@ -914,7 +922,9 @@ void vertex() {
     vec3 pd_seen = pd_fc.w > 0.5 ? mix(mix(pd_fc.rgb, vec3(dot(pd_fc.rgb, vec3(0.2126, 0.7152, 0.0722))), state.x), lean.rgb, lean.a)
                                  : pd_tinted * 0.35;
     ALBEDO = mix(pd_tinted, pd_seen, pd_into);
-    if (pd_k3.w > 0.0) ALBEDO *= 1.0 + pd_k3.w * clamp(METALLIC, 0.0, 1.0) * pd_amp;
+    float pd_lk = pd_k3.w * clamp(METALLIC, 0.0, 1.0) * pd_amp;
+    if (pd_k3.w > 0.0) ALBEDO *= 1.0 + pd_lk;
+    if (pd_k3.w > 0.0) ALBEDO = pd_metal_toward(ALBEDO, pd_lk, pd_k4.rgb);
     float pd_fl = clamp(pd_k2.w * (1.0 - pd_wear) * pd_amp, 0.0, 1.0);
     if (pd_fl > 0.0) {
         vec3 pd_tn = pd_k2.rgb / max(dot(pd_k2.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
@@ -1274,7 +1284,7 @@ void vertex() {" + VertexBody + @"
             // FW4w: the edge sheen (groundReflection.edgeSheen, edgeSheenPower) and the sheen light last measured.
             m.SetShaderParameter(PSheenShape, new Vector2(_sheenHold ?? _sheenShape.X, _sheenShape.Y));
             m.SetShaderParameter(PSheenLight, _sheenLight);
-            // F4: the reflection clamp (off until a palette row sets it).
+            // F4: the reflection clamp (FL: material-palette.json groundReflection's clamp row; off without it).
             m.SetShaderParameter(PReflClamp, _reflClamp);
         }
         lock (Gate)
@@ -1286,6 +1296,14 @@ void vertex() {" + VertexBody + @"
             _sheenShape = new Vector2((float)g.EdgeSheen, (float)g.EdgeSheenPower);
             var floor = Linear(g.EdgeSheenFloor);
             _sheenFloor = new Vector3(floor.R, floor.G, floor.B);
+            // FL (request F6-1; checkpoint B's B1 (b)): the reflection clamp is a palette ROW now, read here where the rest of
+            // groundReflection is: clampSky, clampCap, clampNightFloor, clampGround (absent keys are the shader's own identity,
+            // 0, 0.55, 0, 1, so an older palette draws exactly what it drew). The ranges SetReflectionClamp refuses are the
+            // palette's load notices (MaterialPaletteConfig), so a value outside them was already said; it is held to the
+            // range here rather than thrown, so one bad number never takes the people materials down.
+            _paletteReflClamp = new Vector4(Math.Clamp((float)g.ClampSky, 0f, 1f), Math.Max((float)g.ClampCap, 0f),
+                                            Math.Max((float)g.ClampNightFloor, 0f), Math.Clamp((float)g.ClampGround, 0f, 1f));
+            SetReflectionClampLocked(_paletteReflClamp);
             _membranePalette = palette;
             _configured = Apply;
             foreach (var m in new[] { _solid, _dither, _held, _glyph })
@@ -1802,7 +1820,8 @@ void vertex() {" + VertexBody + @"
     private static Vector4[] _inkSurface = new Vector4[3];
     // F4: the family rows of the loaded palette (sheen, clearcoat, anisotropy, 1 per family with a row), which each look's
     // material writes with its own finish slots in w; each material's finish tables (weak, as _mutedOf); the reflection
-    // clamp every lit people material takes (refl_clamp; off until a palette row sets it, F6); the notices said once.
+    // clamp every lit people material takes (refl_clamp; the palette's groundReflection clamp row, FL; off without one);
+    // the notices said once.
     private static Vector4[] _familyPbr = new Vector4[16];
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ShaderMaterial, LookFinish> _lookFinishOf = new();
     private static Vector4 _reflClamp = new(0f, 0.55f, 0f, 1f);
@@ -2318,23 +2337,37 @@ void vertex() {" + VertexBody + @"
     /// <summary>
     /// F4: the reflection clamp of every lit people material (refl_clamp, see GroundFragment): x the blend of the stylized
     /// sky above the horizon (0: off, the shipped default), y the horizon light's factor it is capped at, z the night
-    /// floor (a grey radiance, linear), w the factor on the ground below the horizon (1: unchanged). Finish-board numbers:
-    /// F6 tunes them from material-palette.json rows beside groundReflection. Main thread.
+    /// floor (a grey radiance, linear), w the factor on the ground below the horizon (1: unchanged). The game's numbers are
+    /// material-palette.json's groundReflection clamp row, which <see cref="Configure"/> sets (FL); this call is the finish
+    /// board's sweep instrument (FINISH_BOARD_CLAMP) and its restore. Main thread.
     /// </summary>
     public static void SetReflectionClamp(Vector4 clamp)
     {
         if (!float.IsFinite(clamp.X) || !float.IsFinite(clamp.Y) || !float.IsFinite(clamp.Z) || !float.IsFinite(clamp.W)
             || clamp.X is < 0f or > 1f || clamp.Y < 0f || clamp.Z < 0f || clamp.W is < 0f or > 1f)
             throw new ArgumentException($"refl_clamp {clamp}: x and w in [0, 1], y and z at least 0", nameof(clamp));
-        lock (Gate)
-        {
-            _reflClamp = clamp;
-            foreach (var m in new[] { _solid, _dither, _held })
-                m?.SetShaderParameter(PReflClamp, clamp);
-            _detailInstances.RemoveAll(w => !w.TryGetTarget(out var dm) || !GodotObject.IsInstanceValid(dm));
-            foreach (var w in _detailInstances)
-                if (w.TryGetTarget(out var dm)) dm.SetShaderParameter(PReflClamp, clamp);
-        }
+        lock (Gate) SetReflectionClampLocked(clamp);
+    }
+
+    /// <summary>FL: the clamp the loaded palette's row gives (<see cref="Configure"/>), what the game draws and what a sweep
+    /// restores to.</summary>
+    public static Vector4 PaletteReflectionClamp
+    {
+        get { lock (Gate) return _paletteReflClamp; }
+    }
+
+    private static Vector4 _paletteReflClamp = new(0f, 0.55f, 0f, 1f);
+
+    // The clamp onto every lit people material made so far, and onto every one made after (Apply and the detail instances
+    // read _reflClamp). Under Gate. Configure records it as the palette's too, before any sweep can move it.
+    private static void SetReflectionClampLocked(Vector4 clamp)
+    {
+        _reflClamp = clamp;
+        foreach (var m in new[] { _solid, _dither, _held })
+            m?.SetShaderParameter(PReflClamp, clamp);
+        _detailInstances.RemoveAll(w => !w.TryGetTarget(out var dm) || !GodotObject.IsInstanceValid(dm));
+        foreach (var w in _detailInstances)
+            if (w.TryGetTarget(out var dm)) dm.SetShaderParameter(PReflClamp, clamp);
     }
 
     /// <summary>The packed region table (InkRegions.Pack's MaxRecords x 12 floats) as the shader's PD_INK_VEC4S vec4s; an

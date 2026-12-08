@@ -660,6 +660,37 @@ public class InkRegionsTests
         Assert.True(InkRegions.MissByte >= InkRegions.MaxRecords && InkRegions.MissByte != InkRegions.NoRegionByte);
     }
 
+    /// <summary>
+    /// FL: a finish slot carries its metal lift WITH the lift's f0 target, both from the one rule (FinishSlot.LiftedToward,
+    /// MetalLift.Of), packed in the slot's fifth vec4 (x, y, z the target, w a spare 0) at the stride the shader reads
+    /// (PD_FINISH_VEC4S / (PD_FINISH_LAST + 1)); a slot with no f0 (a non-metal) carries neither; the identity packs zeros;
+    /// a negative target is refused like every other term. A packing that drops the target, or a stride the shader cannot
+    /// derive, is red here.
+    /// </summary>
+    [Fact]
+    public void TheSlotCarriesTheLiftWithItsTarget()
+    {
+        var steel = new FinishSlot { Metallic = 1f }.LiftedToward("#3E5566", "#C4C7CA");
+        var (lift, r, g, b) = MetalLift.Of("#3E5566", "#C4C7CA");
+        Assert.True(lift > 0f && r > 0f && g > 0f && b > 0f);
+        Assert.Equal((lift, r, g, b), (steel.MetalLift, steel.F0R, steel.F0G, steel.F0B));
+        var cloth = new FinishSlot().LiftedToward("#64514F", null);
+        Assert.Equal((0f, 0f, 0f, 0f), (cloth.MetalLift, cloth.F0R, cloth.F0G, cloth.F0B));
+        var look = LookFinish.Identity with { Slots = [FinishSlot.Identity, steel] };
+        var packed = look.PackSlots();
+        Assert.Equal(5, LookFinish.Vec4sPerSlot);
+        Assert.Equal(0, LookFinish.MaxSlots * LookFinish.Vec4sPerSlot % LookFinish.MaxSlots);
+        var o = 1 * LookFinish.Vec4sPerSlot * 4;
+        Assert.Equal(steel.MetalLift, packed[o + 15]);
+        Assert.Equal(new[] { r, g, b, 0f }, packed[(o + 16)..(o + 20)]);
+        Assert.All(packed[..(LookFinish.Vec4sPerSlot * 4)], x => Assert.Equal(0f, x));
+        var bad = LookFinish.Identity with { Slots = [FinishSlot.Identity, steel with { F0G = -0.1f }] };
+        Assert.Contains("lift f0 green", Assert.Throws<ArgumentException>(bad.Validate).Message, StringComparison.Ordinal);
+        // The shader's stride: PD_FINISH_VEC4S / (PD_FINISH_LAST + 1) composes to Vec4sPerSlot.
+        var composed = InkRegions.ComposeShader("int s = PD_FINISH_VEC4S / (PD_FINISH_LAST + 1);", 1);
+        Assert.Equal($"int s = {LookFinish.MaxSlots * LookFinish.Vec4sPerSlot} / ({LookFinish.MaxSlots - 1} + 1);", composed);
+    }
+
     /// <summary>Every shape word of the rows has its own row in the stamp's table, holding its profile, and the MISS row is
     /// `missing`'s; one line per word or row that is not.</summary>
     private static List<string> StampProblems(VisualRows rows, IReadOnlyList<string> words, float[] profile, int missRow)

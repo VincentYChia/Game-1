@@ -3,10 +3,34 @@
     "version": "1.0",
     "created": "2026-10-13",
     "purpose": "SYSTEM CONFIGURATION, not game content. What the Nerrus wear, by RULES, never by a piece map: keep-outs, stratum substitutes and their dressing, pattern and module swaps, race-only outfits, and revision 3's family map, as-built props, hide rules and holsters. One file per people (D180). See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md section 3.8.16.",
-    "status": "Scaffold (task AR0): no rule yet, so this people draws the revision-3 kit."
+    "status": "D0 (each people's keep-out rules, final; requests W1-2 and W3-2 item 2): the Nerrus keep-outs, once, as rules over its own features. The crown (group:nerrus.crown, the circlet or the spire, the name feature) stops head coverage below it (spec 3.8.16's stop: the crown emerges above the brow band); the head fins (part:fin.*, which replace the ears and no rule hides) keep every layer off their roots (ring); the toes and their nails (part:toe.*, part:nail.*) trim footwear round them, a local cut, so every boot opens where the toes emerge. WHY trim and not the spec's stop for the toes: the toes' cells reach the leg's last 2% (s 0.98-1.02), and a stop there cuts the whole section (request W3-2, the owner's QUESTIONS.md 6, answered (b): a stop cuts only within its own feature's arc, so the Nerrus toes stay trim regardless -- trim is kept here because it is the local cut the feature itself calls for, not a workaround). The visor (group:nerrus.visor) has no keep-out: it is a state of the crown worn only by the race's own heavy helm, so a rule on it would keep rivets off the face of every Nerrus helm. No per-outfit row.",
+    "revised": "2026-12-06"
   },
   "race": "nerrus",
-  "fit": {},
+  "fit": {
+    "keepOuts": [
+      {
+        "of": "group:nerrus.crown",
+        "pad": 0.006,
+        "mode": "stop"
+      },
+      {
+        "of": "part:fin.*",
+        "pad": 0.004,
+        "mode": "ring"
+      },
+      {
+        "of": "part:toe.*",
+        "pad": 0.003,
+        "mode": "trim"
+      },
+      {
+        "of": "part:nail.*",
+        "pad": 0.003,
+        "mode": "trim"
+      }
+    ]
+  },
   "details": {},
   "outfits": {}
 }

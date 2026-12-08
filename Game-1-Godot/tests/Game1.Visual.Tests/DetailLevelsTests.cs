@@ -130,7 +130,18 @@ public class DetailLevelsTests
         new Dictionary<int, (IReadOnlyDictionary<string, int>, int, int, int)>
         {
             [1] = (new Dictionary<string, int> { ["a.quilt"] = 3, ["rivet"] = 4 }, 16, 0, 1),
-            [2] = (new Dictionary<string, int> { ["a.quilt"] = 3, ["a.segment"] = 3, ["ridge/medial"] = 23, ["rivet"] = 4, ["roll"] = 84, ["stitch"] = 8 }, 147, 0, 55),
+            // S2.LANE-A-fix (request S2.LANE-A-fix-1, W10): roll 84->80 and stitch 8->6. gear-details.armor.json's
+            // a.edge.mail trimKit places "roll" (from:2) along the "mail" idiom's own hem/lower edge perimeter
+            // (idioms.mail.edges), so its instance count tracks that hem's arc length. W10 bounded mail.hauberk's
+            // cover (gear-layers.json) from the full "torso" word to part:torso:0.12-1.00 because the unbounded hem
+            // sank into the thighs below the hip (StrataOnionTests.TheMailUnderTheChestsGapsStandsOnTheBodyNeverInsideIt:
+            // 781/1170 skin penetrations at LOD0); the shorter, correctly-fitted hem legitimately fits fewer roll/stitch
+            // trim instances than the old oversized one did. Only T2 moves: roll/stitch start at from:2 (T1 has none),
+            // and T3/T4's own totals (95, 102; unchanged) are dominated by additional trim calls that only apply
+            // from:3/from:4, which swamp the same small hem-length difference mail.hauberk's own hem contributes at
+            // every tier. Confirmed not a gap: eye4 and eye8 drop together with no instance left as a record that
+            // fails to draw (no e4s < placed mismatch) -- fewer instances placed in total, not broken ones.
+            [2] = (new Dictionary<string, int> { ["a.quilt"] = 3, ["a.segment"] = 3, ["ridge/medial"] = 23, ["rivet"] = 4, ["roll"] = 80, ["stitch"] = 6 }, 147, 0, 55),
             [3] = (new Dictionary<string, int> { ["a.mail"] = 15, ["a.segment"] = 3, ["edgeProfile"] = 24, ["engrave"] = 69, ["ridge/medial"] = 31, ["rivet"] = 981, ["roll"] = 95, ["stitch"] = 6 }, 1803, 8, 94),
             [4] = (new Dictionary<string, int> { ["a.mail"] = 15, ["a.segment"] = 3, ["edgeProfile"] = 40, ["engrave"] = 185, ["ridge/flute"] = 365, ["ridge/medial"] = 38, ["rivet"] = 1399, ["roll"] = 102, ["stitch"] = 6 }, 3570, 21, 84),
         };

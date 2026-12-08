@@ -35,35 +35,15 @@ public class TuningKeepsDetailArmorTests
 
     public TuningKeepsDetailArmorTests(ITestOutputHelper output) => _out = output;
 
-    /// <summary>The fixture people: the toy fit (spec 3.8.19.2's printed gear-fit-versyn.json) on the Versyn, with
-    /// <see cref="FixtureKeepOuts"/> added.</summary>
+    /// <summary>The fixture people: the toy fit (spec 3.8.19.2's printed gear-fit-versyn.json) on the Versyn.
+    /// Request K1-2: since row K1, the toy fit's OWN <c>group:crest</c> keep-outs resolve to real cells
+    /// (<see cref="KeepOutsThatCanFailTests.EveryKeepOutOfTheVersynFitsHoldsCells"/>), so the stand-in keep-outs this
+    /// fixture used to splice in (on <c>group:back</c>/<c>group:head</c>, which nothing in the toy fit otherwise
+    /// declares) are retired: the toy fit is used as printed, and <see cref="AFixturePeoplesKeepOutPadWidenedIsRed"/>
+    /// reads its own crest rules instead.</summary>
     private const string FixturePeople = "versyn";
 
     private static string ToyFit => File.ReadAllText(Path.Combine(BodyTestGates.GodotRoot, "tests", "Game1.Core.Tests", "fixtures", "gear-fit-toy.json"));
-
-    /// <summary>The keep-outs the fixture people adds to the toy fit, each at pad 0.010 (spec T82's mutation widens them).</summary>
-    private const string FixtureKeepOuts =
-        "{ \"of\": \"group:back\", \"pad\": 0.010, \"mode\": \"stop\" }, " +
-        "{ \"of\": \"group:head\", \"pad\": 0.010, \"mode\": \"stop\" }, ";
-
-    /// <summary>
-    /// The fixture people's fit: the toy fit with two keep-outs on shipped coverage groups (the back and the head) put
-    /// first in its list. WHY: the toy fit's own feature keep-outs name the Versyn's <c>crest</c> and <c>trailers</c> groups
-    /// and its talon parts, none of which gear-layers.json defines, so they compile to no cell (AssetField.TargetCells
-    /// returns none, silently; request AR4h-2) and widening their pad moves nothing the grammar placed: a mutation that
-    /// could never be seen. Keep-outs on groups the shipped config compiles reach what the people's harness and head outfits
-    /// carry, so the pad's 0.010 -> 0.030 is a real loss of placed detail on that people, as spec T82 means it.
-    /// </summary>
-    private static string FixtureFit
-    {
-        get
-        {
-            const string list = "\"keepOuts\": [ ";
-            var fit = ToyFit;
-            Assert.True(fit.Split(list).Length == 2, "the toy fit holds one keepOuts list");
-            return fit.Replace(list, list + FixtureKeepOuts, StringComparison.Ordinal);
-        }
-    }
 
     private static string DefsText(string file) => File.ReadAllText(Path.Combine(Env.Root, "Definitions.JSON", file));
 
@@ -206,7 +186,7 @@ public class TuningKeepsDetailArmorTests
 
     private static GearLayersCatalog ToyCatalog(string? fit = null)
         => LayeredBench.Catalog(new Dictionary<string, string> { ["toy"] = File.ReadAllText(LayeredBench.ToyOutfits) },
-                                new Dictionary<string, string> { [FixturePeople] = fit ?? FixtureFit });
+                                new Dictionary<string, string> { [FixturePeople] = fit ?? ToyFit });
 
     /// <summary>The toy heavy figure's every outfit at every tier, on Planoman and on the fixture people.</summary>
     private static Scope Whole(GearLayersCatalog c)
@@ -341,15 +321,19 @@ public class TuningKeepsDetailArmorTests
 
     /// <summary>The people dimension (review 2b, RV4R2-53): the fixture people's keep-out pads widened from 0.010 to
     /// 0.030 skip more of what the grammar placed on its figure, which is a decrease on that people even though no row of
-    /// the kit moved.</summary>
+    /// the kit moved. Request K1-2: the toy fit's own <c>group:crest</c> rules (both at pad 0.010) now resolve to real
+    /// cells, so the replace widens exactly those two rules; the scope is narrowed to the chest and helmet outfits,
+    /// whose assets are what meets the crest (request AR4h-5), so the comparison is never asked to find a decrease on
+    /// an outfit the crest could not reach.</summary>
     [Fact]
     public void AFixturePeoplesKeepOutPadWidenedIsRed()
     {
         var (_, d, before) = Toy.Value;
-        var wide = FixtureFit.Replace("\"pad\": 0.010", "\"pad\": 0.030", StringComparison.Ordinal);
-        Assert.NotEqual(FixtureFit, wide);
+        var wide = ToyFit.Replace("\"pad\": 0.010", "\"pad\": 0.030", StringComparison.Ordinal);
+        Assert.NotEqual(ToyFit, wide);
         var mc = ToyCatalog(wide);
-        var scope = Whole(mc) with { Peoples = [FixturePeople] };
+        var whole = Whole(mc);
+        var scope = whole with { Peoples = [FixturePeople], Outfits = whole.Outfits.Where(o => o.Slot is "chestplate" or "helmet").ToList() };
         AssertRed("fixture people pad 0.010 -> 0.030", Within(before, scope), Vector(mc, d, scope), FixturePeople);
     }
 

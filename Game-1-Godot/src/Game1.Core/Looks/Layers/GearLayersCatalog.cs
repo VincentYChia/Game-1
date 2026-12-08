@@ -132,6 +132,20 @@ public sealed record LayerInstance(string PieceId, string AssetId, string Stratu
     /// calls never count (D177: an edge under an upper stratum is covered and takes no module), and neither does INK.
     /// </summary>
     public required double FaceReach { get; init; }
+
+    /// <summary>
+    /// The layer stack's resolved interface values for this piece (W7, VS3a; <see cref="LayerStack.Resolve"/>'s
+    /// output for its own <see cref="PieceId"/>), by parameter name: <c>cutLine</c> is the tier outline channel's
+    /// rung (<see cref="LayerStack.CutLineRungOf"/>), fed to W5's per-family cut-line ladder
+    /// (<see cref="CutLines.At"/>); a purpose with a <c>bevel</c>, <c>step</c> or <c>crown</c> interface param
+    /// carries those too, read the same way as held's terminal rung. Empty for every instance the composer built
+    /// with no stack input (inert first), so a reader that never asks for it sees no change at all. An INIT-ONLY
+    /// addition beside spec 4.8's positional record (the same pattern <see cref="GearLookResult.Layered"/> uses):
+    /// every existing construction of this record is unaffected.
+    /// </summary>
+    public IReadOnlyDictionary<string, double> StackValues { get; init; } = EmptyStackValues;
+
+    private static readonly IReadOnlyDictionary<string, double> EmptyStackValues = new Dictionary<string, double>(StringComparer.Ordinal);
 }
 
 /// <summary>
@@ -176,7 +190,27 @@ public sealed record LayerProfile(double Delta, IReadOnlyDictionary<string, IRea
 /// <param name="StructureKey">The seed-free structure key (D126).</param>
 /// <param name="Notices">One per miss (an unknown archetype, an idiom call that binds nothing where it should, D186).</param>
 public sealed record LayeredOutfit(string Slot, string Outfit, string Weight, int Step, int Variant, string Material, string Race,
-                                   IReadOnlyList<LayerInstance> Layers, string StructureKey, IReadOnlyList<string> Notices);
+                                   IReadOnlyList<LayerInstance> Layers, string StructureKey, IReadOnlyList<string> Notices)
+{
+    /// <summary>
+    /// W7 (request AR3-7): this outfit's bracket or signature calls that name a host and bound nothing within this
+    /// outfit alone (<see cref="StrataPlacer.BindBracket"/>'s PENDING list). <see cref="GearLayers.Resolve"/> retries
+    /// each against the WHOLE FIGURE's layers (every other outfit's included) and either binds it silently there (the
+    /// outfit that wears the host) or, only when no slot anywhere has it, adds the miss notice D186 always gave
+    /// immediately before this row. Empty for a host-less call (D186's original, undeferred case) and for every
+    /// outfit composed before this row (an init-only addition beside spec 4.8's positional record, the
+    /// <see cref="GearLookResult.Layered"/> pattern: no existing construction of this record changes shape).
+    /// </summary>
+    public IReadOnlyList<PendingBracket> Pending { get; init; } = Array.Empty<PendingBracket>();
+}
+
+/// <summary>One bracket or signature call <see cref="StrataPlacer.BindBracket"/> could not bind within its own
+/// outfit, carried into <see cref="LayeredOutfit.Pending"/> for <see cref="GearLayers.Resolve"/>'s whole-figure
+/// retry (request AR3-7). <see cref="Where"/> is the outfit's own id (<c>&lt;slot&gt;.&lt;outfit&gt;</c>);
+/// <see cref="MissLine"/> is the EXACT D186 notice <see cref="StrataPlacer.BindBracket"/> already added to that
+/// outfit's own <see cref="LayeredOutfit.Notices"/> - the one line <see cref="GearLayers.Resolve"/> retracts when the
+/// whole figure turns out to have the host after all.</summary>
+public sealed record PendingBracket(ModuleCall Call, string Phase, int Step, string Where, string MissLine);
 
 /// <summary>
 /// THE WHOLE LOOK, ONCE (RA fix 6): every slot's composed outfit, and the one list of layers every reader of "what is
@@ -565,11 +599,71 @@ public static class GearLayersLint
         return list;
     }
 
+    /// <summary>The most parent steps <see cref="RiddenJoint"/> walks (a guard against a malformed, cyclic bone table; the
+    /// kit's deepest chain, a wing tip to the spine, is under ten).</summary>
+    public const int MaxParentSteps = 32;
+
+    /// <summary>
+    /// THE JOINT A FEATURE PART IS READ ON (request D0-4, one home for the rule): <paramref name="joint"/> itself when some
+    /// region of gear-layers.json rides it, else the first joint up its parent chain (<see cref="ParentJoint"/>) that one
+    /// rides, else null (the chain reaches its root, or a joint the kit does not name, with no region on the way). WHY:
+    /// a part whose own joint no region rides (a Solteria wing part rides a WING joint) still grows from a surface that
+    /// armour covers (wing.R.1 -> wing.R.0 -> spine.2, where the back and the chest ride), so the keep-out protects it
+    /// there. The resolver (AssetField.FeatureCells) and the load lint (<see cref="KeepOutTargets"/>) both call this, so
+    /// the loud line and the cells can never disagree. An empty joint (a part placed by a seat) is never ridden. Pure.
+    /// </summary>
+    public static string? RiddenJoint(GearLayersConfig cfg, KitCatalog kit, string race, string joint)
+    {
+        ArgumentNullException.ThrowIfNull(cfg);
+        ArgumentNullException.ThrowIfNull(kit);
+        for (var step = 0; joint.Length > 0 && step <= MaxParentSteps; step++)
+        {
+            var at = joint;
+            if (cfg.Regions.Values.Any(r => string.Equals(r.Rides, at, StringComparison.Ordinal))) return joint;
+            joint = ParentJoint(kit, race, joint) ?? "";
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The joint a skeleton joint hangs from (request D0-2, moved here from AssetField by D0-4 so Core's lint and the
+    /// script's resolver read one copy), from the kit's own bone rows (base.bones, then the race's addBones; a mirrored
+    /// row's left twin swaps ".R" for ".L" in its own id and its parent's, KitCatalog.Sides): joint k of a bone hangs from
+    /// the bone's previous joint, and its first joint from <c>parent.parentJoint</c>. Null for a root joint (the spine's
+    /// first), a joint the kit does not name, or a malformed id. Pure.
+    /// </summary>
+    public static string? ParentJoint(KitCatalog kit, string race, string joint)
+    {
+        ArgumentNullException.ThrowIfNull(kit);
+        ArgumentNullException.ThrowIfNull(joint);
+        var dot = joint.LastIndexOf('.');
+        if (dot <= 0 || !int.TryParse(joint[(dot + 1)..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var k)) return null;
+        var bone = joint[..dot];
+        var rows = (kit.Base["bones"] as JsonArray ?? []).Concat(kit.Races.TryGetValue(race, out var r) ? r.AddBones : []).OfType<JsonObject>();
+        foreach (var o in rows)
+        {
+            var id = (string?)o["id"];
+            if (id is null) continue;
+            var mirror = o["mirror"] is JsonValue mv && mv.GetValueKind() == System.Text.Json.JsonValueKind.True;
+            var left = mirror && id.Contains(".R", StringComparison.Ordinal) && bone == id.Replace(".R", ".L", StringComparison.Ordinal);
+            if (bone != id && !left) continue;
+            var joints = (o["joints"] as JsonArray ?? []).Select(j => j is JsonValue v && v.TryGetValue<int>(out var n) ? n : int.MinValue).ToList();
+            var at = joints.IndexOf(k);
+            if (at < 0) return null;
+            if (at > 0) return $"{bone}.{joints[at - 1]}";
+            var parent = (string?)o["parent"];
+            if (parent is null || o["parentJoint"] is not JsonValue pj || !pj.TryGetValue<int>(out var pjn)) return null;
+            return $"{(left ? parent.Replace(".R", ".L", StringComparison.Ordinal) : parent)}.{pjn}";
+        }
+        return null;
+    }
+
     /// <summary>
     /// K1's lint (request AR4h-2): every keep-out of every loaded fit must compile to cells. A target compiles when it is a
     /// coverage selector (<see cref="LayerCoverage.Compile(IEnumerable{string}, GearLayersConfig, out IReadOnlyList{string})"/>)
     /// or names a race feature (<see cref="FeatureParts"/>) every part of which rides a joint some region of
-    /// gear-layers.json rides (the cells the builder resolves it to). Each breach is one notice naming the target, the
+    /// gear-layers.json rides, itself or up its parent chain (<see cref="RiddenJoint"/>, the one rule the resolver,
+    /// AssetField.FeatureCells, reads: request D0-4), the cells the builder resolves it to. Each breach is one notice naming the target, the
     /// fit file and the vocabulary it was looked up in. A <c>piece:</c> target is the assembler's feature keep-out, whose
     /// volume is no coverage by design (spec 3.8.16), so it is not judged here. WHY A LOAD NOTICE: a keep-out that
     /// compiles to nothing reads in the file as if it protects the crest; only a loud line says it protects nothing.
@@ -578,7 +672,6 @@ public static class GearLayersLint
     {
         ArgumentNullException.ThrowIfNull(cfg);
         ArgumentNullException.ThrowIfNull(kit);
-        var ridden = cfg.Regions.Values.Where(r => r.Rides is not null).Select(r => r.Rides!).ToHashSet(StringComparer.Ordinal);
         var n = new List<string>();
         foreach (var (race, fit) in cfg.Fit.OrderBy(kv => kv.Key, StringComparer.Ordinal))
             for (var i = 0; i < fit.KeepOuts.Count; i++)
@@ -595,7 +688,9 @@ public static class GearLayersLint
                     n.Add($"{at}: '{of}' compiles to no cell: it is {vocabulary}, so the keep-out protects nothing");
                     continue;
                 }
-                var loose = parts.Where(p => !ridden.Contains(p.Rides)).ToList();
+                // D0-4: a part is loose only when no joint up its whole parent chain is ridden (a Solteria wing part rides
+                // wing.R.1, and its chain reaches spine.2, where the back rides), so the lint says what the resolver does.
+                var loose = parts.Where(p => RiddenJoint(cfg, kit, race, p.Rides) is null).ToList();
                 if (loose.Count > 0)
                     n.Add($"{at}: '{of}' names {parts.Count} part(s) of race '{race}', but {loose.Count} ride a joint no region of " +
                           $"{GearLayersConfig.LayersFile} rides ({string.Join(", ", loose.Take(4).Select(p => $"{p.Part} rides '{(p.Rides.Length == 0 ? "nothing" : p.Rides)}'"))}), " +
@@ -1632,9 +1727,13 @@ public static partial class GearLayers
     /// both (fix 2); the cowl's state and group (fix 4a); the hem parts by SC-A0's rule (fix 3); the typed thickness
     /// profile (fix 4b).</item>
     /// </list>
+    /// <paramref name="stack"/> is the layer modifier stack's input (W7, VS3a): null (the default, and every
+    /// production call today, AR8's cut-over not yet landed) resolves nothing, so every instance's
+    /// <see cref="LayerInstance.StackValues"/> is empty and the outfit is byte-equal to before the stack existed
+    /// (inert first, mirroring <see cref="Held.HeldGrammar.Compose"/>'s own <c>stack</c> parameter).
     /// </summary>
     public static partial LayeredOutfit Compose(EquipmentItem item, string equipSlot, string outfit, int step, int variant,
-                                                string material, string race, LookContext ctx);
+                                                string material, string race, LookContext ctx, LayerStack.Input? stack = null);
 
     /// <summary>
     /// THE ONE BUILDER OF THE WHOLE LOOK (RA fix 6): every slot's outfit (props and holster straps included) -&gt;
@@ -1642,7 +1741,13 @@ public static partial class GearLayers
     /// ply, asset id) order. Pure. Every reader of the look takes its output; nobody builds a list of their own. AR1b, in
     /// the implementing half in StrataPlacer.cs.
     /// </summary>
-    public static partial LayeredLook Resolve(IEnumerable<LayeredOutfit> outfits, GearLayersConfig cfg);
+    /// <paramref name="details"/> (W7, request AR3-7; optional, default null): when given, every outfit's
+    /// <see cref="LayeredOutfit.Pending"/> bracket calls are retried against the WHOLE FIGURE's layers (every other
+    /// outfit's included); one that binds elsewhere has its detail added there and its D186 miss notice retracted
+    /// from the outfit that named it, silent in every outfit that is not the one wearing the host. Left at its
+    /// default, every existing caller is byte-equal to before this row (the miss notices D186 always gave stand
+    /// exactly as they did).
+    public static partial LayeredLook Resolve(IEnumerable<LayeredOutfit> outfits, GearLayersConfig cfg, GearDetailsConfig? details = null);
 
     /// <summary>
     /// THE ONE BUILDER OF A WORN PROP OR A HOLSTER STRAP (RA fix 8; D183, D184): <paramref name="archetypeId"/> (a

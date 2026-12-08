@@ -185,9 +185,18 @@ public class GapVisibilityTests
     public void TheArmholeGoesRedWhenTheCuirassClosesItOrTheHauberkIsCutBack()
     {
         var toy = File.ReadAllText(LayeredLooks.ToyOutfits);
-        foreach (var v in GapCensus.Run(toy, [GapCensus.ElbowPit], "control (shipped)", _out.WriteLine))
+        // Request W4-3 #4, re-based (row W12): S2.LANE-A-fix-1 dropped mail.hauberk's own wear-row cover (the W4-6
+        // hem fix, request S2.LANE-A-fix-1 option (a)), so it now inherits gear-layers.json's archetype cover,
+        // which already reaches the WHOLE arm (part:arm.*:0.00-0.82). This fixture's step-3 coverAdd, meant to
+        // narrow the sleeve to the elbow for this very case, is a strict subset of that wider default and so
+        // became a no-op (the mutation below used to cut it to 0.20-0.30 and still read the archetype's 0.82):
+        // restated as a full cover REPLACE at step 3, never an add onto a default that has since grown past it,
+        // with the same arm reach as before (0.40-0.55) so the step's own range governs the elbow pit again.
+        var restated = Edit(toy, "\"coverAdd\": [\"part:arm.*:0.40-0.55\"]",
+                                 "\"cover\": [\"part:torso:0.12-1.00\", \"gorget\", \"shoulderCap.*\", \"armpit.*\", \"part:arm.*:0.40-0.55\"]");
+        foreach (var v in GapCensus.Run(restated, [GapCensus.ElbowPit], "control (shipped)", _out.WriteLine))
             Assert.True(v.Passes, $"the control must be green, or the reds below prove nothing: {v}");
-        var sleeveCut = Edit(toy, "\"coverAdd\": [\"part:arm.*:0.40-0.55\"]", "\"coverAdd\": [\"part:arm.*:0.20-0.30\"]");
+        var sleeveCut = Edit(restated, "\"part:arm.*:0.40-0.55\"]", "\"part:arm.*:0.20-0.30\"]");
         foreach (var v in GapCensus.Run(sleeveCut, [GapCensus.ElbowPit], "control (the sleeve cut back above the elbow)", _out.WriteLine))
             Assert.False(v.Passes, $"the control's own mutation must turn it red: {v}");
 
@@ -195,8 +204,12 @@ public class GapVisibilityTests
                           "{ \"asset\": \"rigid.cuirass\", \"cover\": [\"chest\", \"belly\", \"waist\", \"back\", \"flank.*\", \"axilla.*\", \"armpit.*\"] }");
         foreach (var v in GapCensus.Run(closed, [GapCensus.Armhole], "closed (the cuirass over axilla.* and armpit.*)", _out.WriteLine))
             Assert.False(v.Passes, $"a cuirass closed over the armhole must turn it red: {v}");
-        var cutBack = Edit(toy, "\"flank.*\", \"axilla.*\", \"back\", \"gorget\", \"shoulderCap.*\", \"armpit.*\", \"upperArm.*\"",
-                           "\"flank.*\", \"back\", \"gorget\", \"shoulderCap.*\", \"upperArm.*\"");
+        // As "restated" above: S2.LANE-A-fix-1 dropped mail.hauberk's own explicit cover (the old list this edit
+        // used to narrow), so it needs its own override again to be cut back at all; the override reuses the
+        // arming coat's own proven region words (line 10 of this fixture) minus axilla.*/armpit.*, plus hauberk's
+        // own arm reach, never guessed raw coordinates.
+        var cutBack = Edit(toy, "{ \"asset\": \"mail.hauberk\",",
+                           "{ \"asset\": \"mail.hauberk\", \"cover\": [\"hips\", \"waist\", \"belly\", \"chest\", \"flank.*\", \"back\", \"shoulderCap.*\", \"upperArm.*\", \"part:arm.*:0.00-0.82\"],");
         foreach (var v in GapCensus.Run(cutBack, [GapCensus.Armhole], "cut back (the hauberk off axilla.* and armpit.*)", _out.WriteLine))
             Assert.False(v.Passes, $"a hauberk cut back from the armhole must turn it red: {v}");
     }

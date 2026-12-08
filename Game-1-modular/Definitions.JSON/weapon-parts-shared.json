@@ -39,6 +39,10 @@
     "sheath": { "show": "holster" },
     "enarmes": { "show": "hand" }
   },
+  "jointShade": {
+    "_why": "H4b (PLAN_DELTA row H4b; checkpoint B's call B3): a held item is one DETAIL-only recipe, so the mesher's own AO never sees across a kind joint (H4's inter-layer AO term, HeldBuilder.ContactShade, fixes that), but at V the shade it reads is too faint: H7 measured the T4 guard's block-to-arm joint only 8.3% darker than its faces there, under H4's 10% floor. The plan's fallback, a V-only geometric fuse (review4's held spike), was overruled: there is no notch to fillet (H7's reading: the T4 notch is 0.00 px at V), only a shade too weak. So ONE row, for every held joint on every chassis, multiplies the shade's darkening fraction before it combines with the mesher's own AO, instead of building geometry. strength is read ONLY at V (HeldBuilder.Channels); LOD0 and the Lite path (LOD1-LOD2) always use 1.0, the floor, so they stay byte-equal to before this row existed.",
+    "strength": 1.6
+  },
   "classes": {},
   "forms": {},
   "latentForms": {},

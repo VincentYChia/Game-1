@@ -359,13 +359,14 @@ public class ArmorBudgetTests
         foreach (var p in pieces.Where(p => p.Source is not null))
         {
             var inst = p.Source!.Instance;
+            // Request W0-1: read the asset's INK records through the one chain (LayeredMeshing.BuildAsset, row W0),
+            // not a second, hand-rolled DetailBuilder.Build call with its own family rule and keep-outs. The bench's
+            // own placement (the same one it just built the asset at) is reused by reflection, as Field and Seat were
+            // read before this fix; BuildAsset itself needs no reflection (it is shipped runtime, not test-only).
             var built = build.Invoke(null, [look, inst, catalog, null, null])!;
-            var field = (DetailBuilder.Field)built.GetType().GetProperty("Field")!.GetValue(built)!;
-            var seat = (DetailBuilder.ISeatSurface)built.GetType().GetProperty("Seat")!.GetValue(built)!;
-            var keepOuts = AssetField.KeepOuts(null, inst, body, kit, catalog);
-            var family = inst.Stratum == "mail" ? "mail" : lib.ByMaterial.GetValueOrDefault(inst.Material) ?? inst.Material;
-            var placed = AssetField.Placed(inst, field, seat, keepOuts, family, "", true, 1f);
-            wanted.AddRange(DetailBuilder.Build(placed, inst.Details, lib, null).Ink);
+            var placement = (LayerPlacement)built.GetType().GetProperty("Placement")!.GetValue(built)!;
+            var asset = LayeredMeshing.BuildAsset(inst, placement, body, kit, catalog, lib);
+            wanted.AddRange(asset.Own.Ink);
         }
         var report = LookAssembler.InkTable(wanted, InkRegions.MaxRecords, "0");
         _out.WriteLine(report.Line("toy head-to-toe heavy T4 (real records)"));

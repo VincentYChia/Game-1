@@ -1537,19 +1537,26 @@ public partial class PeopleLab
     //
     // WHAT A CELL DRAWS, ALL FROM DATA. Its albedo is the material's palette hex; its per-vertex finish is
     // FinishRow.ForNamed(finish, BoardTier) - the same numbers assembly writes; its finish SLOT carries the finish row's
-    // clearcoat, the metal's physical-F0 lift (F4's MetalLift: luma(f0) / luma(albedo) - 1, the material's own f0, a
-    // non-metal finish's metallic 0 cancelling it in the shader) and the tier terms the shipped modifier stack resolves for
+    // clearcoat, the metal's physical-F0 lift (THE ONE RULE, Core's MetalLift through FinishSlot.LiftedToward, FL: the
+    // material's own f0 as the value and the hue it moves toward; a non-metal finish's metallic 0 cancelling it in the
+    // shader) and the tier terms the shipped modifier stack resolves for
     // a field-swatch component at BoardTier (glimmer.strength, glimmer.sparkleDensity, wear.edge, variation.amount: F5's
     // tier.finish rows through Stack.Resolve, never typed here). The surface family is the material's own (its `mat`
     // class), mail's for the mail family row. NOT drawn, and said on the sheet: an INK field pattern (the board measures a
     // finish row, not a pattern), the tarnish (its colour per material is F7's palette row), the film (no element on the
     // board). WHY T4: the washout PROPOSAL 3.8 measured is the polished end, and "the T4 guard" is the row's own shape.
     //
-    // THE SHEEN TUNING. The stylized reflection clamp (F4's refl_clamp) is OFF in the shipped game until its palette row
-    // has a reader (request F6-1: MaterialPaletteConfig and PeopleShaders.Configure are outside this row's files). The
-    // board draws what the game draws (the clamp off) unless FINISH_BOARD_CLAMP="x,y,z,w" names a candidate, which it then
-    // sets through PeopleShaders.SetReflectionClamp for the whole run and prints - the sweep instrument whose chosen value
-    // the request carries, never a value this file holds.
+    // THE SHEEN TUNING. The stylized reflection clamp (F4's refl_clamp) is the palette's groundReflection clamp row, which
+    // PeopleShaders.Configure reads (FL, request F6-1). The board draws what the game draws (that row,
+    // PeopleShaders.PaletteReflectionClamp) unless FINISH_BOARD_CLAMP="x,y,z,w" names a candidate, which it then sets
+    // through PeopleShaders.SetReflectionClamp for the whole run and prints - the sweep instrument whose chosen value goes
+    // into the palette row, never a value this file holds - and restores the row after.
+    //
+    // THE STEEL SWORD (FL's evidence: "one T4 steel sword picture"): after the sheets, the same T4 sword the guard cell is
+    // cut from, whole, drawn as one cell of the board (steel under the polished row, the board's own slot and terms) and
+    // framed to the full capture, one picture per hour drawn (sword_<hour>_steel_polished.png). It is the board's
+    // instrument, not the game's held composition: the held LookFinish is W11's (request H5-2), so every vertex of it is
+    // steel here, as every vertex of a cell is its material.
 
     private const int BoardTier = 4;
     private const int BoardCellPx = 128;
@@ -1592,7 +1599,7 @@ public partial class PeopleLab
         var materials = _palette.Materials.Keys.Where(k => k != "unknown").OrderBy(k => k, StringComparer.Ordinal).ToList();
         var terms = BoardTierTerms(r);
         var clampEnv = System.Environment.GetEnvironmentVariable("FINISH_BOARD_CLAMP");
-        var clamp = Vector4.Zero with { Y = 0.55f, W = 1f };
+        var clamp = PeopleShaders.PaletteReflectionClamp;
         if (!string.IsNullOrEmpty(clampEnv))
         {
             var p = clampEnv.Split(',').Select(s => float.Parse(s, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
@@ -1622,14 +1629,15 @@ public partial class PeopleLab
         r.Line($"finishes ({finishes.Count}, rows): {string.Join(" ", finishes)}");
         r.Line($"materials ({materials.Count}, columns): {string.Join(" ", materials)}");
         r.Line($"tier T{BoardTier}; tier terms from {terms.Source}: glimmer {terms.Glimmer:0.###}, sparkle density {terms.Sparkle:0.###}, edge wear {terms.EdgeWear:0.###}, variation {terms.Variation:0.###}");
-        r.Line($"reflection clamp {(string.IsNullOrEmpty(clampEnv) ? "OFF (the shipped game: no palette row has a reader yet, request F6-1)" : "FINISH_BOARD_CLAMP")}: x {clamp.X:0.###} y {clamp.Y:0.###} z {clamp.Z:0.###} w {clamp.W:0.###}");
+        r.Line($"reflection clamp {(string.IsNullOrEmpty(clampEnv) ? "the palette's groundReflection row (what the game draws)" : "FINISH_BOARD_CLAMP")}: x {clamp.X:0.###} y {clamp.Y:0.###} z {clamp.Z:0.###} w {clamp.W:0.###}");
         r.Line($"lift share FINISH_BOARD_LIFT: {(_boardLiftShare.Count == 0 ? "none (every row takes the material's full lift: the shipped composition)" : string.Join(" ", _boardLiftShare.Select(kv => $"{kv.Key} {kv.Value:0.###}")))}");
         r.Line("not drawn on the board: INK field patterns, tarnish (F7's per-material colour), film (no element)");
         var g = _palette.GroundReflection;
         r.Line($"groundReflection: strength {g.Strength}, horizonSoft {g.HorizonSoft}, roughWiden {g.RoughWiden}, saturation {g.Saturation}; edge sheen {g.EdgeSheen}, power {g.EdgeSheenPower}, floor {g.EdgeSheenFloor}");
 
         var shapes = new List<BoardShape> { SphereShape(), PlateShape() };
-        if (GuardShape(r, details) is { } guard) shapes.Add(guard);
+        var guard = GuardShape(r, details);
+        if (guard is not null) shapes.Add(guard);
         r.Json["cellPx"] = BoardCellPx;
         r.Json["tier"] = BoardTier;
         r.Json["matteFinish"] = "matte";
@@ -1679,11 +1687,29 @@ public partial class PeopleLab
                     await Frames(1);
                 }
             }
+            if (guard is not null && materials.Contains("steel") && finishes.Contains("polished"))
+            {
+                var sword = SwordShape(guard);
+                var (cam, _) = BoardCamera(sword, BoardFill * Px);
+                foreach (var (hour, frac) in hours)
+                {
+                    _day?.SetFraction(frac);
+                    await Frames(3);
+                    var node = BoardCell(sword, "polished", "steel", details, terms, out _);
+                    _cam.GlobalTransform = cam;
+                    var img = await Shot(null);
+                    img.Convert(Image.Format.Rgba8);
+                    img.SavePng(Path.Combine(dir, $"sword_{hour}_steel_polished.png"));
+                    r.Line($"sword_{hour}_steel_polished.png: the whole T{BoardTier} sword the guard is cut from, steel under the polished row (the board's instrument, not the game's held composition)");
+                    node.QueueFree();
+                    await Frames(1);
+                }
+            }
         }
         finally
         {
             _day?.SetFraction(NoonFraction);
-            PeopleShaders.SetReflectionClamp(Vector4.Zero with { Y = 0.55f, W = 1f });
+            PeopleShaders.SetReflectionClamp(PeopleShaders.PaletteReflectionClamp);
         }
         r.Json["lines"] = new JsonArray(r.Lines.Select(x => (JsonNode?)x).ToArray());
         r.Json["errors"] = new JsonArray(r.Errors.Select(x => (JsonNode?)x).ToArray());
@@ -1755,22 +1781,15 @@ public partial class PeopleLab
             core.Custom1[4 * i + 3] = B(fm);
             if (s.Arrays.Custom3.Length >= 4 * (i + 1)) s.Arrays.Custom3[4 * i + 1] = g;
         }
-        // F4's physical-F0 lift: the material's own reflectance over its albedo, in linear luma; a material with no f0
-        // (a non-metal) lifts nothing, and the shader weights the gain by metallic, so lacquer on steel lifts nothing.
-        var lift = 0f;
-        if (swatch.F0 is { } f0)
-        {
-            var a = albedo.SrgbToLinear();
-            var f = Color.FromHtml(f0).SrgbToLinear();
-            static float L(Color c) => 0.2126f * c.R + 0.7152f * c.G + 0.0722f * c.B;
-            lift = Math.Max(0f, L(f) / Math.Max(L(a), 1e-4f) - 1f);
-        }
-        if (_boardLiftShare.TryGetValue(finish, out var liftShare)) lift *= liftShare;
+        // The physical-F0 lift by THE ONE RULE (FinishSlot.LiftedToward, Core's MetalLift; FL): the material's own reflectance
+        // as the value and the hue the lift moves toward; a material with no f0 (a non-metal) lifts nothing, and the shader
+        // weights the lift by metallic, so lacquer on steel lifts nothing. The sweep's lift share scales the amount only.
         var slot = new FinishSlot
         {
-            Clearcoat = fc, MetalLift = lift, Glimmer = terms.Glimmer, EdgeWear = terms.EdgeWear, Variation = terms.Variation,
+            Clearcoat = fc, Glimmer = terms.Glimmer, EdgeWear = terms.EdgeWear, Variation = terms.Variation,
             Roughness = fr, Specular = fs, Metallic = fm,
-        };
+        }.LiftedToward(swatch.Hex, swatch.F0);
+        if (_boardLiftShare.TryGetValue(finish, out var liftShare)) slot = slot with { MetalLift = slot.MetalLift * liftShare };
         var look = PeopleShaders.DefaultLookFinish with
         {
             Slots = new[] { FinishSlot.Identity, slot },
@@ -1807,11 +1826,12 @@ public partial class PeopleLab
     }
 
     /// <summary>The camera for a shape: <see cref="BoardPitch"/> above, at the distance that makes its extent
-    /// <see cref="BoardFill"/> of a cell, aimed at the crop's centre (the stage origin, where every shape is placed).</summary>
-    private (Transform3D Cam, Vector2I Centre) BoardCamera(BoardShape s)
+    /// <paramref name="extentPx"/> pixels (default <see cref="BoardFill"/> of a cell), aimed at the crop's centre (the stage
+    /// origin, where every shape is placed).</summary>
+    private (Transform3D Cam, Vector2I Centre) BoardCamera(BoardShape s, float extentPx = BoardFill * BoardCellPx)
     {
         var tan = MathF.Tan(Mathf.DegToRad(VerticalFov(EyeFovH)) * 0.5f);
-        var d = s.Extent * Px / (BoardFill * BoardCellPx * 2f * tan);
+        var d = s.Extent * Px / (extentPx * 2f * tan);
         var target = Vector3.Zero + new Vector3(0f, CylMidY, 0f);
         var p = Mathf.DegToRad(BoardPitch);
         _cam.Fov = VerticalFov(EyeFovH);
@@ -1958,6 +1978,18 @@ public partial class PeopleLab
             r.Errors.Add($"[finish-board] the T4 guard could not be composed: {e.Message}");
             return null;
         }
+    }
+
+    /// <summary>FL: the whole item the guard cell is cut from (the same LOD0 arrays and basis), centred on its own box and
+    /// framed by its longest side, with no crop: the board's T4 steel sword picture.</summary>
+    private static BoardShape SwordShape(BoardShape guard)
+    {
+        var p = guard.Arrays.Core.Positions;
+        var lo = new Vector3(p.Min(v => v.X), p.Min(v => v.Y), p.Min(v => v.Z));
+        var hi = new Vector3(p.Max(v => v.X), p.Max(v => v.Y), p.Max(v => v.Z));
+        var box = new Aabb(lo, hi - lo);
+        var offset = new Vector3(0f, CylMidY, 0f) - guard.Basis * box.GetCenter();
+        return new BoardShape("sword", guard.Arrays, true, MathF.Max(box.Size.X, box.Size.Z), guard.Basis, offset, default);
     }
 
     /// <summary>The board's carrier for a synthetic shape: every channel as SynthCylinder writes it (spec 5.12.4), at

@@ -694,16 +694,15 @@ public class LayeredMeshingTests
 
     /// <summary>
     /// What outside the chain may still name a step, each with why. EdgeModules is the entry point a unit test reads on
-    /// one bench asset (keys, tier elaboration), never a copy of the chain. The two CARRIED half copies are in files row
-    /// W0 does not own; request W0-1 (w19/requests/W0-1.md) routes them onto LayeredMeshing. A file not listed that
-    /// names a step is red.
+    /// one bench asset (keys, tier elaboration), never a copy of the chain. Request W0-1 (w19/requests/W0-1.md),
+    /// landed by row W12: TierLadderTests.EdgeAt now reads LayerBuilder.EdgeKit and ArmorBudgetTests.
+    /// TheToyFiguresRealRecordsFitTheTable now reads LayeredMeshing.BuildAsset(...).Own.Ink, so the two CARRIED half
+    /// copies this table once excused are gone; a file not listed that names a step is red.
     /// </summary>
     private static readonly Dictionary<string, string> Allowed = new(StringComparer.Ordinal)
     {
         ["LayerBuilder.EdgeModules( tests/Game1.Visual.Tests/LayerBuilderTests.cs"] = "the edge-module key case reads the entry point on one bench asset",
         ["LayerBuilder.EdgeModules( tests/Game1.Visual.Tests/TierLadderTests.cs"] = "the tier ladder reads the entry point on one bench asset",
-        ["edge kit by hand tests/Game1.Visual.Tests/TierLadderTests.cs"] = "CARRIED: request W0-1 (TierLadderTests.EdgeAt rebuilds one edge's kit)",
-        ["asset details by hand tests/Game1.Visual.Tests/ArmorBudgetTests.cs"] = "CARRIED: request W0-1 (TheToyFiguresRealRecordsFitTheTable rebuilds the asset details)",
     };
 
     /// <summary>Every call of a chain step in one source text, string literals, comment lines and trailing comments left

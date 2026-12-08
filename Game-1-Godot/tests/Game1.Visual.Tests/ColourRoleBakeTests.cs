@@ -55,10 +55,12 @@ public class ColourRoleBakeTests(ITestOutputHelper output)
         }
         var n = new List<string>();
         Assert.Equal(Expect(p.Materials["leather"].Hex), HexOf(b.SurfaceSwatch("leather", "iron", "LEGS", false, n)));
-        // A grip is the strap role, the palette's leather: the colour the held path bakes every grip in (HeldBuilder's
-        // GripMaterial is "leather"), so a worn grip and a held grip are one colour (review rv-S2.F3, finding 3). Were
-        // surfaceRoles.grip the cord (the dark lacing leather) the two paths would split and this line is red.
-        Assert.Equal(Expect(p.Materials[HeldBuilder.GripMaterial].Hex), HexOf(b.SurfaceSwatch("grip", "iron", "LEGS", false, n)));
+        // A grip is the strap role, the palette's leather: the colour the held path bakes every grip in (F9: the
+        // dead HeldBuilder.GripMaterial constant this line read is deleted, a held grip now reading the same
+        // "strap" role material-palette.json's colourways.derived names here, "leather"), so a worn grip and a
+        // held grip are one colour (review rv-S2.F3, finding 3). Were surfaceRoles.grip the cord (the dark lacing
+        // leather) the two paths would split and this line is red.
+        Assert.Equal(Expect(p.Materials["leather"].Hex), HexOf(b.SurfaceSwatch("grip", "iron", "LEGS", false, n)));
         Assert.Equal(Expect(p.Materials["wood_dark"].Hex), HexOf(b.SurfaceSwatch("haft", "iron", "LEGS", false, n)));
         Assert.Equal(Expect(p.Fixed["fur_dark"].Hex), HexOf(b.SurfaceSwatch("fur_dark", "iron", "LEGS", false, n)));
         // body and trim keep their own path, byte for byte (the Legacy bake).

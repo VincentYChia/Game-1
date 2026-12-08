@@ -1234,17 +1234,17 @@ public static partial class GearLayers
             ? assetId[..^1] + "X" : assetId;
 
     public static partial LayeredOutfit Compose(EquipmentItem item, string equipSlot, string outfit, int step, int variant,
-                                                string material, string race, LookContext ctx)
+                                                string material, string race, LookContext ctx, LayerStack.Input? stack)
     {
         ArgumentNullException.ThrowIfNull(item);
         ArgumentNullException.ThrowIfNull(ctx);
         var catalog = ctx.Layers as GearLayersCatalog
                       ?? throw new InvalidOperationException("GearLayers.Compose needs ctx.Layers to be a loaded GearLayersCatalog " +
                                                              "(the look functions check it before choosing the layered path)");
-        return LayeredComposer.Outfit(item, equipSlot, outfit, step, variant, material, race, catalog, ctx);
+        return LayeredComposer.Outfit(item, equipSlot, outfit, step, variant, material, race, catalog, ctx, stack);
     }
 
-    public static partial LayeredLook Resolve(IEnumerable<LayeredOutfit> outfits, GearLayersConfig cfg)
+    public static partial LayeredLook Resolve(IEnumerable<LayeredOutfit> outfits, GearLayersConfig cfg, GearDetailsConfig? details)
     {
         ArgumentNullException.ThrowIfNull(outfits);
         ArgumentNullException.ThrowIfNull(cfg);
@@ -1252,6 +1252,13 @@ public static partial class GearLayers
         // a function of the slots worn, never of the order a caller composed them in.
         var outs = outfits.OrderBy(o => SlotRank(o.Slot)).ThenBy(o => o.Slot, StringComparer.Ordinal)
                           .ThenBy(o => o.Outfit, StringComparer.Ordinal).ToList();
+        // W7 (request AR3-7): with the detail library given, every outfit's pending bracket calls are retried here,
+        // against every OTHER outfit's layers (never its own: that already failed in Outfit()). A call that binds
+        // retracts its own D186 miss line from the outfit that named it and the retargeted outfit's layer carries the
+        // detail instead. Left out (the default, every pre-existing caller), outs and its notices are untouched: this
+        // whole block never runs and the result is exactly what it always was.
+        if (details is not null && outs.Any(o => o.Pending.Count > 0))
+            outs = RetryPendingBrackets(outs, cfg, details);
         var all = outs.SelectMany(o => o.Layers).ToList();
         var resolved = StrataPlacer.ResolveSlots(all);
         // HiddenWhy keeps which pieces a semantic rule alone hid (StrataPlacer.Worn leaves those out of the worn set; the
@@ -1265,6 +1272,50 @@ public static partial class GearLayers
         var present = StrataPlacer.Ordered(resolved.Where(l => !hidden.Contains(l.PieceId))).ToList();
         return new LayeredLook(outs, present, hidden);
     }
+
+    /// <summary>
+    /// W7 (request AR3-7): each outfit's <see cref="LayeredOutfit.Pending"/> call, tried IN OUTFIT ORDER against
+    /// every OTHER outfit's layers in the figure, each in its own current (possibly already-updated) state, so two
+    /// pending calls are never both bound against a stale copy of the same target. The first other outfit whose
+    /// layers the call binds on wins: a call binds once, never once per outfit it happens to match in. Binding there
+    /// adds the detail to that layer and retracts the MISS line from the outfit that named the call; a call no other
+    /// outfit binds is left exactly as <see cref="StrataPlacer.BindBracket"/> left it (its miss line stands).
+    /// </summary>
+    private static List<LayeredOutfit> RetryPendingBrackets(List<LayeredOutfit> outs, GearLayersConfig cfg, GearDetailsConfig details)
+    {
+        // Keyed by (slot, outfit), which is unique per spec 3.8.19.1 (ids are global, and GearLook never composes a
+        // slot's outfit twice): one mutable slot per outfit, read and written by key, never by a stale reference.
+        var byKey = outs.ToDictionary(KeyOf, o => o, StringComparer.Ordinal);
+        var order = outs.Select(KeyOf).ToList();
+        foreach (var ownerKey in order)
+        {
+            foreach (var p in byKey[ownerKey].Pending)
+            {
+                foreach (var otherKey in order)
+                {
+                    if (otherKey == ownerKey) continue;
+                    var other = byKey[otherKey];
+                    // Every matching instance in this outfit binds (the hanger's asset id matches both its .R and
+                    // .L instances), exactly as the local Bind does within one outfit: a sided host is not half worn.
+                    var bound = 0;
+                    var updatedLayers = other.Layers.Select(l =>
+                    {
+                        if (l.Kind == GearLayers.PlaceholderKind || p.Call.Host is not { } h || !LayeredComposer.HostMatches(h, l, cfg, details)) return l;
+                        if (p.Call.ResolveAt(p.Step, l.PieceId, p.Call.At.Length > 0 ? p.Call.At : "face.outer") is not { } resolvedCall) return l;
+                        bound++;
+                        return l with { Details = l.Details.Append(resolvedCall).ToList() };
+                    }).ToList();
+                    if (bound == 0) continue;
+                    byKey[otherKey] = other with { Layers = updatedLayers };
+                    byKey[ownerKey] = byKey[ownerKey] with { Notices = byKey[ownerKey].Notices.Where(n => n != p.MissLine).ToList() };
+                    break;
+                }
+            }
+        }
+        return order.Select(k => byKey[k]).ToList();
+    }
+
+    private static string KeyOf(LayeredOutfit o) => o.Slot + "\u0000" + o.Outfit;
 
     private static int SlotRank(string slot)
     {
@@ -1364,7 +1415,7 @@ internal static class LayeredComposer
     }
 
     public static LayeredOutfit Outfit(EquipmentItem item, string slot, string outfitId, int step, int variant, string material,
-                                       string race, GearLayersCatalog catalog, LookContext ctx)
+                                       string race, GearLayersCatalog catalog, LookContext ctx, LayerStack.Input? stack = null)
     {
         var cfg = catalog.Config;
         var details = ctx.Details;
@@ -1416,14 +1467,18 @@ internal static class LayeredComposer
         // stratum, trim, would dress it as a belt).
         var outermost = Outermost(drafts, overOrd);
         foreach (var d in drafts.Where(d => d.Replaces is null)) d.Idiom = IdiomOf(d, outermost, row.Idiom, catalog, details, notices);
+        // W7 (request AR3-7): a bracket or signature call that names a host and binds nothing in THIS outfit is not
+        // yet a miss - its host may be worn by another slot (a cloak clasp on the collar a helmet publishes). It is
+        // carried here and retried against the whole figure in GearLayers.Resolve, the one place that exists.
+        var pending = new List<PendingBracket>();
         if (details is null)
             notices.Add($"[layers] {slot}.{outfitId}: the detail library did not load, so its assets carry no details");
         else
         {
             foreach (var d in drafts.Where(d => !d.IsPlaceholder))
-                DressOwn(d, step, row.IdiomOverrides, details, notices);
+                DressOwn(d, step, row.IdiomOverrides, cfg, details, notices);
             if (idiomRow is not null)
-                BindBracket(drafts, idiomRow, step, outermost, row.Idiom, removedCalls, fit, $"{slot}.{outfitId}", details, notices);
+                pending = BindBracket(drafts, idiomRow, step, outermost, row.Idiom, removedCalls, fit, $"{slot}.{outfitId}", cfg, details, notices);
         }
 
         var instances = drafts.Select(Seal).ToList();
@@ -1434,10 +1489,20 @@ internal static class LayeredComposer
             var tagRows = TagDetails.RowsOf(item, details, notices);
             for (var i = 0; i < instances.Count; i++)
                 if (instances[i].Kind != GearLayers.PlaceholderKind)
-                    instances[i] = Tagged(item.ItemId, tagRows, instances[i] with { Tier = step }, details, notices);
+                    instances[i] = Tagged(item.ItemId, tagRows, instances[i] with { Tier = step }, cfg, details, notices);
         }
+        // The layer stack (W7, VS3a): the item's facts folded into the placed instances' purposes, once per outfit,
+        // after every layer is sealed. Its values reach a piece only through its own archetype's ladder (the cut-line
+        // rung); every placeholder is left out (it draws no family) and every outfit with no stack input is byte-equal
+        // to the composer without it (inert first).
+        var stackOut = LayerStack.Resolve($"{slot}.{outfitId}",
+            instances.Where(i => i.Kind != GearLayers.PlaceholderKind)
+                     .Select(i => (i.PieceId, GearLayers.BaseOf(i.AssetId))).ToList(), stack, cfg);
+        notices.AddRange(stackOut.Notices);
+        if (stackOut.ByPiece.Count > 0)
+            instances = instances.Select(i => stackOut.ByPiece.TryGetValue(i.PieceId, out var vals) ? i with { StackValues = vals } : i).ToList();
         DanglingHangers(instances, $"{slot}.{outfitId}", notices);
-        return Finish(slot, outfitId, weight, step, v is null ? -1 : variant, material, race, instances, details, cfg, notices);
+        return Finish(slot, outfitId, weight, step, v is null ? -1 : variant, material, race, instances, details, cfg, notices, pending);
     }
 
     /// <summary>The outermost stratum's ord among the drafts at or below <c>over</c> (trim and worn are dressed by their
@@ -1499,7 +1564,7 @@ internal static class LayeredComposer
         if (!d.IsPlaceholder)
         {
             d.Idiom = IdiomOf(d, -1, "", catalog, details, notices);
-            if (details is not null) DressOwn(d, tier, new Dictionary<string, IReadOnlyDictionary<int, string>>(), details, notices);
+            if (details is not null) DressOwn(d, tier, new Dictionary<string, IReadOnlyDictionary<int, string>>(), cfg, details, notices);
         }
         return Measured(Seal(d, "", tier, "worn"), details, cfg, notices);
     }
@@ -1969,7 +2034,7 @@ internal static class LayeredComposer
     /// host), its edge kit per class (the outfit's <c>idiomOverrides</c> applied; an inner or covered class takes nothing),
     /// and its archetype's children (keyed by state for a cowl).</summary>
     private static void DressOwn(Draft d, int tier, IReadOnlyDictionary<string, IReadOnlyDictionary<int, string>> overrides,
-                                 GearDetailsConfig details, List<string> notices)
+                                 GearLayersConfig cfg, GearDetailsConfig details, List<string> notices)
     {
         if (d.Idiom.Length > 0)
         {
@@ -1978,7 +2043,7 @@ internal static class LayeredComposer
             else
             {
                 foreach (var call in idiom.Surface)
-                    if ((call.Host is not { } h || HostMatches(h, d, details)) && call.ResolveAt(tier, d.PieceId, "face.outer") is { } r)
+                    if ((call.Host is not { } h || HostMatches(h, d, cfg, details)) && call.ResolveAt(tier, d.PieceId, "face.outer") is { } r)
                         d.Details.Add(r);
                 foreach (var cls in GearGrammar.EdgeClasses)
                 {
@@ -2029,21 +2094,62 @@ internal static class LayeredComposer
     /// <summary>A call's host (spec 3.7.3, <see cref="GearGrammar.HostKinds"/>) against an instance: <c>asset</c> its
     /// archetype or side-resolved id, <c>stratum</c>, <c>kind</c>, or <c>material</c> its SURFACE family (or its palette
     /// material, so <c>leather</c> names a leather bracer either way).</summary>
-    internal static bool HostMatches((string Kind, string Value) host, LayerInstance l, GearDetailsConfig details)
-        => HostMatches(host, l.AssetId, l.Stratum, l.Kind, l.Material, details);
+    internal static bool HostMatches((string Kind, string Value) host, LayerInstance l, GearLayersConfig? cfg, GearDetailsConfig details)
+        => HostMatches(host, l.AssetId, l.Stratum, l.Kind, l.Material, l.Cover, cfg, details);
 
-    private static bool HostMatches((string Kind, string Value) host, Draft d, GearDetailsConfig details)
-        => HostMatches(host, d.AssetId, d.Stratum, d.Kind, d.Material, details);
+    private static bool HostMatches((string Kind, string Value) host, Draft d, GearLayersConfig? cfg, GearDetailsConfig details)
+        => HostMatches(host, d.AssetId, d.Stratum, d.Kind, d.Material, d.Cover, cfg, details);
 
     private static bool HostMatches((string Kind, string Value) host, string assetId, string stratum, string kind, string material,
-                                    GearDetailsConfig details) => host.Kind switch
+                                    IReadOnlyList<CoverCell> cover, GearLayersConfig? cfg, GearDetailsConfig details) => host.Kind switch
     {
         "asset" => host.Value == assetId || host.Value == GearLayers.BaseOf(assetId),
         "stratum" => host.Value == stratum,
         "kind" => host.Value == kind,
         "material" => host.Value == material || details.ByMaterial.TryGetValue(material, out var f) && host.Value == f,
+        "encloses" => host.Value == "limb" && EnclosesLimb(cover, cfg),
         _ => false,
     };
+
+    /// <summary>A limb part (<c>arm.*</c>, <c>leg.*</c>; the same prefix rule <see cref="CutLines.LowerIsLowS"/>,
+    /// <c>LookRecipe</c> and <c>RaceTree</c> already read a limb by) whose coverage holds more than 180 degrees of
+    /// theta round some sampled station (21 stations, 5-degree steps: T56's own WornnessTests sampling). F2-1(b)'s
+    /// agreement test (<c>BodyFieldTests.CoreEnclosesLimbAgreesWithThePeopleFieldOnTheHeavyFigure</c>) pins this
+    /// against the engine's <c>AssetField.PeopleField.Encloses</c> on the heavy figure at T1-T4. <paramref name="cfg"/>
+    /// is null only for the handful of legacy callers that never had a <c>GearLayersConfig</c> to hand (<see
+    /// cref="TagDetails.For"/>'s own default); the cap-vs-tube region lookup below is skipped for them (encloses:limb
+    /// hosting for those callers is coarser, same-part-blob only, exactly as it read before this fix).</summary>
+    private static bool EnclosesLimb(IReadOnlyList<CoverCell> cover, GearLayersConfig? cfg)
+    {
+        foreach (var part in cover.Select(c => c.Part).Distinct(StringComparer.Ordinal))
+        {
+            if (!(part.StartsWith("arm.", StringComparison.Ordinal) || part.StartsWith("leg.", StringComparison.Ordinal))) continue;
+            // A blob cell on this part (a cap seated over a joint, never a closed tube) is excluded, so a sided
+            // archetype that happens to carry a blob companion on the same part never reads as a limb tube.
+            if (cover.Any(c => c.Part == part && c.Blob)) continue;
+            // A CAP, not a tube (request F2-1(b)): the engine's own reading excludes a part whose coverage ALSO holds
+            // a body-geometry blob (the deltoid ball) riding the SAME BONE as it, which Core cannot ask directly (its
+            // CoverCell carries no skeleton bone, by design: "pure coverage algebra, no geometry", this file's own
+            // header). gear-layers.json's region table already pairs a loft region with its joint-cap companion
+            // (humanoid-kit.json's "with": [{"part": "deltoid.X"}] on "shoulderCap.X", whose companion "deltoid.X" IS
+            // that bone-riding blob, per the kit's own part geometry): any region whose own host is this part and
+            // names a companion is excluded here when that companion's part is ALSO present in this same coverage,
+            // which is the region authoring's own expression of "a cap sits over this part's joint", read without
+            // reaching into the kit or the body mesh at all.
+            if (cfg is not null && cfg.Regions.Values.Any(r => string.Equals(r.Host, part, StringComparison.Ordinal)
+                                            && r.With.Any(w => cover.Any(c => string.Equals(c.Part, w.Host, StringComparison.Ordinal)))))
+                continue;
+            for (var k = 0; k <= 20; k++)
+            {
+                var s = Math.Min(k / 20.0, 1 - 1e-6);
+                var arc = 0;
+                for (var t = 0; t < 72; t++)
+                    if (LayerCoverage.Contains(cover, part, s, t * 5.0)) arc++;
+                if (arc * 5.0 > 180) return true;
+            }
+        }
+        return false;
+    }
 
     /// <summary>
     /// The outfit idiom's bracket and signature MODULE calls (sil3 from step 3, sig4 at step 4; spec 3.8.10): a call that
@@ -2052,36 +2158,49 @@ internal static class LayeredComposer
     /// (<c>sig4:&lt;module&gt;.&lt;variant&gt;@&lt;asset&gt;</c>) skips that host. A call that binds nothing is a MISS
     /// (D186: it binds on Planoman and not here) unless the people's <c>dress</c> for the idiom names stand-ins, which
     /// are bound instead, once per phase.
+    ///
+    /// W7 (request AR3-7): a call that NAMES A HOST may still be worn by ANOTHER slot's outfit (a cloak clasp on the
+    /// collar a helmet publishes), which this outfit alone cannot see. So the miss notice is said here exactly as
+    /// before (every existing caller of <see cref="GearLayers.Resolve"/>, which never retries, is byte-equal), AND the
+    /// call is returned as PENDING with that EXACT notice line, so a caller that opts in
+    /// (<see cref="GearLayers.Resolve"/>'s <c>details</c> parameter) can retract it if the whole figure turns out to
+    /// have the host after all - silent in the outfit that is not the one wearing it, a miss only when no slot
+    /// anywhere has it (the row's own words). A host-less call means THIS outfit's own outermost stratum; there is no
+    /// "another slot" for it to mean, so it is never pending.
     /// </summary>
-    private static void BindBracket(List<Draft> drafts, IdiomRow idiom, int step, int outermost, string idiomId, List<string> removed,
-                                    RaceLayerFit? fit, string where, GearDetailsConfig details, List<string> notices)
+    private static List<PendingBracket> BindBracket(List<Draft> drafts, IdiomRow idiom, int step, int outermost, string idiomId, List<string> removed,
+                                                     RaceLayerFit? fit, string where, GearLayersConfig cfg, GearDetailsConfig details, List<string> notices)
     {
         var standIns = fit is not null && fit.Dress.TryGetValue(idiomId, out var dress) ? dress : null;
         var dressUsed = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new List<PendingBracket>();
         foreach (var (entry, phase) in Bracket(idiom, step))
         {
             if (entry.Call is not { } call) continue;
-            if (Bind(drafts, call, phase, step, outermost, idiomId, removed, details) > 0) continue;
+            if (Bind(drafts, call, phase, step, outermost, idiomId, removed, cfg, details) > 0) continue;
             var list = standIns is null ? null : phase == "sil3" ? standIns.Sil3 : standIns.Sig4;
             if (list is { Count: > 0 })
             {
                 if (dressUsed.Add(phase))
                     foreach (var stand in list)
-                        if (stand.Call is { } sc) Bind(drafts, sc, phase, step, outermost, idiomId, removed, details);
+                        if (stand.Call is { } sc) Bind(drafts, sc, phase, step, outermost, idiomId, removed, cfg, details);
                 continue;
             }
-            notices.Add($"[layers] {where}: {phase} call {call.Module}.{call.VariantAt(step)} binds no asset (D186: a miss)");
+            var missLine = $"[layers] {where}: {phase} call {call.Module}.{call.VariantAt(step)} binds no asset (D186: a miss)";
+            notices.Add(missLine);
+            if (call.Host is not null) pending.Add(new PendingBracket(call, phase, step, where, missLine));
         }
+        return pending;
     }
 
     private static int Bind(List<Draft> drafts, ModuleCall call, string phase, int step, int outermost, string idiomId,
-                            List<string> removed, GearDetailsConfig details)
+                            List<string> removed, GearLayersConfig cfg, GearDetailsConfig details)
     {
         var bound = 0;
         foreach (var d in drafts)
         {
             if (d.IsPlaceholder) continue;
-            var hosted = call.Host is { } h ? HostMatches(h, d, details) : d.Ord == outermost && d.Idiom == idiomId;
+            var hosted = call.Host is { } h ? HostMatches(h, d, cfg, details) : d.Ord == outermost && d.Idiom == idiomId;
             if (!hosted) continue;
             if (removed.Contains($"{phase}:{call.Module}.{call.VariantAt(step)}@{d.AssetId}")) continue;
             if (call.ResolveAt(step, d.PieceId, call.At.Length > 0 ? call.At : "face.outer") is { } r)
@@ -2097,10 +2216,10 @@ internal static class LayeredComposer
     /// outfit): a module row's call joins its details; a paramShift row moves one numeric parameter of its kind by its
     /// bounded step (n1 + 1: finer lames over the same span), never a thickness. A later row that also reaches this layer
     /// is skipped with one notice (spec 3.8.17, D21).</summary>
-    private static LayerInstance Tagged(string itemId, IReadOnlyList<TagDetailRow> rows, LayerInstance l, GearDetailsConfig details,
+    private static LayerInstance Tagged(string itemId, IReadOnlyList<TagDetailRow> rows, LayerInstance l, GearLayersConfig cfg, GearDetailsConfig details,
                                         List<string> notices)
     {
-        var (module, shift) = TagDetails.ForRows(itemId, rows, l, details, notices);
+        var (module, shift) = TagDetails.ForRows(itemId, rows, l, cfg, details, notices);
         if (module is not null) l = l with { Details = l.Details.Append(module).ToList() };
         if (shift is { } sh && sh.Kind == l.Kind)
         {
@@ -2149,10 +2268,11 @@ internal static class LayeredComposer
     };
 
     private static LayeredOutfit Finish(string slot, string outfitId, string weight, int step, int variant, string material, string race,
-                                        List<LayerInstance> layers, GearDetailsConfig? details, GearLayersConfig cfg, List<string> notices)
+                                        List<LayerInstance> layers, GearDetailsConfig? details, GearLayersConfig cfg, List<string> notices,
+                                        IReadOnlyList<PendingBracket>? pending = null)
     {
         var placed = StrataPlacer.Ordered(layers.Select(l => Measured(l with { Weight = weight, Tier = step, EquipSlot = slot }, details, cfg, notices))).ToList();
-        var draft = new LayeredOutfit(slot, outfitId, weight, step, variant, material, race, placed, "", notices);
+        var draft = new LayeredOutfit(slot, outfitId, weight, step, variant, material, race, placed, "", notices) { Pending = pending ?? [] };
         return draft with { StructureKey = ArmorSentence.Key(draft) };
     }
 }

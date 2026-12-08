@@ -1539,24 +1539,27 @@ public sealed class LookAssembler
         => k is PeopleVertexKind.Torso or PeopleVertexKind.Neck or PeopleVertexKind.Arm or PeopleVertexKind.Hand
              or PeopleVertexKind.Leg or PeopleVertexKind.Foot;
 
-    /// <summary>A paint's colour per slot band (the last entry unbanded) and its material class's finish bytes.</summary>
+    /// <summary>A paint's colour per slot band (the last entry unbanded) and its material class's finish bytes. F9:
+    /// read through <see cref="SurfaceColour.Resolve"/>, the one resolver PieceBuilder and HeldBuilder also call
+    /// (this was a third copy, with its own belt-and-braces "Source is unknown" guard neither of the other two kept;
+    /// dropping it is the consolidation, not a loss: the colourway's own notice for that failure already carries
+    /// through <see cref="SurfaceColour.Result.Notices"/>, exactly as a piece's or a held item's does).</summary>
     private (Color[] Bands, (byte, byte, byte) Finish) PaintColour(LayerInstance paint, bool muted, List<string> notices)
     {
         string hex;
         string mat;
-        if (!Palette.SurfaceRoles.TryGetValue(paint.Surface, out var row))
-        {
-            notices.Add($"[layers] {paint.PieceId}: paint surface '{paint.Surface}' is no row of material-palette.json surfaceRoles; drawn in the miss colour (D21)");
-            (hex, mat) = (Palette.Flair.Miss, "matte");
-        }
-        else if (row.Fixed is { } fixedWord)
+        var resolved = SurfaceColour.Resolve(paint.Surface, paint.Material, Palette);
+        if (resolved.Fixed is { } fixedWord)
             (hex, mat) = fixedWord == "void" ? (Palette.Void, "matte")
                 : Palette.Fixed.TryGetValue(fixedWord, out var f) ? (f.Hex, f.Mat) : (Palette.Flair.Miss, "matte");
-        else if (row.Colour is { } role && Palette.ColourwayFor(paint.Material)[role] is { } rc && rc.Source is not ("unknown" or "miss"))
+        else if (resolved.Role is { } rc)
+        {
             (hex, mat) = (rc.Albedo, rc.Mat);
+            foreach (var n in resolved.Notices) notices.Add($"[layers] {paint.PieceId}: " + n);
+        }
         else
         {
-            notices.Add($"[layers] {paint.PieceId}: paint surface '{paint.Surface}' bakes colour role '{row.Colour}', which the derived colourway of '{paint.Material}' does not colour; drawn in the miss colour (D21)");
+            notices.Add($"[layers] {paint.PieceId}: paint surface '{paint.Surface}' is not a surface the assembler bakes; drawn in the miss colour (D21)");
             (hex, mat) = (Palette.Flair.Miss, "matte");
         }
         // D20, as the underlayer: a villager's paint is muted (its role colour is not identity).

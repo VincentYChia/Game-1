@@ -196,6 +196,52 @@ public class WeaponPartsConfigTests
         Assert.Empty(broken.Notices);
     }
 
+    /// <summary>
+    /// H4b: the held joints' shared contact-shade strength row (<c>weapon-parts-shared.json</c> <c>jointShade</c>,
+    /// <see cref="HeldJointShade"/>) is ONE object (never a per-word table), shared-file-only, strict, and bounded
+    /// [1.0, 4.0] (<see cref="WeaponPartsConfig.ParseFile"/>); absent, <see cref="WeaponPartsConfig.JointShadeStrength"/>
+    /// reads 1.0, the floor (today's bytes, so an older shared file with no row composes unchanged).
+    /// </summary>
+    [Theory]
+    [InlineData("jointShade is shared-file-only (H4b)", "declares jointShade")]
+    [InlineData("jointShade is strict: an unknown key", "unknown key inside a row")]
+    [InlineData("jointShade.strength is required", "missing (a row must be complete)")]
+    [InlineData("jointShade.strength below the 1.0 floor", "is not in [1.0, 4.0]")]
+    [InlineData("jointShade.strength above the 4.0 ceiling", "is not in [1.0, 4.0]")]
+    public void JointShadeIsRedOnItsFixture(string law, string cause)
+    {
+        var (cat, warning) = JointShadeMutations[law]();
+        Assert.False(cat?.GrammarAvailable ?? false, $"{law}: the fixture loaded");
+        Assert.True(warning?.Contains(cause, StringComparison.Ordinal) == true, $"{law}: the refusal does not name '{cause}':\n{warning}");
+    }
+
+    private static readonly Dictionary<string, Func<(WeaponModelsCatalog?, string?)>> JointShadeMutations = new()
+    {
+        ["jointShade is shared-file-only (H4b)"] = () => HeldKit.Catalog(bladed: b =>
+            b["jointShade"] = JsonNode.Parse("""{ "strength": 1.2 }""")),
+        ["jointShade is strict: an unknown key"] = () => HeldKit.Catalog(shared: s =>
+            s["jointShade"]!["speed"] = 1.0),
+        ["jointShade.strength is required"] = () => HeldKit.Catalog(shared: s =>
+            s["jointShade"]!.AsObject().Remove("strength")),
+        ["jointShade.strength below the 1.0 floor"] = () => HeldKit.Catalog(shared: s =>
+            s["jointShade"]!["strength"] = 0.9),
+        ["jointShade.strength above the 4.0 ceiling"] = () => HeldKit.Catalog(shared: s =>
+            s["jointShade"]!["strength"] = 4.1),
+    };
+
+    /// <summary>The live side of H4b: the shipped row parses into <see cref="WeaponPartsConfig.JointShadeStrength"/>
+    /// (above 1.0, so V actually strengthens), and a shared file with no row at all (a mutation clearing it) falls
+    /// back to the floor, 1.0 -- byte-equal to before H4b (the property's own doc).</summary>
+    [Fact]
+    public void JointShadeStrengthReadsTheShippedRowAndFallsBackToTheFloor()
+    {
+        var shipped = HeldKit.Weapons.Value;
+        Assert.True(shipped.Parts!.JointShadeStrength > 1.0, "the shipped row strengthens V (H4b's done-when)");
+        var (cleared, warning) = HeldKit.Catalog(shared: s => s.Remove("jointShade"));
+        Assert.True(cleared?.GrammarAvailable ?? false, warning);
+        Assert.Equal(1.0, cleared!.Parts!.JointShadeStrength);
+    }
+
     /// <summary>The library half of T77 (RW fix 7; EveryHeldSurfaceClassHasAFinishRow): a binding naming a module or a
     /// variant the library has not, a kit that is not one, and a palette material whose shading class has no finish row
     /// (the spec's "crystal staff with no crystal finish row").</summary>

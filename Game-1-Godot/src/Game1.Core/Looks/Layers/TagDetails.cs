@@ -70,10 +70,10 @@ public static class TagDetails
     /// notice (the item's row clashes, a later row reaching this layer) goes to <paramref name="notices"/>.
     /// </summary>
     public static (DetailCall? Module, (string Kind, string Param, int Add)? Shift) For(EquipmentItem item, LayerInstance host, GearDetailsConfig cfg,
-                                                                                       ICollection<string>? notices = null)
+                                                                                       ICollection<string>? notices = null, GearLayersConfig? layersCfg = null)
     {
         ArgumentNullException.ThrowIfNull(item);
-        return ForRows(item.ItemId, RowsOf(item, cfg, notices), host, cfg, notices);
+        return ForRows(item.ItemId, RowsOf(item, cfg, notices), host, layersCfg, cfg, notices);
     }
 
     /// <summary>
@@ -85,15 +85,15 @@ public static class TagDetails
     /// half that keeps it loud until then), never dropped silently.
     /// </summary>
     internal static (DetailCall? Module, (string Kind, string Param, int Add)? Shift) ForRows(string itemId, IReadOnlyList<TagDetailRow> rows,
-                                                                                             LayerInstance host, GearDetailsConfig cfg,
-                                                                                             ICollection<string>? notices)
+                                                                                             LayerInstance host, GearLayersConfig? layersCfg,
+                                                                                             GearDetailsConfig cfg, ICollection<string>? notices)
     {
         ArgumentNullException.ThrowIfNull(host);
         TagDetailRow? spoke = null;
         (DetailCall? Module, (string Kind, string Param, int Add)? Shift) result = (null, null);
         foreach (var row in rows)
         {
-            if (row.Host is not { } h || !LayeredComposer.HostMatches(h, host, cfg)) continue;
+            if (row.Host is not { } h || !LayeredComposer.HostMatches(h, host, layersCfg, cfg)) continue;
             if (spoke is not null)
             {
                 notices?.Add($"[layers] {itemId}: tag row '{row.Match}' also reaches {host.PieceId}, where '{spoke.Match}' already " +

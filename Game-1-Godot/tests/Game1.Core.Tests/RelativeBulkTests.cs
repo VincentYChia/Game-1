@@ -121,7 +121,11 @@ public class RelativeBulkTests(ITestOutputHelper output)
                                    {
                                        var o = JsonNode.Parse(text)!;
                                        var effect = o["rows"]!["armor.thin"]!["effects"]!.AsArray().Single()!;
-                                       Assert.Equal(1.0, effect["mul"]!.GetValue<double>());
+                                       // W6t set the shipped mul to 0.35 (soft/rigid land at 4-7%/4-6% of the torso
+                                       // radius); this guard just pins the fixture's starting point before the test
+                                       // below overrides it with its own thin value, so a future re-tune that forgets
+                                       // this test is told, not silently measured against the wrong baseline.
+                                       Assert.Equal(0.35, effect["mul"]!.GetValue<double>());
                                        effect["mul"] = m;
                                        text = o.ToJsonString();
                                    }
@@ -132,8 +136,10 @@ public class RelativeBulkTests(ITestOutputHelper output)
         return c;
     }
 
-    /// <summary>The step multiplier the stack folds for every armor purpose at every weight, as the shipped-row ratio
-    /// (so the weight rows, which also move step, cancel): one number, or a failure naming the purposes that differ.</summary>
+    /// <summary>The step multiplier the stack folds for every armor purpose at every weight, as the IDENTITY ratio
+    /// (<paramref name="thin"/> against a synthetic mul of 1, never the file's own shipped mul, W6t: a re-tune of the
+    /// shipped armor.thin value must not change what this helper measures, so the weight rows, which also move step,
+    /// cancel against an identity baseline that stays fixed): one number, or a failure naming the purposes that differ.</summary>
     private double FoldedStep(double thin)
     {
         var purposes = ArmorPurposes(Stack(null, null));
@@ -150,17 +156,17 @@ public class RelativeBulkTests(ITestOutputHelper output)
                 }).ToArray(),
             },
         };
-        var shipped = Stack(null, families);
+        var identity = Stack(1.0, families);
         var mutated = Stack(thin, families);
         var steps = new SortedSet<double>();
         foreach (var weight in new[] { "light", "medium", "heavy" })
             foreach (var tier in new[] { 1, 4 })
             {
                 var f = Facts("armor", "w6", "w6", tier, null, "w6_fixture", x => x with { Weight = weight });
-                var (a, ea) = ComponentSet.Build("w6", null, template, shipped);
+                var (a, ea) = ComponentSet.Build("w6", null, template, identity);
                 var (b, eb) = ComponentSet.Build("w6", null, template, mutated);
                 Assert.True(ea.Count == 0 && eb.Count == 0, string.Join("\n", ea.Concat(eb)));
-                var ra = Game1.Core.Looks.Modifiers.Stack.Resolve(f, a, shipped);
+                var ra = Game1.Core.Looks.Modifiers.Stack.Resolve(f, a, identity);
                 var rb = Game1.Core.Looks.Modifiers.Stack.Resolve(f, b, mutated);
                 foreach (var p in purposes)
                 {

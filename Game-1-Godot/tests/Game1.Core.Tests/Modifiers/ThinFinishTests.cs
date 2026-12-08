@@ -450,11 +450,13 @@ public class ShippedThinFinishTests
         var medium = Wear(2);
         var heavy = Wear(2, weight: "heavy");
         var light = Wear(2, weight: "light");
-        Assert.Equal(0.04, Value(medium, "do", "step"), 12);   // armor.thin ships at x1: the families' bases are the thin targets
-        Assert.Equal(0.04 * 1.25, Value(heavy, "do", "step"), 12);
+        // W6t set the shipped armor.thin mul to 0.35 (soft/rigid land at 4-7%/4-6% of the torso radius): every
+        // weight-moved step here carries that same factor, since the families' own bases are unchanged.
+        Assert.Equal(0.04 * 0.35, Value(medium, "do", "step"), 12);
+        Assert.Equal(0.04 * 1.25 * 0.35, Value(heavy, "do", "step"), 12);
         Assert.Equal(20 * 1.3, Value(heavy, "sode", "flare"), 9);
         Assert.Equal(0.5 * 1.15, Value(heavy, "sode", "length"), 9);
-        Assert.Equal(0.04 * 0.8, Value(light, "do", "step"), 12);
+        Assert.Equal(0.04 * 0.8 * 0.35, Value(light, "do", "step"), 12);
         Assert.Equal(20 * 0.7, Value(light, "sode", "flare"), 9);
         // Weight never colours and never touches finish.
         foreach (var comp in new[] { "do", "fittings", "lacing" })
@@ -513,9 +515,12 @@ public class ShippedThinFinishTests
         Assert.Empty(errors);
         var r = Stack.Resolve(Facts(tier: 4, tags: new[] { "frost", "fire" }, with: f => f with { Role = "villager", Weight = "heavy", GradeRung = 4, GradeProgress = 1 }), beast, c);
         Assert.True(r.Identity, r.CanonicalText);
-        // A T1 medium item with no element moves only its phase: the seed is the one thing every item has.
+        // A T1 medium item with no element moves its phase (the seed, the one thing every item has) and its step
+        // (W6t: armor.thin's shipped 0.35 mul is no longer the identity 1, so every armor purpose's step legitimately
+        // moves off its family base, as the row's own "why" always intended -- never bulk, never base colour, never
+        // anything else at a bare T1).
         var t1 = Wear(1);
-        Assert.Equal(new[] { "variation.phase" }, t1.Components.SelectMany(x => x.Values.Where(kv => !kv.Value.Equals(x.Bases[kv.Key])).Select(kv => kv.Key)).Distinct());
+        Assert.Equal(new[] { "variation.phase", "step" }, t1.Components.SelectMany(x => x.Values.Where(kv => !kv.Value.Equals(x.Bases[kv.Key])).Select(kv => kv.Key)).Distinct());
     }
 
     // ----------------------------------------------------------------------------------------------------------------

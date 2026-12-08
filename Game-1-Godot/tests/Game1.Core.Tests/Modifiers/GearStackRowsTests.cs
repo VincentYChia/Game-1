@@ -10,118 +10,33 @@ using static Game1.Core.Tests.Modifiers.ModFixture;
 namespace Game1.Core.Tests.Modifiers;
 
 /// <summary>
-/// The item's own fields as the stack's facts (PLAN_DELTA section 3), for F5's fixtures. The adapters that build an
-/// item's facts on the game path are W7's LayerStack and H3's HeldStack (FOLD_IN 3.5); this is the contract they read,
-/// written once so F5's rows are judged on facts that come from JSON fields and never from an item id:
-///   * the element words are every `attributes[].element` (that field means an element, always) and every word of
-///     `effectTags` and `metadata.tags` that the TAG LIBRARY (tag-definitions.JSON) classes as a damage type or a
-///     status (status_debuff, status_buff, special), by name or by alias. A word that is a member of another category
-///     is that category, never an alias: `light` is an armor_type (a light tunic), not holy, although holy lists it
-///     as an alias;
-///   * they go through VisualRows.ResolveSet, so the shares, riders, the damage family and the lean gate are the
-///     stack's own; a word the visual vocabulary has no row for is a printed notice and moves nothing;
-///   * `tier` is the tier, `rarity` the grade (ModifierCatalog.GradeOf), the armor_type word of `metadata.tags` the
-///     weight; the seed key is the item's identity (EntityFacts.SeedKey), which only the seed ever hashes. That is the
-///     ONE use of an item's identity delta section 3 allows: it is sanctioned jitter (A3) and only ever moves
-///     variation.phase, never a look's choice (NoRowReadsAnItemIdOrTheNarrative holds it; request F5-2);
-///   * a status word beside a presentation element is named in a notice, because status.mark stands aside for it.
-/// `metadata.narrative` is never read.
+/// The item's own fields as the stack's facts (PLAN_DELTA section 3), for F5's fixtures. F9 moved the actual reading
+/// (the element and status rules, the weight and grade facts) into <see cref="Game1.Core.Looks.ItemFacts"/>, the one
+/// adapter H3's HeldStack and W7's future LayerStack (FOLD_IN 3.5) also read: this class is now that adapter's
+/// reference CALLER for F5's fixtures, never a second reading of the fields.
 /// </summary>
 internal static class ItemFields
 {
-    private static readonly string[] ElementCategories = { "damage_type" };
-    private static readonly string[] StatusCategories = { "status_debuff", "status_buff", "special" };
+    // F9: this class no longer reads the tag library or collects element/status words itself; it is the reference
+    // CALLER of Game1.Core.Looks.ItemFacts (the audit's "a third item-facts adapter" that this row closes before W7
+    // can add a worn one). Read and InLibrary are kept so F5's fixtures keep their call sites.
+    private static ItemFacts.Library? _library;
 
-    private static (Dictionary<string, string> Word, HashSet<string> Members)? _library;
-
-    /// <summary>The tag library's element and status words: word (or alias) -> its category; and every word that is a
-    /// member of some category (a member is never read as another word's alias).</summary>
-    private static (Dictionary<string, string> Word, HashSet<string> Members) Library()
+    private static ItemFacts.Library Library()
     {
         if (_library is { } l) return l;
         var root = ContentPaths.TryGetContentRoot()!;
-        var d = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "Definitions.JSON", "tag-definitions.JSON")))!.AsObject();
-        var members = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (_, list) in d["categories"]!.AsObject())
-            foreach (var w in list!.AsArray()) members.Add(w!.GetValue<string>());
-        var words = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var cat in ElementCategories.Concat(StatusCategories))
-            foreach (var w in d["categories"]![cat]!.AsArray())
-            {
-                var name = w!.GetValue<string>();
-                words[name] = cat;
-                if (d["tag_definitions"]![name]?["aliases"] is JsonArray al)
-                    foreach (var a in al)
-                    {
-                        var alias = a!.GetValue<string>();
-                        if (!members.Contains(alias)) words.TryAdd(alias, cat);
-                    }
-            }
-        return (_library = (words, members)).Value;
+        return _library = new ItemFacts.Library(Game1.Core.Tags.TagRegistry.LoadFrom(root));
     }
 
-    /// <summary>The tag library's class of a word: "element", "status" or null (not an element or status word).</summary>
-    public static string? LibraryClass(string word) =>
-        Library().Word.TryGetValue(word, out var cat) ? (ElementCategories.Contains(cat) ? "element" : "status") : null;
+    public static bool InLibrary(string word) => Library().Knows(word);
 
-    public static bool InLibrary(string word) => Library().Members.Contains(word) || Library().Word.ContainsKey(word);
-
-    private static IEnumerable<string> Words(JsonObject item, string field) =>
-        (field == "metadata.tags" ? item["metadata"]?["tags"] : item[field]) is JsonArray a
-            ? a.Select(x => x!.GetValue<string>()) : Enumerable.Empty<string>();
-
-    /// <summary>The facts of one item in one domain, and the adapter's notices.</summary>
+    /// <summary>The facts of one item in one domain, and the adapter's notices, read through <see cref="ItemFacts.Of"/>.</summary>
     public static (EntityFacts Facts, List<string> Notices, List<string> ElementWords) Read(JsonObject item, string domain, ModifierCatalog c,
                                                                                             VisualRows? rows = null, string? role = null)
     {
-        rows ??= Rows;
-        var notices = new List<string>();
-        var words = new List<(string Word, string Field)>();
-        if (item["attributes"] is JsonArray attrs)
-            foreach (var a in attrs)
-                if (a?["element"] is JsonValue ev && ev.TryGetValue<string>(out var e)) words.Add((e, "attributes[].element"));
-        foreach (var field in new[] { "effectTags", "metadata.tags" })
-            foreach (var w in Words(item, field))
-                if (LibraryClass(w) is not null) words.Add((w, field));
-
-        var elementWords = new List<string>();
-        foreach (var (w, field) in words)
-        {
-            if (elementWords.Contains(w, StringComparer.OrdinalIgnoreCase)) continue;
-            elementWords.Add(w);
-            if (rows.Canonical(w) is not null) continue;
-            notices.Add(InLibrary(w)
-                ? $"{field} word '{w}' is a {LibraryClass(w)} of the tag library with no row in visual-rows.json: it moves nothing"
-                : $"{field} word '{w}' is outside the tag library and has no row in visual-rows.json: it moves nothing");
-        }
-
-        // A status word beside a presentation element moves nothing of its own: status.mark stands aside (`not any`) so
-        // the element's film is never leaned twice past towardMax. That is right for fire+burn (the fire film says it)
-        // but hides a DIFFERENT status (a frost blade that bleeds shows no bleed), and provenance stays silent because
-        // the token resolved; so the adapter names it. Which look such an item gets is MOD-2's element sweep (F5-5).
-        var presentation = elementWords.Select(w => rows.Canonical(w)).FirstOrDefault(k => k is not null && c.AnyElement.Contains(k));
-        if (presentation is not null)
-            foreach (var (w, field) in words.DistinctBy(x => x.Word, StringComparer.OrdinalIgnoreCase))
-                if (LibraryClass(w) == "status" && rows.Canonical(w) is { } k && !c.AnyElement.Contains(k))
-                    notices.Add($"{field} word '{w}' is a status beside the element '{presentation}': status.mark stands aside, so it shows nothing of its own");
-
-        var weight = Words(item, "metadata.tags").FirstOrDefault(w => w is "light" or "medium" or "heavy");
-        var (rung, progress, _) = c.GradeOf(item["rarity"]?.GetValue<string>(), null, out var unknownGrade);
-        if (unknownGrade is not null) notices.Add($"rarity '{unknownGrade}' is not a grade word: no glimmer");
-
-        var facts = new EntityFacts
-        {
-            Domain = domain,
-            Tier = item["tier"] is JsonValue tv ? tv.GetValue<int>() : null,
-            GradeRung = rung,
-            GradeProgress = progress,
-            Weight = weight,
-            Role = role,
-            Elements = rows.ResolveSet(elementWords, c.RiderFactor, 0.15),
-            Tokens = elementWords.Select(w => new TokenClass(w, null, null)).ToList(),
-            SeedKey = item["itemId"]?.GetValue<string>() ?? "",
-        };
-        return (facts, notices, elementWords);
+        var (facts, notices) = ItemFacts.Of(domain, ItemFacts.FieldsOf(item), Library(), rows ?? Rows, c, role);
+        return (facts, notices.ToList(), facts.Tokens.Select(t => t.Token).ToList());
     }
 }
 
@@ -422,7 +337,7 @@ public class GearStackRowsTests
         var a = Resolve(c, "fx.sword", "held", odd);
         var b = Resolve(c, "fx.sword", "held", plain);
         // The adapter's notice, and the stack's own record of a token that moved nothing.
-        Assert.Equal(new[] { $"attributes[].element word '{DrillWord}' is outside the tag library and has no row in visual-rows.json: it moves nothing" }, a.Notices);
+        Assert.Equal(new[] { $"[looks] fx_attr: attributes[].element word '{DrillWord}' is outside the tag library and has no row in visual-rows.json: it moves nothing" }, a.Notices);
         Assert.Contains(DrillWord, a.Facts.Elements.Unresolved);
         var lines = a.R.Provenance.Lines();
         Assert.Contains($"token '{DrillWord}' unclassified", lines);
@@ -547,7 +462,7 @@ public class GearStackRowsTests
         Assert.True(Arc(Value(a.R, "edge", "film.tint"), bleedHue, turn) < Arc(Value(b.R, "edge", "film.tint"), bleedHue, turn));
         foreach (var comp in new[] { "blade", "edge", "guard", "grip", "pommel" })
             Assert.False(a.R[comp]!.Colour!.Moved, $"a status word moved the base colour of {comp}");
-        Assert.Equal(new[] { "effectTags word 'lifesteal' is a status of the tag library with no row in visual-rows.json: it moves nothing" }, a.Notices);
+        Assert.Equal(new[] { "[looks] fx_bleed_blade: effectTags word 'lifesteal' is a status of the tag library with no row in visual-rows.json: it moves nothing" }, a.Notices);
 
         // A placed spike trap with bleed marks its tips and leans no housing; a frost mine's slow (a status with no
         // element beside it) leans its glowing core toward the status hue.
@@ -564,7 +479,7 @@ public class GearStackRowsTests
         var burn = Resolve(c, "fx.turret", "placed", Item("fx_turret", "turret", effectTags: new[] { "fire", "cone", "burn" }));
         Assert.DoesNotContain("status.mark", burn.R.Provenance.Dependencies.Rows);
         Assert.Equal(fire.R.CanonicalText, burn.R.CanonicalText);
-        Assert.Equal(new[] { "effectTags word 'burn' is a status beside the element 'fire': status.mark stands aside, so it shows nothing of its own" }, burn.Notices);
+        Assert.Equal(new[] { "[looks] fx_turret: effectTags word 'burn' is a status beside the element 'fire': status.mark stands aside, so it shows nothing of its own" }, burn.Notices);
         // The same guard beside a DIFFERENT element: a frost blade that bleeds shows no bleed (the frost blade's look
         // exactly), and the adapter names the bleed it hid, so the case is visible to MOD-2's element sweep (F5-5).
         var frost = Resolve(c, "fx.sword", "held", Item("fx_frost_blade", "weapon", effectTags: new[] { "ice", "single" }));
@@ -573,7 +488,7 @@ public class GearStackRowsTests
         Assert.Equal(frost.R.CanonicalText, frostBleed.R.CanonicalText);
         Assert.Empty(frost.Notices);
         Assert.Single(frostBleed.Notices);
-        Assert.StartsWith("effectTags word 'bleed' is a status beside the element '", frostBleed.Notices[0]);
+        Assert.StartsWith("[looks] fx_frost_blade: effectTags word 'bleed' is a status beside the element '", frostBleed.Notices[0]);
         _out.WriteLine("frost+bleed notice: " + frostBleed.Notices[0]);
         _out.WriteLine($"bleed edge film.strength {Value(a.R, "edge", "film.strength")}; trap spikes {Value(trap.R, "spikes", "film.strength")}; " +
                        $"root core hue {bare.R["core"]!.Colour!.H:0.###} -> {snare.R["core"]!.Colour!.H:0.###}; fire+burn turret == fire turret");

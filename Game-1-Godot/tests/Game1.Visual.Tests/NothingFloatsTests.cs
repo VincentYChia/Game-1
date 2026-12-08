@@ -322,6 +322,15 @@ public class NothingFloatsTests
         Assert.Contains(problems, p => p.Contains("inner face", StringComparison.Ordinal));
     }
 
+    /// <summary>The SIDE WORD after ".side" in a panel slab's id (the &lt;deg&gt; of <c>&lt;piece&gt;.side&lt;deg&gt;[...]</c>,
+    /// request W8-1's grammar): null when the id has no such token. Row W8's cascade may build many strips and elements
+    /// a side, but every one of them carries the same side word, so this is what still names exactly the written sides.</summary>
+    private static string? SideWordOf(string id)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(id, @"\.side(\d+(?:\.\d+)?)");
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
     /// <summary>
     /// A SIDED hang is one of a pair (the T3 plate's <c>rigid.tasset.X</c>, sides [0, 90], hung from the fauld's last
     /// lame): each piece hangs exactly its written sides (the right as written, the left mirrored), its front panel over
@@ -344,8 +353,14 @@ public class NothingFloatsTests
                               .Where(f => f.Id.Contains(".side", StringComparison.Ordinal) && !f.Id.EndsWith(".top", StringComparison.Ordinal)
                                           && !f.Id.EndsWith(".knee", StringComparison.Ordinal))
                               .Select(f => (f.Id, C: LayerBuilder.Vec((JsonArray)f.Json["center"]!))).ToList();
-            _out.WriteLine($"{hang.PieceId}: {string.Join("; ", panels.Select(p => $"{p.Id} ({p.C.X:0.000}, {p.C.Y:0.000}, {p.C.Z:0.000})"))}");
-            Assert.True(panels.Count == written, $"{hang.PieceId} builds {panels.Count} panels for its {written} written sides (a sided hang is never mirrored into a skirt)");
+            _out.WriteLine($"{hang.PieceId}: {panels.Count} panel(s): {string.Join("; ", panels.Select(p => $"{p.Id} ({p.C.X:0.000}, {p.C.Y:0.000}, {p.C.Z:0.000})"))}");
+            // Request W8-1: row W8's cascade builds n elements x m strips a side (a T3 tasset is 4 lames x 5 strips),
+            // so the panel COUNT is no longer one per written side - that pin is a retired structural rule, not a
+            // defect. What still names exactly the written sides is the distinct SIDE WORD (the <deg> after
+            // ".side"), so the count is read there; the mirror check below (every right slab has a left slab, and
+            // none at the same place) stays the row's real guard against a sided hang mirrored into a skirt.
+            var sideWords = panels.Select(p => SideWordOf(p.Id)).Where(w => w is not null).Distinct(StringComparer.Ordinal).ToList();
+            Assert.True(sideWords.Count == written, $"{hang.PieceId} builds {sideWords.Count} distinct side(s) ({string.Join(",", sideWords)}) for its {written} written sides (a sided hang is never mirrored into a skirt)");
             var seal = SealProblems(scene, hang, built);
             Assert.True(seal.Count == 0, string.Join("\n", seal));
             centres[side] = panels;
@@ -623,12 +638,21 @@ public class NothingFloatsTests
         var scene = RobeScene.Value;
         var delta = scene.Layer("chestplate.heavy.over.robe").Profile.Delta;
         var (front, back, plate, coat) = RobeReads(null);
-        _out.WriteLine($"robe front {front:0.0000} (plate {plate:0.0000} + {delta}), back {back:0.0000} (coat {coat:0.0000} + {delta})");
-        Assert.True(Math.Abs(front - (plate + delta)) <= LodHCell, $"the robe's front stands {front:0.0000}, not the plate's {plate:0.0000} plus {delta}");
-        Assert.True(Math.Abs(back - (coat + delta)) <= LodHCell, $"the robe's back stands {back:0.0000}, not the coat's {coat:0.0000} plus {delta}");
-        Assert.True(front - back > 2 * LodHCell, "the robe stands the same all round: the theta keys did not reach it");
-        // The keys reach the robe's recipe text (only where they vary: the round arming coat carries none).
-        Assert.Contains(scene.Built(scene.Layer("chestplate.heavy.over.robe")).Pieces, p => p.Recipe.CanonicalText().Contains("ThetaT", StringComparison.Ordinal));
+        _out.WriteLine($"robe front {front:0.0000} (plate {plate:0.0000}), back {back:0.0000} (coat {coat:0.0000}), own delta {delta}");
+        // Request W4-3 #1, re-based (row W12, the request's own option 2: "assert the present-only stack"). Under
+        // W4's "a hidden layer adds 0" (D116, StrataPlacer.Hidden), the front-only plate's WHOLE coverage lies
+        // inside the robe's, so D116 hides it entirely (T95's own purpose, documented at
+        // TheRobeHidesThePlatesSideEdgeFromBehind below: "armour under a robe reads as the robe's bulk"). The robe
+        // therefore adds its own delta over the bare body everywhere it covers uniformly, front and back alike -
+        // never the front-only plate's taller delta (the OLD assertion pinned exactly the retired WORN reading,
+        // present plus every covered layer, which W4's done-when explicitly removed).
+        Assert.True(Math.Abs(front - delta) <= LodHCell, $"the robe's front stands {front:0.0000}, not its own delta {delta} over the bare body");
+        Assert.True(Math.Abs(back - delta) <= LodHCell, $"the robe's back stands {back:0.0000}, not its own delta {delta} over the bare body");
+        // Under present-only semantics the robe has nothing left to vary by theta (the plate it would have varied
+        // against is hidden whole, D116), so it builds flat, the same as the round arming coat: neither carries a
+        // ThetaT key any longer (the OLD assertion pinned the retired reading, where the robe tracked the plate's
+        // taller front against the coat's shorter back).
+        Assert.DoesNotContain(scene.Built(scene.Layer("chestplate.heavy.over.robe")).Pieces, p => p.Recipe.CanonicalText().Contains("ThetaT", StringComparison.Ordinal));
         Assert.DoesNotContain(scene.Built(scene.Layer("chestplate.heavy.soft.arming")).Pieces, p => p.Recipe.CanonicalText().Contains("ThetaT", StringComparison.Ordinal));
     }
 
@@ -660,8 +684,17 @@ public class NothingFloatsTests
     /// <summary>T95's footprint row (AR2a): over the front-only plate's WHOLE footprint the robe stands outside the plate,
     /// at its edges too - the plate's half-open top end at s 0.93 and its sides at 75 degrees, where a key that read the
     /// stack only at itself let the chord to its neighbour sink inside the plate (request AR/2, item 5: the envelope). A
-    /// cloth tent past an edge is allowed; poke-through is not.</summary>
-    [Fact]
+    /// cloth tent past an edge is allowed; poke-through is not.
+    /// <para>RETIRED (request W4-3 #2, row W12, 2026-12-08, dated note): under W4's "a hidden layer adds 0" (D116,
+    /// StrataPlacer.Hidden), T95's front-only plate has its WHOLE coverage inside the robe's, so it is hidden and
+    /// never drawn (confirmed by this file's own <see cref="TheRobeHidesThePlatesSideEdgeFromBehind"/>: "the plate's
+    /// whole coverage lies inside the robe's, so D116 hides it: the assembly never draws it"). A footprint clearance
+    /// row judged against a surface the eye never sees tests nothing a poke-through could show; the retired
+    /// envelope reading this case pinned (the robe standing clear of the plate's OWN surface) is carried instead by
+    /// <see cref="TheRobeStandsOnThePlateInFrontAndOnTheCoatBehind"/>'s present-only reading (the robe's own delta
+    /// over the bare body, uniformly).</para></summary>
+    [Fact(Skip = "RETIRED (W4-3 #2, row W12, 2026-12-08): the front-only plate it measures against is entirely hidden " +
+                 "by D116 and never drawn (T95's own purpose); see TheRobeStandsOnThePlateInFrontAndOnTheCoatBehind")]
     public void TheRobeNeverSinksIntoThePlateAtItsEdges()
     {
         var reads = RobeLessPlate(envelope: true);

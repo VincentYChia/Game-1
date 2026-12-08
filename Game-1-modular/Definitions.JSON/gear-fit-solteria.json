@@ -3,10 +3,36 @@
     "version": "1.0",
     "created": "2026-10-13",
     "purpose": "SYSTEM CONFIGURATION, not game content. What the Solteria wear, by RULES, never by a piece map: keep-outs, stratum substitutes and their dressing, pattern and module swaps, race-only outfits, and revision 3's family map, as-built props, hide rules and holsters. One file per people (D180). See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md section 3.8.16.",
-    "status": "Scaffold (task AR0): no rule yet, so this people draws the revision-3 kit."
+    "status": "D0 (each people's keep-out rules, final; requests W1-2 and W3-2 item 2): the Solteria keep-outs, once, as rules over its own features. The ears (group:ears) keep every layer off their roots (ring); the toes (part:toe.*) trim footwear round them, a local cut, so every boot is a footwrap open at the toes (trim, not stop, for the reason the Nerrus fit gives). The wing blades (part:wing.blade.*, the name feature) and the root vane (part:wingroot.membrane.*) trim rigid and over back coverage round the wing roots (pad 0.010, mode trim, strata [rigid, over], spec 3.8.16, review2 N-S2-17 (3)): request D0-4 (the load lint judged a wing part by its own joint, which no coverage region rides, so these two rows would load with two notices saying they protect nothing) is resolved by D0c (GearLayersLint.RiddenJoint: the resolver and the lint both walk a part's joint up its parent chain, wing.R.1 -> wing.R.0 -> spine.2, where back.upper rides), so both rows now ship and load clean. The windows, the veil and the tail membranes have no row: spec 3.8.16 names none of them. piece:solteria.wingmount is not used: a piece's volume is not coverage, so it resolves to no cell. No per-outfit row.",
+    "revised": "2026-12-06"
   },
   "race": "solteria",
-  "fit": {},
+  "fit": {
+    "keepOuts": [
+      {
+        "of": "group:ears",
+        "pad": 0.004,
+        "mode": "ring"
+      },
+      {
+        "of": "part:toe.*",
+        "pad": 0.003,
+        "mode": "trim"
+      },
+      {
+        "of": "part:wing.blade.*",
+        "pad": 0.010,
+        "mode": "trim",
+        "strata": ["rigid", "over"]
+      },
+      {
+        "of": "part:wingroot.membrane.*",
+        "pad": 0.010,
+        "mode": "trim",
+        "strata": ["rigid", "over"]
+      }
+    ]
+  },
   "details": {},
   "outfits": {}
 }

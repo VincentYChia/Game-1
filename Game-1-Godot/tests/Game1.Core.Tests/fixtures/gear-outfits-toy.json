@@ -9,7 +9,7 @@
           { "asset": "soft.arming",
             "cover": ["hips", "waist", "belly", "chest", "flank.*", "axilla.*", "back", "shoulderCap.*", "armpit.*", "upperArm.*", "elbow.*:0.40-0.48"] },
           { "asset": "mail.hauberk",
-            "cover": ["hips", "waist", "belly", "chest", "flank.*", "axilla.*", "back", "gorget", "shoulderCap.*", "armpit.*", "upperArm.*"] },
+            "_": "S2.LANE-A-fix (request S2.LANE-A-fix-1, option (a)): dropped this wear row's own explicit cover list so mail.hauberk inherits gear-layers.json's archetype cover, now bounded at part:torso:0.12-1.00 (D171: a wear row's own cover replaces the archetype's, so the unbounded 'hips' word here was the one thing still forcing the hem into the thighs after the archetype fix). Diagnostic-confirmed: with this key removed and the archetype bound applied, TheMailUnderTheChestsGapsStandsOnTheBodyNeverInsideIt passes outright." },
           { "asset": "mail.skirt", "ply": 1, "hanger": "trim.belt:edge.lower", "length": 0.14, "sides": [0, 45, 90, 135, 180] },
           { "asset": "rigid.cuirass" },
           { "asset": "rigid.fauld" },

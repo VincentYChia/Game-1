@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Game1.Core.Data;
 
@@ -437,7 +438,11 @@ public sealed class GearLayersConfig
         ["delta", "deltaKeys", "relief", "shape", "crown", "thick", "flare", "standoff", "n1", "size", "raise", "d"];
 
     /// <summary>The weight rows an archetype may carry (<c>byWeight</c>), which are gear-looks.json <c>familyFor</c>'s
-    /// weight words.</summary>
+    /// weight words. F9: the live lint reads this vocabulary from the tag library's <c>armor_type</c> category
+    /// instead (<see cref="GearLayersFileReader"/>'s <c>_weightWords</c>, built in <see cref="Load(string?,double)"/>),
+    /// so a weight word the library adds becomes a worn weight with no code change; this list is now only the
+    /// FALLBACK a load that cannot reach tag-definitions.JSON keeps (today's four words, read apart so nothing that
+    /// already names this field by its old, hand-kept meaning breaks).</summary>
     public static readonly IReadOnlyList<string> Weights = ["robes", "light", "medium", "heavy"];
 
     /// <summary>D83's joint rules per stratum.</summary>
@@ -536,7 +541,50 @@ public sealed class GearLayersConfig
     /// 7), so PeopleConfigs hands every loader the one root it resolved (GAME1_CONTENT_ROOT first).
     /// </summary>
     public static (GearLayersConfig? Config, string? Warning, IReadOnlyList<string> Notices) Load(string? contentRoot)
-        => Load(contentRoot, 1.0);
+        => Load(contentRoot, ArmorThinStep(contentRoot));
+
+    /// <summary>
+    /// The armor-domain bulk step, folded from visual-modifiers-armor.json's <c>armor.thin</c> row ALONE (W6t;
+    /// PROPOSAL rev 2 3.3, "the owner's 'everything should be more thin' as one knob"), for <see cref="Load(string?)"/>'s
+    /// caller: PeopleConfigSet.Load (outside this lane's Files) calls that one-argument overload, so without this read
+    /// a designer's edit to <c>armor.thin.mul</c> would be silently ignored by the running game -- exactly the gap W6t
+    /// closes, and exactly why it is read HERE rather than asking every caller to fold it (one row, one reader).
+    ///
+    /// The row's own shape makes a direct read correct rather than a shortcut around the modifier stack:
+    /// <c>armor.thin</c>'s <c>when</c> is <c>{"domain":"armor"}</c> alone and it carries exactly one effect with a flat
+    /// <c>mul</c> (no per-tier, per-weight or per-purpose branch; VS3a). RelativeBulkTests' FoldedStep helper
+    /// proves that folding this row through the full stack, against every armor purpose at every weight and tier,
+    /// always returns the row's own <c>mul</c> unchanged (the other rows that also touch a component's <c>step</c>
+    /// trait apply identically whether or not armor.thin's mul is 1, so they cancel out of the ratio): there is no
+    /// second value a fuller fold could produce here, so reading the row's first effect's <c>mul</c> directly is the
+    /// fold, not an approximation of it.
+    ///
+    /// A missing visual-modifiers-armor.json, a missing or malformed <c>armor.thin</c> row, or a <c>mul</c> outside
+    /// <c>(0, +inf)</c> all resolve to 1.0 -- the row's own documented default ("ships at 1 because the families' bases
+    /// are already the thin targets"), never a thrown error: the whole-catalog knob staying off is not a load failure,
+    /// and <see cref="Load(string?, double)"/> already refuses a non-finite or non-positive step on its own.
+    /// </summary>
+    internal static double ArmorThinStep(string? contentRoot)
+    {
+        const double Default = 1.0;
+        if (contentRoot is null) return Default;
+        var path = Path.Combine(contentRoot, "Definitions.JSON", "visual-modifiers-armor.json");
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return Default;
+            if (!doc.RootElement.TryGetProperty("rows", out var rows) || rows.ValueKind != JsonValueKind.Object) return Default;
+            if (!rows.TryGetProperty("armor.thin", out var row) || row.ValueKind != JsonValueKind.Object) return Default;
+            if (!row.TryGetProperty("effects", out var effects) || effects.ValueKind != JsonValueKind.Array || effects.GetArrayLength() == 0) return Default;
+            if (effects[0].ValueKind != JsonValueKind.Object || !effects[0].TryGetProperty("mul", out var mulEl)) return Default;
+            if (!mulEl.TryGetDouble(out var mul) || !double.IsFinite(mul) || mul <= 0) return Default;
+            return mul;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return Default;
+        }
+    }
 
     /// <summary>
     /// <see cref="Load(string?)"/> with the ONE armor-domain bulk row applied (row W6): every relative thickness literal of
@@ -556,7 +604,16 @@ public sealed class GearLayersConfig
 
         var dir = Path.Combine(contentRoot, "Definitions.JSON");
         var layersPath = Path.Combine(dir, LayersFile);
-        var reader = new GearLayersFileReader(step);
+        // F9: the byWeight vocabulary is read from the tag library's armor_type category, not copied by hand here; a
+        // tag file that is missing or will not parse (a bare fixture that ships no tag-definitions.JSON) keeps the
+        // reader's own fallback (GearLayersConfig.Weights), so a config that has never needed the tag file still loads.
+        IReadOnlyList<string>? weightWords = null;
+        try
+        {
+            weightWords = Game1.Core.Tags.TagRegistry.LoadFrom(contentRoot).Categories.GetValueOrDefault(ItemFacts.WeightCategory);
+        }
+        catch (Exception) { /* the fallback below covers it; this file's own notices stay about LayersFile alone. */ }
+        var reader = new GearLayersFileReader(step, weightWords);
         JsonObject layersRoot;
         try
         {
@@ -602,9 +659,16 @@ public sealed class GearLayersConfig
 /// <see cref="GearLayersLint"/>'s (T44, T48 a, T49's kit half, T91), run by <see cref="GearLayersCatalog.Create"/> and the
 /// tests, so each rule has one home and a reader never half-applies one.
 /// </summary>
-internal sealed class GearLayersFileReader(double step = 1.0)
+internal sealed class GearLayersFileReader(double step = 1.0, IReadOnlyList<string>? weightWords = null)
 {
     public readonly List<string> Notices = new();
+
+    // F9: the byWeight vocabulary a row's weight key is checked against, read from the tag library's armor_type
+    // category by Load (Game1.Core.Tags.TagRegistry; GearLayersConfig.Weights is now only the fallback a load that
+    // cannot reach the tag file keeps, so a weight word the library adds becomes a worn weight with no code change
+    // here). Never empty: a caller that passes an empty list gets the fallback too (an empty closed vocabulary would
+    // reject every byWeight row).
+    private readonly IReadOnlyList<string> _weightWords = weightWords is { Count: > 0 } w ? w : GearLayersConfig.Weights;
 
     // Row W6: the unit pass of gear-layers.json (null until it has read, and for a file with no bulk block), which every
     // later file's geometry overrides resolve through, so an outfit's "0.5r" is a fraction of its archetype's own host.
@@ -647,6 +711,16 @@ internal sealed class GearLayersFileReader(double step = 1.0)
         "size", "parts", "children", "byWeight", "material", "surface", "slot", "firstPerson", "pattern", "group",
         "part", "s", "w", "d", "seats", "from", "to", "ends",
         "publishes", "tint", "tie", "straps", "mirror", "crownAt", "patternPeriod",
+        // Row W8b (the element field's missing modes): "axis" and "section" are the lames kind's two new rows
+        // (GearGrammar.ElementAxes, ElementSections); "seat" lets an asset override its kind's own default seat
+        // (lames defaults to "span"; an asset may say "apron" instead, LayerBuilder.PathSeats's third echo seat -
+        // never "seats", the ribbon path's own plural seat-POINT list); "gap" is the around axis's and the apron's
+        // own degree gap between neighbouring elements (never "slot", which an archetype already uses for the
+        // EQUIPMENT slot it fills, GearLook.ArmorSlots); "cols" and "gapS" are the apron seat's own grid (its rows
+        // reuse "n1" and the tier count law lames already has; its columns are "cols" with "gap" between them;
+        // "gapS" is the extra gap between ROWS, a fraction of the field's own span, since "gap" alone is degrees and
+        // a row needs a span-fraction instead).
+        "axis", "section", "seat", "gap", "cols", "gapS",
     ];
 
     /// <summary>The keys a <c>byWeight</c> row may carry: every archetype key but the four that are the archetype's
@@ -1150,7 +1224,7 @@ internal sealed class GearLayersFileReader(double step = 1.0)
             foreach (var (weight, wn) in r.Entries(r.Obj(bw, p + ".byWeight")))
             {
                 var wp = $"{p}.byWeight.{weight}";
-                Closed(r, JsonValue.Create(weight), p + ".byWeight", GearLayersConfig.Weights);
+                Closed(r, JsonValue.Create(weight), p + ".byWeight", _weightWords);
                 var row = r.Obj(wn, wp);
                 r.OnlyKnown(row, wp, [.. WeightRowKeys]);
                 var clean = new JsonObject();
@@ -1215,8 +1289,29 @@ internal sealed class GearLayersFileReader(double step = 1.0)
                 case "s":
                     if (r.Num(v, kp) is < 0 or > 1) throw new FormatException($"{kp}: s is canonical, 0-1");
                     break;
-                case "n1":
+                case "n1" or "cols":
                     if (r.Int(v, kp) < 1) throw new FormatException($"{kp}: the tier-1 count is 1 or more (D120)");
+                    break;
+                case "gap" or "gapS":
+                    // Row W8b: "gap" is the around axis's and the apron's own degree gap between neighbouring
+                    // elements; "gapS" is the apron's extra gap between ROWS, a fraction of the field's own span. Both
+                    // read as a real complement cut (LoftLame's own Fan, forced, never a silent overlap), so neither
+                    // may be negative.
+                    NonNegative(r, v, kp);
+                    break;
+                case "axis":
+                    Closed(r, v, kp, GearGrammar.ElementAxes);
+                    break;
+                case "section":
+                    Closed(r, v, kp, GearGrammar.ElementSections);
+                    break;
+                case "seat":
+                    // Row W8b: a seat override's own vocabulary is its PATH's (LayerBuilder.PathSeats), which this
+                    // row has no path to look up yet (the asset's "kind" names it, read only at build time) - so this
+                    // checks only that it is a string; LayerBuilder.RouteOf's own override is where an unknown or a
+                    // wrong-path word is the one load notice (D21), the same way "hanger"'s EDGE reference is a
+                    // string here and a build-time lookup there.
+                    r.Str(v, kp);
                     break;
                 case "flare" or "standoff" or "thick" or "length" or "width":
                     if (v is JsonObject byAngle)

@@ -134,6 +134,12 @@ public class WeightLadderTests
         void Put(string key, double? v) { if (v is { } x) w[key] = x; }
         Put("shoulder", At(J("arm.R.0")));
         Put("chest", At(J("spine.2")));
+        // "waist" (gear-layers.json's own regions table: torso s [0.28, 0.38], "flex": true) rides no joint of its
+        // own -- unlike "hips" (s [0.00, 0.28], rides spine.0) and "belly" (s [0.38, 0.55], rides spine.1) either side
+        // of it, which is exactly why A3 (PLAN_DELTA LANE-A, "the T3/T4 waist is no wider than T1's") had no existing
+        // height to read until now. Its own flex zone sits directly between those two joints, so its height is their
+        // midpoint -- the same blend the region's "flex" flag already implies, not a new body landmark.
+        Put("waist", At((J("spine.0") + J("spine.1")) / 2f));
         var window = slot switch
         {
             "helmet" => ("HEAD", J("neck.0"), top),

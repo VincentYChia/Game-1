@@ -46,11 +46,18 @@ public class TierLadderTests
         var b = scene.Built(cuirass);
         var anchor = b.Field.Anchors.Single(a => a.Kind == GearGrammar.AnchorKind.Edge && a.Name == edge);
         var details = LayeredBench.Details.Value;
+        // Request W0-1: the geometry stays a unit test of its own entry point (LayerBuilder.EdgeModules), but the
+        // INK records and run manifest now come from LayerBuilder.EdgeKit, the one place that reads them (row W0) -
+        // not a second hand-built AssetField.Placed/DetailBuilder.Build pair that a later change to the chain would
+        // never reach.
         var pieces = LayerBuilder.EdgeModules(cuirass, b.Field, [edge], b.Forms.RecipeHash, b.Seat, [], details);
-        var calls = cuirass.EdgeKit.Where(c => DetailBuilder.Match(c.Selector, [anchor]) is { Ok: true, Matched.Count: > 0 }).ToList();
-        var placed = AssetField.Placed(cuirass, new DetailBuilder.Field(b.Field.HostId, [anchor]), b.Seat, [], AssetField.MaterialFamilyOf(cuirass, details), "", false, 1f)
-                     with { Rides = AssetField.RidesOf(b.Field), Charts = AssetField.ChartsOf(b.Field) };
-        return (pieces, DetailBuilder.Build(placed, calls, details, null), anchor);
+        // EdgeKit returns null for an edge with no call bound to it (D120: a lower tier may legitimately have none,
+        // which TheHemsBuiltKitGrowsByAdditionWithTier's own T1 case allows: "sets[1].Count > 0 && sets[0].Count ==
+        // 0"); that is an empty kit for this case's purposes, never a thrown error - the old hand-built
+        // DetailBuilder.Build call read the same "zero calls" state as an empty, valid DetailOut.
+        var kit = LayerBuilder.EdgeKit(cuirass, b.Field, edge, b.Seat, [], details, 1f, null)
+                  ?? new DetailBuilder.DetailOut(b.Field.HostId, [], [], [], 0, [], [], new DetailBuilder.BudgetShare(0, 0, 0));
+        return (pieces, kit, anchor);
     }
 
     /// <summary>The cuirass's hem (the edge the elaboration case reads).</summary>
@@ -171,12 +178,17 @@ public class TierLadderTests
                 var forms = scene.Built(lames).Forms.Pieces.SelectMany(p => p.Forms).Where(f => f.Kind == KitFormKind.Shell).ToList();
                 counts.Add(forms.Count);
                 Assert.Equal(TierQuality.Count(n1, t, details), forms.Count);
-                // One base t for the whole stack, and the stack's reach base + flare at every count (R3b).
-                var tops = forms.Select(f => f.Keys.Min(k => k.V)).Distinct().ToList();
-                Assert.Single(tops);
-                bases.Add(tops[0]);
-                var reach = forms.Max(f => f.Keys.Max(k => k.V)) - tops[0];
-                Assert.InRange(reach, 0.011 - 1e-9, 0.020 + 1e-9);
+                // Request W8-9 (row W8's Lames REWORK, 2026-11-28: "each lame sits on its own base, not the stack's
+                // maximum"): the retired rule, one shared base t for the whole stack, is replaced by reading each
+                // lame on its OWN base (the smallest effective t at its own top) and its own reach (its largest key
+                // less its smallest), which is its flare plus its own base's variation down its own span.
+                var tops = forms.Select(f => f.Keys.Min(k => k.V)).ToList();
+                bases.Add(tops.Min());
+                foreach (var f in forms)
+                {
+                    var reach = f.Keys.Max(k => k.V) - f.Keys.Min(k => k.V);
+                    Assert.InRange(reach, 0.011 - 1e-9, 0.020 + 1e-9);
+                }
             }
             _out.WriteLine($"{id}: lames {string.Join(", ", counts)}; base t {string.Join(", ", bases.Select(b => b.ToString("0.000")))}");
             Assert.True(counts[3] > counts[0], $"{id}: the count law adds no lame from T1 to T4");

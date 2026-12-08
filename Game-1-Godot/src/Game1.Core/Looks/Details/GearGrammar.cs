@@ -53,8 +53,42 @@ public static class GearGrammar
     /// form at all, so it adds 0 vertices and 0 to every stack (StrataPlacer leaves it out of the stack and the hide
     /// rule), and assembly paints it on the surface beneath (LookAssembler.SuitPaint: the base suit on the body). It is
     /// appended, so no shipped kind's index moves.</para>
+    /// <para>ROW W8b ADDS NO TWELFTH WORD (VS1b's "splints" and "tiles" purposes; PLAN review4 2.1: "Each kind word
+    /// becomes a row naming one of the existing paths"). <c>lames</c> grows two new ROWS instead: <c>axis</c> ("down",
+    /// today's height-stacked bands, or "around", n elements side by side round the host instead, each spanning the
+    /// field's whole span - "splints") and <c>section</c> ("bowed", "tube" or "flat", <see cref="ElementSections"/>);
+    /// and a <c>seat</c> row that an asset may set to override its kind's own default seat - <c>lames</c> defaults to
+    /// <c>span</c>, but an asset may say <c>apron</c> instead (<c>LayerBuilder.PathSeats</c>'s third echo seat,
+    /// <c>LayerBuilder.Apron</c>: a grid of small plates tiled on a face - "tiles"), exactly the override
+    /// <c>GearLayersConfig.ArchetypeKeys</c> already allows for <c>flare</c>. A design family that wants splints or a
+    /// thigh apron is a content row of an existing kind, never a new word here.</para>
     /// </summary>
     public static readonly IReadOnlyList<string> LayerKinds = ["shell", "patch", "cop", "lames", "hang", "headShell", "band", "strap", "drape", "paint"];
+
+    /// <summary>
+    /// The element field's AXIS word (row W8b; PROPOSAL rev 2 3.2 step 3: "The field sets the axis (along or around the
+    /// host)"): "down" lays its n elements in bands along the host's own span s, each the SAME full theta arc (today's
+    /// lame stack, flare-tucked top to bottom - sode, kusazuri, the fauld); "around" lays them side by side round the
+    /// host's circumference instead, each spanning the field's own WHOLE s-range (a forearm of n tube splints, VS1b's
+    /// "splints" purpose: "tube elements laid along a limb" - laid ALONG its length, spread AROUND its girth), with a
+    /// <c>gap</c> (degrees) between neighbours. Closed: a kind row or an asset's own override naming a word this
+    /// list does not have is one load notice and "down" is used, never a silent kind-word-shaped guess (the 2026-09-18
+    /// audit's SILENT PLAUSIBLE DEFAULT, MVT section 18).
+    /// </summary>
+    public static readonly IReadOnlyList<string> ElementAxes = ["down", "around"];
+
+    /// <summary>
+    /// The element field's SECTION word (row W8b; PROPOSAL rev 2 3.2 step 3: "Each element has an outline from the
+    /// cut-line vocabulary and a section (flat, bowed or tube)"): "bowed" (today's one shape, an arc plate re-sampling
+    /// the host's own curvature, cut to its element's theta range); "tube" (an around-axis element meant to read as a
+    /// closed round section - VS1b's "splints": "round relief r 0.003-0.005, on a 0.002 base... no such shape" today;
+    /// PROPOSAL 3.3 is explicit that the round read is the FINISHING PASS's own normal and bevel, never new vertices at
+    /// this row, so this word is recorded on the element's own form for W9's detail ladder and W10's finishing pass to
+    /// read, and changes no vertex here); "flat" (a plate with no curvature read, left to a future row: this build
+    /// keeps "bowed" geometry under it too, since no done-when asks for a flat primitive yet). Closed, the same way as
+    /// <see cref="ElementAxes"/>: an unknown word is one load notice and "bowed" is used.
+    /// </summary>
+    public static readonly IReadOnlyList<string> ElementSections = ["bowed", "tube", "flat"];
 
     /// <summary>The paint kind's word (see <see cref="LayerKinds"/>): the one kind every reader of "does this layer
     /// have thickness or a mesh" must ask about, so it is named once.</summary>
@@ -213,7 +247,12 @@ public static class GearGrammar
     /// The host kinds a ModuleCall's <c>host</c> may name (spec 3.7.3): one asset by id, every asset of a stratum,
     /// every asset or part of a layer or part kind, or every surface of a material class.
     /// </summary>
-    public static readonly IReadOnlyList<string> HostKinds = ["asset", "stratum", "kind", "material"];
+    /// <summary><c>encloses</c> (W7; requests AR3-1, F2-1(b): "port the encloses reading to StrataPlacer.HostMatches"):
+    /// a limb tube the asset's own coverage wraps more than 180 degrees round some station of it
+    /// (<see cref="StrataPlacer.EnclosesLimb"/>, mirroring the engine-side derived host word
+    /// <c>AssetField.PeopleField.Encloses</c>), value <c>limb</c> today (the plate idiom's generic strap and rivet
+    /// rows: a rerebrace, a cuisse, a bracer or a greave, a shipped archetype or a new one, with no per-asset host).</summary>
+    public static readonly IReadOnlyList<string> HostKinds = ["asset", "stratum", "kind", "material", "encloses"];
 
     /// <summary>The selector side words (spec 3.7.3): left, right, or both (a mirrored pair).</summary>
     public static readonly IReadOnlyList<string> SideWords = ["L", "R", "*"];
@@ -324,8 +363,10 @@ public static class GearGrammar
     /// as its roles. <c>hum</c> is still a REGION a held chassis publishes, never a role. The nine words code switches on
     /// (body, trim, grip, haft, void, leather, thread, fur_dark, fur_light) must stay rows: ColourModelTests
     /// .TheSurfaceRolesAreData holds it. A grip is the strap role (the palette's leather), the same colour the held path
-    /// bakes every grip in (HeldBuilder's GripMaterial), so the word has one colour on worn and held pieces alike; the held
-    /// path does not read this table yet (ColourRoleBakeTests.EverySurfaceWordBakesFromTheColourModel pins the two equal).
+    /// bakes every grip in; F9 (request F9-2) retired the held path's own copy (HeldBuilder's old <c>GripMaterial</c>
+    /// constant) in favour of the ONE resolver both paths now call (<see cref="SurfaceColour.Resolve"/>, through
+    /// HeldBuilder.RoleColourOf), so the held path reads this very table today, not a parallel one
+    /// (ColourRoleBakeTests.EverySurfaceWordBakesFromTheColourModel pins the two equal).
     /// </summary>
     public static IReadOnlyList<string> SurfaceRoles => MaterialPaletteConfig.BuiltIn.SurfaceRoleWords;
 
