@@ -2111,8 +2111,10 @@ internal static class LayeredComposer
         _ => false,
     };
 
-    /// <summary>A limb part (<c>arm.*</c>, <c>leg.*</c>; the same prefix rule <see cref="CutLines.LowerIsLowS"/>,
-    /// <c>LookRecipe</c> and <c>RaceTree</c> already read a limb by) whose coverage holds more than 180 degrees of
+    /// <summary>A limb part (<c>arm.*</c>, <c>leg.*</c>, <c>wing.*</c> (CR2: the owner's 2026-12-09 "count wings as a
+    /// limb" call, scoped to this one match - the other callers of the same prefix rule, <see
+    /// cref="CutLines.LowerIsLowS"/>, <c>LookRecipe</c> and <c>RaceTree</c>, are a later, fuller generalization, not
+    /// widened here)) whose coverage holds more than 180 degrees of
     /// theta round some sampled station (21 stations, 5-degree steps: T56's own WornnessTests sampling). F2-1(b)'s
     /// agreement test (<c>BodyFieldTests.CoreEnclosesLimbAgreesWithThePeopleFieldOnTheHeavyFigure</c>) pins this
     /// against the engine's <c>AssetField.PeopleField.Encloses</c> on the heavy figure at T1-T4. <paramref name="cfg"/>
@@ -2123,7 +2125,8 @@ internal static class LayeredComposer
     {
         foreach (var part in cover.Select(c => c.Part).Distinct(StringComparer.Ordinal))
         {
-            if (!(part.StartsWith("arm.", StringComparison.Ordinal) || part.StartsWith("leg.", StringComparison.Ordinal))) continue;
+            if (!(part.StartsWith("arm.", StringComparison.Ordinal) || part.StartsWith("leg.", StringComparison.Ordinal)
+                  || part.StartsWith("wing.", StringComparison.Ordinal))) continue;
             // A blob cell on this part (a cap seated over a joint, never a closed tube) is excluded, so a sided
             // archetype that happens to carry a blob companion on the same part never reads as a limb tube.
             if (cover.Any(c => c.Part == part && c.Blob)) continue;

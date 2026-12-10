@@ -2998,8 +2998,8 @@ public readonly record struct BodyLandmark(string Name, string Bone, Vector3 P);
 /// </summary>
 public sealed class HostMap
 {
-    /// <summary>The role words a rule may name: each bone role (BoneRole, camel-cased) and <c>limb</c>, every arm and
-    /// leg role.</summary>
+    /// <summary>The role words a rule may name: each bone role (BoneRole, camel-cased) and <c>limb</c>, every arm,
+    /// leg and wing role (CR2).</summary>
     public static readonly IReadOnlyList<string> RoleWords =
         Enum.GetValues<BoneRole>().Select(BodyField.RoleWord).Append(BodyField.LimbGroup).ToList();
 
@@ -3144,7 +3144,9 @@ public sealed class HostMap
 /// </summary>
 public sealed class BodyField
 {
-    /// <summary>The group word for every arm and leg role (the people's limbs, a beast's legs).</summary>
+    /// <summary>The group word for every arm, leg and wing role (the people's limbs, a beast's legs, a flyer's wings;
+    /// CR2, the owner's 2026-12-09 catalog review: "count wings as a limb ... for a system approach to different body
+    /// shapes" - scoped to this one group, the fuller body-shape generalization is a logged follow-up, not built here).</summary>
     public const string LimbGroup = "limb";
 
     private readonly Dictionary<string, BodyGeometry.Shape> _shapes = new(StringComparer.Ordinal);
@@ -3196,10 +3198,10 @@ public sealed class BodyField
     }
 
     /// <summary>Whether role word <paramref name="role"/> is <paramref name="want"/> (a role word, or
-    /// <see cref="LimbGroup"/> for any arm or leg role).</summary>
+    /// <see cref="LimbGroup"/> for any arm, leg or wing role; CR2 widened this from arm/leg only).</summary>
     public static bool RoleIs(string role, string want)
         => role == want
-           || want == LimbGroup && Enum.GetValues<BoneRole>().Any(r => (r == BoneRole.Arm || BodyRules.IsLegRole(r)) && RoleWord(r) == role);
+           || want == LimbGroup && Enum.GetValues<BoneRole>().Any(r => (r == BoneRole.Arm || r == BoneRole.Wing || BodyRules.IsLegRole(r)) && RoleWord(r) == role);
 
     /// <summary>
     /// Publishes the field of <paramref name="recipe"/> through <paramref name="map"/>'s <paramref name="root"/> rules

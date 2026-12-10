@@ -79,7 +79,22 @@ public sealed class SweepInstance
 /// </summary>
 public sealed class SweepSystem
 {
-    /// <summary>Supplies an owner's live pose for <see cref="SweepAnchor.Owner"/> sweeps.</summary>
+    /// <summary>
+    /// Supplies an owner's live pose for <see cref="SweepAnchor.Owner"/> sweeps — melee arcs and
+    /// self-beams, the only carriers the compiler ever anchors this way (ground AoE and projectiles
+    /// stay <see cref="SweepAnchor.Fixed"/> and never call this).
+    ///
+    /// CR4 (plan delta section 4): the signature is unchanged (CombatWorld.cs is the only production
+    /// wiring, and changing it would have forced edits onto ProvingGround.cs and
+    /// SweepCarrierRulesTests.cs, outside this row's files) but what an implementation MAY now return
+    /// for x,y is richer than before: CombatWorld's own closure prefers the attacker's live
+    /// weapon/limb bone — read off <c>BodyPoseSolver.JointGlobals</c> via the body's own
+    /// <c>SocketWorld</c> — over the plain root, whenever the body currently resolves one for its
+    /// attack. facingDeg deliberately still never drives a bone lookup: an attack's orientation
+    /// commits at windup/release (D8's HoldFacing rule for the player, AttackAnimAngle's committed-
+    /// at-windup value for an enemy) so a carrier already in flight cannot be re-aimed — CR4 only
+    /// changes WHERE a carrier's pivot samples from, never whether it can be steered.
+    /// </summary>
     public delegate bool PoseProvider(string ownerId, out double x, out double y, out double facingDeg);
 
     public List<SweepInstance> Active = new();
@@ -112,6 +127,9 @@ public sealed class SweepSystem
             // The position always follows; the facing follows only when the carrier does not hold it
             // (SweepSpec.HoldFacing, D8): the player's swing commits its facing at release, as Python
             // did, so a click during the active window can no longer steer a blade already in flight.
+            // CR4: "follows the body" may now mean a live weapon/limb bone rather than the plain
+            // root — see PoseProvider's doc above. The formula here is unchanged either way; only
+            // what Poses hands back as x/y can differ.
             if (s.Spec.Anchor == SweepAnchor.Owner && Poses is not null &&
                 Poses(s.Spec.OwnerId, out var ox, out var oy, out var of))
             {

@@ -137,11 +137,25 @@ public partial class PeopleLab : Node3D
     }
 
     /// <summary>A camera (spec 12's table). Orbit views sit on a sphere about the figure's mid-height target; eye views
-    /// stand at EyeHeight and look level, as a first-person player standing <see cref="Dist"/> tiles away.
+    /// stand at <see cref="EyeY"/> (EyeHeight by default) and look level, as a first-person player standing
+    /// <see cref="Dist"/> tiles away.
     /// <para><see cref="Item"/> (F1b, fp42): the camera frames an ITEM alone where first person holds it (the item's
     /// grip at its origin, its +X along its length: the held items' frame, spec 3.3's grip); Yaw and Pitch are then the
-    /// rest pose's (viewmodel.json), Dist the anchor's depth (see <see cref="Fp42Item"/>).</para></summary>
-    private sealed record View(string Name, float Yaw, float Pitch, float Fov, float Dist, bool Eye, bool Item = false);
+    /// rest pose's (viewmodel.json), Dist the anchor's depth (see <see cref="Fp42Item"/>).</para>
+    /// <para><see cref="EyeY"/> (CR6): the height an Eye view stands at and looks level from, EyeHeight unless a
+    /// view-builder asks for a different one (the catalog's leg-focused worn slots, PeopleLab.Weapons.cs's
+    /// CatalogViews, so a leggings or boots capture is not cropped by a first-person player's own eye height).</para>
+    /// <para><see cref="ItemTwist"/> (CR6): PeopleLab.Weapons.cs's PlaceSliceItem places a held item BROADSIDE TO
+    /// THE CAMERA'S OWN AXES, so (unlike a figure, which stays put in world space while the camera orbits it) the
+    /// camera's own <see cref="Yaw"/> alone can never turn a standalone held item to a three-quarter angle -- the
+    /// item always re-faces the camera and reads identically from every yaw. ItemTwist is the one extra rotation
+    /// (around the camera's own up axis, applied on top of its broadside basis) that actually turns the OBJECT for
+    /// that path; 0 for every existing view (so "near", "eye8" and "game14" draw byte-for-byte as before), non-zero
+    /// only for CatalogViews' new three-quarter row. A figure-based view (Aim's orbit branch) never reads it: there
+    /// <see cref="Yaw"/> alone already turns the camera around the stationary body correctly.</para>
+    /// </summary>
+    private sealed record View(string Name, float Yaw, float Pitch, float Fov, float Dist, bool Eye, bool Item = false,
+                               float EyeY = EyeHeight, float ItemTwist = 0f);
 
     public override void _Ready()
     {
@@ -1044,8 +1058,10 @@ public partial class PeopleLab : Node3D
     }
     /// <summary>
     /// Places the camera. Orbit: on a sphere about <paramref name="target"/>, yaw 0 the figure's front (a body faces +X
-    /// at facing 0), a negative pitch looking down (BodyLab's Aim). Eye: at EyeHeight, <c>Dist</c> tiles out along the
-    /// yaw, looking level at the figure's axis.
+    /// at facing 0), a negative pitch looking down (BodyLab's Aim). Eye: at the view's own <see cref="View.EyeY"/>
+    /// (EyeHeight unless the view asks for another, CR6), <c>Dist</c> tiles out along the yaw, looking level at that
+    /// same height -- <paramref name="target"/> is the orbit branch's target only; an Eye view names its own height
+    /// on the view itself so a catalog slot's camera can differ without every other Eye view's target changing.
     /// </summary>
     private void Aim(Vector3 target, View v)
     {
@@ -1059,8 +1075,8 @@ public partial class PeopleLab : Node3D
         if (v.Eye)
         {
             var flat = new Vector3(MathF.Cos(y), 0f, MathF.Sin(y));
-            _cam.Position = flat * v.Dist + new Vector3(0f, EyeHeight, 0f);
-            _cam.LookAt(new Vector3(0f, EyeHeight, 0f), Vector3.Up);
+            _cam.Position = flat * v.Dist + new Vector3(0f, v.EyeY, 0f);
+            _cam.LookAt(new Vector3(0f, v.EyeY, 0f), Vector3.Up);
             return;
         }
         var p = Mathf.DegToRad(v.Pitch);
@@ -1114,6 +1130,20 @@ public partial class PeopleLab : Node3D
         _cam.Environment = on ? _maskEnv : null;
         _vp!.Msaa3D = on ? Viewport.Msaa.Msaa4X : Viewport.Msaa.Disabled;
         if (f is not null) f.Mesh.MaterialOverride = on ? BodyShaders.Mask : null;
+    }
+
+    /// <summary>
+    /// CR6: a COLOUR capture's backdrop, for the catalog's non-mask shots -- ground hidden, the same flat/black
+    /// environment the coverage pass already uses in place of the live gameplay sky/ground WorldLook draws through
+    /// SetMaskMode's "off" state. Unlike SetMaskMode this never swaps MSAA to the mask's 4x or any mesh's material:
+    /// it only answers "what sits behind the item", for a shot that still draws the item's own real material. Called
+    /// right after the colour pass's own SetMaskMode(false, ...) / SetMaskModeRace(false, ...), which already put
+    /// every other piece of state (ground, material, MSAA) back to the ordinary game look that call expects.
+    /// </summary>
+    private void SetPlainBackdrop(bool on)
+    {
+        _ground.Visible = !on;
+        _cam.Environment = on ? _maskEnv : null;
     }
 
     // =================================================================================================================
@@ -1369,7 +1399,8 @@ public partial class PeopleLab : Node3D
     /// pieces and states; <see cref="Record"/>: keys copied into the figure's metrics_raw.json record after its states;
     /// <see cref="Region"/>: a REGION mask (T4's distance half) cut in some of its views; <see cref="Look"/>: the whole
     /// look, composed by the set (an examination row's); <see cref="Item"/>: the held item a view with
-    /// <see cref="View.Item"/> frames alone (fp42).</para>
+    /// <see cref="View.Item"/> frames alone (fp42); <see cref="PlainBackdrop"/> (CR6): the colour pass draws a plain
+    /// backdrop (SetPlainBackdrop) instead of the live gameplay sky/ground, for a catalog figure.</para>
     /// </summary>
     private sealed record RaceFig(string Id, string Group, string Race, string Build, string Head, int Tone, int Accent,
                                   IReadOnlyDictionary<string, string>? Features, IReadOnlyList<string> OmitGroups, bool NoLayers,
@@ -1378,7 +1409,8 @@ public partial class PeopleLab : Node3D
                                   Func<LookContext, WornGear>? Worn = null, JsonObject? Record = null, RegionMask? Region = null,
                                   Func<LookContext, LookRecipe>? Look = null, Func<Node3D>? Item = null,
                                   string? GearSpec = null, string? HeldSpec = null,
-                                  GearPathMode GearPath = GearPathMode.Legacy, HeldPathMode HeldPath = HeldPathMode.Legacy);
+                                  GearPathMode GearPath = GearPathMode.Legacy, HeldPathMode HeldPath = HeldPathMode.Legacy,
+                                  bool PlainBackdrop = false);
 
     // THE FIGURE HOOKS (review 2, RV4R2-13; task F2e). Before them every figure was composed in one private method with no
     // gear path and no held slot (fact 179), so the armor track (layered outfits) and the weapons track (composed held
@@ -1776,6 +1808,10 @@ public partial class PeopleLab : Node3D
             Vector3 Target(View v) => new(0f, v.Name.StartsWith("turn_", StringComparison.Ordinal) ? 0.45f * top : RaceTargetY, 0f);
             _day?.SetFraction(NoonFraction);
             SetMaskModeRace(false, bodies);
+            // CR6: a catalog figure's colour shots draw a plain backdrop, never the live gameplay sky/ground this
+            // call just put back; SetMaskModeRace(false, ...) above already restored every other piece of state
+            // (ground visible, real material, MSAA off) this only overrides the one thing CR6 asks to change.
+            if (f.PlainBackdrop) SetPlainBackdrop(true);
             foreach (var v in views)
             {
                 Aim(Target(v), v);

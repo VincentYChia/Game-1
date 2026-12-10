@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Game1.Core.Data;
 using Game1.Core.Looks;
 using Godot;
 
@@ -30,6 +31,14 @@ public partial class PeopleLab
         // need a content root that holds layered outfits.
         sets.Add(new LabSet { Name = "layers", Owner = LayersOwner, UsesLibrary = true, InAll = false, Filter = LayersFilter, Stage = () => LayersStage(slice: false) });
         sets.Add(new LabSet { Name = "slice-armor", Owner = LayersOwner, UsesLibrary = true, InAll = false, Filter = LayersFilter, Stage = () => LayersStage(slice: true) });
+        // MOD-1 (the shipped catalogue): the worn half (armour and accessories), through the generic races engine
+        // the families and materials sets above already use -- the "catalog" view set (PeopleLab.Weapons.cs's
+        // CatalogViews, shared with that file's held half) is this set's own camera rig, near/near_tq/eye8/game14.
+        // CR6: "catalog-low" is the SAME rig with its Eye views' height moved down (CatalogViews(legFraming: true)),
+        // for the two worn slots the leg-crop fix names (CatalogWornFigures picks it by slot, never by item id).
+        sets.ViewSet(CatalogViewSet, CatalogOwner, (_, _) => CatalogViews());
+        sets.ViewSet(CatalogViewSetLow, CatalogOwner, (_, _) => CatalogViews(legFraming: true));
+        sets.Add(new LabSet { Name = CatalogWorn, Owner = CatalogOwner, InAll = false, UsesLibrary = true, Figures = CatalogWornFigures });
     }
 
     /// <summary>W2c: one family worn by a families- or materials-set figure: its equipment slot, family, step (1-4) and
@@ -609,6 +618,14 @@ public partial class PeopleLab
     /// the turntable; and, for T51, game28 and eye28 at LOD1), with <paramref name="seated"/> adding the seated sheet's
     /// two views (eye4 from the side, and from below the shoulder). The gap close-ups are cut by the sheet from the eye4
     /// and eye8 shots at the joints' projections (the record carries them).
+    ///
+    /// <c>far40_front</c>/<c>far40_tq</c> (row D1, PLAN_DELTA.md section 4: "Drill F ... at game14, eye14 and a 40 px
+    /// figure"): a third, farther game-style camera (the same yaw/pitch/FOV convention as game14) at Dist 32 tiles, so a
+    /// standing figure (height 1.70 tiles, this file's own LayersStage constant) renders about 1.70 x 1080 / (2 x 32 x
+    /// tan 36 deg) =~ 39.5 px tall - the "40 px figure" VAS 2.6 and THIN_FINISH_PLAN.md 13.6 ask Drill F to read the far
+    /// rung at, distinct from game14/eye14 (which render the same figure at roughly 90-100 px) and from game28/eye28
+    /// (T51's LOD1 read, a different question). LayerLevelOf already routes any Dist >= 28 to LOD1, so this view draws
+    /// the same coarse mesh T51 does, which is correct for a view this far out.
     /// </summary>
     private static List<View> StripViews(float height, bool seated)
     {
@@ -618,6 +635,7 @@ public partial class PeopleLab
         v.AddRange(ExamineSides.Select(s => new View($"eye8_{s.Name}", s.Yaw, 0f, eye, 8f, true)));
         v.AddRange(ExamineSides.Select(s => new View($"eye14_{s.Name}", s.Yaw, 0f, eye, 14f, true)));
         v.AddRange(ExamineSides.Select(s => new View($"game14_{s.Name}", s.Yaw, -18.3f, 72f, 14f, false)));
+        v.AddRange(ExamineSides.Where(s => s.Name is "front" or "tq").Select(s => new View($"far40_{s.Name}", s.Yaw, -18.3f, 72f, 32f, false)));
         v.Add(new View("game14", 20f, -18.3f, 72f, 14f, false));
         v.Add(new View("high14", 20f, -55f, 72f, 14f, false));
         v.Add(new View("game28", 20f, -18.3f, 72f, 28f, false));
@@ -1329,5 +1347,62 @@ public partial class PeopleLab
         };
         try { return PeopleAssets.ToDetailLookMesh(cut); }
         catch (Exception) { return PeopleAssets.ToLookMesh(cut.Core); }
+    }
+
+    // =================================================================================================================
+    // MOD-1 (PLAN_DELTA rev 3 row MOD-1): the shipped catalogue -- the WORN half (armour and accessories; the
+    // weapons partial's CatalogHeldStage is the held half: weapons, the shield, tools). Every figure below wears a
+    // REAL shipped item (GearLook.For), never a demo family/step/variant the way FamiliesSet/MaterialsSet do, and is
+    // driven by the SAME generic races engine those two sets already use (CaptureRaceFigure, through Figures and
+    // the "catalog" view set PeopleLab.Weapons.cs's CatalogViews builds) -- no new capture code, posing, masking or
+    // metrics_raw.json writing is written here. "Zero per-item rows" (the done-when): every figure is built from
+    // CatalogueItems() (PeopleLab.Weapons.cs; the game's own equipment files, read generically), never a literal
+    // item id (ProvenanceTests.NoPerItemRowsInTheCatalogueCode holds this file to it, with PeopleLab.Weapons.cs and
+    // tools/people_sheet_items.py).
+    // =================================================================================================================
+
+    private const string CatalogWorn = "catalog-worn";
+
+    /// <summary>
+    /// MOD-1's worn catalogue figures: every shipped armour and accessory item (IsWornSlot, PeopleLab.Weapons.cs) on
+    /// all five peoples (Planoman plus every loaded race) -- the catalogue's 9 of the 38 shipped items that are worn;
+    /// the held 29 are CatalogHeldStage's. Each figure wears the item as itself (GearLook.For, never a WornFamily
+    /// demo) over the race's bare pieces and states, the same as every other races-set figure (ComposeLook's generic
+    /// path), so a race's replacements and hide rules apply exactly as they would in play. GearLook.For's own
+    /// Notices (a route that misses, a no-recipe tier default) are computed once, here, and carried in the record,
+    /// not dropped: this is the first worn hook to call GearLook.For directly rather than through LegacyWear's
+    /// hand-rolled piece listing, and a silent miss would be the one new path that never says so.
+    /// </summary>
+    private List<RaceFig> CatalogWornFigures()
+    {
+        var ctx = _ctx!;
+        var kit = ctx.Kit;
+        var races = kit.Races.Keys.Prepend(KitCatalog.Planoman).Distinct(StringComparer.Ordinal).OrderBy(r => r, StringComparer.Ordinal).ToArray();
+        var list = new List<RaceFig>();
+        foreach (var item in CatalogueItems().Where(i => IsWornSlot(i.Slot)))
+            foreach (var race in races)
+            {
+                var result = GearLook.For(item, item.Slot, ctx, race);
+                var routeNotices = new List<string>();
+                var route = GearLook.Route(item, item.Slot, ctx, routeNotices);
+                var record = new JsonObject
+                {
+                    ["itemId"] = item.ItemId, ["type"] = item.ItemType, ["subtype"] = item.Subtype, ["slot"] = item.Slot,
+                    ["tier"] = Num(item.Tier), ["race"] = race, ["family"] = result.Family,
+                    ["tags"] = new JsonArray(item.Tags.Select(t => (JsonNode?)t).ToArray()),
+                    ["notices"] = new JsonArray(result.Notices.Select(n => (JsonNode?)n).ToArray()),
+                    ["route"] = $"{route.Kind} {route.Family}{(route.PoseClass.Length > 0 ? " pose " + route.PoseClass : "")} | {string.Join("; ", route.Chose)}",
+                    // MOD-1's game-path column (see PeopleLab.Weapons.cs's CatalogHeldStage and ProvenanceGolden.cs's
+                    // file header for why this one route, read on _ctx itself, IS the game's path today).
+                    ["gamePath"] = route.IsMiss ? "MISS" : "reaches",
+                };
+                // CR6: the leg-focused slots read through the lower-eyed "catalog-low" rig (IsLegFocusedSlot, by
+                // slot, never by item id); every worn catalog figure draws its colour pass against the plain
+                // backdrop (PlainBackdrop), never the live gameplay sky/ground.
+                var viewSet = IsLegFocusedSlot(item.Slot) ? CatalogViewSetLow : CatalogViewSet;
+                list.Add(Fig($"catalog.{item.ItemId}.{race}", "worn", race, views: viewSet)
+                         with { Set = CatalogWorn, Worn = _ => new WornGear(result.Pieces, result.ArmSplayDeg), Record = record, PlainBackdrop = true });
+            }
+        return list;
     }
 }

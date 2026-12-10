@@ -29,6 +29,13 @@ public sealed class LiveNpc
     /// <summary>Set for canonical NPCs only.</summary>
     public NpcDefinition? Def;
     public NpcDialogueState Dialogue { get; } = new();
+    /// <summary>CR3: this NPC's live-posed body, built lazily by CombatWorld.PeopleBodies.cs the way
+    /// CombatWorld.Bodies.cs builds an enemy's; null while that villager still wears its plain capsule.</summary>
+    public PersonBody? Body;
+    /// <summary>CR3 fix (review finding, S2.CR3-fix2): true once this NPC's placeholder capsule has been
+    /// swapped out for its live Body, mirroring LiveEnemy's BodyActive. Kept false (and the capsule left
+    /// visible) for as long as Body is null or not yet Ready, so an NPC is never drawn twice at once.</summary>
+    public bool BodyActive;
 }
 
 public partial class CombatWorld : Node3D
@@ -194,6 +201,12 @@ public partial class CombatWorld : Node3D
     /// silent pass.</summary>
     private bool _selfTestCompared;
     private bool _selfTestHealthy = true;
+
+    // CR3's people-body stage of the same self-test (CombatWorld.PeopleBodies.cs's PumpPeopleSelfTest):
+    // proves the player's and an NPC's PersonBody are posed from a genuinely moving root during real
+    // gameplay, the way _selfTestHealthy already proves the swept and static damage paths agree.
+    private bool _peopleSelfTestDone;
+    private bool _peopleSelfTestHealthy = true;
 
     private readonly CombatDataLoader _combatData = new();
     private readonly List<LiveEnemy> _enemies = new();
@@ -435,6 +448,9 @@ public partial class CombatWorld : Node3D
         { Health = 100, MaxHealthValue = 100 };
         _pc.Equipment.Slots["axe"] = equipDb.CreateEquipmentFromId("copper_axe");
         _pc.Equipment.Slots["pickaxe"] = equipDb.CreateEquipmentFromId("copper_pickaxe");
+        // CR3's one hand-off: PlayerController owns and ticks the player's PersonBody, but only CombatWorld
+        // holds the certified PlayerCharacter whose real equipment that body's look is drawn from.
+        player.SetCharacter(_pc);
         _orchManagerRng = new PythonRandom(_combatSeeds.OrchManager);
         _orchGlobalRng = new PythonRandom(_combatSeeds.OrchGlobal);
         _orch = new TagAttackOrchestrator(_pc, registry, _orchManagerRng, _orchGlobalRng);
@@ -570,24 +586,67 @@ public partial class CombatWorld : Node3D
         // keeps re-aiming through its own active window cannot be dodged, and the telegraph drawn
         // during the windup would have been a lie. Committing to a direction is what makes the tell
         // worth reading.
+        //
+        // CR4 (plan delta section 4): the POSITION this hands back now prefers the attacker's own
+        // live weapon/limb bone (TryGetAttackerBoneWorld, below) over the plain root, whenever the
+        // body currently resolves one for its attack — BodyPoseSolver already computes exactly that
+        // every tick (CombatWorld.PeopleBodies.cs ticks it for the player and every canonical NPC;
+        // CombatWorld.Bodies.cs for every enemy), the sweep system simply never read it before. The
+        // fallback (no live body, or none mid-attack right now) is the unchanged root read, so this
+        // is additive: any owner without a body samples exactly as it did before CR4.
         _sweeps.Poses = (string ownerId, out double x, out double y, out double facingDeg) =>
         {
             if (ownerId == "player" && _player is not null)
             {
-                x = _player.Position.X;
-                y = _player.Position.Z;
+                if (!TryGetAttackerBoneWorld(ownerId, out x, out y))
+                {
+                    x = _player.Position.X;
+                    y = _player.Position.Z;
+                }
                 facingDeg = _playerFacingDeg;
                 return true;
             }
             if (_byId.TryGetValue(ownerId, out var le) && le.Runtime.IsAlive)
             {
-                x = le.Runtime.Position[0];
-                y = le.Runtime.Position[1];
+                if (!TryGetAttackerBoneWorld(ownerId, out x, out y))
+                {
+                    x = le.Runtime.Position[0];
+                    y = le.Runtime.Position[1];
+                }
                 facingDeg = le.Runtime.AttackAnimAngle;
                 return true;
             }
             x = 0; y = 0; facingDeg = 0;
             return false;   // owner gone: the carrier keeps its last pose and expires normally
+        };
+
+        // CR4: the legacy static path's own live pose, wired the same way and from the same helper —
+        // see HitboxSystem.Poses's doc and the one spawn call (below, the F10-off melee fallback) that
+        // opts a hitbox into tracking it via trackOwner: true. Every other hitbox (every pre-CR4 call
+        // site, and ProjectileSystem's AoE-on-impact explosions) never sets TrackOwner, so it is never
+        // touched here even though Poses is wired globally on this one HitboxSystem instance.
+        _hitboxes.Poses = (string ownerId, out double x, out double y) =>
+        {
+            if (ownerId == "player" && _player is not null)
+            {
+                if (!TryGetAttackerBoneWorld(ownerId, out x, out y))
+                {
+                    x = _player.Position.X;
+                    y = _player.Position.Z;
+                }
+                return true;
+            }
+            if (_byId.TryGetValue(ownerId, out var le) && le.Runtime.IsAlive)
+            {
+                if (!TryGetAttackerBoneWorld(ownerId, out x, out y))
+                {
+                    x = le.Runtime.Position[0];
+                    y = le.Runtime.Position[1];
+                }
+                return true;
+            }
+            x = 0; y = 0;
+            return false;   // owner gone: the hitbox keeps its last position and expires normally
         };
 
         // Enemies STREAM with the window (see StreamEnemies) so the frontier has
@@ -627,6 +686,54 @@ public partial class CombatWorld : Node3D
         InitBodies(contentRoot, enemyDb);
         ApplyLoadoutFromEnv();
         ApplyArmorLoadoutFromEnv();
+    }
+
+    /// <summary>
+    /// CR4 (plan delta section 4): the attacker's live weapon/limb world position for THIS tick, read
+    /// straight off BodyPoseSolver.JointGlobals via the body's own SocketWorld (RootWorld + BodyLocal
+    /// * JointGlobals — see BodyPose.cs's SocketWorld and the Driver.World helper BodyPoseTests uses
+    /// to prove the same formula), never an approximation built from root + a fixed offsetForward. It
+    /// reads whichever socket the body's OWN attack resolution already picked for the swing in
+    /// progress (HandR for a sword, Maw for a bite, Tail for a sting, ... — BodyPose.Substitute/
+    /// ChainOf, entirely unchanged by this row), so no per-species or per-weapon logic lives here: CR4
+    /// only has to ask the body what it is already doing.
+    ///
+    /// False whenever there is nothing live to read (no body yet, body not Ready, or the body is not
+    /// resolved to an attack socket this tick) — both <see cref="_sweeps"/> and <see cref="_hitboxes"/>
+    /// Poses closures (wired in <see cref="Build"/>) then fall back to the pose they already had,
+    /// which is byte-identical to every path's behaviour before CR4. One method so the bone-preference
+    /// logic — and its one rule, "prefer the body's own resolved attack socket" — lives in exactly one
+    /// place for both the static and the swept path, for both the player and every enemy.
+    /// </summary>
+    private bool TryGetAttackerBoneWorld(string ownerId, out double x, out double y)
+    {
+        BodyPoseSolver? solver;
+        IBodySocketSource? body;
+        if (ownerId == "player")
+        {
+            body = _player?.Body;
+            solver = _player?.Body?.Solver;
+        }
+        else if (_byId.TryGetValue(ownerId, out var le))
+        {
+            body = le.Body;
+            solver = le.Body?.Solver;
+        }
+        else
+        {
+            body = null;
+            solver = null;
+        }
+
+        if (body is null || solver?.Attack is not { Socket: var socket } || !body.Publishes(socket)
+            || body.SocketWorld(socket) is not { } world)
+        {
+            x = 0; y = 0;
+            return false;
+        }
+        x = world.X;
+        y = world.Z;
+        return true;
     }
 
     /// <summary>Build the F5/F6 tour by sampling the ACTUAL elevation field so
@@ -3195,7 +3302,7 @@ public partial class CombatWorld : Node3D
         // self-test run alone never quit, and beside COMBAT_SELFTEST it was cut short ten seconds after
         // the combat verdict, long before its last arm had swung (fact 41).
         if (!AskedCombatSelfTest && !AskedSkillDump && !AskedAttackDump && !AskedBodyDump && !AskedWeaponSelfTest) return;
-        var settled = (!AskedCombatSelfTest || _selfTestDone)
+        var settled = (!AskedCombatSelfTest || (_selfTestDone && _peopleSelfTestDone))
                       && (!AskedSkillDump || (_skillDumpDone && _skillCastQueue is null))
                       && (!AskedAttackDump || _attackDumpDone)
                       && (!AskedBodyDump || _bodyDumpDone)
@@ -3210,7 +3317,7 @@ public partial class CombatWorld : Node3D
         // self-test's - so a script need not grep for them. The dumps have no verdict of their own; an
         // error inside them is pushed to the log as it happens. The quit line names which verdict failed,
         // so an exit 1 is never ambiguous about where to look.
-        var combatFailed = AskedCombatSelfTest && !(_selfTestCompared && _selfTestHealthy);
+        var combatFailed = AskedCombatSelfTest && !(_selfTestCompared && _selfTestHealthy && _peopleSelfTestHealthy);
         var weaponFailed = AskedWeaponSelfTest && !_weaponSelfTestPassed;
         var failed = combatFailed || weaponFailed;
         var why = combatFailed && weaponFailed ? "the combat self-test and the weapon self-test did not pass"
@@ -3261,6 +3368,11 @@ public partial class CombatWorld : Node3D
         // Skills/mana/buff ticks (character.py update loop)
         SkillMgr?.UpdateCooldowns(delta);
         _pc?.TickManaAndBuffs(delta);
+        // CR3's other hand-off: the player's real attack-state-machine phase and timings, read (never
+        // written) and passed to the one file that owns the player's body (PlayerController.TickBody).
+        _player.SetAttackState(_playerAttack.Phase, _playerAttack.PhaseTimer,
+            _playerAttack.CurrentAttack?.WindupMs ?? 0.0, _playerAttack.CurrentAttack?.ActiveMs ?? 0.0,
+            _playerAttack.CurrentAttack?.RecoveryMs ?? 0.0, _playerAttack.WindupProgress);
         if (_sandbox) SandboxUpkeep(delta);
         // WEAPON_SELFTEST's hook (weapon spec 4.7 item 4): here, before the pose pass, so a probe target it
         // pins reaches its hurtbox this same tick, and before the attack-phase loop, so the hold check
@@ -3325,8 +3437,16 @@ public partial class CombatWorld : Node3D
                         var hbDef = CombatDataLoader.HitboxDefFromAttack(atk);
                         var world = hbDef.ComputeWorldPosition(playerSim.X, playerSim.Y,
                                                                _playerFacingDeg);
+                        // CR4: this is the "legacy static path" that used to spawn once and freeze
+                        // for its whole active window — trackOwner: true opts it into re-sampling the
+                        // player's live weapon/limb bone every tick via _hitboxes.Poses (wired in
+                        // Build), instead of staying at the position computed just above. No other
+                        // SpawnHitbox call site in the game sets this (ProjectileSystem's AoE-on-impact
+                        // explosions must stay anchored where they land), so this is the only hitbox
+                        // whose behaviour changes.
                         _hitboxes.SpawnHitbox(hbDef, world, _playerFacingDeg, "player",
-                                              atk.ActiveMs, new Dictionary<string, object?>());
+                                              atk.ActiveMs, new Dictionary<string, object?>(),
+                                              trackOwner: true);
                     }
                 }
             }
@@ -3367,6 +3487,9 @@ public partial class CombatWorld : Node3D
         PumpBodyCycle();
         // COMBAT_SHOT (Bodies.cs): the windowed look at bodies in the sandbox; inert unless asked.
         PumpCombatShot();
+        // CR3's proof that the player's and an NPC's PersonBody are truly live-posed during real play
+        // (CombatWorld.PeopleBodies.cs), piggybacked on COMBAT_SELFTEST rather than a new env var.
+        PumpPeopleSelfTest();
         if (!_selfTestDone
             && global::System.Environment.GetEnvironmentVariable("COMBAT_SELFTEST") == "1"
             && (_selfTestPhase == 0 ? _now > 3.0 && BodyCycleSettled
@@ -3632,6 +3755,7 @@ public partial class CombatWorld : Node3D
         // that reads a socket reads this tick's pose (D7, 6.7). Presentation only: it reads the runtime
         // and writes nodes, never a value the sim or the hash reads.
         BodyPass(delta);
+        PeopleBodyPass(delta);
 
         // Then draw what the tick produced (build spec 5.3). DrawPass writes nothing a hit or an AI
         // decision is computed from, which is why it can sit after the hash without the hash missing

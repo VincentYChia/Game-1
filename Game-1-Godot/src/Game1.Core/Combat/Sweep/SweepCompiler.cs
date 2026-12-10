@@ -201,7 +201,16 @@ public static class SweepCompiler
         Tags = atk.Tags,
     };
 
-    /// <summary>Compile straight from an <see cref="AttackDefinition"/> — the player/weapon path.</summary>
+    /// <summary>
+    /// Compile straight from an <see cref="AttackDefinition"/> — the player/weapon path. The returned
+    /// spec's default Arc case anchors <see cref="SweepAnchor.Owner"/> (FromFootprint's own default),
+    /// so once armed its carrier is re-posed every tick by <see cref="SweepSystem.Poses"/>. CR4 (plan
+    /// delta section 4): CombatWorld's wiring of that provider now prefers the swinging weapon/limb's
+    /// own live bone over the plain root when the player's body resolves one — see
+    /// <see cref="SweepSystem.PoseProvider"/>'s doc. Nothing here changes: this method still only
+    /// compiles the INITIAL footprint (reach, arc span, timing) from the shipped attack data; no
+    /// number this function computes moves by a hair for CR4.
+    /// </summary>
     public static SweepSpec FromAttack(AttackDefinition atk, string ownerId,
                                        double attackerX, double attackerY, double attackerZ,
                                        double facingDeg, SweepEase ease = SweepEase.Linear,

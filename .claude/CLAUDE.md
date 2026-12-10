@@ -82,7 +82,13 @@ All development targets the **2D Python/Pygame version**. Unity migration is pau
 3. **Player Intelligence** (P3): Behavior classifier → preference model → arc tracker
 
 ### Key Architecture Additions
-- `animation/` — Frame-based animation system with procedural generation from static sprites
+- `animation/` — the Pygame-era frame-based animation system described below. It belongs to the paused 2D
+  Python/Pygame build only. The active Godot project (`Game-1-Godot/`) poses characters and creatures through
+  a different, unrelated system: `Game-1-Godot/scripts/body/BodyPose.cs` (`BodyPoseSolver`, the per-instance
+  pose solver), `Game-1-Godot/scripts/body/CreatureBody.cs` (enemies, ticked every physics frame from
+  `CombatWorld.Bodies.cs`) and `Game-1-Godot/scripts/people/godot/PersonBody.cs` (the player and NPCs/
+  villagers, ticked from `PlayerController.cs` and `CombatWorld.PeopleBodies.cs`). See
+  `Game-1-Godot/docs/CREATURE_BODIES_BUILD_SPEC.md` and `Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md`.
 - `Combat/` — Attack state machine, hitbox system, projectile system (expanded from original 3 files to 11)
 - `world_system/` — World Memory System (SQLite-backed 7-layer event architecture, ~20,600 LOC)
   - `world_memory/` — StatStore, EventStore, evaluators, tag library, triggers, daily ledger

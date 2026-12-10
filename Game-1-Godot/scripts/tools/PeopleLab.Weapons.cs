@@ -87,6 +87,10 @@ public partial class PeopleLab
             InAll = false,
             Figures = SliceHeldFigures, Filter = SliceHeldFilter, Stage = SliceHeldStage,
         });
+        // MOD-1 (the shipped catalogue): the held half (weapons, the shield, tools) is its own stage, Catalogue
+        // Views' near/eye8/game14 shared with the armor partial's worn half (CatalogWornFigures registers the
+        // "catalog" view set the two sets both name).
+        sets.Add(new LabSet { Name = CatalogHeld, Owner = CatalogOwner, UsesLibrary = true, InAll = false, Stage = CatalogHeldStage });
     }
 
     /// <summary>"slice-held:&lt;class&gt;": a class id's syntax only (the content is not loaded yet when filters are
@@ -250,12 +254,18 @@ public partial class PeopleLab
         public IReadOnlyList<string>? Views { get; init; }
     }
 
-    // The time-of-day strip (review-2 note N25, RV4R2-69): the T4 item at noon, dusk and deep night (DayNightCycle's own
-    // keys, as the gear sheet's strip draws them), at eye8 and game14. WHY: D195's ground term and FW4w's edge sheen change
-    // polished metal by the hour - a T4 blade must read as metal at night without glowing (D195), and at dusk the sheen
-    // takes the sky's horizon colour (FW4w-fix flagged saturated hot-pink rims against rule 2) - and a sheet drawn only at
-    // noon could never show either. The sheet measures the item's own pixels per hour from its mask.
-    private static readonly (string Name, float Fraction)[] SliceTimes = { ("noon", NoonFraction), ("dusk", 0.77f), ("night", 0.00f) };
+    // The time-of-day strip (review-2 note N25, RV4R2-69; widened to all five by request IT8d-4): the T4 item at every
+    // GearTimes hour (DayNightCycle's own keys, as the gear sheet's strip draws them), at eye8 and game14. WHY: D195's
+    // ground term and FW4w's edge sheen change polished metal by the hour - a T4 blade must read as metal at night
+    // without glowing (D195), and at dusk the sheen takes the sky's horizon colour (FW4w-fix flagged saturated hot-pink
+    // rims against rule 2) - and a sheet drawn only at noon could never show either. The sheet measures the item's own
+    // pixels per hour from its mask. IT8d-4: this reads GearTimes itself (PeopleLab.Gear.cs, the finish board's same
+    // five hours) rather than its own copy of three of them, so the two can never drift and a held item (the mana
+    // potion flask, IT8d) is captured at dawn and last light too, not just noon/dusk/night.
+    // A property, not a second static field: a field initializer's cross-partial-file order against GearTimes'
+    // (PeopleLab.Gear.cs) is not guaranteed, so a field copy could freeze on GearTimes' pre-initialization default.
+    // Reading the live field on each access is the one safe way to have no second list.
+    private static (string Name, float Fraction)[] SliceTimes => GearTimes;
     private static readonly string[] SliceTimeViews = { "eye8", "game14" };
 
     /// <summary>The stage's broadside cameras (see the file header). fp42 is the figure machinery's own (F1b).</summary>
@@ -473,9 +483,13 @@ public partial class PeopleLab
     /// One item at every view: built once (LOD0 and V), placed broadside with its grip on the shared point (or at fp42's
     /// first-person anchor), shot in colour, then every view again as a mask (the item's meshes drawn with the mask
     /// material against the black, linear environment), each view's projection recorded.
+    /// <paramref name="plainBackground"/> (CR6, default false: every slice-held caller keeps its own look unchanged):
+    /// true draws the colour pass's backdrop plain (SetPlainBackdrop) instead of the live gameplay sky/ground,
+    /// for the catalog's held half (CatalogHeldStage); the mask pass is unaffected either way.
     /// </summary>
     private async Task CaptureSliceItem(SliceRow row, HeldSpec spec, LookContext ctx, List<View> views, string dir,
-                                        JsonArray shots, JsonObject proj, JsonArray errors, JsonObject r)
+                                        JsonArray shots, JsonObject proj, JsonArray errors, JsonObject r,
+                                        bool plainBackground = false)
     {
         Directory.CreateDirectory(dir);
         string P(string name) => Path.Combine(dir, name + ".png");
@@ -505,7 +519,10 @@ public partial class PeopleLab
             for (var pass = 0; pass < 2; pass++)
             {
                 var mask = pass == 1;
-                SetMaskMode(mask, null);
+                // CR6: the colour pass (mask false) draws the catalog's plain backdrop when asked; the mask pass
+                // keeps SetMaskMode exactly as before (its own black, linear environment IS the coverage pass).
+                if (mask) SetMaskMode(true, null);
+                else SetPlainBackdrop(plainBackground);
                 foreach (var (m, material) in own) m.MaterialOverride = mask ? BodyShaders.Mask : material;
                 foreach (var v in views)
                 {
@@ -590,8 +607,13 @@ public partial class PeopleLab
         var up = cb.Y.Normalized();
         var back = cb.Z.Normalized();
         // (right, -back, up) is right-handed (right x -back = up), so the item is turned, never mirrored.
-        var basis = new Basis(right, -back, up);
-        var look = v.Eye ? new Vector3(0f, EyeHeight, 0f) : target;
+        // CR6 (View.ItemTwist): the item is placed BROADSIDE TO THE CAMERA'S OWN AXES, so the camera's Yaw alone
+        // (which orbits the camera, then this re-derives right/back/up from wherever it landed) can never turn the
+        // item to a three-quarter angle -- it always re-faces the camera. The extra rotation around the camera's
+        // own up axis is the one thing that actually turns the object; 0 for every view but CatalogViews' new
+        // "near_tq" row, so "near", "eye8" and "game14" place exactly as they did before this row.
+        var basis = new Basis(right, -back, up).Rotated(up, Mathf.DegToRad(v.ItemTwist));
+        var look = v.Eye ? new Vector3(0f, v.EyeY, 0f) : target;
         var grip = look - right * SliceGripLead;
         node.GlobalTransform = new Transform3D(basis, grip);
         return (grip, right);
@@ -777,5 +799,183 @@ public partial class PeopleLab
         };
         r.Hash = r.ComputeHash();
         return BodyMesher.Build(r, _cfg, 0, _par);
+    }
+
+    // =================================================================================================================
+    // MOD-1 (PLAN_DELTA rev 3 row MOD-1): the shipped catalogue -- the HELD half (weapons, the shield, tools; the
+    // armor partial's CatalogWornFigures is the worn half: armour and accessories). Every shipped item drawn from
+    // its JSON fields alone, through the SAME functions the game and IT2's/the provenance goldens read (GameLook's
+    // sibling for held items, WeaponModelLook; HeldGrammar's composer; the slice-held set's own CaptureSliceItem),
+    // never a second per-item path and never an item id literal (ProvenanceTests.NoPerItemRowsInTheCatalogueCode
+    // holds this file and PeopleLab.Armor.cs and tools/people_sheet_items.py to that, by scanning their source text).
+    // "A game-path column" (the re-plan): each row also prints the SAME route function read on the context
+    // PeopleLibrary.cs builds the game's one LookContext with today (GearPathMode.Legacy, HeldPathMode.Legacy -- see
+    // ProvenanceGolden.cs's file header for why that is _ctx itself, read with no Godot-side special case needed).
+    // =================================================================================================================
+
+    private const string CatalogHeld = "catalog-held";
+    private const string CatalogViewSet = "catalog";
+    // CR6: a second name for the same rungs, for the two worn slots whose own fitting (below the waist) a first-
+    // person player's eye height crops at "near" -- registered beside CatalogViewSet in RegisterArmorSets, and
+    // picked by CatalogWornFigures per item, never per id (PeopleLab.Armor.cs).
+    private const string CatalogViewSetLow = "catalog-low";
+    private const string CatalogOwner = "PeopleLab.Armor.cs + PeopleLab.Weapons.cs (MOD-1)";
+
+    private EquipmentDatabase? _catalogueEquipment;
+
+    /// <summary>
+    /// near (slice-held's own 1.6-tile design rung), near_tq, eye8 and game14: the three rungs MOD-1's done-when
+    /// names plus CR6's three-quarter row, shared by the worn (PeopleLab.Armor.cs) and held halves of the catalogue
+    /// through the "catalog"/"catalog-low" view sets. Height and turntable distance are unused (as
+    /// PeopleLab.Armor.cs's own ArmorViews cases ignore them too): every row here is a fixed-distance read, never a
+    /// turntable.
+    /// <para>CR6's two fixes: <paramref name="legFraming"/> true (CatalogViewSetLow, the leggings/boots slots) moves
+    /// each Eye view's own <see cref="View.EyeY"/> down to that view's OWN frame's half-height at its distance, so
+    /// the ground always sits inside the frame and the legs are never cropped off its bottom; false (every other
+    /// worn slot, and every held item, which has no legs to crop) keeps the ordinary first-person EyeHeight every
+    /// other eye view in the lab still reads at. <c>near_tq</c> reuses the examination sheet's own three-quarter
+    /// angle (<see cref="ExamineSides"/>' "tq"), so the catalog shows an angle too, not only dead-on front.</para>
+    /// </summary>
+    private List<View> CatalogViews(bool legFraming = false)
+    {
+        var eye = VerticalFov(EyeFovH);
+        var tq = ExamineSides.First(s => s.Name == "tq").Yaw;
+        float EyeAt(float dist, float fov) => legFraming ? dist * MathF.Tan(Mathf.DegToRad(fov) * 0.5f) : EyeHeight;
+        return new List<View>
+        {
+            new("near", 0f, 0f, eye, SliceNearDist, true) { EyeY = EyeAt(SliceNearDist, eye) },
+            // ItemTwist (CR6): Yaw=tq genuinely orbits the camera for a figure (a worn catalog item); it alone does
+            // nothing for a held item (PlaceSliceItem's broadside placement), so ItemTwist carries the SAME angle
+            // to the one place that actually turns a standalone item.
+            new("near_tq", tq, 0f, eye, SliceNearDist, true) { EyeY = EyeAt(SliceNearDist, eye), ItemTwist = tq },
+            new("eye8", 0f, 0f, eye, 8f, true) { EyeY = EyeAt(8f, eye) },
+            new("game14", 20f, -18.3f, 72f, 14f, false),
+        };
+    }
+
+    /// <summary>The worn equip slots (IT2's and the provenance golden's own split): every other slot (a weapon, the
+    /// shield or a tool) is held.</summary>
+    private static bool IsWornSlot(string slot) => slot is "helmet" or "chestplate" or "gauntlets" or "leggings" or "boots" or "accessory";
+
+    /// <summary>CR6: the worn slots whose own fitting sits below the waist, by SLOT, never by item id -- the catalog's
+    /// camera for these (CatalogViewSetLow) reads lower than a first-person player's own eye height, so a leggings or
+    /// boots capture is not cropped at "near" the way the generic worn height crops them.</summary>
+    private static bool IsLegFocusedSlot(string slot) => slot is "leggings" or "boots";
+
+    /// <summary>The hand a shipped item is held in (ReferenceMaterialOf's own rule, shared here so the two never
+    /// drift): offHand/mainHand name their hand; any other slot (a tool's own slot name: pickaxe, axe, sickle, ...)
+    /// is the tool hand. Null for a slot that is neither (a worn slot: IsWornSlot's items never reach this).</summary>
+    private static string? HandOf(EquipmentItem item)
+        => item.Slot == "offHand" ? "off" : item.Slot == "mainHand" ? "main" : item.ItemType == "tool" ? "tool" : null;
+
+    /// <summary>
+    /// MOD-1's shipped catalogue: every item the game can equip, loaded exactly as CombatWorld.Build boots it and as
+    /// the Core.Tests provenance goldens read it (items-tools-1, items-smithing-2, then every installed update
+    /// through UpdateLoader.LoadAll) -- the one 38-item list (6 armour, 15 weapons, the shield, 13 tools, 3
+    /// accessories), never a second, narrower one: PeopleLab.Weapons.cs's own HeldItems() stays the slice-held set's
+    /// (its two base files only), unedited, so this new set changes no existing capture.
+    /// </summary>
+    private EquipmentDatabase CatalogueEquipment()
+    {
+        if (_catalogueEquipment is not null) return _catalogueEquipment;
+        var db = new EquipmentDatabase();
+        foreach (var f in new[] { "items-tools-1.JSON", "items-smithing-2.JSON" })
+        {
+            var p = Path.Combine(_root, "items.JSON", f);
+            if (File.Exists(p)) db.LoadFromFile(p);
+            else Warn($"[peoplelab] {CatalogHeld}: {p} is missing; its items cannot be drawn");
+        }
+        UpdateLoader.LoadAll(_root, db, new SkillDatabase(), new MaterialDatabase(), new RecipeDatabase(), new TitleDatabase());
+        return _catalogueEquipment = db;
+    }
+
+    private IReadOnlyList<EquipmentItem> CatalogueItems()
+        => CatalogueEquipment().Items.Keys.Select(CatalogueEquipment().CreateEquipmentFromId).OfType<EquipmentItem>()
+                                .OrderBy(i => i.ItemId, StringComparer.Ordinal).ToList();
+
+    /// <summary>
+    /// The held half of MOD-1's catalogue (see the file header): every shipped weapon, the shield and every tool, at
+    /// CatalogViews' three rungs, into &lt;shot&gt;/catalog-held/&lt;itemId&gt;/, with stage.json carrying each item's
+    /// route provenance (ItemRoute.Chose, on the legacy path) and the game-path column beside its shots. A class
+    /// whose composed grammar is not in this tree yet (Grammar 0: legacy-only) is one notice, the same rule for every
+    /// item, never a per-item branch.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> CatalogHeldStage()
+    {
+        var errors = new List<string>();
+        var dir = Path.Combine(_shotDir, CatalogHeld);
+        Directory.CreateDirectory(dir);
+        var ctx = HeldCtx();
+        var legacy = _ctx!;
+        var views = CatalogViews();
+        var rec = new JsonObject { ["set"] = CatalogHeld, ["px"] = Px, ["itemPxW"] = ItemPxW, ["views"] = ViewsJson(views) };
+        var recRows = new JsonObject();
+        rec["rows"] = recRows;
+        var items = CatalogueItems().Where(i => !IsWornSlot(i.Slot)).ToList();
+        GD.Print($"[peoplelab] {CatalogHeld}: {items.Count} items x {views.Count} views -> {dir}");
+        foreach (var item in items)
+        {
+            var hand = HandOf(item) ?? "main";
+            var r = new JsonObject
+            {
+                ["type"] = item.ItemType, ["subtype"] = item.Subtype, ["slot"] = item.Slot, ["tier"] = Num(item.Tier),
+                ["tags"] = new JsonArray(item.Tags.Select(t => (JsonNode?)t).ToArray()),
+            };
+            recRows[item.ItemId] = r;
+            var rowErrors = new JsonArray();
+            r["errors"] = rowErrors;
+
+            var routeNotices = new List<string>();
+            var route = WeaponModelLook.Route(item, hand, legacy, routeNotices);
+            r["route"] = $"{route.Kind} {route.Family}{(route.PoseClass.Length > 0 ? " pose " + route.PoseClass : "")} | {string.Join("; ", route.Chose)}";
+            // MOD-1's game-path column: the SAME route, read on the context PeopleLibrary.cs builds the game's looks
+            // against today (ProvenanceGolden.cs's file header: GearPathMode.Legacy/HeldPathMode.Legacy, which is
+            // exactly _ctx here, since every figure's own path is set only through ComposeLook's WithPaths, never
+            // changing _ctx itself).
+            r["gamePath"] = route.IsMiss ? "MISS" : "reaches";
+
+            var held = WeaponModelLook.For(item, hand, true, ctx).Held;
+            if (held is not { Grammar: > 0 })
+            {
+                Line(rowErrors, "not composed (Grammar 0: legacy-only, or no held look); the composed catalogue draws no mesh for it");
+                foreach (var e in rowErrors) errors.Add($"[peoplelab] {CatalogHeld}: {item.ItemId}: {e}");
+                continue;
+            }
+            SliceRow row;
+            HeldSpec spec;
+            try
+            {
+                row = new SliceRow($"catalog.{item.ItemId}", "catalog", HeldGrammar.KeyOf(held, false), ctx.Weapons, 0);
+                spec = ComposeSpec(row.Key, row.Weapons, ctx);
+                r["sentence"] = HeldGrammar.Sentence(spec);
+            }
+            catch (Exception e)
+            {
+                Line(rowErrors, $"not composed: {e.GetType().Name}: {e.Message}");
+                errors.Add($"[peoplelab] {CatalogHeld}: {item.ItemId}: not composed: {e.Message}");
+                continue;
+            }
+            try
+            {
+                var shots = new JsonArray();
+                var proj = new JsonObject();
+                // CR6: the catalog's own plain backdrop, never the live gameplay sky/ground slice-held's own strips
+                // still draw through (plainBackground defaults false for every other CaptureSliceItem caller).
+                await CaptureSliceItem(row, spec, ctx, views, Path.Combine(dir, item.ItemId), shots, proj, rowErrors, r,
+                                      plainBackground: true);
+                r["shots"] = shots;
+                r["proj"] = proj;
+                foreach (var e in rowErrors) errors.Add($"[peoplelab] {CatalogHeld}: {item.ItemId}: {e}");
+            }
+            catch (Exception e)
+            {
+                Line(rowErrors, $"capture failed: {e}");
+                errors.Add($"[peoplelab] {CatalogHeld}: {item.ItemId}: capture failed: {e.Message}");
+            }
+            if (recRows.Count % 10 == 0) WriteSliceRecord(dir, rec);
+        }
+        WriteSliceRecord(dir, rec);
+        GD.Print($"[peoplelab] {CatalogHeld}: wrote {recRows.Count} items, {errors.Count} error(s)");
+        return errors;
     }
 }

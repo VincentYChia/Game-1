@@ -328,14 +328,19 @@ public partial class PeopleLab
                     new("eye14_front", 0f, 0f, eye, 14f, true), new("eye14_side", 90f, 0f, eye, 14f, true),
                 };
             case "lineup":
+                // CR6: the hero rows (eye14_front, game14, game14_front) read at the lineup's OWN width-fitted
+                // turnDist, the same distance its turntable already uses, instead of the hardcoded single-body
+                // Dist=14 that left the five-wide group reading tiny and far away in every non-turntable row.
                 return TurnYaws.Select(y => new View($"turn_{y:000}", y, -8f, 60f, turnDist, false))
                                .Concat(new View[]
                                {
-                                   new("eye14_front", 0f, 0f, eye, 14f, true), new("game14", 20f, -18.3f, 72f, 14f, false),
-                                   new("game14_front", 0f, -18.3f, 72f, 14f, false),
+                                   new("eye14_front", 0f, 0f, eye, turnDist, true), new("game14", 20f, -18.3f, 72f, turnDist, false),
+                                   new("game14_front", 0f, -18.3f, 72f, turnDist, false),
                                }).ToList();
             case "lineupSide":
-                return new List<View> { new("eye14_side", 90f, 0f, eye, 14f, true), new("game14_side", 90f, -18.3f, 72f, 14f, false) };
+                // CR6: as "lineup" above -- the side hero rows read at the same width-fitted turnDist the side
+                // turntable (if any) and the front lineup already use, never the single-body Dist=14.
+                return new List<View> { new("eye14_side", 90f, 0f, eye, turnDist, true), new("game14_side", 90f, -18.3f, 72f, turnDist, false) };
             case "unfurl":
                 // LC10: eye (eye14, level), near (the game camera at 4 tiles) and game (game14) from the four sides.
                 return sides.Select(s => new View($"eye14_{s.Name}", s.Yaw, 0f, eye, 14f, true))

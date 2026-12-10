@@ -679,12 +679,26 @@ public partial class PersonBody : Node3D, IBodySocketSource
         // FW3b's second pass: a villager's material is told its muted rule, so the family look (mail's tint, ring-hole colour
         // and grain) is muted after the tint and capped at 0.45 on the drawn pixel too (D20, D188, R6), as the bake does.
         var muted = look.Muted ? (PeopleLibrary.Context?.Npc ?? NpcLooksConfig.BuiltIn).Muted : null;
+        // CR5 (the owner's 2026-12-09 catalog review): the look's own F4 finish tables, the same object HeldBuilder.cs
+        // already threads for held items (its Ctx.Finish) - null until now for every worn mesh, so no plate, mail or
+        // leather ever drew variation, edge wear, metal-lift, tarnish or glimmer, while the identical shader terms already
+        // draw correctly once a look's material carries one (PeopleShaderTermsTests, LookFinishTests). CR5-fix
+        // (independent review finding 2, minor): the method itself now lives in WornFinishBuilder.cs under
+        // scripts/people/ (not this godot/ folder, which is linked into no test project), so it is under a real xunit
+        // fixture (WornFinishBuilderTests.cs) instead of only a scratch console app.
+        var finish = WornFinishBuilder.BuildWornFinish(look, PeopleLibrary.Context?.Palette);
         var made = PeopleShaders.DetailInstance(asset.InkTable, dither, brightInk: !look.Muted,
-                                                wornUnitTiles: (float)(asset.BaseRecipe.Unit * gearScale), muted: muted);
+                                                wornUnitTiles: (float)(asset.BaseRecipe.Unit * gearScale), muted: muted,
+                                                finish: finish);
         if (dither) asset.DetailDitherMaterial = made;
         else asset.DetailMaterial = made;
         return made;
     }
+
+    // CR5-fix (independent review finding 2, minor): BuildWornFinish and SrgbToLinear moved to WornFinishBuilder.cs
+    // under scripts/people/ (engine-free, linked into Game1.Visual.Tests by its `scripts\people\*.cs` wildcard), so
+    // this method's math is under a real xunit fixture instead of unlinked, untestable code in this godot/ file.
+    // DetailMaterialFor above calls WornFinishBuilder.BuildWornFinish directly; see that file for the full doc.
 
     private void ApplyCell(in PersonFrame frame)
     {

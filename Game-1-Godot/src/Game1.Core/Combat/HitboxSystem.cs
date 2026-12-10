@@ -46,9 +46,20 @@ public sealed class ActiveHitbox
     public Dictionary<string, object?> DamageContext;
     public HashSet<string> Hits = new();
 
+    /// <summary>
+    /// CR4 (plan delta section 4, row CR4): true for a hitbox that should re-sample its attacker's
+    /// live pose every tick it is active — a weapon or limb swing. False (the default) for one that
+    /// is anchored where it spawned and must stay there: an AoE-on-impact explosion
+    /// (<see cref="ProjectileSystem.Update"/>'s own <c>SpawnHitbox</c> call, which never sets this),
+    /// a ground effect, or any other pre-CR4 caller. Every existing spawn site compiles and behaves
+    /// exactly as before — this flag opts a hitbox IN to the new per-tick resampling in
+    /// <see cref="HitboxSystem.Update"/>; it is never on by default.
+    /// </summary>
+    public bool TrackOwner;
+
     public ActiveHitbox(HitboxDefinition definition, double worldX, double worldY,
                         double facingAngle, string ownerId, double durationMs,
-                        Dictionary<string, object?> damageContext)
+                        Dictionary<string, object?> damageContext, bool trackOwner = false)
     {
         Definition = definition;
         WorldX = worldX;
@@ -57,6 +68,7 @@ public sealed class ActiveHitbox
         OwnerId = ownerId;
         RemainingMs = durationMs;
         DamageContext = damageContext;
+        TrackOwner = trackOwner;
     }
 }
 
@@ -80,6 +92,25 @@ public sealed class Hurtbox
 
 public sealed class HitboxSystem
 {
+    /// <summary>
+    /// CR4: supplies a live sample point for a <see cref="ActiveHitbox.TrackOwner"/> hitbox, each
+    /// tick it is active. The caller (CombatWorld) is expected to prefer the attacker's own
+    /// weapon/limb bone — read off <c>BodyPoseSolver.JointGlobals</c> via the body's own
+    /// <c>SocketWorld</c> — when the body currently resolves one for its attack, and otherwise fall
+    /// back to the attacker's live root; either answer is strictly more "live" than the single
+    /// <see cref="HitboxDefinition.ComputeWorldPosition"/> a hitbox was given at spawn and then froze
+    /// at for its whole active window (the legacy gap this row closes). Returning false means "the
+    /// owner cannot be resolved at all right now" (dead, despawned): the hitbox then keeps whatever
+    /// position it already had, exactly as every hitbox did before CR4.
+    /// </summary>
+    public delegate bool PoseProvider(string ownerId, out double x, out double y);
+
+    /// <summary>Null by default — every existing test and <see cref="ProjectileSystem"/>'s own
+    /// AoE-on-impact spawn never sets this and never spawns a <c>TrackOwner</c> hitbox, so both see
+    /// byte-identical behaviour to before CR4. Set once by CombatWorld once PersonBody/CreatureBody
+    /// exist.</summary>
+    public PoseProvider? Poses;
+
     public List<ActiveHitbox> ActiveHitboxes = new();
     // Python dict preserves insertion order; iteration order matters for the
     // order hit events are emitted in — mirror with an ordered list + index.
@@ -133,10 +164,11 @@ public sealed class HitboxSystem
                                     (double X, double Y) worldPos,
                                     double facingAngle, string ownerId,
                                     double durationMs,
-                                    Dictionary<string, object?> damageContext)
+                                    Dictionary<string, object?> damageContext,
+                                    bool trackOwner = false)
     {
         var hb = new ActiveHitbox(definition, worldPos.X, worldPos.Y,
-                                  facingAngle, ownerId, durationMs, damageContext);
+                                  facingAngle, ownerId, durationMs, damageContext, trackOwner);
         ActiveHitboxes.Add(hb);
         return hb;
     }
@@ -155,6 +187,19 @@ public sealed class HitboxSystem
             {
                 expired.Add(hitbox);
                 continue;
+            }
+
+            // CR4: a TrackOwner hitbox re-samples its attacker's live pose every tick it is active,
+            // instead of staying at the single ComputeWorldPosition it was given at spawn. FacingAngle
+            // is deliberately never touched here: an attack's orientation commits at spawn (the same
+            // "facing deliberately does not track" rule SweepSystem's owner-anchor follows), so this
+            // changes WHERE a hitbox samples from, never whether it can be re-aimed mid-swing. A
+            // hitbox spawned with TrackOwner false — every pre-CR4 call site, and every AoE-on-impact
+            // explosion — is never touched here, even when Poses is wired.
+            if (hitbox.TrackOwner && Poses is not null && Poses(hitbox.OwnerId, out var bx, out var by))
+            {
+                hitbox.WorldX = bx;
+                hitbox.WorldY = by;
             }
 
             foreach (var hurtbox in _hurtboxOrder)
