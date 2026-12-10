@@ -2,10 +2,28 @@
   "metadata": {
     "version": "1.0",
     "created": "2026-10-13",
+    "revised": "2026-12-08",
     "purpose": "SYSTEM CONFIGURATION, not game content. The layered outfits of the helmet slot: each outfit names which shared archetypes of gear-layers.json cover which body regions at its weight, with placement keys only; the archetypes own the geometry, the idioms own every edge and module, material owns colour. Outfits only: no archetype is defined here (D171). See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md sections 3.8.9 and 3.8.18.",
-    "status": "Scaffold (task AR0): the slot is claimed and has no outfit yet, so it draws the revision-3 kit."
+    "status": "S2.LANE-C (PLAN_DELTA rev 3, 'From AW-HEAD'): the light template added beside D3b's heavy one, so the layered path now reaches both weights the head slot's own shipped item (steel_helm, heavy) and any future light-weight head item draw from. The medium and robes weights stay unclaimed and still draw the legacy kit (D171: an outfit names only the weights it wears)."
   },
   "outfits": {
-    "helmet": {}
+    "helmet": {
+      "light": {
+        "baseMaterial": "item", "idiom": "light",
+        "wear": [
+          { "asset": "soft.cap" }
+        ],
+        "_": "S2.LANE-C ('From AW-HEAD': 'the light and the heavy head template on the base suit, colour roles bound to material categories, tier through finish'). soft.cap is gear-layers.json's own light head archetype (kind headShell, stratum soft, cover crown/brow/temple/occiput, its own bill child already rooted by W6/AR-data-2) - the soft stratum's one headShell row, so it needs no shoulder guard or neck mail the way the heavy helm's panoply does (PROPOSAL rev 2 3.3's thin method: a light template is genuinely thinner, not the heavy one with its plates swapped for leather). idiom 'light' matches the soft stratum's own idiom map (leather -> light, gear-layers.json strata.soft.idiom) and soft.cap's hardcoded material 'leather', so a light head item (none shipped yet; steel_helm is heavy) resolves colour roles bound to its own recipe's material category (section 3 of PLAN_DELTA) the moment one exists -- no code change, a future permutation (VAS 2.1)."
+      },
+      "heavy": {
+        "baseMaterial": "item", "idiom": "plate",
+        "wear": [
+          { "asset": "rigid.helm" },
+          { "asset": "mail.standard" },
+          { "asset": "mail.aventail", "hanger": "mail.standard:edge.lower" }
+        ],
+        "_": "D3b's one helm template (Done-when: 'the shell at R+0.010-0.015 relative to the head; the neck guard as a hang cascade from the collar host; the crest as a plate or as paint; its connectors'). rigid.helm is the thin bucket shell (R+0.010-0.015, its own row's comment). mail.standard IS the collar host Done-when names (its own archetype comment: 'a stand collar over the camail's gorget and the throat'), a shell on the neck - a LOFT part, where every proven hanger target in gear-layers.json already stands (rigid.fauld, cop.shoulder.X, trim.belt); mail.aventail is the neck guard, worn by overriding its hanger to mail.standard's own lower rim (D171: a wear row's placement-key override, exactly the pattern mail.aventail's own archetype comment documents, 'named by the call that wears it') - a hang cascade from the collar host, never a second shell stacked on the head. A hang's hanger on rigid.helm itself (a headShell, a BLOB host) was tried first and is NOT this row's fix: StrataPlacer's station and TClear machinery read every hanger's (part, s) as a LOFT canonical coordinate, and a blob's own coverage cells carry no such coordinate, which crashed the build (an Infinity written to JSON) rather than giving a notice - a pre-existing gap in hang-on-blob hosting outside this row's files (StrataPlacer.cs), not fixed here; the collar host sidesteps it by hanging from the SAME kind of loft-hosted edge every other hang in the file already proves. The crest is idiom 'plate's paint rung, never a geometry child (the thin method: colour and film, not bulk). Its connectors are the finishing pass's own (InterLayerAo, the W10/LANE-A smoothing already landed), not a row here."
+      }
+    }
   }
 }

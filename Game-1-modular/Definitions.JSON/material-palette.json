@@ -91,8 +91,8 @@
     "plaque":         { "class": "accent" }
   },
   "swatches": {
-    "cloth.black":  { "hex": "#17151A", "mat": "matte" },
-    "leather.dark": { "hex": "#2E2119", "mat": "vinyl" }
+    "cloth.black":  { "hex": "#17151A", "mat": "matte", "family": "cloth" },
+    "leather.dark": { "hex": "#2E2119", "mat": "vinyl", "family": "leather" }
   },
   "plyStep": 0.06,
   "fittingMetals": ["bronze", "steel", "iron", "copper"],

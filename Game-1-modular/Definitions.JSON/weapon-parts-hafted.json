@@ -186,9 +186,9 @@
       "elaboration": 1
     },
     "sheath.edgeCover": {
-      "why": "D184 and spec 3.9.7.3: the axe's holster piece, a leather sleeve over the bit DERIVED from the placed bit loft (the over law, request H4-1): its own centreline and every station plus 0.004, no end and nothing past the edge, so it fits plain, broad and lunate alike with no number of its own. Shown only while the item is holstered (weapon-parts-shared.json pieces).",
+      "why": "D184 and spec 3.9.7.3: the axe's holster piece, a leather sleeve over the bit DERIVED from the placed bit loft (the over law, request H4-1): its own centreline and every station plus 0.004, no end and nothing past the edge, so it fits plain, broad and lunate alike with no number of its own. Shown only while the item is holstered (weapon-parts-shared.json pieces). Request H9a-2: the bit tapers to a near-zero half thickness at its edge, so the uniform 0.004 clearance there blows the sleeve's free end up to a blunt round cap (worst end/max section 0.638-0.835 against G7's 0.6 cap). endClearance keeps only a quarter of the offset at that last station, so the sleeve's own end tapers down with the bit's edge instead of against it.",
       "consumes": "point.headSeat", "seat": 0,
-      "over": { "slot": "bit", "offset": 0.004, "past": 0 },
+      "over": { "slot": "bit", "offset": 0.004, "past": 0, "endClearance": 0.25 },
       "publishes": [], "anchors": {},
       "parts": [ { "id": "body", "kind": "loft", "caps": ["flat", "round"], "ref": [0, 1, 0] } ],
       "elaboration": 1

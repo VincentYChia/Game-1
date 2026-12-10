@@ -169,13 +169,20 @@ public sealed class HeldSword1hBuildTests(ITestOutputHelper output)
     /// <summary>G9's scales, fixed before measuring: near at 400 px per tile, eye8 at 120 (H9a's G6 rule).</summary>
     public static readonly (string Name, double Ppt)[] Scales = [("near", 400), ("eye8", 120)];
 
-    /// <summary>G9's cap: T4's area at most this times T1's, times the tier's length row.</summary>
+    /// <summary>
+    /// G9's cap: T4's area at most this times T1's, FLAT (checkpoint B's B4, owner-approved 2026-11-28: "the flat
+    /// 1.03, read at near and eye8, for every class", over the "1.03 x the tier length row" reading P1-2-2 also
+    /// offered). Request H6r-5: this was the one of the three area-cap copies (here, H9a's and H9b's G6) MOD-H's own
+    /// Files hold; H9a's and H9b's own Visual test files are not (request MOD-H-5 asks for a supplement so all three
+    /// read one rule). Tier is quality, not bulk: a T4 must give back what its length takes (a slimmer section, a
+    /// thinner guard), as the longsword's own guard already does (CP-B measured 0.969 near, 0.991 eye8 under this
+    /// same flat reading).
+    /// </summary>
     public const double AreaCap = 1.03;
 
     [Fact]
     public void TierIsFinishNotBulkOnTheLongsword()
     {
-        var gain = TierQuality.Number("length", 4, HeldBuildKit.Details) / TierQuality.Number("length", 1, HeldBuildKit.Details);
         var breaches = new List<string>();
         var m1 = Build(HeldFixtureKit.Compose(Key("longsword", 1), HeldBuildKit.Weapons), HeldBuildKit.Weapons);
         foreach (var (label, cat) in new[] { ("candidate 1 (lunate)", HeldBuildKit.Weapons), ("candidate 2 (swept, waisted)", Candidate2.Value) })
@@ -186,9 +193,9 @@ public sealed class HeldSword1hBuildTests(ITestOutputHelper output)
                 var a1 = HeldMask.Measure(HeldMask.Open2x2(HeldMask.Raster(m1.Lod0.Core, ppt)), ppt);
                 var a4 = HeldMask.Measure(HeldMask.Open2x2(HeldMask.Raster(m4.Lod0.Core, ppt)), ppt);
                 var raw = a4.Area / a1.Area;
-                var cap = AreaCap * gain;
+                var cap = AreaCap;
                 output.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                    $"[h6] G9 longsword {label} {name}: area T1 {a1.Area:0.00000} T4 {a4.Area:0.00000}, T4/T1 {raw:0.000} (cap {AreaCap} x length row {gain:0.000} = {cap:0.000}){(raw <= cap ? "" : " BREACH")}; along {a1.Along:0.000}->{a4.Along:0.000} perp {a1.Perp:0.000}->{a4.Perp:0.000}"));
+                    $"[h6] G9 longsword {label} {name}: area T1 {a1.Area:0.00000} T4 {a4.Area:0.00000}, T4/T1 {raw:0.000} (flat cap {cap:0.000}){(raw <= cap ? "" : " BREACH")}; along {a1.Along:0.000}->{a4.Along:0.000} perp {a1.Perp:0.000}->{a4.Perp:0.000}"));
                 if (!(a1.Area > 0) || raw > cap + 1e-9) breaches.Add($"{label} {name}: {raw:0.000}");
             }
         }

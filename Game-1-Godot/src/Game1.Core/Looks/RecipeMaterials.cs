@@ -340,14 +340,61 @@ public sealed class RecipeMaterials
         return Material(def, tags, 0, "field", who, notices);
     }
 
-    /// <summary>The input with its palette row; a material with no row, or a row whose swatch is not a palette key, draws
-    /// the marked 'unknown' (D21) with one notice, never a borrowed colour.</summary>
+    /// <summary>The input with its palette row; a material with no row, or a row whose swatch is not a palette key,
+    /// draws a DERIVED swatch from its category/tier (<see cref="DerivedSwatchFor"/>, request MOD-4-2) with one
+    /// notice, or — when the category gives it no usable derived role either (and only then) — the marked 'unknown'
+    /// (D21), never a silently borrowed colour.</summary>
     private ItemMaterial Material(MaterialDefinition def, IReadOnlyList<string> tags, double qty, string? role, string who, List<string> notices)
     {
         if (_config.Rows.TryGetValue(def.MaterialId, out var row) && _palette.Materials.ContainsKey(row.Swatch))
             return new ItemMaterial(def.MaterialId, def.Category, def.Tier, tags, qty, role, row.Swatch, row.Finish, row.Tarnish);
+
+        // MOD-F (2026-12-09), request MOD-4-2 (S2.MOD-4's own finding: "a material with NO row ... draws the literal
+        // 'unknown'/miss colour today, never a derived look"): section 3's contract ("the recipe inputs, through each
+        // material's category, tier and tags ... the colour roles") still applies to a material the content author
+        // never gave a recipeMaterials row — an invented item's own placed material, or a future hand-authored one no
+        // one has keyed in yet. Two rungs, in order, before the miss:
+        //   1. the ROLE its category/tags already route to (RoleOfMaterial, read by the caller) names a LITERAL
+        //      swatch in the derived colourway's own role table (wood -> haft -> wood_dark, stone -> stone -> bone,
+        //      elemental -> gem/emitter -> crystal, a monster_drop leather tag -> strap -> leather): these roles are
+        //      never `$material`/`$fitting` tokens (there is no item material to substitute here, that is exactly
+        //      what is missing), so only a literal `Materials` key counts;
+        //   2. else the material's own TIER default (the SAME rule an item with no recipe at all gets): a `metal`-
+        //      routed ore or ingot with no row reads as its tier's representative metal, never a miss.
+        // Either way: ONE notice, never silent, and never a colour the material's own category/tier did not earn.
+        if (DerivedSwatchFor(role) is { } derived)
+        {
+            notices.Add($"[looks] {who}: material '{def.MaterialId}' has no recipeMaterials row; derived from its category (role '{role}') as '{derived}'");
+            return new ItemMaterial(def.MaterialId, def.Category, def.Tier, tags, qty, role, derived, row?.Finish ?? "matte",
+                                    row?.Tarnish ?? _palette.Materials[derived].Hex);
+        }
+        var (_, tierId, tierSwatch) = TierDefault(_config, _palette, def.Tier);
+        if (tierSwatch != "unknown")
+        {
+            notices.Add($"[looks] {who}: material '{def.MaterialId}' has no recipeMaterials row; derived from its tier {def.Tier.ToString(CultureInfo.InvariantCulture)} as '{tierId}' ('{tierSwatch}')");
+            return new ItemMaterial(def.MaterialId, def.Category, def.Tier, tags, qty, role, tierSwatch, row?.Finish ?? "matte",
+                                    row?.Tarnish ?? _palette.Materials[tierSwatch].Hex);
+        }
+
         notices.Add($"[looks] {who}: material '{def.MaterialId}' has no usable recipeMaterials row; drawn as 'unknown'");
         return new ItemMaterial(def.MaterialId, def.Category, def.Tier, tags, qty, role, "unknown", row?.Finish ?? "matte",
                                 row?.Tarnish ?? _palette.Flair.Miss);
+    }
+
+    /// <summary>The derived colourway's own literal fallback for <paramref name="role"/> (request MOD-4-2): null for
+    /// no role, an unresolved role, or a role whose source is the `$material`/`$fitting` TOKEN (there is no item
+    /// material to substitute in this exact fallback — that absence is why this method is being asked at all), or a
+    /// token that happens to name something outside <see cref="MaterialPaletteConfig.Materials"/> (the separate,
+    /// role-only <c>Swatches</c> table, e.g. `cloth.black`/`leather.dark`, is not a valid <see cref="ItemMaterial.Swatch"/>
+    /// value anywhere else this type is used, so this fallback never reaches into it).</summary>
+    private string? DerivedSwatchFor(string? role)
+    {
+        if (role is null) return null;
+        if (!_palette.Colourways.TryGetValue(MaterialPaletteConfig.DerivedColourway, out var derived)) return null;
+        if (!derived.Roles.TryGetValue(role, out var source)) return null;
+        var candidate = source.Material;
+        return candidate is not null
+            && candidate != MaterialPaletteConfig.MaterialToken && candidate != MaterialPaletteConfig.FittingToken
+            && _palette.Materials.ContainsKey(candidate) ? candidate : null;
     }
 }

@@ -19,11 +19,19 @@ public sealed record MaterialSwatch(string Hex, string Mat)
 
     /// <summary>
     /// F9: the surface FAMILY a FIXED palette role (<see cref="MaterialPaletteConfig.Fixed"/>: thread, the furs) carries
-    /// when nothing material-of-role's chain can name one (a fixed colour has no material to look a family up by).
-    /// Null for a <see cref="MaterialPaletteConfig.Materials"/> or <see cref="MaterialPaletteConfig.Swatches"/> row (a
-    /// real material's family comes from its own <c>byMaterial</c> row, F7m), so the one column means one thing: the
-    /// held bake's <c>FamilyOfKey</c> reads it instead of a hand list of fixed-role words (audit MOD-A: "a word list
-    /// that must be kept in step with the fixed table by hand" is the kind of copy this row closes).
+    /// when nothing material-of-role's chain can name one (a fixed colour has no material to look a family up by). Null
+    /// for a <see cref="MaterialPaletteConfig.Materials"/> row (a real material's family comes from its own
+    /// <c>byMaterial</c> row, F7m), so the held bake's <c>FamilyOfKey</c> reads it instead of a hand list of fixed-role
+    /// words (audit MOD-A: "a word list that must be kept in step with the fixed table by hand" is the kind of copy
+    /// this row closes).
+    ///
+    /// REQUEST IT7-5 / IT8d-5 ITEM 1 (2026-11-27/28): optional on a <see cref="MaterialPaletteConfig.Swatches"/> row
+    /// too, for the same reason: a SWATCH-sourced colour role (the derived colourway's <c>cord</c> and <c>tie</c>, a
+    /// dark lacing) carries no material either, so <c>FamilyOfKey</c> drew it as the shader's unknown-family MISS
+    /// magenta, silently - a class that used one before the vessel's (IT8d) was never seen. It is optional (a swatch
+    /// with none still reads "", today's behaviour) rather than derived from the swatch's own <c>Mat</c> shading class
+    /// (vinyl, matte, ...), because that class is a FINISH word, not a family one, and a future metal swatch sharing a
+    /// finish with a cloth one would otherwise mis-derive.
     /// </summary>
     public string? Family { get; init; }
 }
@@ -878,8 +886,13 @@ public sealed class MaterialPaletteConfig
         var swatches = r.Field(root, "swatches", "", () => d().Swatches, (n, p) => r.Map(n, p, (e, ep) =>
         {
             var o = r.Obj(e, ep);
-            r.OnlyKnown(o, ep, "hex", "mat");
-            return new MaterialSwatch(r.Hex(r.Required(o, "hex", ep), ep + ".hex"), r.Str(r.Required(o, "mat", ep), ep + ".mat"));
+            r.OnlyKnown(o, ep, "hex", "mat", "family");
+            return new MaterialSwatch(r.Hex(r.Required(o, "hex", ep), ep + ".hex"), r.Str(r.Required(o, "mat", ep), ep + ".mat"))
+            {
+                // Request IT7-5 / IT8d-5 item 1: optional, read by the held bake's FamilyOfKey for a swatch-sourced
+                // colour role that carries no material (cord, tie).
+                Family = o["family"] is { } fam ? r.Str(fam, ep + ".family") : null,
+            };
         }));
         var plyStep = r.Field(root, "plyStep", "", () => d().PlyStep, r.Num);
         var fittingMetals = r.Field(root, "fittingMetals", "", () => d().FittingMetals, r.StrList);

@@ -996,7 +996,18 @@ public static partial class HeldGrammar
                 // a floor, 'none' (index 0 of every ladder) never removed anything, and the class, with no box for the
                 // slot, said "no box; nothing drawn" once per slot per composition. A trait's kind claim and the T4
                 // signature (steps 1-2) still win: they are explicit rows for this slot.
-                if (fk == NoKind) return (NoKind, "form " + _form.Id);
+                //
+                // PRECEDENCE over a FLOOR TRAIT ROW (request H6r-3, H6c-3): a form's 'none' beats a floor row for the
+                // same slot, by the same reason as above (the form says what the subtype carries); the drop is never
+                // silent (VAS R9), so a loud notice names the floor row it took the slot from. No shipped row meets
+                // this (bladed's only floor row, 'fast' on 'fuller', is never named 'none' by a form), so nothing
+                // shipped prints the new line.
+                if (fk == NoKind)
+                {
+                    foreach (var row in traitRows.Where(r => r.Slot == slot && r.Form == TraitRowForm.Kind && r.Mode == FloorMode))
+                        _notices.Add($"[looks] {key.Family}: form '{_form.Id}' names '{slot}: none', dropping floor trait '{row.Tag}' (kind '{row.Kind}') for that slot");
+                    return (NoKind, "form " + _form.Id);
+                }
                 var fi = LadderIndex(slot, fk);
                 if (fi < 0) { baseKind = fk; cause = "form " + _form.Id; }
                 else if (fi > LadderIndex(slot, baseKind)) { baseKind = fk; cause = "form " + _form.Id; }
@@ -1154,9 +1165,15 @@ public static partial class HeldGrammar
             // covered loft's (a T1 blank's 2.6 is boxier than an ellipse) and never below an ellipse's.
             var superN = Math.Max(2.0, coveredN);
             var off = law.Offset;
+            // Request H9a-2: the last station alone (CBS's profile interpolant is linear in the offset between
+            // breakpoints, so ramping only the final one is already "linear from the last full station") takes
+            // EndClearance's fraction of the offset, so a covering kind over a loft that tapers to a thin terminal
+            // (an axe bit's edge) ends in a sleeve that tapers with it instead of blowing the edge up to the full
+            // clearance. Null (no row asks for it) keeps every station at the full offset, byte-equal.
+            var endOff = off * (law.EndClearance ?? 1.0);
             var body = (JsonObject)row.Parts[0].DeepClone();
             body["ctrl"] = new JsonArray(ctrl.Select(c => (JsonNode)Vec(c[0], c[1], c[2])).ToArray());
-            body["prof"] = new JsonArray(prof.Select(st => (JsonNode)Vec(st.S, st.A + off, st.B + off)).ToArray());
+            body["prof"] = new JsonArray(prof.Select((st, i) => (JsonNode)Vec(st.S, st.A + (i == prof.Count - 1 ? endOff : off), st.B + (i == prof.Count - 1 ? endOff : off))).ToArray());
             body["superN"] = Round(superN);
             // The covered loft's last station and its cap, which both the end (EndOver) and a sleeve's own reach read.
             var (aT, bT) = (prof[^1].A, prof[^1].B);
@@ -1168,7 +1185,7 @@ public static partial class HeldGrammar
             double endCap;
             if (law.HasEnd)
             {
-                if (EndOver(slot, kind, row, law, ctrl, aT, bT, off, superN, coveredCap) is not { } end) return null;
+                if (EndOver(slot, kind, row, law, ctrl, aT, bT, endOff, superN, coveredCap) is not { } end) return null;
                 parts.Add(end.Part);
                 line.Add(end.Tip);
                 endCap = end.Cap;
@@ -1176,8 +1193,9 @@ public static partial class HeldGrammar
             else
             {
                 // The sleeve's own cap past its last station (its row's caps, at the clearance's section): the covered
-                // cap plus the clearance for a round or point cap, nothing for a flat one.
-                endCap = (string?)(body["caps"] as JsonArray)?[1] == "flat" ? 0.0 : Math.Min(aT + off, bT + off);
+                // cap plus the clearance for a round or point cap, nothing for a flat one. EndClearance's fraction
+                // (H9a-2), not the full offset, so a tapering free end tapers the sleeve's cap with it.
+                endCap = (string?)(body["caps"] as JsonArray)?[1] == "flat" ? 0.0 : Math.Min(aT + endOff, bT + endOff);
             }
             var swatch = SurfaceOf(slot);
             foreach (var p in parts) p["swatch"] = swatch;
@@ -2244,14 +2262,19 @@ public static partial class HeldGrammar
 
     /// <summary>Whether a chassis file's rows can name <paramref name="kind"/> in <paramref name="slot"/>: the chassis's
     /// default ladder at that slot, a class's ladder departure or signature part in that slot, a form's kind for that
-    /// slot (latent forms included), or a trait row's kind on that slot. These are every place the composer reads a kind
-    /// word from (<see cref="Compose"/>'s steps 1-4), so a kind no row names there can never be placed there.</summary>
+    /// slot (latent forms included), a trait row's kind on that slot, or a prop's kind on that slot. These are every
+    /// place the composer reads a kind word from (<see cref="Compose"/>'s steps 1-4; <see cref="KindOf"/> reads a prop's
+    /// kinds FIRST), so a kind no row names there can never be placed there. Request H6r-2: this list was a hand copy
+    /// that omitted the prop branch, so a shared kind only a prop named went unjudged by <see cref="SharedKindsIn"/>
+    /// (its seat, anchors, bindings and mount order never linted); no shipped row meets it today (every parts file has 0
+    /// props), so nothing shipped moves.</summary>
     internal static bool SlotNames(ChassisRow ch, WeaponPartsFile f, string slot, string kind)
         => (ch.Ladder.TryGetValue(slot, out var rungs) && rungs.Contains(kind, StringComparer.Ordinal))
            || f.Classes.Any(c => (c.Ladder.TryGetValue(slot, out var dep) && dep.Values.Contains(kind, StringComparer.Ordinal))
                                  || c.Signature.SelectMany(s => s.Parts).Any(p => p.Slot == slot && p.Kind == kind))
            || f.Forms.Concat(f.LatentForms).Any(m => m.Kinds.TryGetValue(slot, out var w) && w == kind)
-           || f.Traits.Any(t => t.Slot == slot && t.Kind == kind);
+           || f.Traits.Any(t => t.Slot == slot && t.Kind == kind)
+           || f.Props.Any(pr => pr.Kinds.TryGetValue(slot, out var pk) && pk == kind);
 
     private static void LintClass(WeaponModelsCatalog cat, ChassisRow ch, WeaponPartsFile f, HeldClassRow c, IReadOnlyList<HeldKindRow> kinds, List<string> e)
     {

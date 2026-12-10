@@ -34,7 +34,7 @@
       },
       "ladder": {},
       "signature": ["guard.lunate"],
-      "surfaces": { "grip": "grip", "guard": "trim", "blank": "body", "ricasso": "body", "pommel": "trim", "sheath": { "of": ["leather", "haft"] } }
+      "surfaces": { "grip": "grip", "guard": "accentMetal", "blank": "body", "ricasso": "body", "pommel": "accentMetal", "sheath": { "of": ["leather", "haft"] } }
     },
     "dagger": {
       "_why": "H9a: the dagger archetype (WeaponClass: subtype dagger). sword_1h's kinds at the dagger's boxes (the 0.29 blank of revision 3's step-1 dagger, a 0.11 guard span, a 0.044 pommel, spec 3.9.7.2's 0.095 grip); one hand, no two-hand row. The T2 quillons are the chassis ladder's own cell (spec: 'guard T2 quillons'), so the class spends no departure; its signature is the recurved kukri blank, and its cartouche is the smaller 0.012 (spec 3.9.12.2's class override). The item's own tags pick its traits (fast, precision) by the chassis's trait rows.",
@@ -49,7 +49,7 @@
       "ladder": {},
       "signature": ["blank.recurve"],
       "cartouche": { "R": 0.012 },
-      "surfaces": { "grip": "grip", "guard": "trim", "blank": "body", "ricasso": "body", "pommel": "trim", "sheath": { "of": ["leather", "haft"] } }
+      "surfaces": { "grip": "grip", "guard": "accentMetal", "blank": "body", "ricasso": "body", "pommel": "accentMetal", "sheath": { "of": ["leather", "haft"] } }
     },
     "sickle": {
       "_why": "H9a: the sickle archetype (a tool: gear-looks.json toolSubtypes sickle). Its form sets the hooked blank at every tier and takes no scabbard (a tool is swapped in, never holstered). The grip is the 0.155 handle, its top at the chassis's root rule; the guard stays a small bar collar at every tier (two departure cells, so the quillons of the default ladder never grow on a tool), and the pommel is a small butt knob (the shared pommel ladder: the roll and the T4 setting the chassis binds need its anchors). T4 is spec 3.9.7.2's call signature: the shared serration, on the hook's inner (cutting, concave: edge.blade.R, checked on a near crop) edge only, over its working middle (s 0.50-0.85: relief teeth are area, so the run is kept to the part of the edge that cuts); the third departure cell keeps the T3 faceted knob at T4, because a crown of points on a 0.04 knob is a tool's bulk, not its finish.",
@@ -63,7 +63,7 @@
       },
       "ladder": { "guard": { "2": "bar", "3": "bar" }, "pommel": { "4": "polygonal" } },
       "signature": [ { "slot": "edge", "call": { "m": "w.serration", "variant": "teeth", "at": "edge.blade.R", "params": { "s": [0.5, 0.85] } } } ],
-      "surfaces": { "grip": "grip", "guard": "trim", "blank": "body", "ricasso": "body", "pommel": "trim" }
+      "surfaces": { "grip": "grip", "guard": "accentMetal", "blank": "body", "ricasso": "body", "pommel": "accentMetal" }
     }
   },
   "forms": {
@@ -75,7 +75,10 @@
     "sickle":     { "class": "sickle",   "factor": 1.00, "kinds": { "blank": "sickle", "sheath": "none" },
                     "_why": "H9a: the hook is the form's kind at every tier (absent from the blank ladder, so it replaces the base); 'none' takes the scabbard off a tool, which is swapped in, never holstered." }
   },
-  "latentForms": {},
+  "latentForms": {
+    "rapier": { "class": "sword_1h", "factor": 1.04, "kinds": { "guard": "cup" },
+                "_why": "MOD-4 (PLAN_DELTA row MOD-4, 'a new guard family and a rapier form', PLAN H8): sword_1h's own blank, grip and pommel ladder at the rapier's own factor (a hair longer and thinner than the standard sword, the thrusting form's read); the one new row is the guard, 'guard.cup' absent from the chassis's own guard ladder (bar/quillons/quillons.recurved/@signature), so the floor rule (HeldGrammar.KindOf step 4) would replace the base at every tier it is reached (T1-T3; T4 keeps sword_1h's own shared signature, guard.lunate or the swept/waisted pair, as every other sword_1h form already does, since a class's T4 signature wins over any form's floor on a slot it touches - HeldGrammar.KindOf step 2 runs before step 4). LATENT, not live (request MOD-4-1): FormOf/FormsWithNoWord only scan 'forms', so a latent row is real, reviewable data that composes and lints exactly as a live one (HeldArchetypesMod4Tests, this row's own composer tests, call it by id through FormById/HeldGrammar.Compose directly) but never reaches an item, so it adds no entry T61's word-coverage checks (HeldGrammarTests.EveryWordHasAForm, EveryWordHasAFormIsRedOnItsFixtures, H9a's and H9b's EveryWordOfTheseClassesHasOneForm) must hold with no form left unswung. Promoting it to 'forms' needs exactly one line outside this row's files, Combat/WeaponClass.WordMap['rapier'] = 'sword_1h' (request MOD-4-1), after which gear-looks.json's own routes.synonyms row (already in place) reaches it with no further content change." }
+  },
   "traits": {
     "precision": [ { "slot": "point", "kind": "needle" } ],
     "fast":      [ { "slot": "blank", "scale": { "W": 0.88 } }, { "slot": "fuller", "kind": "single", "mode": "floor" } ],
@@ -150,6 +153,16 @@
                    "prof": [[0, 0.2, 0.024], [0.4, 0.18, 0.021], [0.8, 0.15, 0.018], [1, 0.14, 0.017]], "caps": ["flat", "flat"], "superN": 2.2 } ],
       "terminals": { "part": "arms", "ladder": [{}, {"prof": [[0, 0.3, 0.04], [0.025, 0.3, 0.04], [0.06, 0.24, 0.03], [0.2, 0.3, 0.04], [0.33, 0.38, 0.05], [0.39, 0.4, 0.054], [0.45, 0.38, 0.05], [0.6, 0.32, 0.042], [0.8, 0.28, 0.036], [0.94, 0.24, 0.03], [0.975, 0.3, 0.04], [1, 0.3, 0.04]]}, {"prof": [[0, 0.3, 0.04], [0.025, 0.3, 0.04], [0.06, 0.24, 0.03], [0.2, 0.3, 0.04], [0.33, 0.38, 0.05], [0.39, 0.4, 0.054], [0.45, 0.38, 0.05], [0.6, 0.32, 0.042], [0.8, 0.28, 0.036], [0.94, 0.24, 0.03], [0.975, 0.3, 0.04], [1, 0.3, 0.04]], "superN": 4.0}] },
       "elaboration": 4
+    },
+    "guard.cup": {
+      "why": "MOD-4 (the rapier's own guard family, PLAN H8): a shallow dish shields the knuckles, with two short quillons either side so the kind still publishes both quillon points (T96: the finial still carries up at T2+) and the same face.root/face.guard anchors every other guard kind does, so blank.taper, the wrap and the fitting.end kit seat on it with no builder change. Elaboration, not escalation: this one kind is the rapier's guard at EVERY tier (the form floor, never a chassis ladder cell), so tier reads here exactly as it does on every other kind: the bevel law's crisper edge and the tier's finish, never a bigger dish. Bevels follow the tier law (bevelLaw 1: 0.45 of the thinnest half at T1 to 0.15 at T4, HeldGrammar.ScalePart) on the dish; the quillons are a plain loft, tapering already (G7's own terminal rule).",
+      "consumes": "point.hilt", "seat": 0.004,
+      "publishes": ["face.root", "point.quillon.L", "point.quillon.R", "face.guard.+", "face.guard.-"],
+      "anchors": { "face.root": [0.5, 0, 0], "point.quillon.L": [0.3, 0, -0.5], "point.quillon.R": [0.3, 0, 0.5], "face.guard.+": [0, 0.5, 0], "face.guard.-": [0, -0.5, 0] },
+      "parts": [ { "id": "dish", "kind": "blob", "center": [0.1, 0, 0], "radii": [0.3, 0.6, 0.6] },
+                 { "id": "quillon.R", "kind": "loft", "ctrl": [[0.5, 0, 0], [0.9, 0, 0.45]], "prof": [[0, 0.14, 0.14], [1, 0.10, 0.10]], "caps": ["flat", "flat"] },
+                 { "id": "quillon.L", "kind": "loft", "ctrl": [[0.5, 0, 0], [0.9, 0, -0.45]], "prof": [[0, 0.14, 0.14], [1, 0.10, 0.10]], "caps": ["flat", "flat"] } ],
+      "elaboration": 1
     },
     "blank.taper": {
       "why": "One loft. 'prof' is [s, a, b]: a the half thickness (x T), b the half width (x W) up to the point. The composer rewrites a by the thickness law (w.rootThick, w.distal), the stations from the point start by the point law (w.pointStart, w.tipWidth) and the section by w.superN: the tier never lives in a kind.",

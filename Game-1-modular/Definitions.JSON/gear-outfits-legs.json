@@ -3,10 +3,48 @@
     "version": "1.0",
     "created": "2026-10-13",
     "purpose": "SYSTEM CONFIGURATION, not game content. The layered outfits of the leggings and boots slots: each outfit names which shared archetypes of gear-layers.json cover which body regions at its weight, with placement keys only; the archetypes own the geometry, the idioms own every edge and module, material owns colour. Outfits only: no archetype is defined here (D171). See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md sections 3.8.9 and 3.8.18.",
-    "status": "Scaffold (task AR0): the slot is claimed and has no outfit yet, so it draws the revision-3 kit."
+    "revised": "2026-12-08",
+    "status": "S2.LANE-C (PLAN_DELTA rev 3, 'From AW-LEGS' and 'From AW-FEET'): the slot's first real content, a light and a heavy template for both leggings (AW-LEGS) and boots (AW-FEET; there is no separate gear-outfits-feet.json on disk - the feet slot's outfits already live here, beside leggings, D171's 'the layered outfits of the leggings AND BOOTS slots' in this file's own purpose line above). AR0's scaffold claimed both slots with no rows, so every legging and boot drew the revision-3 (legacy) kit; this row is the layered path's first of each, so GearPath=Layered now reaches steel_leggings (heavy) and iron_boots (light). The medium and robes weights stay unclaimed and still draw the legacy kit (D171)."
   },
   "outfits": {
-    "leggings": {},
-    "boots": {}
+    "leggings": {
+      "light": {
+        "baseMaterial": "item", "idiom": "cloth",
+        "wear": [
+          { "asset": "soft.hose.X" }
+        ],
+        "_": "S2.LANE-C ('From AW-LEGS': 'as AW-HEAD', the light template for a future light-weight legs item; no shipped item wears it yet, steel_leggings is heavy). soft.hose.X (byWeight light: material cloth, delta 0.2026r, cover part:leg.X:0.00-0.88) is the soft stratum's one leg shell; idiom 'cloth' (not 'light') because this row's own material is cloth, not leather (gear-layers.json strata.soft.idiom: leather -> light, cloth -> cloth, matching this archetype's truthful read, section 3: the look is read from the asset's own resolved material, never forced to match a sibling slot's idiom choice)."
+      },
+      "heavy": {
+        "baseMaterial": "item", "idiom": "plate",
+        "wear": [
+          { "asset": "soft.hose.X" },
+          { "asset": "mail.chausses.X" },
+          { "asset": "rigid.cuisse.X" },
+          { "asset": "cop.knee.X" },
+          { "asset": "rigid.greave.X" }
+        ],
+        "_": "S2.LANE-C ('From AW-LEGS': 'steel_leggings resolves from its JSON alone'; AW-HEAD's own pattern, 'heavy puts mail as a layer under the plate', held for legs the same way chest.heavy and boots.heavy below hold it; spec section 3.8.18.5's 'leggings heavy' row literally). soft.hose.X (byWeight heavy: material cloth, delta 0.2026r, cover part:leg.X:0.00-0.88) is 3.8.18.5's own 'arming hose' and 3.8.18.6's 'arming hose' - the soft stratum base, same role chest.heavy's soft.arming plays, worn under the mail the same way. mail.chausses.X (shell, delta 0.14472r, cover part:leg.X:0.00-0.88, its own comment: 'the leg's whole mail layer under the cuisse, the knee cop and the greave... masked under them, D117, so it shows at the knee pit and the inner thigh because the plates stop short') is the mail under the plate - soft.hose.X and mail.chausses.X share the same cover but different strata (soft vs mail), so T44's same-stratum ply rule does not apply between them. rigid.cuisse.X (patch, cover thigh.X, delta 0.17366r, no byWeight) is the thigh plate; cop.knee.X (byWeight heavy: material item, crown 0.57887r) the knee cop; rigid.greave.X (byWeight heavy: material item, delta 0.14472r, cover shin.X) the shin plate - the classic cuisse+knee-cop+greave ladder over mail, matching steel_leggings' own narrative ('steel plate leggings with articulated joints') and 3.8.18.6's own look ('arming hose, steel mail at the knee pits, cuisses with a rolled rim, knee cops, greaves')."
+      }
+    },
+    "boots": {
+      "light": {
+        "baseMaterial": "item", "idiom": "light",
+        "wear": [
+          { "asset": "soft.boot.X" },
+          { "asset": "cop.toe.X" }
+        ],
+        "_": "S2.LANE-C ('From AW-FEET': 'iron_boots resolves from its JSON alone'). soft.boot.X (byWeight light: material leather, delta 0.52174r, coverAdd part:leg.X:0.74-0.90) is the boot shell; cop.toe.X (byWeight light: material item, crown 0.52174r, the archetype's own comment names this item directly - 'the light row is the item's metal (iron_boots keeps iron toe caps, D18)') is the toe cap, matching iron_boots' own narrative ('reinforced leather boots with iron caps') and recipe (iron_ingot 2, wolf_pelt 2 - mostly leather by material weight, with the iron as the small toe-cap accent cop.toe.X's own 'item' material resolves through section 3's recipe-material chain, not the outfit's overall 'light' idiom - the same split chest.heavy's cop.shoulder.X and legs.heavy's cop.knee.X already draw on, one archetype reading its own material truthfully regardless of its outfit's dominant idiom)."
+      },
+      "heavy": {
+        "baseMaterial": "item", "idiom": "plate",
+        "wear": [
+          { "asset": "soft.boot.X" },
+          { "asset": "rigid.sabaton.X" },
+          { "asset": "cop.toe.X" }
+        ],
+        "_": "S2.LANE-C ('From AW-FEET': 'as AW-HEAD', the heavy template for a future heavy-weight feet item; no shipped item wears it yet, iron_boots is light). soft.boot.X (byWeight heavy: material leather, delta 0.52174r) is the same leather boot base the light template wears, built outward in thin layers (PROPOSAL rev 2's own method) rather than swapped for a different base; rigid.sabaton.X (lames, span [foot.X,0,1,-90,90], flare 0.47826r, no byWeight, its own comment 'lames over the top of the foot... as the gauntlet's back') is the articulated steel over it; cop.toe.X (byWeight heavy: material item, crown 0.6087r) the toe cap, the same archetype the light template wears at its own heavy row - matching hands.heavy's own rigid.gauntlet.X+lames.hand.X pairing on the hand."
+      }
+    }
   }
 }

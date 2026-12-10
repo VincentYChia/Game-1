@@ -5,12 +5,14 @@
     "purpose": "SYSTEM CONFIGURATION, not game content. The single source for what a semantic LOOKS like. Adds no content and modifies no existing file; see Game-1-Godot/docs/VISUAL_TEMPLATE_LIBRARY.md.",
     "why": "Three divergent fire colours shipped simultaneously (SkillVfx C# literal, visual-config typeColors, StateVisual hardcodes), and lookups were first-tag-wins and case-sensitive, so [physical, fire] rendered white and 'BURN' fell through to a generic fallback. One row per enum value over a closed vocabulary is what makes a visual derivable instead of authored.",
     "channels": "Every row carries hue AND a non-hue channel (shape + motion). Hue alone fails for colourblind players, on dark-on-dark, and cannot separate the physical subtypes (slashing/piercing/crushing share a hue by design).",
-    "coverage": "The 13 canonical damage_type values in tag-definitions.JSON, plus values that appear in shipped content but in no palette (water, void), plus the two UI semantics damage numbers use (heal, shield).",
+    "coverage": "The 13 canonical damage_type values in tag-definitions.JSON, plus a value that appears in shipped content but in no palette (water), plus the two UI semantics damage numbers use (heal, shield). `void` no longer has its own coverage entry: see `n_s2_5`.",
     "rank": "Argmax weight for choosing the winning body when several element tags are present. Full-rank elements (1.0) are bodies. Riders (lightning, chaos, energy, air) sit at 0.5-0.7 so they tint and accelerate but never hijack the body — 'fire with chaos' stays chaotic-orange, never pink. The physical family sits LOWEST (0.3) because it is the SUBSTRATE, not an identity: nearly every weapon carries it and is listed first, so a fire sword must read as fire, and a lightning-enchanted blade as lightning. A plain weapon still resolves to physical because it is then the only candidate.",
     "statuses": "The 17 ids the StatusEffect factory can construct. StatusAura resolves a status id directly, so a missing row renders a magenta MISS ring on a live enemy — these are not optional. Statuses rank below elements (0.6) so 'burn' alongside 'fire' never outranks the element it belongs to.",
     "shapes": "The 'shapes' block is the single source for what a shape WORD means geometrically, one entry per word any row uses. It exists because three C# tables interpreted the same words independently and drifted: eight of the 26 shipped words (cracked, drag, drooped, droplet, missing, rounded, starburst, tendril) appeared in none of them, so six statuses and the MISS row itself carried a loud hue and no silhouette at all — hue was again the only channel, which is the exact failure this file was written to end.",
     "class": "VS1 (VISUAL_ASSET_SYSTEM.md 4.2): every element and status row is presentation or damage. Only presentation rows count toward the element set of a body or a piece of gear (VisualRows.ResolveSet); the damage rows (physical, slashing, piercing, crushing) reach effects only and are left out of the shares, so a plain sword or a plain wolf looks plain. Resolve (the argmax every shipped reader calls) does not read this field.",
-    "precedence": "VS1 (VISUAL_ASSET_SYSTEM.md 4.2): the declared order that breaks equal ranks in VisualRows.ResolveSet, never tag order. Every row key appears exactly once (ShippedStackTests.VisualRowsPrecedenceNamesEveryRowOnceAndEveryRowHasAClass holds it). Full-rank bodies first, then the riders, then the statuses, then the damage family; inside a band the more specific identity comes first."
+    "precedence": "VS1 (VISUAL_ASSET_SYSTEM.md 4.2): the declared order that breaks equal ranks in VisualRows.ResolveSet, never tag order. Every row key appears exactly once (ShippedStackTests.VisualRowsPrecedenceNamesEveryRowOnceAndEveryRowHasAClass holds it). Full-rank bodies first, then the riders, then the statuses, then the damage family; inside a band the more specific identity comes first.",
+    "n_s2_5": "2026-12-09 (S2.MOD-F, owner decision N-S2-5/Q1, w24/decisions/Q_2026-11-20.md: 'Void and chaos, try and unify them if you can ... they can be replaceable'). ONE element survives, named by the tag library's canonical `chaos` (tag-definitions.JSON: chaos.aliases includes void); `void` is now only an `aliases` entry pointing to `chaos`, never its own row or precedence entry. The SURVIVING LOOK IS CHAOS'S, UNCHANGED (hue [255,80,160] shattered/chaotic/wisp, rank 0.5): chaos's rank sits in the documented 0.5-0.7 rider band (`rank` above) alongside lightning/energy/air, and three tests outside this row's Files (VisualRowsTests.cs:184-185,204: `Resolve([\"fire\",\"chaos\"])`/`Resolve([\"chaos\",\"fire\"])` stay \"fire\", and chaos is one of the three canonical rider exemplars) are written against that rank — moving it to 1.0 (void's old rank) would silently break a file this row cannot touch. Keeping chaos's existing rank is also the better semantic fit: a void_essence- or chaos_matrix-forged item used ALONE still resolves to chaos in full (Resolve's argmax picks the only candidate, exactly as a plain weapon resolves to `physical`), and only RECEDES to a tint when paired with a true elemental body (fire, frost, ...) — appropriate for both 'chaotic damage, random type each hit' and a material described as 'liquid darkness ... absorbs heat, light, and hope' layered onto a weapon, not a jarring full palette swap. This is the ELEMENT ONLY (`elements`, `precedence`, `aliases`): the separate `void` SURFACE/SWATCH colour word (material-palette.json `palette.void`, used by helm slits/eyelets/focus cracks) and creature-bodies' own `void` colour word are untouched, a different design family that only shares the name (VisualRows.cs, GearLooksConfig.cs, KitCatalog.cs, MaterialPaletteConfig.cs, SurfaceColour.cs and WeaponModelsCatalog.cs never read `elements.void`, confirmed by a grep of every `void`-literal test site before this edit).",
+    "f5_3": "2026-12-09 (S2.MOD-F, request F5-3 item 2, review2 N-S2-5's closing line): one `aliases` row per tag-library alias (damage_type, status_debuff, status_buff categories; F5-3 item 4/the owner's 2026-11-20 answer closed the `special` category's words with NO visual rows, for now) so an item or an LLM-invented item using any library alias (`cold`, `burning`, `swiftness`, ...) moves a row instead of silently drawing plain. `poisoned`/`toxic` alias straight to `poison` (the real row), not to the intermediate `poison_status` alias key `VisualRows.Canonical` cannot chain through (a single substitution: alias then one row lookup, never alias-of-an-alias) — verified against `VisualRows.cs`'s `Canonical` before writing these rows, not assumed from the request text. The tag-library's own `lightning.aliases` includes `shock`, deliberately NOT added here: `shock` is already one of the 17 StatusEffect factory ids with its OWN row (VisualRowsTests.cs's `EveryStatusTheFactoryCanBuildHasARow`); aliasing it to `lightning` would silently kill the dedicated shock-status visual (the exact class of bug this file exists to end), so that one word is left as today's two separate, correctly-resolving rows. `VisualRowsLibraryLintTests.cs` (new; this row) is the lint request item 2 also asked for, over damage_type, status_debuff and status_buff together, read from `tag-definitions.JSON` generically (no per-word literal list)."
   },
   "aliases": {
     "ice": "frost",
@@ -25,7 +27,45 @@
     "regen": "regeneration",
     "quicken": "haste",
     "poison_status": "poison",
-    "ethereal": "phase"
+    "ethereal": "phase",
+
+    "cold": "frost",
+    "electric": "lightning",
+    "radiant": "holy",
+    "necrotic": "shadow",
+    "laser": "energy",
+    "blunt": "crushing",
+
+    "burning": "burn",
+    "ignite": "burn",
+    "slowed": "slow",
+    "stunned": "stun",
+    "dazed": "stun",
+    "rooted": "root",
+    "immobilize": "root",
+    "immobilized": "root",
+    "snare": "root",
+    "bleeding": "bleed",
+    "hemorrhage": "bleed",
+    "poisoned": "poison",
+    "toxic": "poison",
+    "weakened": "weaken",
+    "enfeeble": "weaken",
+
+    "swiftness": "haste",
+    "strengthen": "empower",
+    "damage_buff": "empower",
+    "armor_buff": "fortify",
+    "defense_buff": "fortify",
+    "heal_over_time": "regeneration",
+    "hot": "regeneration",
+    "damage_shield": "shield",
+    "stealth": "invisible",
+    "hidden": "invisible",
+    "phase_shift": "phase",
+    "intangible": "phase",
+
+    "void": "chaos"
   },
   "precedence": [
     "fire",
@@ -33,7 +73,6 @@
     "poison",
     "shadow",
     "arcane",
-    "void",
     "holy",
     "water",
     "earth",
@@ -243,19 +282,6 @@
       "motion": "down",
       "archetype": "deliberate",
       "sibling": "ripple",
-      "rank": 1.0,
-      "class": "presentation"
-    },
-    "void": {
-      "hue": [
-        120,
-        70,
-        180
-      ],
-      "shape": "hollow",
-      "motion": "in",
-      "archetype": "volatile",
-      "sibling": "swirl",
       "rank": 1.0,
       "class": "presentation"
     },

@@ -211,7 +211,11 @@ public static class LayerBuilder
     /// <list type="bullet">
     /// <item><c>conformal</c>, the conformal surface (a coverage region of the surface beneath, offset by t): seated by its
     /// <c>cover</c> (shell, patch), its <c>region</c> (a cop: the region's coverage, or a landmark point), its <c>blob</c>
-    /// (a head shell's bucket) or a <c>ring</c> (a band: a part, an s and a width);</item>
+    /// (a head shell's bucket, round, the host's own exponent), one of D3b's three named shapes (<c>bucket</c>, <c>cone</c>,
+    /// <c>sallet</c>: the SAME blob, read through <see cref="ConformalLayer.HeadShapeExponent"/>'s own exponent instead -
+    /// row D3b, PLAN review4, AR3-6 item 1's "a shape parameter of the head-shell family"; a head shell's "seat" override
+    /// never reaches ConformalLayer.Build, see <see cref="ConformalLayer.KeptSeats"/>) or a <c>ring</c> (a band: a part, an
+    /// s and a width);</item>
     /// <item><c>echo</c>, the element echo (n elements on a host): along a <c>span</c> (lames), from a <c>hanger</c>
     /// (a hang's panels), or tiled on a face (an <c>apron</c>, row W8b: VS1b's tiles purpose);</item>
     /// <item><c>ribbon</c>, a strip along a path through its <c>seats</c> (strap, drape);</item>
@@ -226,7 +230,11 @@ public static class LayerBuilder
     /// </summary>
     public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> PathSeats = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
     {
-        ["conformal"] = ["cover", "region", "blob", "ring"],
+        // Row D3b adds "bucket", "cone" and "sallet": the SAME blob seat ConformalLayer.KeptSeats still keeps off its own
+        // path (so they build exactly where "blob" always has, through LayerBuilder.HeadShell below), named so an asset's
+        // own "seat" override can pick a shape row (gear-layers.json kinds.headShell.shapes) without a new archetype key -
+        // the same override shape "flare" already has over its kind's flareMin/flareMax (row W8b), never a new kind word.
+        ["conformal"] = ["cover", "region", "blob", "bucket", "cone", "sallet", "ring"],
         ["echo"] = ["span", "hanger", "apron"],
         ["ribbon"] = ["seats"],
         ["paint"] = ["cover"],
@@ -479,8 +487,11 @@ public static class LayerBuilder
                     if (_a.Cover.Count > 0) Conformal(_a.Cover);
                     else PointCop();
                     break;
-                case ("conformal", "blob"):
-                    HeadShell();
+                case ("conformal", "blob" or "bucket" or "cone" or "sallet"):
+                    // Row D3b: all four seats build the SAME blob path (ConformalLayer.KeptSeats keeps every one of them
+                    // off ConformalLayer.Build); only the shape word, resolved here from the kind's own default or this
+                    // asset's override exactly as every other PathSeats entry is, picks the exponent HeadShell builds with.
+                    HeadShell(route!.Value.Seat);
                     break;
                 case ("conformal", "ring"):
                     Band();
@@ -769,8 +780,14 @@ public static class LayerBuilder
         /// the gauntlet), its crown lifted by <c>raise</c>; every opening named in <c>cut</c> and every region the coverage
         /// leaves open carved by a fan about the blob's axis; every other covered part (the jaw companion, the nape, the
         /// throat of a hood, the cuff of a glove) shelled conformally beside it.
+        /// <para>ROW D3b, THE SHAPE T-FIELD: <paramref name="seat"/> is the resolved seat Build already read off this
+        /// asset's own "seat" override or the kind's default ("blob", unchanged). It never touches the radii or centre
+        /// above (AR3-6's own call: a SHAPE parameter, not a bigger bucket) - only the exponent the blob's JSON ships with,
+        /// via <see cref="ConformalLayer.HeadShapeExponent"/>, which the SAME superquadric mesher every blob already reads
+        /// (BodyGeometry.BlobPart) turns into a flatter crown and straighter sides at bucket's e, or keeps round at blob's.
+        /// </para>
         /// </summary>
-        private void HeadShell()
+        private void HeadShell(string seat = ConformalLayer.RoundSeat)
         {
             var blobs = _a.Cover.Where(c => c.Blob).Select(c => c.Part).Distinct(StringComparer.Ordinal).ToList();
             var host = blobs.FirstOrDefault(p => _geo.Parts.TryGetValue(p, out var d) && d is BlobDef);
@@ -795,9 +812,13 @@ public static class LayerBuilder
             var centre = blob.Center + new Vector3(0, (float)(raise / 2), 0);
             radii = new Vector3(radii.X, (float)Math.Max(0.004, radii.Y + raise / 2), radii.Z);
             var id = $"{_a.PieceId}.{host}";
+            // Row D3b: the shape t-field is this one exponent, read off kinds.<kind>.shapes.<seat> when the asset asked
+            // for a named shape, else the host blob's own (today's byte-identical default). Nothing else here changes:
+            // same radii, same centre, same rim and cut - a shape is a read, never a bigger bucket (AR3-6).
+            var e = ConformalLayer.HeadShapeExponent(seat, blob.E, _cfg.Kinds.GetValueOrDefault(_a.Kind), _a.PieceId, _notices);
             var json = new JsonObject
             {
-                ["id"] = id, ["kind"] = "blob", ["center"] = V(centre), ["radii"] = V(radii), ["e"] = R6(blob.E),
+                ["id"] = id, ["kind"] = "blob", ["center"] = V(centre), ["radii"] = V(radii), ["e"] = R6(e),
                 ["rot"] = Euler(blob.Rot), ["rides"] = blob.Rides, ["fuse"] = "mass", ["swatch"] = Surface,
                 [LayerGeometry.FrameKey] = LayerGeometry.BindFrame,
             };
@@ -1316,14 +1337,16 @@ public static class LayerBuilder
 
         private readonly Dictionary<long, Vector3[]> _bareSections = new();
 
-        /// <summary>The bare torso's and both legs' section points at a height (every <see cref="WallStepDeg"/> degrees
-        /// round each part whose height range holds it), cached per height.</summary>
+        /// <summary>The bare torso's, neck's (row D3b: a hang above the torso's own range, as mail.aventail's neck-height
+        /// cascade is - the same reach <see cref="SupportReach"/> added "neck" to) and both legs' section points at a
+        /// height (every <see cref="WallStepDeg"/> degrees round each part whose height range holds it), cached per
+        /// height.</summary>
         private Vector3[] BareSection(double y)
         {
             var key = (long)Math.Round(y * 1e5);
             if (_bareSections.TryGetValue(key, out var pts)) return pts;
             var list = new List<Vector3>();
-            foreach (var part in new[] { "torso", "leg.R", "leg.L" })
+            foreach (var part in new[] { "torso", "neck", "leg.R", "leg.L" })
             {
                 if (!_geo.Parts.ContainsKey(part)) continue;
                 var spline = _geo.LoftSpline(_geo.Loft(part));
@@ -1386,17 +1409,23 @@ public static class LayerBuilder
         }
 
         /// <summary>The outermost reach along <paramref name="dir"/> at height <paramref name="y"/> of the body under a
-        /// panel: the torso's and both legs' bare sections at that height, grown by <paramref name="t"/>. With a
+        /// panel: the torso's and both legs' bare sections at that height, grown by <paramref name="t"/>, and (row D3b:
+        /// the first hang ever composed above the torso's own range, mail.aventail's neck-height cascade; AR3-6 item 1's
+        /// neighbour) the neck's, for a hang whose hanger sits at throat or jaw height, past the torso's own top. With a
         /// <paramref name="span"/> (a sided panel's own width, as coordinates along <paramref name="across"/>), only the
         /// section's points inside that span count: a tasset over one thigh stands on that thigh and the hip above it, not
         /// on the belly's centre-front bulge beside it, which would hold it off its own support (C-3). The section is
         /// sampled every <see cref="ReachStepDeg"/> degrees round each part; a span no sample falls in (a panel past
-        /// the body's side) reads the whole section, as an unsided panel does.</summary>
+        /// the body's side) reads the whole section, as an unsided panel does. WHY THIS WAS D21-SILENT, NOT LOUD (the
+        /// defect this row fixes): no part matching <paramref name="y"/> left <c>best</c> at its negative-infinity seed,
+        /// which <see cref="Hang"/> then wrote straight into a plane point and on into a piece's JSON - a crash
+        /// (System.Text.Json refuses to write Infinity), never a notice, for the one case (above the torso) nothing had
+        /// exercised before this row's own mail.aventail composition.</summary>
         private double SupportReach(Vector3 dir, double y, double t, Vector3 across = default, (double U0, double U1)? span = null)
         {
             var best = double.NegativeInfinity;
             var inSpan = double.NegativeInfinity;
-            foreach (var part in new[] { "torso", "leg.R", "leg.L" })
+            foreach (var part in new[] { "torso", "neck", "leg.R", "leg.L" })
             {
                 if (!_geo.Parts.ContainsKey(part)) continue;
                 var spline = _geo.LoftSpline(_geo.Loft(part));

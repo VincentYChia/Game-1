@@ -742,6 +742,9 @@ public sealed class HeldRepresentativesTests(ITestOutputHelper output)
                 var notices = new List<string>();
                 var plan = HeldBuilder.Plan.Of(spec, spec.Parts, "", HeldBuildKit.Cfg, HeldBuildKit.Palette, HeldBuildKit.Muted, notices, lib, w);
                 var geo = new HeldBuilder.HeldGeometry(spec, w, plan, null, notices);
+                // Request H9b-2: the face is the one board kind present at every tier (the rim ladder itself runs
+                // none/band/riveted/riveted), so the face's own edge.rim (HeldBuilder.RimOutline) is the rim's edge
+                // law for every tier, bound to the SAME shared metal-edge kit the worn plate idiom's lower edge uses.
                 var rim = geo.Instances.FirstOrDefault(i => i.Row?.Publishes.Any(a => a.StartsWith("edge.rim", StringComparison.Ordinal)) == true);
                 if (rim is null) { failures.Add($"{cls.Id} T{tier}: no kind publishes edge.rim"); continue; }
                 var charts = plan.ChartScales(w.Cells.Select(c => (float)c).ToArray(), HeldBuildKit.Cfg, null, lib, tier);

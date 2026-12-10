@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Game1.Core.Looks;
 using Godot;
 
@@ -552,10 +553,19 @@ internal sealed class ConformalMesh
 /// <summary>The emitter (SPIKE-W route (c)).</summary>
 internal static class ConformalLayer
 {
-    /// <summary>The seat of the conformal path whose kinds keep their own build (row W2's kinds rows): a head shell is seated
-    /// by its <c>blob</c> (a bucket sized to the head, not a coverage region of the surface beneath) until D3b's shape
-    /// t-field (PLAN review4 section 3), so the emitter leaves it to LayerBuilder.</summary>
-    public const string KeptSeat = "blob";
+    /// <summary>The kind's own default seat for a head shell: the round bucket, the host blob's own exponent
+    /// (<see cref="HeadShapeExponent"/>'s fallback). Named so a caller can tell "no shape asked for" from the three
+    /// named shapes below without a magic string.</summary>
+    public const string RoundSeat = "blob";
+
+    /// <summary>The seats of the conformal path whose kinds keep their own build (row W2's kinds rows): a head shell is
+    /// seated by its <see cref="RoundSeat"/> (a bucket sized to the head, not a coverage region of the surface beneath),
+    /// or, row D3b (PLAN review4 D3b; AR3-6 item 1's "a shape parameter of the head-shell family"), by one of three named
+    /// shapes (<c>bucket</c>, <c>cone</c>, <c>sallet</c>: gear-layers.json kinds.headShell.shapes) that read a DIFFERENT
+    /// exponent on the SAME blob - never a coverage region of the surface beneath either, so all four stay off this
+    /// emitter and the emitter leaves every one of them to LayerBuilder.HeadShell.</summary>
+    public static readonly IReadOnlySet<string> KeptSeats = new HashSet<string>(StringComparer.Ordinal)
+        { RoundSeat, "bucket", "cone", "sallet" };
 
     /// <summary>How deep inside another part's BARE surface a point must lie to count as hidden in the body (plan): gate 1's
     /// poke tolerance (<see cref="InsideBody"/>).</summary>
@@ -564,15 +574,43 @@ internal static class ConformalLayer
     /// <summary>
     /// Whether <paramref name="a"/> is drawn by this emitter: its kind's row puts it on the CONFORMAL path
     /// (LayerBuilder.RouteOf: gear-layers.json kinds.&lt;kind&gt;.path, one source for which kinds are conformal; row W2,
-    /// request W2-1 item 2) at any seat but <see cref="KeptSeat"/>, with coverage on at least one loft part (a free plate
-    /// keeps its path). So a shell, a patch, a band and the COVERED cop (kinds.cop: conformal / region) draw here, and a
-    /// kind a new row moves onto the conformal path draws here with no list to edit; lames and hangs are on the echo path
+    /// request W2-1 item 2) at any seat but one of <see cref="KeptSeats"/>, with coverage on at least one loft part (a free
+    /// plate keeps its path). So a shell, a patch, a band and the COVERED cop (kinds.cop: conformal / region) draw here, and
+    /// a kind a new row moves onto the conformal path draws here with no list to edit; lames and hangs are on the echo path
     /// by their rows (W8's). Until row W2 this was a kind list of its own (shell, patch, band), a second copy of the routing
     /// that could drift from the rows.
     /// </summary>
     public static bool Routes(LayerInstance a, PieceBuilder.BaseGeometry geo, GearLayersConfig cfg)
-        => LayerBuilder.RouteOf(a.Kind, cfg, out _) is { Path: "conformal" } route && route.Seat != KeptSeat
+        => LayerBuilder.RouteOf(a.Kind, cfg, out _) is { Path: "conformal" } route && !KeptSeats.Contains(route.Seat)
            && a.Cover.Any(c => geo.Parts.TryGetValue(c.Part, out var d) && d is LoftDef);
+
+    /// <summary>
+    /// ROW D3b (PLAN review4 D3b; AR3-6 item 1's own recommendation, "a shape parameter of the head-shell family, so a
+    /// spangenhelm keeps its cone and a sallet its tail"): the one exponent a head shell's blob JSON builds with.
+    /// <paramref name="seat"/> is <see cref="RoundSeat"/> (no shape asked for) or one of the three named shapes
+    /// (<see cref="KeptSeats"/>, less <see cref="RoundSeat"/>); either way LayerBuilder.PathSeats and
+    /// LayerBuilder.Build's own override check have already proven it is one of the two before this runs. ROUND keeps
+    /// <paramref name="hostE"/>, the HOST BLOB's own exponent, exactly as every head shell built before this row (D21-safe
+    /// by construction: there is no vocabulary to miss). A named shape reads <paramref name="kindRow"/>'s own
+    /// <c>shapes.&lt;seat&gt;.e</c> - a DATA ROW (gear-layers.json kinds.headShell.shapes), never a hardcoded table here,
+    /// so a new profile is a row, not a recompile (VAS 2.1: "a new style is a design-family row"). A shape the kind's own
+    /// row names in PathSeats but never defines in <c>shapes</c> (a row left for a later permutation) is the loud miss
+    /// (D21): the host's own exponent is kept, never a silent 2.0 the SILENT PLAUSIBLE DEFAULT the 2026-09-18 audit found.
+    /// THE BOUNDING BOX NEVER MOVES: a superquadric of ANY exponent lies inside the box its own radii set (BodyGeometry.
+    /// BlobPart's own comment, "the superellipsoid lies inside its local box for every exponent"), so this is a READ of
+    /// the same radii and centre HeadShell already computed, never a bigger or smaller bucket - exactly AR3-6's own
+    /// distinction ("a shape parameter", not a size one) and why every extent, rest and keep-out gate tuned to an
+    /// existing archetype's box (rigid.greathelm, rigid.spangenhelm) still measures that same box once it names a shape.
+    /// </summary>
+    public static float HeadShapeExponent(string seat, float hostE, JsonObject? kindRow, string pieceId, List<string> notices)
+    {
+        if (seat == RoundSeat) return hostE;
+        if (kindRow?["shapes"] is JsonObject shapes && shapes[seat] is JsonObject row
+            && row["e"] is JsonValue ev && ev.TryGetValue<double>(out var e) && e > 0)
+            return (float)e;
+        notices.Add($"[layers] {pieceId}: kinds.headShell.shapes.{seat}.e is missing or not a positive number; the head's own exponent {hostE:0.####} is used (D21)");
+        return hostE;
+    }
 
     /// <summary>The coverage of <paramref name="a"/> as the visible surface reads it: the compiled cells after the race's
     /// keep-outs (the very trim LayerBuilder's shells cut, LayerKeepOuts.Trim), part by part.</summary>

@@ -183,6 +183,21 @@ public sealed class WeaponModelsTests(ITestOutputHelper output)
         return HeldBuilder.Build(spec, w, HeldBuildKit.Details, HeldBuildKit.Cfg, null, HeldBuildKit.Palette, HeldBuildKit.Muted).Lod0.Core;
     }
 
+    /// <summary>
+    /// Request H4-6 / H9b-5 / G4-1 / G4-2 (the T6 bundle, routed to MOD-H by the delta): the classes T6's ladder, its
+    /// comparisons (distinctness, shortest/widest/longest) and its "no ladder entry" line judge. A WEAPON of
+    /// <see cref="Ladder"/>'s own words - a class with <c>Hands</c> on a chassis other than board, station, vessel or
+    /// device, and not a tool route (gear-looks.json's <c>toolSubtypes</c>: pickaxe, axe_tool, sickle, fishing_rod). A
+    /// shield, a placed station, a vessel or a tool has its own rules (its own length against the tier row,
+    /// <see cref="OwnLengthProblems"/>, which every class still passes through unfiltered) and is never held to a
+    /// weapon's length ladder or distinctness band: H9b-5's own words, "T6 a weapons rule". Before this filter, the
+    /// buckler, kite, tower, fishing_rod, flask, forge, refinery, alchemy_table, engineering_bench, altar and turret
+    /// each printed "a class with no ladder entry" (0 of them is a defect; none is meant to have one), and the
+    /// pickaxe/axe_tool/sickle muddied the dagger-shortest and hammer_2h-widest reads with no row broken.
+    /// </summary>
+    private static bool IsWeaponLadderClass(WeaponPartsFile file, HeldClassRow cls, IReadOnlyCollection<string> toolIds)
+        => file.Chassis is not ("board" or "station" or "vessel" or "device") && !toolIds.Contains(cls.Id);
+
     /// <summary>T6 (amended): the shipped classes, every one of the ladder's nine, measured and judged; the fixture that
     /// must fail (a pike form at x1.25) is judged by the same rules.</summary>
     [Fact]
@@ -191,8 +206,11 @@ public sealed class WeaponModelsTests(ITestOutputHelper output)
     {
         var w = HeldBuildKit.Weapons;
         var parts = w.Parts!;
+        var toolIds = HeldBuildKit.Set.Gear.ToolSubtypes.Values.ToHashSet(StringComparer.Ordinal);
         var classes = new List<Measure>();
+        var weaponClasses = new List<Measure>();
         var forms = new List<(string, string, double, double)>();
+        var weaponForms = new List<(string, string, double, double)>();
         foreach (var file in parts.Files)
             foreach (var cls in file.Classes)
             {
@@ -200,15 +218,18 @@ public sealed class WeaponModelsTests(ITestOutputHelper output)
                 var alongY = file.Chassis == "limbed";
                 var m = MeasureOf(cls.Id, Built(w, cls.Id, cls.Standard), alongY);
                 classes.Add(m);
+                var isWeapon = IsWeaponLadderClass(file, cls, toolIds);
+                if (isWeapon) weaponClasses.Add(m);
                 output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"[t6] {cls.Id}/{cls.Standard}: length {m.Length:0.000} width {m.Width:0.000} head {m.HeadMass:0.000}"));
                 foreach (var f in file.Forms.Where(f => f.Class == cls.Id && f.Id != cls.Standard))
                 {
                     var fm = MeasureOf(cls.Id, Built(w, cls.Id, f.Id), alongY);
                     forms.Add((cls.Id, f.Id, f.Factor, fm.Length));
+                    if (isWeapon) weaponForms.Add((cls.Id, f.Id, f.Factor, fm.Length));
                     output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"[t6]   form {f.Id} x{f.Factor:0.00}: length {fm.Length:0.000}"));
                 }
             }
-        var problems = Problems(classes, forms);
+        var problems = Problems(weaponClasses, weaponForms);
         // The MB amendment (spec 6554; rv-S2.H4 finding 3): every composition (form x grip span) at T1 and T4, the
         // class-ladder ratio between the extremes at both tiers and across them, and each class's own T1 to T4 length
         // against the shared length row.

@@ -690,7 +690,10 @@ def check_glow(noon, night):
     return night['luma'] / noon['luma'], night['luma'] <= noon['luma']
 
 
-TOD_ORDER = ('noon', 'dusk', 'night')
+TOD_ORDER = ('dawn', 'noon', 'dusk', 'lastlight', 'night')  # request IT8d-4: all five of PeopleLab.Gear.cs's GearTimes
+# (fraction-ascending day-cycle order: dawn .23 -> noon .50 -> dusk .77 -> lastlight .85 -> night .00 wraps to the next
+# dawn), not the C# side's declaration order, so the sheet reads left to right as a day. Was ('noon', 'dusk', 'night')
+# before IT8d-4 widened PeopleLab.Weapons.cs's SliceTimes to read GearTimes itself.
 TOD_VIEWS = ('eye8', 'game14')
 
 
@@ -700,14 +703,15 @@ def _tod_tiers(items):
 
 
 def _tod_sheet(shot, cls, items, frame_sq, banner, md, problems, written, tier=4, frame_fp=None):
-    """N25's strip: the item of `tier` at noon, dusk and night (columns) at every rung its rows were shot at (rows; eye8 and
-    game14 today), one crop per row shared by the hours, each row beside its numbers: the lights the lab printed (ground,
-    sheen), the item's own luma and saturation, body and rim, and its contrast against the ground. The glow (D195) and a
-    contrast under the floor (WE/2 item 1) are problems; the dusk saturation is a number for the reviewer's eye (rule 2).
+    """N25's strip, widened to all five GearTimes hours by IT8d-4: the item of `tier` at dawn, noon, dusk, last light and
+    night (columns) at every rung its rows were shot at (rows; eye8 and game14 today), one crop per row shared by the
+    hours, each row beside its numbers: the lights the lab printed (ground, sheen), the item's own luma and saturation,
+    body and rim, and its contrast against the ground. The glow (D195) and a contrast under the floor (WE/2 item 1) are
+    problems; the dusk saturation is a number for the reviewer's eye (rule 2).
     WHY PER TIER: request P1-2-1 asks T1 against T4 by the hour; the rows are keyed by tier, so a T1 hour row never
     overwrites a T4 one, and each tier draws its own sheet."""
     tod = {i.rec.get('time'): i for i in items.values() if i.rec.get('group') == 'tod' and i.rec.get('tier') == tier}
-    title = 'the time-of-day strip, T%s at noon / dusk / night (review-2 note N25; D195, rule 2)' % tier
+    title = 'the time-of-day strip, T%s at dawn / noon / dusk / last light / night (review-2 note N25, widened IT8d-4; D195, rule 2)' % tier
     if not tod:
         md += ['- %s: none drawn in this run.' % title, '']
         return

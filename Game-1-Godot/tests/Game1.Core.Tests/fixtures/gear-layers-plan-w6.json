@@ -83,6 +83,8 @@
     "hang": { "path": "echo", "seat": "hanger",
               "cutLines": { "edge": "lower", "rungs": [ { "shape": "straight" }, { "shape": "scallop", "depth": 0.25, "count": 6 }, { "shape": "tulip", "depth": 0.30, "count": 6 } ] } },
     "headShell": { "path": "conformal", "seat": "blob",
+                   "shapes": { "bucket": { "e": 6.0 }, "cone": { "e": 2.2 }, "sallet": { "e": 2.6 } },
+                   "_shapes": "S2.MOD-F (2026-12-09): row D3b (merge 096, already shipped) added this per-profile shape-exponent table after this plan-unit fixture was first written; mirrored here verbatim from gear-layers.json so TheRewriteResolvesToItsPlanUnitOriginal compares against what D3b actually shipped, not a stale pre-D3b shape. See gear-layers.json kinds.headShell._shapes for the full why.",
                    "cutLines": { "edge": "lower", "rungs": [ { "shape": "straight" }, { "shape": "crescent", "depth": 0.20, "count": 2 }, { "shape": "notch", "depth": 0.15, "count": 4, "width": 0.5 } ] } },
     "band": { "path": "conformal", "seat": "ring" },
     "strap": { "path": "ribbon", "seat": "seats", "size": "module" },

@@ -681,16 +681,20 @@ T57_VIEWS = ('eye8_front', 'game14_front', 'eye28')
 # The mail readability row (RV4R2-65): FW3b's dressed-figure numbers, the low ends (FW3-4).
 FW3B_GAP_MIN = 28.9
 FW3B_DE_MIN = 16.8
-# THE FAR RUNG (PROPOSAL rev 2 3.6, owner-approved 2026-11-01; REPORTED here, not yet gates): weight and the power
-# bracket read from outline and value masses, never bulk. Between weights, T2's kept rows: different weights below
-# IOU_DIFFERENT (0.85) and padded against mail below IOU_SAME_WEIGHT (0.92), on the outfit's region (a chest's CHEST,
-# a head-to-toe figure's FIGURE), the better of front and three-quarter, at game14 and at eye14. Between brackets,
-# D89's kept signature (T1 against T4 outline-band IoU below 0.85) and the bracket boundary (T2 against T3), with the
-# new area cap (PROPOSAL 4.8: the T4 silhouette at most 1.03 times T1's). The VALUE MASSES: L* (CIELAB) over the
-# figure's interior at each far view, its 5th, 50th and 95th percentiles, the spread (p95 - p5) and the shares of the
-# dark, mid and bright thirds; "a high tier has a wider value spread and a brighter fitting accent", so T1 and T4 are
-# printed side by side.
-FAR_VIEWS = {'game14': ('game14_front', 'game14_tq'), 'eye14': ('eye14_front', 'eye14_tq')}
+# THE FAR RUNG, DRILL F (PROPOSAL rev 2 3.6, owner-approved 2026-11-01; GATED as of row D1, PLAN_DELTA.md section 4,
+# "Drill F, the far rung, on the ten worn archetypes": light and heavy at T1-T4, silhouette and value only, at game14,
+# eye14 and a 40 px figure). Weight and the power bracket read from outline and value masses, never bulk. Between
+# weights, T2's kept rows: different weights below IOU_DIFFERENT (0.85) and padded against mail below IOU_SAME_WEIGHT
+# (0.92), on the outfit's region (a chest's CHEST, a head-to-toe figure's FIGURE), the better of front and
+# three-quarter, at game14, eye14 and far40 (the 40 px figure: StripViews' far40_front/far40_tq, PeopleLab.Armor.cs).
+# Between brackets, D89's kept signature (T1 against T4 outline-band IoU below 0.85) and the bracket boundary (T2
+# against T3), with the area cap (PROPOSAL 4.8: the T4 silhouette at most 1.03 times T1's), at the same three rungs.
+# The VALUE MASSES: L* (CIELAB) over the figure's interior at each far view, its 5th, 50th and 95th percentiles, the
+# spread (p95 - p5) and the shares of the dark, mid and bright thirds; "a high tier has a wider value spread and a
+# brighter fitting accent", so T1 and T4 are printed side by side. Every flag below (`problems.append`) fails the run
+# (people_sheet.py's `return 1 if problems else 0`): this is the row's own gate, not a report.
+FAR_VIEWS = {'game14': ('game14_front', 'game14_tq'), 'eye14': ('eye14_front', 'eye14_tq'),
+             'far40': ('far40_front', 'far40_tq')}
 FAR_AREA_MAX = 1.03
 VALUE_DARK = 100.0 / 3.0
 VALUE_BRIGHT = 200.0 / 3.0
@@ -1116,8 +1120,11 @@ def run_layers(shot, raw, md, problems, set_name='layers'):
         written.append(name)
     md.append('')
 
-    # THE FAR RUNG (PROPOSAL rev 2 3.6; reported, not yet gates): weights by outline, brackets by outline and value.
-    md += ['### The far rung (PROPOSAL 3.6: weight and bracket from outline and value masses, never bulk; reported)', '']
+    # THE FAR RUNG, DRILL F (PROPOSAL rev 2 3.6; GATED, row D1): weights by outline, brackets by outline and value,
+    # at game14, eye14 and far40 (the 40 px figure).
+    md += ['### Drill F, the far rung (row D1: weight and bracket from outline and value masses, never bulk, at '
+           'game14, eye14 and a 40 px figure; GATED, over every captured subject - the ten worn archetypes '
+           '(the strip group: each slot\'s light and heavy, T1-T4) plus any full head-to-toe or k1 figure present)', '']
     # (1) Between weights: two subjects of one slot set and one race at the same tier, by their region's IoU.
     def weight_of(wear):
         return wear.split(' + ')[0].split('.', 1)[1] if '.' in wear else wear
@@ -1150,7 +1157,7 @@ def run_layers(shot, raw, md, problems, set_name='layers'):
                             v = min(vals)
                             cells.append('%s %s %s' % (rung, bs.fmt(v), 'ok' if v < limit else 'FLAG'))
                             if v >= limit:
-                                problems.append('%s far rung (reported): T%d %s vs %s on %s read alike at %s (%s IoU %s, below %.2f wanted)'
+                                problems.append('%s Drill F far rung: T%d %s vs %s on %s read alike at %s (%s IoU %s, below %.2f wanted)'
                                                 % (set_name, t, wa, wb, race, rung, region, bs.fmt(v), limit))
                     if cells:
                         nweights += 1
@@ -1186,12 +1193,12 @@ def run_layers(shot, raw, md, problems, set_name='layers'):
             lines_.append('%s (%s): IoU T1/T4 %s %s, T2/T3 %s, area T4/T1 %s %s' % (
                 rung, view, bs.fmt(sig14), 'ok' if sig14 < SIGNATURE_IOU else 'FLAG', bs.fmt(sig23), bs.fmt(ratio), 'ok' if okr else 'FLAG'))
             if sig14 >= SIGNATURE_IOU:
-                problems.append('%s far rung (reported): %s on %s, T1 and T4 share their outline at %s (IoU %s; the bracket must read by outline profile, PROPOSAL 3.6)'
+                problems.append('%s Drill F far rung: %s on %s, T1 and T4 share their outline at %s (IoU %s; the bracket must read by outline profile, PROPOSAL 3.6)'
                                 % (set_name, wear, race, rung, bs.fmt(sig14)))
             if not okr:
-                problems.append('%s far rung (reported): %s on %s, the T4 silhouette is %s x T1\'s at %s (PROPOSAL 4.8: at most %.2f)'
+                problems.append('%s Drill F far rung: %s on %s, the T4 silhouette is %s x T1\'s at %s (PROPOSAL 4.8: at most %.2f)'
                                 % (set_name, wear, race, bs.fmt(ratio), rung, FAR_AREA_MAX))
-        for view in ('game14_front', 'eye14_front'):
+        for view in ('game14_front', 'eye14_front', 'far40_front'):
             vm = {}
             for t in (1, 4):
                 rgb, m = _lay_rgb(os.path.join(sd, tiers[t][0]), view), _lay_load(os.path.join(sd, tiers[t][0]), 'mask_' + view)

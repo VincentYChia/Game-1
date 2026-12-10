@@ -1,0 +1,293 @@
+item bamboo_fishing_rod type=tool subtype=fishing_rod slot=mainHand tier=1 tags=tool,fishing,starter
+  route legacy: toolSwing fishing_rod pose toolSwing | subtype 'fishing_rod' -> fishing_rod (toolSubtypes; a main-hand tool)
+  route composed: toolSwing fishing_rod pose toolSwing | subtype 'fishing_rod' -> fishing_rod (toolSubtypes; a main-hand tool)
+  materials source=recipe smithing_bamboo_fishing_rod field=copper_ingot(cat=metal,tier=1,tags=[refined,metal,starter]) swatch=copper finish=brushed tarnish=#3F7A62 qty=1
+    role field: copper_ingot(cat=metal,tier=1,tags=[refined,metal,starter]) swatch=copper finish=brushed tarnish=#3F7A62 qty=1
+    role haft: oak_log(cat=wood,tier=1,tags=[basic,wood,versatile]) swatch=wood_light finish=matte tarnish=#4A4640 qty=2
+    role tie: spectral_thread(cat=monster_drop,tier=3,tags=[monster,rare,spectral]) swatch=cloth finish=matte tarnish=#5A5A6A qty=2
+  gamePath Legacy: reaches toolSwing fishing_rod
+item blood_reaver type=weapon subtype=longsword slot=mainHand tier=4 tags=melee,sword,cursed,lifesteal,bleed
+  route legacy: weapon sword_1h pose sword_1h | subtype 'longsword' -> sword_1h (routes.synonyms; the sim swings sword_1h)
+  route composed: weapon sword_1h pose sword_1h | subtype 'longsword' -> sword_1h (routes.synonyms; the sim swings sword_1h)
+  materials source=recipe recipe_blood_reaver field=etherion_ingot(cat=metal,tier=4,tags=[refined,metal,mythical,temporal]) swatch=adamantine finish=polished tarnish=#2E3A5E qty=12
+    role emitter: essence_blood(cat=monster_drop,tier=3,tags=[monster,rare,blood]) swatch=hide finish=gloss tarnish=#4A1A1A qty=1
+    role field: etherion_ingot(cat=metal,tier=4,tags=[refined,metal,mythical,temporal]) swatch=adamantine finish=polished tarnish=#2E3A5E qty=12
+    role haft: worldtree_plank(cat=wood,tier=4,tags=[refined,wood,legendary,living]) swatch=wood_dark finish=lacquer tarnish=#3A4A2A qty=6
+    role stone: obsidian(cat=stone,tier=3,tags=[basic,stone,sharp]) swatch=chitin finish=gloss tarnish=#1E1C24 qty=5
+  gamePath Legacy: reaches weapon sword_1h
+item composite_longbow type=weapon subtype=longbow slot=mainHand tier=2 tags=ranged,bow,2H,precision
+  route legacy: weapon bow pose bow | subtype 'longbow' -> bow (routes.synonyms; the sim swings bow)
+  route composed: weapon bow pose bow | subtype 'longbow' -> bow (routes.synonyms; the sim swings bow)
+  materials source=recipe smithing_composite_longbow field=ash_plank(cat=wood,tier=1,tags=[refined,wood,quality]) swatch=wood_light finish=matte tarnish=#4A4640 qty=3
+    role haft: ash_plank(cat=wood,tier=1,tags=[refined,wood,quality]) swatch=wood_light finish=matte tarnish=#4A4640 qty=3
+    role liquid: slime_gel(cat=monster_drop,tier=1,tags=[monster,common,gel]) swatch=chitin finish=gloss tarnish=#2A4A2A qty=2
+    role tie: spectral_thread(cat=monster_drop,tier=3,tags=[monster,rare,spectral]) swatch=cloth finish=matte tarnish=#5A5A6A qty=5
+  gamePath Legacy: reaches weapon bow
+item copper_axe type=tool subtype=axe slot=axe tier=1 tags=tool,axe,starter
+  route legacy: tool axe_tool pose tool | hand 'tool' (a gathering slot: slotMap held.tool); subtype 'axe' -> axe_tool (toolSubtypes)
+  route composed: tool axe_tool pose tool | hand 'tool' (a gathering slot: slotMap held.tool); subtype 'axe' -> axe_tool (toolSubtypes)
+  materials source=recipe smithing_copper_axe field=copper_ingot(cat=metal,tier=1,tags=[refined,metal,starter]) swatch=copper finish=brushed tarnish=#3F7A62 qty=3
+    role field: copper_ingot(cat=metal,tier=1,tags=[refined,metal,starter]) swatch=copper finish=brushed tarnish=#3F7A62 qty=3
+    role haft: pine_log(cat=wood,tier=1,tags=[basic,wood,flexible]) swatch=wood_light finish=matte tarnish=#4A4640 qty=2
+  gamePath Legacy: reaches tool axe_tool
+item copper_dagger type=weapon subtype=dagger slot=mainHand tier=1 tags=melee,dagger,1H,fast,precision
+  route legacy: weapon dagger pose dagger | subtype 'dagger' -> dagger (routes.synonyms; the sim swings dagger)
+  route composed: weapon dagger pose dagger | subtype 'dagger' -> dagger (routes.synonyms; the sim swings dagger)
+  materials source=recipe smithing_copper_dagger field=copper_ingot(cat=metal,tier=1,tags=[refined,metal,starter]) swatch=copper finish=brushed tarnish=#3F7A62 qty=1
+    role field: copper_ingot(cat=metal,tier=1,tags=[refined,metal,starter]) swatch=copper finish=brushed tarnish=#3F7A62 qty=1
+    role strap: wolf_pelt(cat=monster_drop,tier=1,tags=[monster,common,leather]) swatch=leather finish=vinyl tarnish=#3A2416 qty=1
+  gamePath Legacy: reaches weapon dagger
+item copper_fire_ring type=accessory subtype=ring slot=accessory tier=1 tags=accessory,ring,fire,elemental
+  route legacy: accessory acc.ring | slot 'accessory' -> accessory (slotMap); subtype 'ring' -> acc.ring (accessorySubtypes)
+  route composed: accessory acc.ring | slot 'accessory' -> accessory (slotMap); subtype 'ring' -> acc.ring (accessorySubtypes)
+  materials source=recipe smithing_copper_fire_ring field=copper_ingot(cat=metal,tier=1,tags=[refined,metal,starter]) swatch=copper finish=brushed tarnish=#3F7A62 qty=2
+    role field: copper_ingot(cat=metal,tier=1,tags=[refined,metal,starter]) swatch=copper finish=brushed tarnish=#3F7A62 qty=2
+    role gem: fire_crystal(cat=elemental,tier=1,tags=[elemental,fire,common]) swatch=crystal finish=crystal tarnish=#8A3A1A qty=1
+  gamePath Legacy: reaches accessory acc.ring
+item copper_pickaxe type=tool subtype=pickaxe slot=pickaxe tier=1 tags=tool,pickaxe,starter
+  route legacy: tool pickaxe pose tool | hand 'tool' (a gathering slot: slotMap held.tool); subtype 'pickaxe' -> pickaxe (toolSubtypes)
+  route composed: tool pickaxe pose tool | hand 'tool' (a gathering slot: slotMap held.tool); subtype 'pickaxe' -> pickaxe (toolSubtypes)
+  materials source=recipe smithing_copper_pickaxe field=copper_ingot(cat=metal,tier=1,tags=[refined,metal,starter]) swatch=copper finish=brushed tarnish=#3F7A62 qty=3
+    role field: copper_ingot(cat=metal,tier=1,tags=[refined,metal,starter]) swatch=copper finish=brushed tarnish=#3F7A62 qty=3
+    role haft: oak_log(cat=wood,tier=1,tags=[basic,wood,versatile]) swatch=wood_light finish=matte tarnish=#4A4640 qty=2
+  gamePath Legacy: reaches tool pickaxe
+item copper_spear type=weapon subtype=spear slot=mainHand tier=1 tags=melee,spear,versatile,reach
+  route legacy: weapon spear pose spear | subtype 'spear' -> spear (routes.synonyms; the sim swings spear)
+  route composed: weapon spear pose spear | subtype 'spear' -> spear (routes.synonyms; the sim swings spear)
+  materials source=recipe smithing_copper_spear field=copper_ingot(cat=metal,tier=1,tags=[refined,metal,starter]) swatch=copper finish=brushed tarnish=#3F7A62 qty=1
+    role field: copper_ingot(cat=metal,tier=1,tags=[refined,metal,starter]) swatch=copper finish=brushed tarnish=#3F7A62 qty=1
+    role haft: ash_log(cat=wood,tier=1,tags=[basic,wood,quality]) swatch=wood_light finish=matte tarnish=#4A4640 qty=2
+  gamePath Legacy: reaches weapon spear
+item fire_crystal_staff type=weapon subtype=staff slot=mainHand tier=3 tags=melee,staff,versatile,elemental,fire
+  route legacy: weapon staff pose staff | subtype 'staff' -> staff (routes.synonyms; the sim swings staff)
+  route composed: weapon staff pose staff | subtype 'staff' -> staff (routes.synonyms; the sim swings staff)
+  materials source=recipe smithing_fire_crystal_staff field=mithril_ingot(cat=metal,tier=2,tags=[refined,metal,legendary]) swatch=mithril finish=polished tarnish=#6A8A94 qty=2
+    role field: mithril_ingot(cat=metal,tier=2,tags=[refined,metal,legendary]) swatch=mithril finish=polished tarnish=#6A8A94 qty=2
+    role gem: fire_crystal(cat=elemental,tier=1,tags=[elemental,fire,common]) swatch=crystal finish=crystal tarnish=#8A3A1A qty=8
+    role haft: ironwood_plank(cat=wood,tier=3,tags=[refined,wood,metallic]) swatch=wood_dark finish=matte tarnish=#3A3430 qty=4
+  gamePath Legacy: reaches weapon staff
+item frostbite_hammer type=weapon subtype=warhammer slot=mainHand tier=3 tags=melee,mace,ice,aoe,control
+  route legacy: weapon hammer_2h pose hammer_2h | subtype 'warhammer' -> hammer_2h (routes.synonyms; the sim swings hammer_2h)
+  route composed: weapon hammer_2h pose hammer_2h | subtype 'warhammer' -> hammer_2h (routes.synonyms; the sim swings hammer_2h)
+  materials source=recipe recipe_frostbite_hammer field=crystal_quartz(cat=stone,tier=2,tags=[basic,stone,magical]) swatch=crystal finish=crystal tarnish=#8AA0A8 qty=6
+    role gem: frost_essence(cat=elemental,tier=2,tags=[elemental,ice,rare]) swatch=crystal finish=crystal tarnish=#9AB4C4 qty=1
+    role haft: ironwood_plank(cat=wood,tier=3,tags=[refined,wood,metallic]) swatch=wood_dark finish=matte tarnish=#3A3430 qty=3
+    role stone: crystal_quartz(cat=stone,tier=2,tags=[basic,stone,magical]) swatch=crystal finish=crystal tarnish=#8AA0A8 qty=6
+  gamePath Legacy: reaches weapon hammer_2h
+item inferno_blade type=weapon subtype=greatsword slot=mainHand tier=4 tags=melee,sword,fire,aoe,legendary
+  route legacy: weapon sword_2h pose sword_2h | subtype 'greatsword' -> sword_2h (routes.synonyms; the sim swings sword_2h)
+  route composed: weapon sword_2h pose sword_2h | subtype 'greatsword' -> sword_2h (routes.synonyms; the sim swings sword_2h)
+  materials source=recipe recipe_inferno_blade field=etherion_ingot(cat=metal,tier=4,tags=[refined,metal,mythical,temporal]) swatch=adamantine finish=polished tarnish=#2E3A5E qty=12
+    role field: etherion_ingot(cat=metal,tier=4,tags=[refined,metal,mythical,temporal]) swatch=adamantine finish=polished tarnish=#2E3A5E qty=12
+    role gem: phoenix_ash(cat=elemental,tier=3,tags=[elemental,fire,legendary]) swatch=crystal finish=crystal tarnish=#9A4A1A qty=5
+    role haft: worldtree_plank(cat=wood,tier=4,tags=[refined,wood,legendary,living]) swatch=wood_dark finish=lacquer tarnish=#3A4A2A qty=6
+    role stone: primordial_crystal(cat=stone,tier=4,tags=[basic,stone,mythical,quantum]) swatch=crystal finish=crystal tarnish=#4A3A6A qty=1
+  gamePath Legacy: reaches weapon sword_2h
+item iron_axe type=tool subtype=axe slot=axe tier=2 tags=tool,axe,standard
+  route legacy: tool axe_tool pose tool | hand 'tool' (a gathering slot: slotMap held.tool); subtype 'axe' -> axe_tool (toolSubtypes)
+  route composed: tool axe_tool pose tool | hand 'tool' (a gathering slot: slotMap held.tool); subtype 'axe' -> axe_tool (toolSubtypes)
+  materials source=recipe smithing_iron_axe field=iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=3
+    role field: iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=3
+    role haft: birch_plank(cat=wood,tier=2,tags=[refined,wood,fine]) swatch=wood_light finish=matte tarnish=#55524A qty=2
+  gamePath Legacy: reaches tool axe_tool
+item iron_boots type=armor subtype=boots slot=boots tier=1 tags=armor,feet,light,starter
+  route legacy: armor light | slot 'boots' -> boots (slotMap); tag 'light' -> weight light (weightTags); familyFor.boots.light -> light
+  route composed: armor light | slot 'boots' -> boots (slotMap); tag 'light' -> weight light (weightTags); familyFor.boots.light -> light
+  materials source=recipe smithing_iron_boots field=iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=2
+    role field: iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=2
+    role strap: wolf_pelt(cat=monster_drop,tier=1,tags=[monster,common,leather]) swatch=leather finish=vinyl tarnish=#3A2416 qty=2
+  gamePath Legacy: reaches armor light
+item iron_chestplate type=armor subtype=chestplate slot=chestplate tier=2 tags=armor,chest,heavy,standard
+  route legacy: armor heavy | slot 'chestplate' -> chestplate (slotMap); tag 'heavy' -> weight heavy (weightTags); familyFor.chestplate.heavy -> heavy
+  route composed: armor heavy | slot 'chestplate' -> chestplate (slotMap); tag 'heavy' -> weight heavy (weightTags); familyFor.chestplate.heavy -> heavy
+  materials source=recipe smithing_iron_chestplate field=iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=7
+    role field: iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=7
+    role second: beetle_carapace(cat=monster_drop,tier=1,tags=[monster,common,carapace]) swatch=chitin finish=gloss tarnish=#1E2A1E qty=6
+    role strap: wolf_pelt(cat=monster_drop,tier=1,tags=[monster,common,leather]) swatch=leather finish=vinyl tarnish=#3A2416 qty=5
+  gamePath Legacy: reaches armor heavy
+item iron_pickaxe type=tool subtype=pickaxe slot=pickaxe tier=2 tags=tool,pickaxe,standard
+  route legacy: tool pickaxe pose tool | hand 'tool' (a gathering slot: slotMap held.tool); subtype 'pickaxe' -> pickaxe (toolSubtypes)
+  route composed: tool pickaxe pose tool | hand 'tool' (a gathering slot: slotMap held.tool); subtype 'pickaxe' -> pickaxe (toolSubtypes)
+  materials source=recipe smithing_iron_pickaxe field=iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=3
+    role field: iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=3
+    role haft: ash_plank(cat=wood,tier=1,tags=[refined,wood,quality]) swatch=wood_light finish=matte tarnish=#4A4640 qty=2
+  gamePath Legacy: reaches tool pickaxe
+item iron_round_shield type=shield subtype=buckler slot=offHand tier=1 tags=melee,shield,1H,defensive,bash
+  route legacy: shield buckler pose offhand | type 'shield' is a shield (routes.shieldTypes); subtype 'buckler' -> buckler (shieldSubtypes)
+  route composed: shield buckler pose offhand | type 'shield' is a shield (routes.shieldTypes); subtype 'buckler' -> buckler (shieldSubtypes)
+  materials source=recipe smithing_iron_round_shield field=iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=1
+    role field: iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=1
+    role haft: oak_plank(cat=wood,tier=1,tags=[refined,wood,versatile]) swatch=wood_light finish=matte tarnish=#4A4640 qty=3
+    role strap: wolf_pelt(cat=monster_drop,tier=1,tags=[monster,common,leather]) swatch=leather finish=vinyl tarnish=#3A2416 qty=1
+  gamePath Legacy: reaches shield buckler
+item iron_shortsword type=weapon subtype=shortsword slot=mainHand tier=1 tags=melee,sword,versatile,starter
+  route legacy: weapon sword_1h pose sword_1h | subtype 'shortsword' -> sword_1h (routes.synonyms; the sim swings sword_1h)
+  route composed: weapon sword_1h pose sword_1h | subtype 'shortsword' -> sword_1h (routes.synonyms; the sim swings sword_1h)
+  materials source=recipe smithing_iron_shortsword field=iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=2
+    role field: iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=2
+    role haft: oak_plank(cat=wood,tier=1,tags=[refined,wood,versatile]) swatch=wood_light finish=matte tarnish=#4A4640 qty=1
+  gamePath Legacy: reaches weapon sword_1h
+item iron_studded_gauntlets type=armor subtype=gauntlets slot=gauntlets tier=1 tags=armor,hands,light,flexible
+  route legacy: armor light | slot 'gauntlets' -> gauntlets (slotMap); tag 'light' -> weight light (weightTags); familyFor.gauntlets.light -> light
+  route composed: armor light | slot 'gauntlets' -> gauntlets (slotMap); tag 'light' -> weight light (weightTags); familyFor.gauntlets.light -> light
+  materials source=recipe smithing_iron_studded_gauntlets field=iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=2
+    role field: iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=2
+    role strap: wolf_pelt(cat=monster_drop,tier=1,tags=[monster,common,leather]) swatch=leather finish=vinyl tarnish=#3A2416 qty=3
+  gamePath Legacy: reaches armor light
+item iron_warhammer type=weapon subtype=warhammer slot=mainHand tier=2 tags=melee,mace,2H,crushing,armor_breaker
+  route legacy: weapon hammer_2h pose hammer_2h | subtype 'warhammer' -> hammer_2h (routes.synonyms; the sim swings hammer_2h)
+  route composed: weapon hammer_2h pose hammer_2h | subtype 'warhammer' -> hammer_2h (routes.synonyms; the sim swings hammer_2h)
+  materials source=recipe smithing_iron_warhammer field=iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=6
+    role field: iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=6
+    role haft: oak_plank(cat=wood,tier=1,tags=[refined,wood,versatile]) swatch=wood_light finish=matte tarnish=#4A4640 qty=2
+    role stone: granite(cat=stone,tier=1,tags=[basic,stone,durable]) swatch=bone finish=matte tarnish=#4A4844 qty=2
+  gamePath Legacy: reaches weapon hammer_2h
+item iron_water_amulet type=accessory subtype=amulet slot=accessory tier=2 tags=accessory,amulet,water,elemental
+  route legacy: accessory acc.amulet | slot 'accessory' -> accessory (slotMap); subtype 'amulet' -> acc.amulet (accessorySubtypes)
+  route composed: accessory acc.amulet | slot 'accessory' -> accessory (slotMap); subtype 'amulet' -> acc.amulet (accessorySubtypes)
+  materials source=recipe smithing_iron_water_amulet field=iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=5
+    role field: iron_ingot(cat=metal,tier=1,tags=[refined,metal,standard]) swatch=iron finish=brushed tarnish=#7A3B1E qty=5
+    role gem: water_crystal(cat=elemental,tier=1,tags=[elemental,water,common]) swatch=crystal finish=crystal tarnish=#1A4A7A qty=3
+  gamePath Legacy: reaches accessory acc.amulet
+item leather_tunic type=armor subtype=tunic slot=chestplate tier=1 tags=armor,chest,light,starter
+  route legacy: armor light | slot 'chestplate' -> chestplate (slotMap); tag 'light' -> weight light (weightTags); familyFor.chestplate.light -> light
+  route composed: armor light | slot 'chestplate' -> chestplate (slotMap); tag 'light' -> weight light (weightTags); familyFor.chestplate.light -> light
+  materials source=recipe smithing_leather_tunic field=wolf_pelt(cat=monster_drop,tier=1,tags=[monster,common,leather]) swatch=leather finish=vinyl tarnish=#3A2416 qty=6
+    role liquid: slime_gel(cat=monster_drop,tier=1,tags=[monster,common,gel]) swatch=chitin finish=gloss tarnish=#2A4A2A qty=2
+    role strap: wolf_pelt(cat=monster_drop,tier=1,tags=[monster,common,leather]) swatch=leather finish=vinyl tarnish=#3A2416 qty=6
+  gamePath Legacy: reaches armor light
+item lightning_chain_whip type=weapon subtype=whip slot=mainHand tier=3 tags=melee,whip,lightning,chain,epic
+  route legacy: miss placeholder pose unarmed | subtype 'whip': no synonyms or toolSubtypes row, and no class word among its tags [melee, whip, lightning, chain, epic]
+  route composed: miss placeholder pose unarmed | subtype 'whip': no synonyms or toolSubtypes row, and no class word among its tags [melee, whip, lightning, chain, epic]
+  materials source=recipe recipe_lightning_chain_whip field=adamantine_ingot(cat=metal,tier=3,tags=[refined,metal,rare]) swatch=adamantine finish=polished tarnish=#3A2E4A qty=1
+    role field: adamantine_ingot(cat=metal,tier=3,tags=[refined,metal,rare]) swatch=adamantine finish=polished tarnish=#3A2E4A qty=1
+    role gem: storm_heart(cat=elemental,tier=3,tags=[elemental,lightning,legendary]) swatch=crystal finish=crystal tarnish=#4A5A8A qty=1
+    role haft: ironwood_plank(cat=wood,tier=3,tags=[refined,wood,metallic]) swatch=wood_dark finish=matte tarnish=#3A3430 qty=1
+    role stone: diamond(cat=stone,tier=3,tags=[basic,stone,precious]) swatch=crystal finish=crystal tarnish=#A4B4BA qty=1
+    role tie: spectral_thread(cat=monster_drop,tier=3,tags=[monster,rare,spectral]) swatch=cloth finish=matte tarnish=#5A5A6A qty=10
+  gamePath Legacy: MISS miss placeholder
+item mithril_axe type=tool subtype=axe slot=axe tier=4 tags=tool,axe,legendary
+  route legacy: tool axe_tool pose tool | hand 'tool' (a gathering slot: slotMap held.tool); subtype 'axe' -> axe_tool (toolSubtypes)
+  route composed: tool axe_tool pose tool | hand 'tool' (a gathering slot: slotMap held.tool); subtype 'axe' -> axe_tool (toolSubtypes)
+  materials source=recipe smithing_mithril_axe field=mithril_ingot(cat=metal,tier=2,tags=[refined,metal,legendary]) swatch=mithril finish=polished tarnish=#6A8A94 qty=11
+    role field: mithril_ingot(cat=metal,tier=2,tags=[refined,metal,legendary]) swatch=mithril finish=polished tarnish=#6A8A94 qty=11
+    role gem: golem_core(cat=monster_drop,tier=3,tags=[monster,rare,ancient]) swatch=crystal finish=crystal tarnish=#6A5A2A qty=1
+    role haft: ebony_plank(cat=wood,tier=3,tags=[refined,wood,magical]) swatch=wood_dark finish=lacquer tarnish=#2A2622 qty=4
+  gamePath Legacy: reaches tool axe_tool
+item mithril_dagger type=weapon subtype=dagger slot=mainHand tier=3 tags=melee,dagger,1H,fast,precision,legendary
+  route legacy: weapon dagger pose dagger | subtype 'dagger' -> dagger (routes.synonyms; the sim swings dagger)
+  route composed: weapon dagger pose dagger | subtype 'dagger' -> dagger (routes.synonyms; the sim swings dagger)
+  materials source=recipe smithing_mithril_dagger field=mithril_ingot(cat=metal,tier=2,tags=[refined,metal,legendary]) swatch=mithril finish=polished tarnish=#6A8A94 qty=3
+    role emitter: essence_blood(cat=monster_drop,tier=3,tags=[monster,rare,blood]) swatch=hide finish=gloss tarnish=#4A1A1A qty=1
+    role field: mithril_ingot(cat=metal,tier=2,tags=[refined,metal,legendary]) swatch=mithril finish=polished tarnish=#6A8A94 qty=3
+    role haft: ebony_plank(cat=wood,tier=3,tags=[refined,wood,magical]) swatch=wood_dark finish=lacquer tarnish=#2A2622 qty=4
+  gamePath Legacy: reaches weapon dagger
+item mithril_fishing_rod type=tool subtype=fishing_rod slot=mainHand tier=3 tags=tool,fishing,rare,magical
+  route legacy: toolSwing fishing_rod pose toolSwing | subtype 'fishing_rod' -> fishing_rod (toolSubtypes; a main-hand tool)
+  route composed: toolSwing fishing_rod pose toolSwing | subtype 'fishing_rod' -> fishing_rod (toolSubtypes; a main-hand tool)
+  materials source=recipe smithing_mithril_fishing_rod field=mithril_ingot(cat=metal,tier=2,tags=[refined,metal,legendary]) swatch=mithril finish=polished tarnish=#6A8A94 qty=5
+    role field: mithril_ingot(cat=metal,tier=2,tags=[refined,metal,legendary]) swatch=mithril finish=polished tarnish=#6A8A94 qty=5
+    role gem: light_gem(cat=elemental,tier=2,tags=[elemental,light,rare]) swatch=crystal finish=crystal tarnish=#B4A46A qty=1
+    role haft: ironwood_log(cat=wood,tier=3,tags=[basic,wood,metallic]) swatch=wood_dark finish=matte tarnish=#3A3430 qty=2
+    role tie: spectral_thread(cat=monster_drop,tier=3,tags=[monster,rare,spectral]) swatch=cloth finish=matte tarnish=#5A5A6A qty=4
+  gamePath Legacy: reaches toolSwing fishing_rod
+item mithril_pickaxe type=tool subtype=pickaxe slot=pickaxe tier=4 tags=tool,pickaxe,legendary
+  route legacy: tool pickaxe pose tool | hand 'tool' (a gathering slot: slotMap held.tool); subtype 'pickaxe' -> pickaxe (toolSubtypes)
+  route composed: tool pickaxe pose tool | hand 'tool' (a gathering slot: slotMap held.tool); subtype 'pickaxe' -> pickaxe (toolSubtypes)
+  materials source=recipe smithing_mithril_pickaxe field=mithril_ingot(cat=metal,tier=2,tags=[refined,metal,legendary]) swatch=mithril finish=polished tarnish=#6A8A94 qty=9
+    role field: mithril_ingot(cat=metal,tier=2,tags=[refined,metal,legendary]) swatch=mithril finish=polished tarnish=#6A8A94 qty=9
+    role haft: ebony_plank(cat=wood,tier=3,tags=[refined,wood,magical]) swatch=wood_dark finish=lacquer tarnish=#2A2622 qty=5
+  gamePath Legacy: reaches tool pickaxe
+item pine_shortbow type=weapon subtype=shortbow slot=mainHand tier=1 tags=ranged,bow,2H,starter
+  route legacy: weapon bow pose bow | subtype 'shortbow' -> bow (routes.synonyms; the sim swings bow)
+  route composed: weapon bow pose bow | subtype 'shortbow' -> bow (routes.synonyms; the sim swings bow)
+  materials source=recipe smithing_pine_shortbow field=pine_plank(cat=wood,tier=1,tags=[refined,wood,flexible]) swatch=wood_light finish=matte tarnish=#4A4640 qty=3
+    role gem: air_crystal(cat=elemental,tier=1,tags=[elemental,air,common]) swatch=crystal finish=crystal tarnish=#8AA0A8 qty=1
+    role haft: pine_plank(cat=wood,tier=1,tags=[refined,wood,flexible]) swatch=wood_light finish=matte tarnish=#4A4640 qty=3
+    role liquid: slime_gel(cat=monster_drop,tier=1,tags=[monster,common,gel]) swatch=chitin finish=gloss tarnish=#2A4A2A qty=2
+  gamePath Legacy: reaches weapon bow
+item reinforced_fishing_rod type=tool subtype=fishing_rod slot=mainHand tier=2 tags=tool,fishing,quality
+  route legacy: toolSwing fishing_rod pose toolSwing | subtype 'fishing_rod' -> fishing_rod (toolSubtypes; a main-hand tool)
+  route composed: toolSwing fishing_rod pose toolSwing | subtype 'fishing_rod' -> fishing_rod (toolSubtypes; a main-hand tool)
+  materials source=recipe smithing_reinforced_fishing_rod field=steel_ingot(cat=metal,tier=2,tags=[refined,metal,advanced]) swatch=steel finish=polished tarnish=#4A5A78 qty=2
+    role field: steel_ingot(cat=metal,tier=2,tags=[refined,metal,advanced]) swatch=steel finish=polished tarnish=#4A5A78 qty=2
+    role haft: maple_plank(cat=wood,tier=2,tags=[refined,wood,durable]) swatch=wood_light finish=matte tarnish=#4A4038 qty=2
+    role liquid: slime_gel(cat=monster_drop,tier=1,tags=[monster,common,gel]) swatch=chitin finish=gloss tarnish=#2A4A2A qty=1
+    role tie: spectral_thread(cat=monster_drop,tier=3,tags=[monster,rare,spectral]) swatch=cloth finish=matte tarnish=#5A5A6A qty=4
+  gamePath Legacy: reaches toolSwing fishing_rod
+item steel_axe type=tool subtype=axe slot=axe tier=3 tags=tool,axe,quality
+  route legacy: tool axe_tool pose tool | hand 'tool' (a gathering slot: slotMap held.tool); subtype 'axe' -> axe_tool (toolSubtypes)
+  route composed: tool axe_tool pose tool | hand 'tool' (a gathering slot: slotMap held.tool); subtype 'axe' -> axe_tool (toolSubtypes)
+  materials source=recipe smithing_steel_axe field=steel_ingot(cat=metal,tier=2,tags=[refined,metal,advanced]) swatch=steel finish=polished tarnish=#4A5A78 qty=6
+    role field: steel_ingot(cat=metal,tier=2,tags=[refined,metal,advanced]) swatch=steel finish=polished tarnish=#4A5A78 qty=6
+    role haft: ironwood_plank(cat=wood,tier=3,tags=[refined,wood,metallic]) swatch=wood_dark finish=matte tarnish=#3A3430 qty=3
+  gamePath Legacy: reaches tool axe_tool
+item steel_battleaxe type=weapon subtype=battleaxe slot=mainHand tier=2 tags=melee,axe,versatile,cleaving
+  route legacy: weapon axe pose axe | subtype 'battleaxe' -> axe (routes.synonyms; the sim swings axe)
+  route composed: weapon axe pose axe | subtype 'battleaxe' -> axe (routes.synonyms; the sim swings axe)
+  materials source=recipe smithing_steel_battleaxe field=steel_ingot(cat=metal,tier=2,tags=[refined,metal,advanced]) swatch=steel finish=polished tarnish=#4A5A78 qty=6
+    role field: steel_ingot(cat=metal,tier=2,tags=[refined,metal,advanced]) swatch=steel finish=polished tarnish=#4A5A78 qty=6
+    role haft: ironwood_plank(cat=wood,tier=3,tags=[refined,wood,metallic]) swatch=wood_dark finish=matte tarnish=#3A3430 qty=3
+    role spike: dire_fang(cat=monster_drop,tier=2,tags=[monster,uncommon,fang]) swatch=bone finish=matte tarnish=#4A4232 qty=2
+  gamePath Legacy: reaches weapon axe
+item steel_helm type=armor subtype=helmet slot=helmet tier=2 tags=armor,head,heavy,quality
+  route legacy: armor heavy | slot 'helmet' -> helmet (slotMap); tag 'heavy' -> weight heavy (weightTags); familyFor.helmet.heavy -> heavy
+  route composed: armor heavy | slot 'helmet' -> helmet (slotMap); tag 'heavy' -> weight heavy (weightTags); familyFor.helmet.heavy -> heavy
+  materials source=recipe smithing_steel_helm field=steel_ingot(cat=metal,tier=2,tags=[refined,metal,advanced]) swatch=steel finish=polished tarnish=#4A5A78 qty=10
+    role field: steel_ingot(cat=metal,tier=2,tags=[refined,metal,advanced]) swatch=steel finish=polished tarnish=#4A5A78 qty=10
+    role strap: wolf_pelt(cat=monster_drop,tier=1,tags=[monster,common,leather]) swatch=leather finish=vinyl tarnish=#3A2416 qty=3
+  gamePath Legacy: reaches armor heavy
+item steel_leggings type=armor subtype=leggings slot=leggings tier=2 tags=armor,legs,metal,heavy
+  route legacy: armor heavy | slot 'leggings' -> leggings (slotMap); tag 'heavy' -> weight heavy (weightTags); familyFor.leggings.heavy -> heavy
+  route composed: armor heavy | slot 'leggings' -> leggings (slotMap); tag 'heavy' -> weight heavy (weightTags); familyFor.leggings.heavy -> heavy
+  materials source=recipe smithing_steel_leggings field=steel_ingot(cat=metal,tier=2,tags=[refined,metal,advanced]) swatch=steel finish=polished tarnish=#4A5A78 qty=7
+    role field: steel_ingot(cat=metal,tier=2,tags=[refined,metal,advanced]) swatch=steel finish=polished tarnish=#4A5A78 qty=7
+    role strap: wolf_pelt(cat=monster_drop,tier=1,tags=[monster,common,leather]) swatch=leather finish=vinyl tarnish=#3A2416 qty=5
+  gamePath Legacy: reaches armor heavy
+item steel_lightning_bracelet type=accessory subtype=bracelet slot=accessory tier=3 tags=accessory,bracelet,lightning,elemental
+  route legacy: accessory acc.bracelet | slot 'accessory' -> accessory (slotMap); subtype 'bracelet' -> acc.bracelet (accessorySubtypes)
+  route composed: accessory acc.bracelet | slot 'accessory' -> accessory (slotMap); subtype 'bracelet' -> acc.bracelet (accessorySubtypes)
+  materials source=recipe smithing_steel_lightning_bracelet field=steel_ingot(cat=metal,tier=2,tags=[refined,metal,advanced]) swatch=steel finish=polished tarnish=#4A5A78 qty=4
+    role field: steel_ingot(cat=metal,tier=2,tags=[refined,metal,advanced]) swatch=steel finish=polished tarnish=#4A5A78 qty=4
+    role gem: lightning_shard(cat=elemental,tier=2,tags=[elemental,lightning,rare]) swatch=crystal finish=crystal tarnish=#7A7AB4 qty=3
+    role tie: spectral_thread(cat=monster_drop,tier=3,tags=[monster,rare,spectral]) swatch=cloth finish=matte tarnish=#5A5A6A qty=2
+  gamePath Legacy: reaches accessory acc.bracelet
+item steel_longsword type=weapon subtype=longsword slot=mainHand tier=2 tags=melee,sword,versatile,quality
+  route legacy: weapon sword_1h pose sword_1h | subtype 'longsword' -> sword_1h (routes.synonyms; the sim swings sword_1h)
+  route composed: weapon sword_1h pose sword_1h | subtype 'longsword' -> sword_1h (routes.synonyms; the sim swings sword_1h)
+  materials source=recipe smithing_steel_longsword field=steel_ingot(cat=metal,tier=2,tags=[refined,metal,advanced]) swatch=steel finish=polished tarnish=#4A5A78 qty=4
+    role field: steel_ingot(cat=metal,tier=2,tags=[refined,metal,advanced]) swatch=steel finish=polished tarnish=#4A5A78 qty=4
+    role haft: maple_plank(cat=wood,tier=2,tags=[refined,wood,durable]) swatch=wood_light finish=matte tarnish=#4A4038 qty=1
+    role spike: dire_fang(cat=monster_drop,tier=2,tags=[monster,uncommon,fang]) swatch=bone finish=matte tarnish=#4A4232 qty=2
+  gamePath Legacy: reaches weapon sword_1h
+item steel_pickaxe type=tool subtype=pickaxe slot=pickaxe tier=3 tags=tool,pickaxe,quality
+  route legacy: tool pickaxe pose tool | hand 'tool' (a gathering slot: slotMap held.tool); subtype 'pickaxe' -> pickaxe (toolSubtypes)
+  route composed: tool pickaxe pose tool | hand 'tool' (a gathering slot: slotMap held.tool); subtype 'pickaxe' -> pickaxe (toolSubtypes)
+  materials source=recipe smithing_steel_pickaxe field=ironwood_plank(cat=wood,tier=3,tags=[refined,wood,metallic]) swatch=wood_dark finish=matte tarnish=#3A3430 qty=10
+    role haft: ironwood_plank(cat=wood,tier=3,tags=[refined,wood,metallic]) swatch=wood_dark finish=matte tarnish=#3A3430 qty=10
+  gamePath Legacy: reaches tool pickaxe
+item steel_sickle type=tool subtype=sickle slot=mainHand tier=2 tags=tool,harvesting,gathering,herbs
+  route legacy: toolSwing sickle pose toolSwing | subtype 'sickle' -> sickle (toolSubtypes; a main-hand tool)
+  route composed: toolSwing sickle pose toolSwing | subtype 'sickle' -> sickle (toolSubtypes; a main-hand tool)
+  materials source=recipe smithing_steel_sickle field=steel_ingot(cat=metal,tier=2,tags=[refined,metal,advanced]) swatch=steel finish=polished tarnish=#4A5A78 qty=5
+    role field: steel_ingot(cat=metal,tier=2,tags=[refined,metal,advanced]) swatch=steel finish=polished tarnish=#4A5A78 qty=5
+    role haft: birch_plank(cat=wood,tier=2,tags=[refined,wood,fine]) swatch=wood_light finish=matte tarnish=#55524A qty=2
+  gamePath Legacy: reaches toolSwing sickle
+item void_piercer type=weapon subtype=spear slot=mainHand tier=4 tags=melee,spear,shadow,pierce,legendary
+  route legacy: weapon spear pose spear | subtype 'spear' -> spear (routes.synonyms; the sim swings spear)
+  route composed: weapon spear pose spear | subtype 'spear' -> spear (routes.synonyms; the sim swings spear)
+  materials source=recipe recipe_void_piercer field=etherion_ingot(cat=metal,tier=4,tags=[refined,metal,mythical,temporal]) swatch=adamantine finish=polished tarnish=#2E3A5E qty=6
+    role field: etherion_ingot(cat=metal,tier=4,tags=[refined,metal,mythical,temporal]) swatch=adamantine finish=polished tarnish=#2E3A5E qty=6
+    role gem: void_essence(cat=elemental,tier=3,tags=[elemental,void,legendary]) swatch=crystal finish=crystal tarnish=#3A1A4A qty=2
+    role haft: worldtree_plank(cat=wood,tier=4,tags=[refined,wood,legendary,living]) swatch=wood_dark finish=lacquer tarnish=#3A4A2A qty=4
+    role stone: voidstone(cat=stone,tier=3,tags=[basic,stone,void]) swatch=chitin finish=gloss tarnish=#2A1A3A qty=10
+  gamePath Legacy: reaches weapon spear
+item worldtree_fishing_rod type=tool subtype=fishing_rod slot=mainHand tier=4 tags=tool,fishing,legendary,mythical
+  route legacy: toolSwing fishing_rod pose toolSwing | subtype 'fishing_rod' -> fishing_rod (toolSubtypes; a main-hand tool)
+  route composed: toolSwing fishing_rod pose toolSwing | subtype 'fishing_rod' -> fishing_rod (toolSubtypes; a main-hand tool)
+  materials source=recipe smithing_worldtree_fishing_rod field=etherion_ingot(cat=metal,tier=4,tags=[refined,metal,mythical,temporal]) swatch=adamantine finish=polished tarnish=#2E3A5E qty=6
+    role field: etherion_ingot(cat=metal,tier=4,tags=[refined,metal,mythical,temporal]) swatch=adamantine finish=polished tarnish=#2E3A5E qty=6
+    role gem: chaos_matrix(cat=elemental,tier=4,tags=[elemental,chaos,mythical]) swatch=crystal finish=crystal tarnish=#5A1A3A qty=2
+    role haft: worldtree_plank(cat=wood,tier=4,tags=[refined,wood,legendary,living]) swatch=wood_dark finish=lacquer tarnish=#3A4A2A qty=2
+    role tie: spectral_thread(cat=monster_drop,tier=3,tags=[monster,rare,spectral]) swatch=cloth finish=matte tarnish=#5A5A6A qty=7
+  gamePath Legacy: reaches toolSwing fishing_rod

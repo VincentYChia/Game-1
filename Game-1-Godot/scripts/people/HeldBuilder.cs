@@ -415,20 +415,41 @@ public static class HeldBuilder
 
     /// <summary>
     /// H5: the surface family a held surface key's vertices carry (CUSTOM3.g's word): byMaterial of the material its colour
-    /// role takes (<see cref="MaterialOfRole"/>), else the FAMILY COLUMN of the fixed palette row <paramref name="key"/>
-    /// names (F9: <see cref="MaterialSwatch.Family"/>, material-palette.json's <c>fixed</c> table; thread and the furs
-    /// today, a new fixed role tomorrow with no code change here), "" for a fixed colour with no family or with no
-    /// detail library. The one definition the mesh's packing (Plan.FamilyOf) and the bake's slot (<see cref="ShareSlotOf"/>)
-    /// share, so the family the bake reads is the vertex's.
+    /// role takes (<see cref="MaterialOfRole"/>), else (request IT7-5 / IT8d-5 item 1) a SWATCH-sourced role's own
+    /// <see cref="MaterialSwatch.Family"/> (the derived colourway's <c>cord</c>, <c>tie</c>: a dark lacing with no
+    /// material to carry a byMaterial family), else the FAMILY COLUMN of the fixed palette row <paramref name="key"/>
+    /// names (F9: material-palette.json's <c>fixed</c> table; thread and the furs today, a new fixed role tomorrow with
+    /// no code change here), "" for a fixed colour with no family or with no detail library. <c>void</c> (the fixed
+    /// near-black of a helm slit or an eyelet) is BARE by the word alone: it is a hole in the material, not a surface,
+    /// so no row carries its family. The one definition the mesh's packing (Plan.FamilyOf) and the bake's slot
+    /// (<see cref="ShareSlotOf"/>) share, so the family the bake reads is the vertex's.
+    ///
+    /// WHY THE SWATCH CASE WAS MISSED BEFORE (IT7-5, IT8d-5): a swatch-sourced role resolves (<see cref="RoleColourOf"/>)
+    /// to a <see cref="RoleColour"/> whose <c>Source</c> is <c>"swatch:&lt;name&gt;"</c>, which <see cref="MaterialOfRole"/>
+    /// correctly reads as "no material" (null) - but this method then fell straight to the FIXED table, keyed by the
+    /// SURFACE KEY, which a swatch role is never a row of, so it drew "" (the shader's unknown-family MISS, silently:
+    /// no gate ever read a shipped class through a swatch role until the vessel's cord, D21 "misses loud").
     /// </summary>
     public static string FamilyOfKey(string key, HeldSpec spec, MaterialPaletteConfig palette, GearDetailsConfig? details)
     {
         ArgumentNullException.ThrowIfNull(key);
+        if (key == VoidWord) return BareFamily;
         var mat = MaterialOfRole(key, spec, palette);
-        if (mat is null)
-            return palette.Fixed.TryGetValue(key, out var fx) ? fx.Family ?? "" : "";
-        return details?.ByMaterial.TryGetValue(mat, out var f) == true ? f : "";
+        if (mat is not null)
+            return details?.ByMaterial.TryGetValue(mat, out var f) == true ? f : "";
+        var (rc, _, _) = RoleColourOf(key, spec, palette);
+        if (rc?.Source.StartsWith(SwatchSourcePrefix, StringComparison.Ordinal) == true
+            && palette.Swatches.TryGetValue(rc.Source[SwatchSourcePrefix.Length..], out var sw) && sw.Family is { } swf)
+            return swf;
+        return palette.Fixed.TryGetValue(key, out var fx) ? fx.Family ?? "" : "";
     }
+
+    /// <summary>The word a fixed role or a part's own swatch names for the near-black hole of a helm slit, an eyelet or a
+    /// focus crack (material-palette.json's root <c>void</c> hex); its family, read by <see cref="FamilyOfKey"/>, is the
+    /// bare class (request IT7-5), never a swatch or fixed-table row of its own.</summary>
+    private const string VoidWord = "void";
+    private const string BareFamily = "bare";
+    private const string SwatchSourcePrefix = "swatch:";
 
     /// <summary>
     /// H5: a swatch colour (sRGB hex) with a share baked on it, by the detail shader's own two steps (F4 d and e) in linear
@@ -2396,13 +2417,19 @@ public static class HeldBuilder
             {
                 float DK(Vector3 q) => OwnDistance(kind, q);
                 float DH(Vector3 q) => hostGeo.OwnDistance(host, q);
-                var n = (int)Math.Round(2 * SeatReach / SeatStep);
+                // Request H9a-4: the reach the reading samples must cover the row's OWN declared seat, or any row
+                // deeper than the floor's 0.06 reads SHORT however far the parts really overlap (the warhammer's head,
+                // seated 0.4 of its height at a longer form). Half the floor past the declared depth, so the run's
+                // start and end still have a step of slack to find where the overlap actually ends. Every shipped
+                // seat is under 0.06, so max(...) picks the floor for all of them and this reading is unchanged.
+                var reach = Math.Max(SeatReach, declared + SeatReach / 2f);
+                var n = (int)Math.Round(2 * reach / SeatStep);
                 var best = (Len: 0f, Depth: float.NegativeInfinity, Dist: float.PositiveInfinity);
                 var runStart = -1;
                 var runDepth = float.NegativeInfinity;
                 for (var k = 0; k <= n + 1; k++)
                 {
-                    var t = -SeatReach + k * SeatStep;
+                    var t = -reach + k * SeatStep;
                     var inside = false;
                     var depth = float.NegativeInfinity;
                     if (k <= n)
@@ -2421,8 +2448,8 @@ public static class HeldBuilder
                     if (runStart >= 0)
                     {
                         // The run [runStart, k - 1]: its length, and its distance from the anchor (0 when it contains it).
-                        var t0 = -SeatReach + runStart * SeatStep;
-                        var t1 = -SeatReach + (k - 1) * SeatStep;
+                        var t0 = -reach + runStart * SeatStep;
+                        var t1 = -reach + (k - 1) * SeatStep;
                         var dist = t0 > 0 ? t0 : t1 < 0 ? -t1 : 0f;
                         if (dist < best.Dist || (dist == best.Dist && t1 - t0 > best.Len)) best = (t1 - t0, runDepth, dist);
                         runStart = -1;
@@ -2966,8 +2993,10 @@ public static class HeldBuilder
         /// blade's two edges are its loft's lines at theta 90 (R, +B = +z) and 270 (L, -z), R running toward the tip and L
         /// back toward the root, so each has the blade's face on its left; the cartouche's frame is a loop of the chassis's
         /// cartouche radius round its centre on each flat (<c>cartouche.0</c> on the +y flat, <c>.1</c> on the -y),
-        /// counter-clockwise seen from outside, so the stamp is on its left. Any other declared class is the next chassis
-        /// task's (WE2b: the board's rim), one notice until then.
+        /// counter-clockwise seen from outside, so the stamp is on its left; the rim (request H9b-2, WE2b: the board's
+        /// rim) is 'inner' or 'outer' (default outer) on whichever loft the publishing kind places - the metal band's
+        /// own loop at a fixed theta (<see cref="LineAnchor"/> already runs s over a loop exactly as it does a blade's
+        /// edge) or, with no band kind yet, the face's own last-station ring (<see cref="RimOutline"/>).
         /// </summary>
         private IEnumerable<DetailBuilder.FieldAnchor> EdgeAnchors(Instance inst, string rest)
         {
@@ -2989,7 +3018,65 @@ public static class HeldBuilder
                 foreach (var a in CartoucheFrames(inst)) yield return a;
                 yield break;
             }
-            _notices.Add($"[held] {_spec.Key.Family}: {inst.Id} publishes 'edge.{rest}', an edge the held field does not derive yet (WE2b: the board's rim); not published");
+            if (cls == GearGrammar.DeclaredEdgeClasses[1])
+            {
+                // Request H9b-2 (WE2b, the board's rim, finally derived): a side of 'inner' or 'outer' (no suffix is
+                // 'outer', the board's own outer face), on whichever loft the publishing kind places.
+                var side = parts.Length > 1 ? parts[1] : "outer";
+                if (side is not ("inner" or "outer"))
+                {
+                    _notices.Add($"[held] {_spec.Key.Family}: {inst.Id} publishes 'edge.{rest}', a rim side that is not 'inner' or 'outer'; not published");
+                    yield break;
+                }
+                var part = PrimaryLoft(inst);
+                if (part < 0)
+                {
+                    _notices.Add($"[held] {_spec.Key.Family}: {inst.Id} publishes the rim '{rest}' but places no loft to run it on; not published");
+                    yield break;
+                }
+                var ctrl = ((LoftDef)_plan.Defs[part]).Ctrl;
+                // A LOOP loft (the metal band kind, rim.band/rim.riveted: its ctrl closes on itself round the face's
+                // edge) carries its rim as the line at theta 0 ('outer', +N, the band's own outer side) or 180
+                // ('inner'), run the whole loop's length (LineAnchor already does exactly this, theta fixed and s
+                // varying 0-1, as it does for a blade's edge). An OPEN loft (the face itself, at T1 before any rim
+                // kind exists: this file's own 'why', "a T1 rim kind or the face's own edge") carries no such loop, so
+                // its rim is the RING at its own LAST STATION instead (RimOutline, s fixed and theta varying).
+                var closedLoop = ctrl.Length > 2 && (ctrl[0] - ctrl[^1]).LengthSquared() < 1e-8f;
+                if (closedLoop)
+                {
+                    var r = LineAnchor(inst, GearGrammar.AnchorKind.Edge, rest, side == "outer" ? 0f : 180f, cls, forward: true);
+                    if (r is not null) yield return r;
+                }
+                else if (RimOutline(inst, part, rest, side) is { } ring) yield return ring;
+                yield break;
+            }
+            _notices.Add($"[held] {_spec.Key.Family}: {inst.Id} publishes 'edge.{rest}', an edge the held field does not derive (spec 3.9.9.1's three declared classes); not published");
+        }
+
+        /// <summary>
+        /// Request H9b-2: an open loft's own rim, the ring at its LAST station (s = 1, the board's front edge) looped
+        /// over its full eccentric angle, 'outer' at the loft's own section radius (+N side's reach is the same point
+        /// either way on a round section; 'inner' is unreached on an open loft that carries no separate band, so it
+        /// is the same ring, loud rather than a silent duplicate miss).
+        /// </summary>
+        private DetailBuilder.FieldAnchor? RimOutline(Instance inst, int part, string name, string side)
+        {
+            const int n = 48;
+            float D(Vector3 p) => _shapes[part].Distance(p);
+            var pts = new Vector3[n + 1];
+            for (var k = 0; k <= n; k++) pts[k] = LoftPoint(part, 1f, 360f * k / n);
+            var samples = new List<DetailBuilder.AnchorSample>(n + 1);
+            var arc = 0f;
+            for (var k = 0; k <= n; k++)
+            {
+                if (k > 0) arc += (pts[k] - pts[k - 1]).Length();
+                var nrm = Grad(D, pts[k]);
+                var dir = k < n ? pts[k + 1] - pts[k] : pts[k] - pts[k - 1];
+                samples.Add(Sample(inst, pts[k], nrm, Along(nrm, dir), arc));
+            }
+            if (side == "inner")
+                _notices.Add($"[held] {_spec.Key.Family}: {inst.Id}'s rim has no separate band yet (an open loft), so 'inner' and 'outer' are the same ring");
+            return new DetailBuilder.FieldAnchor(GearGrammar.AnchorKind.Edge, name, GearGrammar.DeclaredEdgeClasses[1], true, 0, samples);
         }
 
         /// <summary>The cartouche frames (spec 3.9.9.1): on the chassis cartouche's part, at the middle of its s span, a loop

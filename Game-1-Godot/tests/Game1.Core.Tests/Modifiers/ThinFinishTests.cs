@@ -527,9 +527,12 @@ public class ShippedThinFinishTests
     // P0-3: the item domain group and the open element list.
     // ----------------------------------------------------------------------------------------------------------------
 
-    /// <summary>The fifteen presentation elements element.film listed by name before P0-3, in that order.</summary>
-    internal static readonly string[] Fifteen =
-        { "fire", "frost", "lightning", "poison", "holy", "shadow", "arcane", "chaos", "energy", "water", "void", "earth", "air", "heal", "shield" };
+    /// <summary>The presentation elements element.film listed by name before P0-3, in that order. Fourteen since
+    /// S2.MOD-F (2026-12-09, N-S2-5): `void` unified into `chaos` (visual-rows.json `elements`/`aliases`), dropping
+    /// the list from the historical fifteen; renamed with it (grep-verified: both the field and the test method
+    /// below are referenced only inside this one file).</summary>
+    internal static readonly string[] Fourteen =
+        { "fire", "frost", "lightning", "poison", "holy", "shadow", "arcane", "chaos", "energy", "water", "earth", "air", "heal", "shield" };
 
     [Fact]
     public void TheShippedDomainsAreDataAndTheItemGroupIsEveryItemDomain()
@@ -585,18 +588,19 @@ public class ShippedThinFinishTests
     }
 
     [Fact]
-    public void ElementFilmOnAnyIsByteEqualToTheFifteenNamesItReplaced()
+    public void ElementFilmOnAnyIsByteEqualToTheFourteenNamesItReplaced()
     {
-        // Before: the row as VS1b shipped it (armor and held, fifteen names). After: `item` and `any`. On every one of
-        // the fifteen elements, and on a rider pair, the worn and held chest resolve to the same canonical text, hash
-        // and provenance sentence; the placed chest equals the fifteen names on `item`. `any` changes no look.
-        var names = string.Join(", ", Fifteen.Select(e => "\"" + e + "\""));
+        // Before: the row as VS1b shipped it (armor and held, originally fifteen names, fourteen since S2.MOD-F's
+        // void/chaos unification). After: `item` and `any`. On every one of the fourteen elements, and on a rider
+        // pair, the worn and held chest resolve to the same canonical text, hash and provenance sentence; the
+        // placed chest equals the fourteen names on `item`. `any` changes no look.
+        var names = string.Join(", ", Fourteen.Select(e => "\"" + e + "\""));
         var before = ShippedFilm("""{ "domain": ["armor", "held"], "element": [""" + names + "] }");
         var listed = ShippedFilm("""{ "domain": "item", "element": [""" + names + "] }");
         var (after, _) = ChestWorld();
-        Assert.Equal(Fifteen, after.AnyElement);
+        Assert.Equal(Fourteen, after.AnyElement);
         var moved = 0;
-        foreach (var tags in Fifteen.Select(e => new[] { e }).Append(new[] { "frost", "lightning" }).Append(new[] { "physical", "fire" }))
+        foreach (var tags in Fourteen.Select(e => new[] { e }).Append(new[] { "frost", "lightning" }).Append(new[] { "physical", "fire" }))
         {
             foreach (var (domain, reference) in new[] { ("armor", before), ("held", before), ("placed", listed) })
             {
@@ -742,7 +746,7 @@ public class OpenElementTests
     public void AnyIsEveryPresentationElementNeverAStatusOrTheDamageFamily()
     {
         var c = SurfaceFixture.Clean(Polish("any", """{ "element": "any" }"""));
-        Assert.Equal(ShippedThinFinishTests.Fifteen, c.AnyElement);
+        Assert.Equal(ShippedThinFinishTests.Fourteen, c.AnyElement);
         Assert.Equal(c.AnyElement, ((When.Fact)c.Rows["any"].When).Values);
         foreach (var w in new[] { "physical", "slashing", "piercing", "crushing", "burn", "freeze", "bleed" })
             Assert.DoesNotContain(w, c.AnyElement);

@@ -258,6 +258,18 @@ public sealed record HeldOverLaw(string Slot, double Offset, double Past)
     /// the shipped scabbard's record, and every byte it composes, are unchanged.
     /// </summary>
     public bool HasEnd { get; init; } = true;
+
+    /// <summary>
+    /// Request H9a-2: the fraction of <see cref="Offset"/> kept at the covered loft's LAST station (and, with
+    /// <see cref="HasEnd"/>, in the end loft's own template), linear from the second-to-last station (which keeps the
+    /// full offset) to the last. A covering kind over a loft that tapers to a thin terminal (an axe bit's edge) adds the
+    /// SAME uniform clearance to every station by default, so the covered edge's near-zero half thickness is blown up
+    /// to the full offset there too, and the sleeve ends in a blunt rounded cap instead of following the taper (G7's
+    /// "worst end/max section" cap). A row with a tapering free end sets this below 1; null (the default) keeps the
+    /// uniform offset everywhere, so every row that does not set it, and every byte it composes, is unchanged. Above 0
+    /// and at most 1 (a load error otherwise: VAS R9, a number nothing reads is a silent default).
+    /// </summary>
+    public double? EndClearance { get; init; }
 }
 
 /// <summary>
@@ -1097,6 +1109,13 @@ public sealed class WeaponPartsConfig
             var po = r.Obj(partsArr[i], $"{p}.parts[{i}]");
             var pid = r.Str(r.Required(po, "id", $"{p}.parts[{i}]"), $"{p}.parts[{i}].id");
             if (!ids.Add(pid)) throw new FormatException($"{file} {p}.parts: '{pid}' defined twice");
+            // Request H9a-3 was attempted here (a lint refusing any loft whose first control segment leaves +X with no
+            // 'ref') and REVERTED: H6's shipped guard.quillons loft also leaves +X along Z (a crossbar, by design) with
+            // no 'ref', and reads correctly without one (checkpoint B's G6/G7 and the real-shader sheets never flagged
+            // it). So "leaves +X" alone is not the defect's real condition; the mixed-kind guard crossbar and the
+            // blade-continuation lofts (a sickle's hook, an axe bit, a pick) are different shape families that must be
+            // told apart before a lint can refuse one and not the other, and this row cannot tell them apart safely.
+            // Left open for the request's own named owner (MOD-F / the Foundation; see this task's RESULT.md).
             // A part may name its own surface ROLE (H3; PLAN 2.4's fourth closed list): a guard arm wrapped in grip
             // leather, a pommel inlay in the trim role. The word is judged by the grammar lint against the roles the
             // family's classes draw (HeldGrammar.LintKind), so the builder always has a material for it; a part that
@@ -1215,12 +1234,21 @@ public sealed class WeaponPartsConfig
                                          string? mirror, JsonObject? echo, Dictionary<string, HeldStyleRange> style,
                                          HeldPointLaw? point, LookConfigReader r)
     {
-        Strict(file, ov, p + ".over", "slot", "offset", "past");
+        Strict(file, ov, p + ".over", "slot", "offset", "past", "endClearance");
         var covered = Slot(file, r.Str(r.Required(ov, "slot", p + ".over"), p + ".over.slot"), p + ".over.slot");
         var offset = r.Num(r.Required(ov, "offset", p + ".over"), p + ".over.offset");
         var past = r.Num(r.Required(ov, "past", p + ".over"), p + ".over.past");
         if (!(offset > 0)) throw new FormatException($"{file} {p}.over.offset: a clearance above 0 tiles");
         if (!(past >= 0)) throw new FormatException($"{file} {p}.over.past: a reach of 0 or more tiles");
+        // Request H9a-2: optional, the fraction of the offset kept at the covered loft's last station. Absent (null)
+        // keeps today's uniform offset, so a row that does not write it is byte-equal.
+        double? endClearance = null;
+        if (ov.TryGetPropertyValue("endClearance", out var ecNode) && ecNode is not null)
+        {
+            endClearance = r.Num(ecNode, p + ".over.endClearance");
+            if (!(endClearance > 0 && endClearance <= 1))
+                throw new FormatException($"{file} {p}.over.endClearance: a fraction above 0 and at most 1 of the offset");
+        }
         if (seat.Value != 0 || seat.Unit is not null)
             throw new FormatException($"{file} {p}.seat: a covering kind's root is the covered loft's root, already seated; its seat is 0");
         if (mirror is not null || echo is not null || style.Count > 0 || point is not null)
@@ -1239,7 +1267,7 @@ public sealed class WeaponPartsConfig
                 throw new FormatException($"{file} {p}.anchors.{name}: a covering kind's anchor lies on its centreline, [f, 0, 0] with f in 0-1");
         if (!hasEnd && past != 0)
             throw new FormatException($"{file} {p}.over.past: a covering kind with no '{HeldOverLaw.PartIds[1]}' reaches nothing past the covered point, so its past is 0");
-        return new HeldOverLaw(covered, offset, past) { HasEnd = hasEnd };
+        return new HeldOverLaw(covered, offset, past) { HasEnd = hasEnd, EndClearance = endClearance };
     }
 
     /// <summary>RW fix 6: <c>[min, max]</c>, <c>{ "of": [...] }</c> or <c>{ "rel": f }</c>, and nothing else.</summary>
