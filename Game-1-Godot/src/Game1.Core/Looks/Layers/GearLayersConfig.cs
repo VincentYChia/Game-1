@@ -96,6 +96,76 @@ public sealed record LayeringRow(double DeltaMin, double MaskKappa, StackCapRow 
     /// unchanged; a file that omits the key reads this default, which is the shipped word.
     /// </summary>
     public string GapSurface { get; init; } = "suit";
+
+    /// <summary>
+    /// <c>layering.armSplayCeilingDeg</c> (row FX-6; NOTES N-S2-61, the owner's "outline can be bulkier... be tasteful"):
+    /// the most a chest's computed rest splay may ever reach, so clearing a bulkier heavy outline never poses the arms
+    /// like an A-pose. <see cref="GearLook"/>'s computed splay (<c>weight splay, or the angle that clears the outfit's
+    /// widest hanging piece plus <see cref="ArmSplayClearMarginDeg"/>, whichever is larger</c>) is capped here; where the
+    /// clearing angle itself is over the ceiling, the arms stand at the ceiling and a notice names the outfit that still
+    /// may cross (G4: a residual is said, never silently hidden). An init member beside the positional record, so a file
+    /// without the key reads the plan's own ceiling (16 degrees, PROPOSAL rev 2 3.3's own number for "never an A-pose").
+    /// </summary>
+    public double ArmSplayCeilingDeg { get; init; } = 16.0;
+
+    /// <summary>
+    /// <c>layering.armSplayClearMarginDeg</c> (row FX-6): the computed splay's margin over the bare clearing angle, so the
+    /// hand stands a little past the hanging piece's own edge, never flush against it. An init member; a file without the
+    /// key reads 1 degree.
+    /// </summary>
+    public double ArmSplayClearMarginDeg { get; init; } = 1.0;
+
+    /// <summary>
+    /// <c>layering.tierAreaCap</c> (row FX-6; NOTES N-S2-61, audit S1-017): the T4-over-T1 silhouette area ratio a
+    /// template may stand at, by WEIGHT word (<c>*</c> the stated default, the other weights' own bound when named). The
+    /// owner's ruling keeps light and padded thin (the plan's own 1.03, "tier is quality, never bulk"), and lets a heavy
+    /// template carry a fuller, tasteful outline (1.20, "the outline can be bulkier... be tasteful about it"): tier still
+    /// never acts through a BIGGER base colour or a cruder shape, only through finish and, for heavy alone, a wider stand-off.
+    /// Read by <c>people_sheet.py</c>'s T4/T1 silhouette check (made per weight, row FX-6) and reported there; no C# gate
+    /// reads it yet (row W12 owns the shipped-content area test). An init member; a file without the key reads
+    /// <c>{ "*": 1.03 }</c>, every weight at the plan's original bound.
+    /// </summary>
+    public IReadOnlyDictionary<string, double> TierAreaCap { get; init; } = DefaultTierAreaCap;
+
+    private static readonly IReadOnlyDictionary<string, double> DefaultTierAreaCap =
+        new Dictionary<string, double>(StringComparer.Ordinal) { ["*"] = 1.03 };
+
+    /// <summary>The bound <see cref="TierAreaCap"/> states for a weight word: that word's own entry, else <c>*</c>,
+    /// else the plan's 1.03 (a map with neither key, which <see cref="Defaults"/> never leaves true).</summary>
+    public double TierAreaCapFor(string weight)
+        => TierAreaCap.TryGetValue(weight, out var v) ? v : TierAreaCap.TryGetValue("*", out var star) ? star : 1.03;
+
+    /// <summary>
+    /// S2.FX-6-fix (RelativeBulkTests.TheRewriteResolvesToItsPlanUnitOriginal/APlanUnitFileIgnoresTheStep, a REAL
+    /// regression this row's own first pass exposed, not a test or fixture bug): a record's compiler-synthesized
+    /// equality compares <see cref="TierAreaCap"/> (an <c>IReadOnlyDictionary</c>) with the DEFAULT comparer, which has
+    /// no value semantics for a dictionary and falls back to reference equality. Before any file carried an explicit
+    /// <c>tierAreaCap</c> key, every <see cref="LayeringRow"/> shared the SAME <see cref="DefaultTierAreaCap"/> object
+    /// (so two configs were trivially reference-equal here); the instant two files each carry their OWN parsed
+    /// dictionary with IDENTICAL content, the synthesized equality reads them as different objects and says unequal,
+    /// even though every key and value matches. This overrides the synthesized <c>Equals</c>/<c>GetHashCode</c> pair
+    /// (the documented way to customize a record's equality: same signature, same meaning for every other field) so
+    /// <see cref="TierAreaCap"/> compares by CONTENT (key and value, independent of insertion order) like every other
+    /// field already does; nothing else about this record's equality changes.
+    /// </summary>
+    public bool Equals(LayeringRow? other)
+        => other is not null && DeltaMin.Equals(other.DeltaMin) && MaskKappa.Equals(other.MaskKappa)
+           && StackCap.Equals(other.StackCap) && NoFloat.Equals(other.NoFloat) && Sector.Equals(other.Sector)
+           && HideGrow.Equals(other.HideGrow) && OneOffCap.Equals(other.OneOffCap) && InterAo.Equals(other.InterAo)
+           && GapSurface == other.GapSurface && ArmSplayCeilingDeg.Equals(other.ArmSplayCeilingDeg)
+           && ArmSplayClearMarginDeg.Equals(other.ArmSplayClearMarginDeg) && TierAreaCapEquals(TierAreaCap, other.TierAreaCap);
+
+    public override int GetHashCode()
+    {
+        var hc = new HashCode();
+        hc.Add(DeltaMin); hc.Add(MaskKappa); hc.Add(StackCap); hc.Add(NoFloat); hc.Add(Sector); hc.Add(HideGrow);
+        hc.Add(OneOffCap); hc.Add(InterAo); hc.Add(GapSurface); hc.Add(ArmSplayCeilingDeg);
+        hc.Add(ArmSplayClearMarginDeg); hc.Add(TierAreaCap.Count);
+        return hc.ToHashCode();
+    }
+
+    private static bool TierAreaCapEquals(IReadOnlyDictionary<string, double> a, IReadOnlyDictionary<string, double> b)
+        => a.Count == b.Count && a.All(kv => b.TryGetValue(kv.Key, out var v) && v.Equals(kv.Value));
 }
 
 /// <summary>
@@ -634,6 +704,9 @@ public sealed class GearLayersConfig
         reader.CommitSlots();
         foreach (var path in J.GlobSorted(dir, FitGlob))
             reader.TryReadFitFile(path, warnings);
+        // Row FX-1: only once every outfit and every people's race-only outfit has read can a worn hang be checked for
+        // the sides its archetype leaves to the outfit (GearLayersFileReader.CheckWornHangSides).
+        reader.CheckWornHangSides();
 
         var cfg = reader.Build(layersRoot);
         return (cfg, warnings.Count == 0 ? null : string.Join("\n", warnings), reader.Notices);
@@ -1000,7 +1073,8 @@ internal sealed class GearLayersFileReader(double step = 1.0, IReadOnlyList<stri
     private static LayeringRow ReadLayering(LookConfigReader r, JsonObject o)
     {
         const string p = "layering";
-        r.OnlyKnown(o, p, "deltaMin", "maskKappa", "stackCap", "noFloat", "sector", "hideGrow", "oneOffCap", "interAo", "gapSurface");
+        r.OnlyKnown(o, p, "deltaMin", "maskKappa", "stackCap", "noFloat", "sector", "hideGrow", "oneOffCap", "interAo", "gapSurface",
+                   "armSplayCeilingDeg", "armSplayClearMarginDeg", "tierAreaCap");
         var d = LayeringRow.Defaults;
         // W3: the gap paint's surface word, closed against the palette's surfaceRoles (a word the piece builder cannot
         // bake would draw every masked armhole in the miss magenta again, the defect AR2a-1 named).
@@ -1026,6 +1100,27 @@ internal sealed class GearLayersFileReader(double step = 1.0, IReadOnlyList<stri
             throw new FormatException($"{p}.interAo: near {LookConfigReader.F(interAo.Near)} must lie below far {LookConfigReader.F(interAo.Far)}");
         var contact = N(nf, "contact", p + ".noFloat", d.NoFloat.Contact);
         if (contact > 1) throw new FormatException($"{p}.noFloat.contact: {LookConfigReader.F(contact)} is a share, 0-1");
+        // Row FX-6: the splay ceiling and its clear margin, each a positive number of degrees under 90 (a ceiling at or
+        // past 90 would let the computed splay stand the arms out past horizontal, never the plan's "never an A-pose").
+        var ceiling = N(o, "armSplayCeilingDeg", p, d.ArmSplayCeilingDeg);
+        if (!(ceiling > 0) || ceiling >= 90) throw new FormatException($"{p}.armSplayCeilingDeg: {LookConfigReader.F(ceiling)} is no rest ceiling (degrees, over 0 and under 90)");
+        var margin = N(o, "armSplayClearMarginDeg", p, d.ArmSplayClearMarginDeg);
+        // Row FX-6: tierAreaCap, by weight word; every ratio is over 1 (a cap under 1 would shrink T4 below T1, which the
+        // plan never asks for) and the map keeps "*" if the file wrote no bare default (every weight still resolves).
+        var tierCap = d.TierAreaCap;
+        if (o.TryGetPropertyValue("tierAreaCap", out var tcn))
+        {
+            var caps = new Dictionary<string, double>(StringComparer.Ordinal);
+            foreach (var (weight, vn) in r.Entries(r.Obj(tcn, p + ".tierAreaCap")))
+            {
+                var v = r.Num(vn, $"{p}.tierAreaCap.{weight}");
+                if (!(v >= 1) || !double.IsFinite(v))
+                    throw new FormatException($"{p}.tierAreaCap.{weight}: {LookConfigReader.F(v)} is no area ratio (1 or more; T4 is never smaller than T1)");
+                caps[weight] = v;
+            }
+            tierCap = caps.Count == 0 ? d.TierAreaCap : caps.ContainsKey("*") ? caps
+                     : new Dictionary<string, double>(caps, StringComparer.Ordinal) { ["*"] = d.TierAreaCapFor("*") };
+        }
         return new LayeringRow(
             N(o, "deltaMin", p, d.DeltaMin), N(o, "maskKappa", p, d.MaskKappa),
             new StackCapRow(N(sc, "torso", p + ".stackCap", d.StackCap.Torso), N(sc, "upperArm", p + ".stackCap", d.StackCap.UpperArm)),
@@ -1036,7 +1131,8 @@ internal sealed class GearLayersFileReader(double step = 1.0, IReadOnlyList<stri
             new SectorRow(N(se, "maxDeg", p + ".sector", d.Sector.MaxDeg), N(se, "spanStep", p + ".sector", d.Sector.SpanStep),
                           N(se, "thetaStepDeg", p + ".sector", d.Sector.ThetaStepDeg)),
             new HideGrowRow(N(hg, "s", p + ".hideGrow", d.HideGrow.S), N(hg, "thetaDeg", p + ".hideGrow", d.HideGrow.ThetaDeg)),
-            N(o, "oneOffCap", p, d.OneOffCap), interAo) { GapSurface = gapSurface };
+            N(o, "oneOffCap", p, d.OneOffCap), interAo)
+        { GapSurface = gapSurface, ArmSplayCeilingDeg = ceiling, ArmSplayClearMarginDeg = margin, TierAreaCap = tierCap };
     }
 
     /// <summary>
@@ -1244,7 +1340,80 @@ internal sealed class GearLayersFileReader(double step = 1.0, IReadOnlyList<stri
                 CheckGeometry(r, clean, wp, kind == GearGrammar.PaintKind);
                 byWeight[weight] = clean;
             }
+        if (kind == HangKind) HangSidesAtEveryWeight(id, p, geometry, byWeight);
         return new Archetype(id, kind, stratum, ply, idiom, cover, geometry, byWeight) { CoverByState = byState };
+    }
+
+    /// <summary>The layer kind whose panels are its <c>sides</c> (spec 3.8.3; <see cref="GearGrammar.LayerKinds"/>).</summary>
+    private const string HangKind = "hang";
+
+    /// <summary>Whether a row names a hang's sides: a <c>sides</c> list with at least one angle in it.</summary>
+    private static bool NamesSides(JsonObject row) => row["sides"] is JsonArray { Count: > 0 };
+
+    /// <summary>
+    /// Row FX-1 (audit S1-002, S3-035; fix guideline G4): A HANG'S SIDES ARE A RULE, NEVER A SILENT EMPTY MESH. A hang is
+    /// one panel per side (spec 3.8.3), so a hang that reaches the builder with no side meshes nothing, and the assembler
+    /// then refuses the WHOLE look with "no mesh was handed in", the builder's own notice lost on the way: exactly how
+    /// chestplate.light and chestplate.padded failed on every people and tier while every load passed clean. Two homes,
+    /// each where its facts are known:
+    /// <list type="bullet">
+    /// <item>HERE, the archetype: a hang that names sides anywhere (its row, or any weight row) must resolve a non-empty
+    /// list at EVERY weight row it has (the weight row's own <c>sides</c>, else the row's), because a weight row is
+    /// worn by every outfit at that weight and none of them can know the row forgot. An empty list (<c>"sides": []</c>)
+    /// names no side either. Either is a broken row: refused with one notice (the reader's row posture, D21), so the
+    /// outfit draws the marked placeholder, loudly, never an empty hang.</item>
+    /// <item><see cref="CheckWornHangSides"/>, after every outfit file has read: a hang whose archetype names no sides at
+    /// all leaves them to the outfit that wears it (spec 3.8.19.2's archetype table, "hanger and sides by outfit"; the
+    /// toy fixtures' skirt), so it is the wear entry that must name them.</item>
+    /// </list>
+    /// </summary>
+    private static void HangSidesAtEveryWeight(string id, string p, JsonObject geometry, IReadOnlyDictionary<string, JsonObject> byWeight)
+    {
+        if (geometry["sides"] is JsonArray { Count: 0 })
+            throw new FormatException($"{p}.sides: an empty list names no side, so the hang {id} would mesh nothing (spec 3.8.3; G4)");
+        var named = NamesSides(geometry) || byWeight.Values.Any(NamesSides);
+        if (!named) return;
+        var missing = byWeight.Where(kv => !(kv.Value.ContainsKey("sides") ? NamesSides(kv.Value) : NamesSides(geometry)))
+                              .Select(kv => kv.Key).ToList();
+        if (missing.Count > 0)
+            throw new FormatException($"{p}: the hang {id} names its sides, but its weight row(s) {string.Join(", ", missing)} " +
+                                      "resolve none, so any outfit worn at that weight would mesh nothing (spec 3.8.3; G4); give each " +
+                                      "weight row its sides, or the row its default");
+    }
+
+    /// <summary>
+    /// Row FX-1 (see <see cref="HangSidesAtEveryWeight"/>): every wear entry of every outfit (step 1's wear, each step's
+    /// and each variant's adds; the outfit files' and the peoples' race-only outfits) that wears a hang whose archetype
+    /// names no sides anywhere must name them itself; one that does not is one notice naming the outfit, the entry and
+    /// the asset. A notice, not a refusal: the builder then refuses that hang by name too (LayerBuilder's Hang), so the
+    /// miss is said at load and again where the look is built, never as an empty mesh. A step's or variant's <c>set</c>
+    /// cannot rescue step 1, which is worn without it, so only the entry's own keys count. An asset the layer file does
+    /// not define is the composer's own miss (the placeholder), not this rule's.
+    /// </summary>
+    public void CheckWornHangSides()
+    {
+        void Check(string file, string where, OutfitRow row)
+        {
+            var entries = row.Wear.Select((e, i) => (e, $"wear[{i}]"))
+                .Concat(row.Steps.OrderBy(kv => kv.Key).SelectMany(kv => kv.Value.Add.Select((e, i) => (e, $"steps.{kv.Key}.add[{i}]"))))
+                .Concat(row.Variants.SelectMany(v => v.Add.Select((e, i) => (e, $"variants.{v.Id}.add[{i}]"))));
+            foreach (var (e, at) in entries)
+            {
+                if (!_assets.TryGetValue(e.Asset, out var arch) && !_assets.TryGetValue(GearLayers.BaseOf(e.Asset), out arch)) continue;
+                if (arch.Kind != HangKind || NamesSides(arch.Geometry) || arch.ByWeight.Values.Any(NamesSides)) continue;
+                if (NamesSides(e.Placement)) continue;
+                Notices.Add($"{file} {where}.{at}: wears the hang '{e.Asset}', whose archetype leaves its sides to the outfit, " +
+                            "and this entry names none, so it would mesh nothing (spec 3.8.3; G4); name its sides here or in " +
+                            "its archetype's row");
+            }
+        }
+        foreach (var (slot, rows) in _outfits.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+            foreach (var (id, row) in rows.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+                Check(row.SourceFile, $"outfits.{slot}.{id}", row);
+        foreach (var (_, fit) in _fits.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+            foreach (var (slot, rows) in fit.Outfits.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+                foreach (var (id, row) in rows.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+                    Check(fit.SourceFile, $"outfits.{slot}.{id}", row);
     }
 
     /// <summary>
@@ -1535,6 +1704,12 @@ internal sealed class GearLayersFileReader(double step = 1.0, IReadOnlyList<stri
         {
             if (slot != "chestplate") throw new FormatException($"{p}.armSplayDeg: the arm splay is a chest outfit's only");
             splay = r.Num(sn, p + ".armSplayDeg");
+            // Row FX-5 (audit S3-034): the splay is the arms' rest angle out from the torso, so it must be a pose a body can
+            // take: never negative (the arm would rest inside the torso) and under 90 (at 90 the arm stands level, no
+            // longer a rest). A number outside that is a broken outfit, refused by name like any other broken key; a
+            // missing one is said where the outfit is composed (GearLook.ChestSplay), never read as 0.
+            if (!double.IsFinite(splay.Value) || splay.Value is < 0 or >= 90)
+                throw new FormatException($"{p}.armSplayDeg: {splay.Value} is no rest splay (degrees out from the torso, 0 to under 90)");
         }
         var races = o.TryGetPropertyValue("races", out var rn) ? r.StrList(rn, p + ".races") : null;
         if (races is not null && !raceOnly)

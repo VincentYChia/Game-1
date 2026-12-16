@@ -26,7 +26,10 @@
   "layering": { "deltaMin": 0.008, "maskKappa": 0.5, "stackCap": { "torso": 0.050, "upperArm": 0.060 },
                 "noFloat": { "rest": 0.006, "gait": 0.012, "contact": 0.70, "relief": 0.002, "hangTuck": 0.010, "hangInner": 0.004, "hangSealTop": 0.03, "childRoot": 0.25 },
                 "sector": { "maxDeg": 20, "spanStep": 0.10, "thetaStepDeg": 10 }, "hideGrow": { "s": 0.010, "thetaDeg": 3 }, "oneOffCap": 0.10, "gapSurface": "suit",
-                "interAo": { "taps": 4, "near": 0.004, "far": 0.030 } },
+                "interAo": { "taps": 4, "near": 0.004, "far": 0.030 },
+                "_fx6fix": "S2.FX-6-fix: mirrors gear-layers.json's own layering.armSplayCeilingDeg/armSplayClearMarginDeg/tierAreaCap (added there to make N-S2-61's 'the bounds live in data' literally true), none of which is a host-radius-rewritten quantity (degrees and area ratios, not an <f>r literal), so this plan-units fixture carries the SAME values verbatim, exactly as gapSurface already does above -- required to keep RelativeBulkTests.TheRewriteResolvesToItsPlanUnitOriginal's own round-trip proof (Assert.Equal(p.Layering, r.Layering)) green; found by that test turning red (a real, measured regression) after the shipped-file-only edit, fixed by mirroring here rather than leaving the suite broken or reverting the data fix.",
+                "armSplayCeilingDeg": 16, "armSplayClearMarginDeg": 1,
+                "tierAreaCap": { "*": 1.03, "heavy": 1.20 } },
   "regions": {
     "hips":          { "part": "torso", "s": [0.00, 0.28], "theta": "all", "rides": "spine.0" },
     "waist":         { "part": "torso", "s": [0.28, 0.38], "theta": "all", "flex": true },

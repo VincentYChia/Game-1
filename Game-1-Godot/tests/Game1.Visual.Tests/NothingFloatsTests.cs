@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Json.Nodes;
 using Game1.Core.Looks;
 using Game1.Godot;
@@ -144,25 +145,50 @@ public class NothingFloatsTests
     /// <summary>The gap at a canonical (part, s, theta) between the support's outer surface and where the asset's material
     /// starts, plan units (negative: the asset reaches into its support, rooted; NaN: the ray meets no asset).</summary>
     private static double Gap(Func<Vector3, float> support, Func<Vector3, float> asset, string part, double s, double theta)
+        => Gap(support, asset, LayeredBench.Body, part, s, theta);
+
+    /// <summary><see cref="Gap(Func{Vector3, float}, Func{Vector3, float}, string, double, double)"/> on any people's body
+    /// (row CT-7): the ray starts on THAT body's axis in ITS body theta (<see cref="AxisOn"/>), so the shipped templates are
+    /// measured on each of the five peoples by the one gap rule; on the bench's Planoman it is the toy rows' gap exactly.</summary>
+    private static double Gap(Func<Vector3, float> support, Func<Vector3, float> asset, LayerBody body, string part, double s, double theta)
     {
-        var (o, d) = LayeredBench.Axis(part, s, theta);
+        var (o, d) = AxisOn(body, part, s, theta);
         var sup = LayeredBench.Ray(support, o, d, 0.45, 0.002).Outer;
         var me = LayeredBench.Ray(asset, o, d, 0.45, 0.002).FirstIn;
         return me - sup;
+    }
+
+    private static readonly ConcurrentDictionary<LayerBody, (PieceBuilder.BaseGeometry Geo, CanonMap Canon)> Bodies = new();
+
+    /// <summary>A body's geometry and canon map, read once per body (LayerGeometry builds them from the kit).</summary>
+    private static (PieceBuilder.BaseGeometry Geo, CanonMap Canon) GeoOf(LayerBody body)
+        => Bodies.GetOrAdd(body, b => (LayerGeometry.Base(PeopleShipped.Kit.Value, b.Race, b.Build, b.Head),
+                                       LayerGeometry.Canon(PeopleShipped.Kit.Value, b.Race, b.Build, b.Head)));
+
+    /// <summary>The axis point and body-theta direction of a canonical (part, s, theta) on <paramref name="body"/>: the
+    /// arithmetic of <see cref="LayeredBench.Axis"/>, which reads the bench's Planoman only.</summary>
+    private static (Vector3 Origin, Vector3 Dir) AxisOn(LayerBody body, string part, double s, double theta)
+    {
+        var (geo, canon) = GeoOf(body);
+        var sb = LayerGeometry.BodyS(canon, part, s);
+        return (geo.Centre(part, sb), LayerGeometry.Dir(geo, part, sb, theta));
     }
 
     // ---- C-5: the 70% contact row ----------------------------------------------------------------------------------
 
     /// <summary>The footprint of a shell, patch, cop or lame stack: every 0.02 of canonical s and 15 degrees of theta inside its
     /// coverage on its loft parts (blob parts, a toe cap or a companion, are read by the head-shell rows, not here).</summary>
-    private static List<(string Part, double S, double Theta)> Footprint(LayerInstance a)
+    private static List<(string Part, double S, double Theta)> Footprint(LayerInstance a) => Footprint(a, LayeredBench.Body);
+
+    /// <summary>The footprint on any people's body (row CT-7): the loft parts and companions are that body's own.</summary>
+    private static List<(string Part, double S, double Theta)> Footprint(LayerInstance a, LayerBody body)
     {
         var list = new List<(string, double, double)>();
-        var geo = LayerGeometry.Base(PeopleShipped.Kit.Value, LayeredBench.Body.Race, LayeredBench.Body.Build, LayeredBench.Body.Head);
+        var geo = GeoOf(body).Geo;
         foreach (var part in a.Cover.Select(c => c.Part).Distinct(StringComparer.Ordinal))
         {
             if (!geo.Parts.TryGetValue(part, out var def) || def is not LoftDef) continue;
-            if (LayerGeometry.CompanionOf(PeopleShipped.Kit.Value, LayeredBench.Body.Race, part) is { } host && a.Cover.Any(c => c.Part == host)) continue;
+            if (LayerGeometry.CompanionOf(PeopleShipped.Kit.Value, body.Race, part) is { } host && a.Cover.Any(c => c.Part == host)) continue;
             for (var s = 0.01; s < 1; s += 0.02)
                 for (var th = 0.0; th < 360; th += 15)
                     if (LayerCoverage.Contains(a.Cover, part, s, th)) list.Add((part, s, th));
@@ -173,10 +199,16 @@ public class NothingFloatsTests
     /// <summary>The fraction of a footprint whose gap is a touch, and the worst gap.</summary>
     private static (double Fraction, double Worst, int Samples) ContactOf(Func<Vector3, float> support, Func<Vector3, float> asset,
                                                                          IReadOnlyList<(string Part, double S, double Theta)> footprint)
+        => ContactOf(support, asset, footprint, LayeredBench.Body);
+
+    /// <summary>The contact row on any people's body (row CT-7).</summary>
+    private static (double Fraction, double Worst, int Samples) ContactOf(Func<Vector3, float> support, Func<Vector3, float> asset,
+                                                                         IReadOnlyList<(string Part, double S, double Theta)> footprint,
+                                                                         LayerBody body)
     {
         var gaps = new double[footprint.Count];
         Parallel.For(0, footprint.Count, new ParallelOptions { MaxDegreeOfParallelism = 6 },
-                     i => gaps[i] = Gap(support, asset, footprint[i].Part, footprint[i].S, footprint[i].Theta));
+                     i => gaps[i] = Gap(support, asset, body, footprint[i].Part, footprint[i].S, footprint[i].Theta));
         var measured = gaps.Where(double.IsFinite).ToList();
         if (measured.Count == 0) return (0, double.NaN, 0);
         return (measured.Count(g => g <= Touch) / (double)measured.Count, measured.Max(), measured.Count);
@@ -202,6 +234,278 @@ public class NothingFloatsTests
         }
         Assert.True(checkedAssets >= 10, $"only {checkedAssets} assets measured");
         Assert.True(problems.Count == 0, string.Join("\n", problems));
+    }
+
+    // ---- CT-7: the 70% contact row on the SHIPPED templates (a report, never a gate) ---------------------------------
+
+    /// <summary>The layer kinds the 70% contact row reads (C-5): the toy row's own filter.</summary>
+    private static bool IsContactKind(LayerInstance l) => l.Kind is "shell" or "patch" or "cop" or "lames";
+
+    /// <summary>
+    /// The recipes of a layer as the cell built it: the layered meshes the lab's chain handed the assembler for that layer
+    /// (its own pieces; its edge-module pieces are kits on its edges, never its body, so they are left out as the toy row's
+    /// <see cref="LayeredScene.FieldOf"/> leaves them out). A worn layer the look does not draw (hidden by what covers it,
+    /// D116) has no finished placement, so it is built on the same people at the bench's placement writer
+    /// (<see cref="LayeredBench.Placement"/>, the toy row's own), only so the layer above it has the support it stands on.
+    /// A paint layer builds no form (row W3) and has no recipe.
+    /// </summary>
+    private static IReadOnlyList<BodyRecipe> RecipesOf(LayerInstance l, ShippedArmourBench.Cell cell, LayeredLook layered, LayerBody body,
+                                                       GearLayersCatalog catalog, out bool benchPlaced)
+    {
+        benchPlaced = false;
+        if (StrataPlacer.IsPaint(l)) return [];
+        var drawn = cell.Meshes.Where(m => !m.EdgeModule && m.Piece.Source?.Instance.PieceId == l.PieceId).Select(m => m.Recipe).ToList();
+        if (drawn.Count > 0 || cell.Look!.Pieces.Any(p => p.Source?.Instance.PieceId == l.PieceId)) return drawn;
+        benchPlaced = true;
+        var details = LayeredBench.Details.Value;
+        var place = LayeredBench.Placement(layered, l, catalog.Config);
+        var a = LayeredMeshing.BuildAsset(l, place, body, PeopleShipped.Kit.Value, catalog, details);
+        var piece = new LookPiece(l.PieceId, l.Material, l.Ord, "TORSO", l.Surface, l.EquipSlot, place.Format())
+        {
+            Tier = l.Tier, Stratum = l.Stratum, Ply = l.Ply,
+        };
+        return a.Dressed.Pieces.Select(kp => LayeredMeshing.BuildPiece(PeopleShipped.Builder.Value, body, kp, piece, false,
+                                                                       (float)details.Levels.SharpDeg).Recipe).ToList();
+    }
+
+    private static readonly ConcurrentDictionary<LayerBody, Func<Vector3, float>> BareBodies = new();
+
+    /// <summary>
+    /// THE BARE BODY AS A SUPPORT on a people (row CT-7; measured, threshold unchanged: checkpoints/people/S2.CT-7/PROGRESS.md):
+    /// the base body's MASS field united with the baked shape of every part the mesher classifies DETAIL. WHY: the mesher
+    /// classifies the whole base body at ITS cell (spec 3.1), so a limb thinner than two of those cells (every arm, leg,
+    /// hand and foot: only the torso, traps, head and jaw stay MASS) is DETAIL, and the fused MASS field the toy row reads
+    /// never holds it. The toy figure never showed it, because a MASS layer (the hose, the arming coat's sleeve) always lies
+    /// under its limb armour; a shipped template worn alone sits on the bare limb, and every ray of a boot, a bracer or a
+    /// couter met no support at all (a NaN gap, dropped), so those pieces read "no ray meets". The DETAIL parts are baked as
+    /// the floating-pad row bakes its blob (BodyGeometry.Bake over the recipe's own bone splines, plan units), so the
+    /// support is the surface the figure draws, not the half the fused field keeps. Layered pieces are classified at their
+    /// own piece cell (piece mode), which keeps a thin shell MASS, so their fields stay exactly the toy row's.
+    /// </summary>
+    private static Func<Vector3, float> BareBodyOf(LayerBody body)
+        => BareBodies.GetOrAdd(body, b =>
+        {
+            var r = PeopleShipped.Kit.Value.BaseRecipe(b.Race, b.Build, b.Head);
+            BodyMesher.Build(r, PeopleShipped.Config.Value, 0, new ParallelOptions { MaxDegreeOfParallelism = 1 }, out var report);
+            var detail = report.DetailPartIds.ToHashSet(StringComparer.Ordinal);
+            var splines = r.Bones.ToDictionary(x => x.Id, x => new BodyGeometry.BoneSpline(x.Ctrl, x.Frame, x.RmfRef), StringComparer.Ordinal);
+            var shapes = r.Parts.Where(x => x.Op == PartOp.Union && detail.Contains(x.Id)).Select(x => BodyGeometry.Bake(x, splines, 0f, true)).ToList();
+            var mass = LayeredBench.Union([r]);
+            return p =>
+            {
+                var best = mass(p);
+                foreach (var shape in shapes) best = Math.Min(best, shape.Distance(p));
+                return best;
+            };
+        });
+
+    /// <summary>
+    /// Why the C-5 row does not read a drawn piece, named by the piece's ROUTE (its kinds row, with LayerBuilder's own seat
+    /// override: <see cref="ShippedArmourBench.RouteOf"/>), so each kind is sent to the reading that owns it (review
+    /// rv-S2.CT-7: a head shell was given the reason written for hangs and straps). The kinds C-5 reads stay the toy row's
+    /// own filter (<see cref="IsContactKind"/>); this only words the skip.
+    /// </summary>
+    private static string NotContactWhy(LayerInstance a, GearLayersConfig cfg)
+        => ShippedArmourBench.RouteOf(a, cfg, out var miss) switch
+        {
+            null => $"its kind has no route ({miss}), so no builder draws a form to measure",
+            { Path: "conformal" } r when ConformalLayer.KeptSeats.Contains(r.Seat) => $"a head shell (conformal/{r.Seat}): read by the head-shell rows, not C-5",
+            { Path: "conformal", Seat: "ring" } => "a band (conformal/ring): its seat on its loft is read by the band rows, not C-5",
+            { Path: "echo" } r => $"a hang (echo/{r.Seat}): its seal is read by the hang rows, not C-5",
+            { Path: "ribbon" } r => $"a strap or drape (ribbon/{r.Seat}): its seats are read by the strap rows, not C-5",
+            { Path: "paint" } r => $"paint (paint/{r.Seat}) builds no form (row W3), so nothing stands off its support",
+            { } r => $"{r.Path}/{r.Seat}: not a C-5 contact kind",
+        };
+
+    /// <summary>
+    /// The 70% row's reading of one shipped piece (row CT-7): ContactOf's arithmetic (the body-aware overload)
+    /// computed on one thread (the cells already run in parallel), plus the DEEPEST gap (the minimum: how far the piece's
+    /// material starts inside its support, its rooting), which the report prints and the negative control reads.
+    /// <paramref name="lift"/> is that control's switch only (0 for the report): every measured gap is raised by it, i.e.
+    /// the asset is read as standing that much further out along each ray, so no field is eroded and no ray is lost.
+    /// </summary>
+    private static (double Fraction, double Worst, double Deepest, int Samples) ContactRead(Func<Vector3, float> support, Func<Vector3, float> asset,
+                                                                                         IReadOnlyList<(string Part, double S, double Theta)> footprint,
+                                                                                         LayerBody body, double lift)
+    {
+        var measured = new List<double>(footprint.Count);
+        foreach (var (part, s, theta) in footprint)
+        {
+            var g = Gap(support, asset, body, part, s, theta);
+            if (double.IsFinite(g)) measured.Add(g + lift);
+        }
+        if (measured.Count == 0) return (0, double.NaN, double.NaN, 0);
+        return (measured.Count(g => g <= Touch) / (double)measured.Count, measured.Max(), measured.Min(), measured.Count);
+    }
+
+    /// <summary>
+    /// One cell's contact report: a line per layered piece the look draws, and the counts the summary reads (with each
+    /// read piece's deepest gap, by piece id, for the negative control). <paramref name="liftOf"/> is that control's switch
+    /// only (null for the report): the outward lift each read piece is given (<see cref="ContactRead"/>).
+    /// </summary>
+    private static (string Text, int Pieces, int Measured, List<string> Under, Dictionary<string, double> Deepest) ContactReport(
+        ShippedArmourBench.Cell cell, GearLayersCatalog catalog, Func<LayerInstance, double>? liftOf = null)
+    {
+        var sb = new StringBuilder();
+        var deepest = new Dictionary<string, double>(StringComparer.Ordinal);
+        if (cell.Error is not null)
+        {
+            sb.Append($"[ct7float] {cell.Label}: not built: {cell.ErrorText}\n");
+            sb.Append(ShippedArmourBench.NoticeLines(cell, "ct7float"));
+            return (sb.ToString(), 0, 0, [], deepest);
+        }
+        var look = cell.Look!;
+        var layered = look.Layered ?? throw new InvalidOperationException($"{cell.Label}: the finished look carries no layered composition");
+        var body = new LayerBody(look.Race, look.Build, look.Head);
+        var scene = new LayeredScene(layered, catalog);
+        var recipes = new Dictionary<string, IReadOnlyList<BodyRecipe>>(StringComparer.Ordinal);
+        var benchPlaced = new List<string>();
+        foreach (var l in scene.Worn)
+        {
+            recipes[l.PieceId] = RecipesOf(l, cell, layered, body, catalog, out var bench);
+            if (bench) benchPlaced.Add(l.PieceId);
+        }
+        var bare = BareBodyOf(body);
+        var pieces = look.Pieces.Where(p => p.Source is not null).Select(p => p.Source!.Instance).ToList();
+        sb.Append($"[ct7float] {cell.Label}: built on {body.Race}.{body.Build}.{body.Head}; {pieces.Count} layered pieces drawn; " +
+                  $"{benchPlaced.Count} undrawn layers in the support at the bench's placement{(benchPlaced.Count == 0 ? "" : " (" + string.Join(", ", benchPlaced) + ")")}; " +
+                  $"{cell.Notices.Count} chain notices{(liftOf is null ? "" : "; NEGATIVE CONTROL: each read piece lifted outward along its rays")}\n");
+        sb.Append(ShippedArmourBench.NoticeLines(cell, "ct7float"));
+        var measured = 0;
+        var under = new List<string>();
+        foreach (var a in pieces)
+        {
+            var head = $"[ct7float]   {cell.Label} {a.PieceId} ({a.Kind})";
+            if (!IsContactKind(a))
+            {
+                sb.Append($"{head}: {NotContactWhy(a, catalog.Config)}\n");
+                continue;
+            }
+            var fp = Footprint(a, body);
+            if (fp.Count == 0)
+            {
+                sb.Append($"{head}: no loft footprint (its parts are blobs or a companion's, read by the head-shell rows)\n");
+                continue;
+            }
+            // The toy row's own sampling: every third sample of the spec's grid when the footprint is large.
+            var pick = fp.Count > 120 ? fp.Where((_, i) => i % 3 == 0).ToList() : fp;
+            var below = LayeredBench.Union(scene.Below(a).SelectMany(l => recipes[l.PieceId]));
+            Func<Vector3, float> support = p => Math.Min(bare(p), below(p));
+            var field = LayeredBench.Union(recipes[a.PieceId]);
+            var lift = liftOf?.Invoke(a) ?? 0;
+            var (fraction, worst, deep, n) = ContactRead(support, field, pick, body, lift);
+            measured++;
+            deepest[a.PieceId] = deep;
+            var verdict = n == 0 ? "no footprint ray meets the asset" : fraction < Contact ? $"UNDER {Contact:P0}" : "touches";
+            sb.Append(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{head}: {n} of {pick.Count} rays measured, {fraction:P0} touch, worst gap {worst:0.0000}, deepest gap {deep:0.0000}" +
+                $"{(liftOf is null ? "" : $", lifted {lift:0.0000}")} => {verdict}\n"));
+            if (n == 0 || fraction < Contact)
+                under.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{cell.Label} {a.PieceId}: {(n == 0 ? "no ray meets it" : $"{fraction:P0} touch, worst gap {worst:0.0000}")}"));
+        }
+        return (sb.ToString(), pieces.Count, measured, under, deepest);
+    }
+
+    /// <summary>
+    /// CT-7 (review5 PLAN_DELTA row CT-7; audit review6 S5-001 and S1-004): THE 70% CONTACT ROW ON THE SHIPPED ARMOUR. The
+    /// row above measures the toy heavy figure (<see cref="LayeredBench.Toy"/>), which is not what ships; this one runs the
+    /// SAME metric (<see cref="Contact"/> 0.70, <see cref="Touch"/> 0.006, the same footprint grid and sampling, the same
+    /// built-geometry gap along body theta) on every claimed template of the shipped <c>gear-outfits-*.json</c> files,
+    /// loaded as the lab's <c>layers</c> set loads them (<see cref="ShippedArmourBench"/>), worn alone at T1 and T4 on all
+    /// five peoples, each piece on its own finished placement on that people's own body. It prints one line per drawn
+    /// layered piece: its contact share and worst gap for a shell, patch, cop or lame stack, or why the row does not read it.
+    /// <para>IT REPORTS, IT DOES NOT GATE (the row's contract): a template the lab's chain cannot build prints "not built" with
+    /// the exception (today chestplate.light and chestplate.padded, audit S1-002), and a piece under 70% prints its share.
+    /// The case passes when every buildable cell is measured, and it carries the armour gate trait, which the default suite
+    /// filters (<c>Armor!=Gate</c>), so no report enters the carried list. <c>CT7_REPORT</c> names a folder for the text.</para>
+    /// </summary>
+    [Fact]
+    [Trait(ArmorTestGates.Trait, ArmorTestGates.Gate)]
+    public void EveryShippedTemplatesPiecesReportTheirContact()
+    {
+        var (catalog, warning, loadNotices) = ShippedArmourBench.Shipped.Value;
+        var templates = ShippedArmourBench.Templates(catalog);
+        var sb = new StringBuilder();
+        sb.Append($"[ct7float] the shipped layered catalog (GearLayersConfig.Load + GearLayersCatalog.Create on the content root): warning {warning ?? "none"}; {loadNotices.Count} load and lint notices\n");
+        foreach (var n in loadNotices) sb.Append("  [ct7load] ").Append(n).Append('\n');
+        sb.Append($"[ct7float] {templates.Count} claimed templates ({string.Join(", ", templates.Select(t => $"{t.Slot}.{t.Outfit}"))}) x tiers " +
+                  $"{string.Join("/", ShippedArmourBench.Tiers.Select(t => "T" + t))} x peoples {string.Join("/", ShippedArmourBench.Peoples)}; contact row {Contact:P0}, touch {Touch}\n");
+        var cells = ShippedArmourBench.All(catalog);
+        var reports = new (string Text, int Pieces, int Measured, List<string> Under, Dictionary<string, double> Deepest)[cells.Count];
+        Parallel.For(0, cells.Count, new ParallelOptions { MaxDegreeOfParallelism = 6 }, i => reports[i] = ContactReport(cells[i], catalog));
+        var empty = new List<string>();
+        for (var i = 0; i < cells.Count; i++)
+        {
+            sb.Append(reports[i].Text);
+            if (cells[i].Error is null && reports[i].Pieces == 0) empty.Add(cells[i].Label);
+        }
+        var built = cells.Count(x => x.Error is null);
+        var under = reports.SelectMany(r => r.Under).ToList();
+        var unread = ShippedArmourBench.Unread(cells, reports.Select(r => r.Measured).ToList());
+        sb.Append($"[ct7float] summary: {cells.Count} cells, {built} built, {cells.Count - built} not built " +
+                  $"({string.Join(", ", cells.Where(x => x.Error is not null).GroupBy(x => $"{x.Slot}.{x.Outfit}").Select(g => $"{g.Key} x{g.Count()}"))}); " +
+                  $"{reports.Sum(r => r.Pieces)} layered pieces drawn, {reports.Sum(r => r.Measured)} read by the contact row; " +
+                  $"built templates with 0 pieces read: {(unread.Count == 0 ? "none" : string.Join(", ", unread))}; " +
+                  $"{under.Count} under {Contact:P0} or met by no ray\n");
+        foreach (var u in under) sb.Append("  [ct7under] ").Append(u).Append('\n');
+        var text = sb.ToString();
+        _out.WriteLine(text);
+        ShippedArmourBench.Save("ct7_contact.txt", text);
+        Assert.Equal(templates.Count * ShippedArmourBench.Tiers.Length * ShippedArmourBench.Peoples.Length, cells.Count);
+        Assert.True(templates.Count > 0, "the shipped outfit files claim no template: the report would measure nothing");
+        Assert.True(built > 0, "no shipped template built on any people: the report measured nothing");
+        Assert.True(empty.Count == 0, "a built cell drew no layered piece, so the report measured nothing there: " + string.Join(", ", empty));
+    }
+
+    /// <summary>How far the contact report's negative control stands each read piece off its support: four touches (0.024
+    /// plan), measured from the piece's DEEPEST sample, so every ray the piece is read along shows a gap of at least that.</summary>
+    private const double ControlStandOff = 4 * Touch;
+
+    /// <summary>
+    /// THE CONTACT REPORT'S NEGATIVE CONTROL (review rv-S2.CT-7: the report's own path - the axis on a non-Planoman body
+    /// (<see cref="AxisOn"/>) and the bare-body support (<see cref="BareBodyOf"/>) - was never shown able to read UNDER
+    /// 70%, and the shipped data never reaches that branch). The first built shipped cell, in report order at T1 on a
+    /// people other than Planoman, that has a piece the row reads, is reported twice by the SAME report: as it stands, and
+    /// with each read piece lifted outward along its rays until its deepest sample stands <see cref="ControlStandOff"/> off
+    /// its support (lift = the stand-off minus the piece's own deepest gap). WHY FROM THE DEEPEST GAP, not a uniform lift
+    /// (measured, CT-7 fix pass: a uniform four-touch pull left every piece of the first cell touching, because shipped
+    /// pieces are ROOTED, their material starting 0.02 to 0.11 plan inside their support, and the row counts a rooted
+    /// sample as a touch): only a lift from the deepest sample puts every read ray past <see cref="Touch"/>, so the outcome
+    /// is known exactly. EVERY piece the plain reading measured must then read UNDER 70%, and more of them than the plain
+    /// reading puts there: a report whose rays met no support or no asset on that people (the wrong body's axis, a support
+    /// that cannot see a limb) reads "no ray meets" instead, and this case is red. The cell is found by the data, never
+    /// named by a template or an item.
+    /// </summary>
+    [Fact]
+    [Trait(ArmorTestGates.Trait, ArmorTestGates.Gate)]
+    public void TheShippedContactReportReadsAPieceStandingOff()
+    {
+        var (catalog, _, _) = ShippedArmourBench.Shipped.Value;
+        foreach (var race in ShippedArmourBench.Peoples.Where(r => r != LayeredBench.Body.Race))
+            foreach (var (slot, outfit) in ShippedArmourBench.Templates(catalog))
+            {
+                var cell = ShippedArmourBench.Build(catalog, slot, outfit, ShippedArmourBench.Tiers[0], race);
+                if (cell.Error is not null) continue;
+                var plain = ContactReport(cell, catalog);
+                if (plain.Measured == 0) continue;
+                var lifted = ContactReport(cell, catalog, a => ControlStandOff - plain.Deepest[a.PieceId]);
+                _out.WriteLine(plain.Text);
+                _out.WriteLine(lifted.Text);
+                // Only a MEASURED verdict counts (a line's "=> touches" or "=> UNDER"): a piece no ray meets is also on the
+                // under list, and a reading that lost its rays would pass on that for the wrong reason.
+                int Verdicts(string text, string verdict) => text.Split('\n').Count(l => l.Contains("=> " + verdict, StringComparison.Ordinal));
+                var underWord = $"UNDER {Contact:P0}";
+                var read = Verdicts(plain.Text, "touches") + Verdicts(plain.Text, underWord);
+                var (before, after) = (Verdicts(plain.Text, underWord), Verdicts(lifted.Text, underWord));
+                _out.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"[ct7floatctl] {cell.Label}: {read} pieces measured; {before} under {Contact:P0} as built, {after} with each lifted " +
+                    $"until its deepest sample stands {ControlStandOff:0.000} off"));
+                Assert.True(read > 0 && after == read && after > before,
+                            $"{cell.Label}: lifted {ControlStandOff} off its support, {after} of {read} measured pieces read under {Contact:P0} (as built: {before})");
+                return;
+            }
+        Assert.Fail("no shipped cell on a people other than Planoman has a piece the contact row reads: the control found nothing to read");
     }
 
     /// <summary>

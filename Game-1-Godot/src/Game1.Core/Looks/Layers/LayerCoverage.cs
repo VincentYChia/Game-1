@@ -516,7 +516,11 @@ internal static class CoverAlgebra
 /// (pointed tips, round valleys), crescent (one concave sweep per lobe), notch (a V in each lobe's middle), stepped
 /// (terraces from each lobe's middle to its ends).</param>
 /// <param name="Depth">How far the cut reaches into the layer at its deepest, in HOST RADII (0 for straight). The cut only
-/// ever removes area inside its cell (PLAN W7 and D1: the T4 area stays at most 1.03 times T1's; a cut never adds bulk).</param>
+/// ever removes area inside its cell: a cut never adds bulk (PLAN W7 and D1's own rule, unchanged). The T4-over-T1 area
+/// bound this cut counts against is now BY WEIGHT (row FX-6; NOTES N-S2-61, the owner's "outline can be bulkier... be
+/// tasteful about it"): light and padded stay at the plan's original 1.03 ("tier is quality, never bulk"), and heavy
+/// alone may stand at a tasteful 1.20 (<see cref="LayeringRow.TierAreaCap"/>, read by <c>people_sheet.py</c>'s
+/// per-weight silhouette check); a cut's own job here is unchanged either way, since it only ever removes.</param>
 /// <param name="Count">Lobes per FULL TURN of the host. The lobes are laid along each RUN of the edge (its joined exposed
 /// stretch at one s, across every cell it crosses; see <see cref="CutOutline"/>): a run spanning a smaller arc lays
 /// round(count x arc / 360) lobes, at least one, so a lobe always ends where its run does and the pitch is even along it.</param>

@@ -63,6 +63,10 @@ internal sealed class ConformalBase
         /// host's end (the trapezius sits above torso s 1), so an extrapolated s would read it as uncovered (spike run s1:
         /// the hauberk left the trapezius and the neck base bare; the probe's "ragged neck band").</summary>
         public bool Companion { get; init; }
+
+        /// <summary>Read on a BLOB (row FX-3): its S is a height off the blob's centre, never a canonical s, so the reading
+        /// is never past an end; a blob holds every point it reads (ConformalLayer.PastEndReach).</summary>
+        public bool Blob { get; init; }
     }
 
     public required PeopleKit Kit { get; init; }
@@ -143,7 +147,7 @@ internal sealed class ConformalBase
         {
             if (idx < 0 || idx >= recipe.Parts.Length) return;
             var id = recipe.Parts[idx].Id;
-            var host = LayerGeometry.CompanionOf(kit, race, id) ?? id;
+            var host = LayerGeometry.CompanionOf(kit, race, id) ?? JoinHostOf(kit, geo, id) ?? id;
             if (host != id && !companion.Contains(host)) companion.Add(host);
             // Only a loft or a blob is a host a coverage cell can name (a Solteria wing vane is a membrane: no host).
             if (geo.Parts.TryGetValue(host, out var hd) && hd is LoftDef or BlobDef && !list.Contains(host)) list.Add(host);
@@ -161,6 +165,71 @@ internal sealed class ConformalBase
         Add(first);
         if (OtherSideOfAJoin(kit, race, geo, canon, recipe, first, second, p)) Add(second);
         return list.Select(h => On(geo, canon, h, p, companion.Contains(h))).ToArray();
+    }
+
+    /// <summary>
+    /// Row FX-3 (audit S1-031, request FX-3-2, NOTES N-S2-59): the part a people's OWN part is read on when no coverage cell
+    /// can name it. The region table (gear-layers.json <c>regions</c>) is written over the general humanoid's parts alone
+    /// (the kit's <c>base</c>: torso, neck, trapezius, head, jaw, arm, deltoid, hand, leg, foot), so a part a people adds
+    /// (the Versyn toes, the Arval cranium) was read on itself, where no cell lies, and every layer over its host left it
+    /// bare: a boot stopped where the Versyn toes began. Such a part that is JOINED to a general part is read on that part,
+    /// as a shellWith companion is (the trapezius on the torso), so whatever covers the foot covers the toes that grow
+    /// from it, on any people, with no per-race row. A people's fit still cuts it where it keeps the part out (the
+    /// Nerrus and Solteria toes trim, the Versyn talons stop: LayerKeepOuts.Trim on the coverage, unchanged). Null for
+    /// a general part, an unjoined part, or a part joined to another added part.
+    /// </summary>
+    internal static string? JoinHostOf(PeopleKit kit, PieceBuilder.BaseGeometry geo, string part)
+    {
+        var general = GeneralParts.GetValue(kit.Catalog, GeneralOf);
+        if (general.Contains(part) || !geo.Parts.TryGetValue(part, out var d) || d.JoinPart is not { } join) return null;
+        return general.Contains(join) && geo.Parts.TryGetValue(join, out var jd) && jd is LoftDef or BlobDef ? join : null;
+    }
+
+    /// <summary>The general humanoid's part ids, both sides (a mirrored <c>.R</c> part is also its <c>.L</c>), once per kit.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<KitCatalog, HashSet<string>> GeneralParts = new();
+
+    private static HashSet<string> GeneralOf(KitCatalog kit)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (kit.Base["parts"] is JsonArray parts)
+            foreach (var n in parts)
+                if (n is JsonObject o && o["id"] is JsonValue v && v.TryGetValue<string>(out var id))
+                {
+                    ids.Add(id);
+                    if (id.EndsWith(".R", StringComparison.Ordinal)) ids.Add(id[..^1] + "L");
+                }
+        return ids;
+    }
+
+    /// <summary>Row FX-3 (NOTES N-S2-65): the parts joined to the body across end <paramref name="end"/> (0 its root, 1 its
+    /// tip) of loft <paramref name="part"/>, from the kit's own joins (each part's <c>JoinPart</c>): at its root, the part it
+    /// is joined to; at either end, every part joined to it at that end (the end nearer the child's root, a loft's s 0 or a
+    /// blob's centre, read on this part). So the torso's bottom holds the legs, a leg's top the torso, a leg's tip the foot,
+    /// on any people, with no table of parts. Cached per geometry.</summary>
+    internal static IReadOnlyList<string> JoinedAcross(PieceBuilder.BaseGeometry geo, CanonMap canon, string part, int end)
+        => Across.GetValue(geo, g => AcrossOf(g, canon)).TryGetValue($"{part}:{end}", out var list) ? list : [];
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<PieceBuilder.BaseGeometry, Dictionary<string, List<string>>> Across = new();
+
+    private static Dictionary<string, List<string>> AcrossOf(PieceBuilder.BaseGeometry geo, CanonMap canon)
+    {
+        var map = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        void Add(string part, int end, string other)
+        {
+            var key = $"{part}:{end}";
+            if (!map.TryGetValue(key, out var list)) map[key] = list = [];
+            if (!list.Contains(other)) list.Add(other);
+        }
+        foreach (var (id, d) in geo.Parts.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        {
+            if (d.Op == PartOp.Subtract || d is not (LoftDef or BlobDef) || d.JoinPart is not { } j
+                || !geo.Parts.TryGetValue(j, out var jd) || jd.Op == PartOp.Subtract || jd is not (LoftDef or BlobDef)) continue;
+            if (d is LoftDef) Add(id, 0, j);
+            if (jd is not LoftDef) continue;
+            var root = d is LoftDef l ? geo.LoftSpline(l).PointAt(0f) : ((BlobDef)d).Center;
+            Add(j, On(geo, canon, j, root).S < 0.5 ? 0 : 1, id);
+        }
+        return map;
     }
 
     /// <summary>How far along a joined child part (canonical s from its root) a vertex still counts as at the join.</summary>
@@ -211,6 +280,9 @@ internal sealed class ConformalBase
     public static Reading On(PieceBuilder.BaseGeometry geo, CanonMap canon, string part, Vector3 p, bool companion)
     {
         var r = On(geo, canon, part, p);
+        // Row FX-3: a BLOB host (the foot a joined toe is read on) keeps its height: a blob reading's S is y off the blob's
+        // centre, not a canonical s, so the companion clamp (into the host's span) is a loft host's only.
+        if (companion && geo.Parts[part] is BlobDef) return r with { Companion = true };
         return companion ? r with { S = Math.Clamp(r.S, 0, 1), Companion = true } : r;
     }
 
@@ -227,7 +299,7 @@ internal sealed class ConformalBase
             var phi = Math.Atan2(LayerGeometry.IsLeft(part) ? -w0.Z : w0.Z, w0.X) * 180 / Math.PI;
             var dirn = w0.Length() > 1e-6f ? w0 / w0.Length() : new Vector3(1, 0, 0);
             var surf = geo.Surface(part, 0, dirn, 0);
-            return new Reading(part, w0.Y, (phi + 360) % 360, 1, w0.Length(), w0.Length() - (surf - blob.Center).Length());
+            return new Reading(part, w0.Y, (phi + 360) % 360, 1, w0.Length(), w0.Length() - (surf - blob.Center).Length()) { Blob = true };
         }
         var spline = geo.LoftSpline(geo.Loft(part));
         var best = 0.0;
@@ -327,6 +399,10 @@ internal sealed class ConformalReach(PieceBuilder.BaseGeometry geo)
 /// the look whose stack its t stands on, its trimmed coverage as a signed distance, and the geometry it is read on.</summary>
 internal sealed record ConformalSource(LayerInstance Asset, LayeredLook Look, ConformalCover Cover, PieceBuilder.BaseGeometry Geo, CanonMap Canon)
 {
+    /// <summary>The coverage with the ends open to its asset (row FX-3, ConformalCover.Opened), so the coverage
+    /// mask reads a point past a part's end exactly as the drawn surface does.</summary>
+    public ConformalCover Cover { get; init; } = Cover.Opened(Asset, Look, Geo, Canon);
+
     public ConformalReach Reach { get; } = new(Geo);
 
     /// <summary>The kit and race the surface was read on (the mask's join rule, ConformalBase.OtherSideOfAJoin).</summary>
@@ -425,6 +501,60 @@ public sealed class ConformalCover
     private const double Probe = 1e-4;
     private readonly Dictionary<string, (List<CoverCell> Cells, List<(double S, double Th)> Edge)> _parts = new(StringComparer.Ordinal);
 
+    /// <summary>The loft parts (every cell a part cell): their readings carry canonical s, which <see cref="Signed"/> judges
+    /// at the part's end when it lies past it.</summary>
+    private readonly HashSet<string> _lofts = new(StringComparer.Ordinal);
+
+    /// <summary>Row FX-3: the loft ends ("part:0", "part:1") a reading past which is a member at that end (Opened). Empty for
+    /// a bare cover.</summary>
+    private readonly HashSet<string> _open = new(StringComparer.Ordinal);
+
+    private ConformalCover(ConformalCover from, IEnumerable<string> open)
+    {
+        _parts = from._parts;
+        _lofts = from._lofts;
+        _open = new HashSet<string>(open, StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Row FX-3 (NOTES N-S2-65, narrowed by N-S2-71): this coverage with its OPEN ends: an end of a covered loft is open
+    /// to <paramref name="asset"/> only where ANOTHER present layer of the asset's own equipment slot covers a part joined
+    /// to the body across that end (<see cref="ConformalBase.JoinedAcross"/>) and the asset itself covers none of them.
+    /// The open end is the seam between two garments of one outfit that meet at a join and neither of which spans it:
+    /// the trousers' seat on the torso and the hose on the legs open the torso's bottom and the legs' tops, so the crease
+    /// between the leg roots and the pelvis the legs own past their start are closed. Nothing else reaches past a part's
+    /// end:
+    /// <list type="bullet">
+    /// <item>a chest covers no leg, so its hem stays cut at the torso's end, as before the row (measured with every end
+    /// open, the arming coat of a chest worn alone hung a stair-stepped hem over the crease);</item>
+    /// <item>with a chest worn over the trousers the seat lies under it (StrataPlacer.ResolveSlots), so the hose's start
+    /// closes and the chest keeps the hips (measured with every end open, the light hose climbed over the jerkin's belly
+    /// on all five peoples);</item>
+    /// <item>a garment that spans its own join (the arming coat, the jerkin, the gambeson and the hauberk over the torso
+    /// and the arms; the helm's mail standard over the gorget and the throat; a boot's shell over the shaft on the leg and
+    /// the foot) keeps the cut it had before the row at every seam it spans. Measured with the ends open to any layer of
+    /// the slot (the asset included), the chest's own shells opened the arms' roots and the torso's top: the arming coat
+    /// and the hauberk poked through the shoulder cops on four peoples, the cops' hole guard went blind, and every
+    /// neckline closed to the neck (W1's conformal gates, request MG-S2.FX-3-2). Mail at the throat is row FX-4's.</item>
+    /// </list>
+    /// A paint layer is no cover here (it draws nothing over the body; ConformalLayer.PastEndReach reads it the same way).
+    /// </summary>
+    internal ConformalCover Opened(LayerInstance asset, LayeredLook look, PieceBuilder.BaseGeometry geo, CanonMap canon)
+    {
+        var own = new HashSet<string>(asset.Cover.Select(c => c.Part), StringComparer.Ordinal);
+        var others = new HashSet<string>(look.Layers.Where(l => l.EquipSlot == asset.EquipSlot && !StrataPlacer.IsPaint(l)
+                                                                && !string.Equals(l.PieceId, asset.PieceId, StringComparison.Ordinal))
+                                                    .SelectMany(l => l.Cover).Select(c => c.Part), StringComparer.Ordinal);
+        var open = new List<string>();
+        foreach (var part in _lofts.OrderBy(k => k, StringComparer.Ordinal))
+            for (var end = 0; end <= 1; end++)
+            {
+                var across = ConformalBase.JoinedAcross(geo, canon, part, end);
+                if (across.Any(others.Contains) && !across.Any(own.Contains)) open.Add($"{part}:{end}");
+            }
+        return new ConformalCover(this, open);
+    }
+
     public ConformalCover(IEnumerable<CoverCell> cover)
     {
         ArgumentNullException.ThrowIfNull(cover);
@@ -432,6 +562,8 @@ public sealed class ConformalCover
         {
             var cells = g.ToList();
             var part = g.Key;
+            var loft = cells.All(c => !c.Blob);
+            if (loft) _lofts.Add(part);
             var edge = new List<(double, double)>();
             bool In(double s, double th) => LayerCoverage.Contains(cells, part, s, th);
             foreach (var c in cells)
@@ -472,11 +604,40 @@ public sealed class ConformalCover
     /// The signed distance (plan, + inside) from (s, theta) on <paramref name="part"/> to the union's boundary there, with
     /// <paramref name="lengthPlan"/> the part's length and <paramref name="radiusPlan"/> the radius at the point. Negative
     /// infinity on a part the coverage does not touch. A blob cell (no s) measures round its arc only.
+    /// <paramref name="pastEnd"/> (row FX-3): how far past its loft's end (canonical s) a reading is still judged a member at
+    /// that end when the end is open (<see cref="Opened"/>; the drawn surface's rule, ConformalLayer.PastEndReach: the
+    /// join's band, or any depth where no part's span holds the point); 0, or a bare cover with no open end, keeps the
+    /// plain membership a caller outside the surface asks for.
     /// </summary>
-    public double Signed(string part, double s, double thetaDeg, double lengthPlan, double radiusPlan)
+    public double Signed(string part, double s, double thetaDeg, double lengthPlan, double radiusPlan, double pastEnd = 0)
     {
         if (!_parts.TryGetValue(part, out var p)) return double.NegativeInfinity;
-        var inside = LayerCoverage.Contains(p.Cells, part, s, thetaDeg);
+        // Row FX-3 (audit S1-030, request FX-3-1, NOTES N-S2-65): a reading PAST a loft's end (ConformalBase.On extrapolates
+        // s along the end's tangent) is a member AT that end when the end is OPEN to this coverage's asset (Opened: another
+        // layer of its slot covers the part joined across it, and the asset covers none of those parts itself) and
+        // <paramref name="pastEnd"/> is set (the drawn surface's own Eval, unless
+        // another layer already holds the point through its other reading: ConformalLayer.PastEndReach). The
+        // mesher gives the torso the vertices between the leg roots, and they read s -0.04 to -0.27 on it alone (no leg is
+        // joined there); the legs own the pelvis front past their own start (leg s below 0, their torso reading above the
+        // seat's 0.12). A cell can never start below 0, so every coverage of the hips and the legs, the leggings' seat and
+        // hose and every chest's torso alike, left the crotch and the pelvis between the hip creases bare on all five
+        // peoples: the base suit's "briefs" triangle the owner saw. The end cap belongs to the span that reaches it, as a
+        // sleeve run to the wrist holds its last station. (Tried and measured: honouring only a vertex's LONE reading kept
+        // the pelvis triangle bare in the strips, because those vertices are also read on the torso above the seat.)
+        // Only MEMBERSHIP is read at the end: the distance below is still measured from the raw s, so a point past the end
+        // stands further inside the further past it lies (no new cut there), and every point within the part keeps its old
+        // distance, edges and rim.
+        // THE REACH IS BOUNDED (review rv-S2.FX-3 finding 1): a member at the end only while it lies at most
+        // <paramref name="pastEnd"/> past it. Unbounded (with the ends then open to any layer of the slot, the asset
+        // included), the neck's root (open to a helm whose slot also covers the torso's gorget) held every chest vertex the join rule reads on the neck, down to neck s -2.05 on Arval, Nerrus
+        // and Versyn: the heavy helm's mail standard hung a flat grey bib to mid-sternum, cut straight where the readings
+        // stopped. Past the bound the point is outside, and its distance is capped by the bound's own line on both sides,
+        // so c falls through zero AT the bound and the cut lands there, crisp, never at the next edge or reading out.
+        var end = s < 0 ? "0" : s > 1 ? "1" : null;
+        var reach = pastEnd > 0 && end is not null && _lofts.Contains(part) && _open.Contains(part + ":" + end) ? pastEnd : 0;
+        var over = s < 0 ? -s : s - 1;
+        var atEnd = reach > 0 && LayerCoverage.Contains(p.Cells, part, Math.Clamp(s, 0, 1), thetaDeg);
+        var inside = atEnd ? over <= reach : LayerCoverage.Contains(p.Cells, part, s, thetaDeg);
         var best = double.PositiveInfinity;
         var arc = Math.PI / 180 * Math.Max(1e-6, radiusPlan);
         foreach (var (es, eth) in p.Edge)
@@ -489,6 +650,7 @@ public sealed class ConformalCover
         }
         // A coverage with no boundary on this part (a whole part, end to end, every theta) is inside by its part's size.
         var d = double.IsPositiveInfinity(best) ? lengthPlan : Math.Sqrt(best);
+        if (atEnd && double.IsFinite(reach)) d = Math.Min(d, Math.Abs(reach - over) * lengthPlan);
         return inside ? d : -d;
     }
 }
@@ -620,8 +782,12 @@ internal static class ConformalLayer
         foreach (var g in a.Cover.GroupBy(c => c.Part, StringComparer.Ordinal))
         {
             var cells = LayerGeometry.OnPart(b.Geo, g);
+            // Row FX-3: a BLOB's cells are cut by the keep-outs of the people's own parts joined to it (the toes on the
+            // foot, read there since ConformalBase.JoinHostOf), through the kit and the race those features resolve by;
+            // every other blob cell, and every loft, is trimmed exactly as before.
             list.AddRange(b.Geo.Parts.TryGetValue(g.Key, out var d) && d is LoftDef
-                ? LayerKeepOuts.Trim(a, g.Key, cells, fit, cfg, b.Geo, b.Canon, notices) : cells);
+                ? LayerKeepOuts.Trim(a, g.Key, cells, fit, cfg, b.Geo, b.Canon, notices)
+                : d is BlobDef ? LayerKeepOuts.Trim(a, g.Key, cells, fit, cfg, b.Geo, b.Canon, notices, b.Kit, b.Body.Race) : cells);
         }
         return list;
     }
@@ -671,7 +837,7 @@ internal static class ConformalLayer
         {
             var r = rs[i];
             if (!cover.Covers(r.Part)) continue;
-            var c = cover.Signed(r.Part, r.S, r.Theta, r.Length, r.Radius);
+            var c = cover.Signed(r.Part, r.S, r.Theta, r.Length, r.Radius, pastEnd: PastEndReach(a, look, rs, i));
             if (cut is not null && cut.Part == r.Part) c = Math.Min(c, (r.S - cut.HemS(r.Theta, r.Length)) * r.Length);
             var sc = Math.Clamp(r.S, 0, 1);
             var under = beneath;
@@ -681,6 +847,43 @@ internal static class ConformalLayer
             if (c >= 0 && t > tIn) { tIn = t; uIn = under; }
         }
         return double.IsFinite(tIn) ? (bestC, tIn, uIn, host) : (bestC, double.IsFinite(tAll) ? tAll : 0, uAll, host);
+    }
+
+    /// <summary>
+    /// Row FX-3: how far past its loft's end reading <paramref name="i"/> of a point may still be a member at that end
+    /// (canonical s; <see cref="ConformalCover.Signed"/>, which applies it only at an end open to the layer).
+    /// <list type="bullet">
+    /// <item>0 where ANOTHER present layer of the look already covers the point through one of the point's OTHER readings:
+    /// the reach fills what nothing covers, so the trousers never climb over a jerkin or an arming coat at the hips ("hems
+    /// come from the chest", spec 3.8.18.3: measured with every reading honoured, the light hose stood over the jerkin's
+    /// belly on all five peoples). Paint is no cover here (it draws nothing over the body).</item>
+    /// <item><see cref="ConformalBase.JoinBandS"/> where another reading of the point lies inside its own part's span (a
+    /// blob, or a loft at s 0-1): the seam the garment closes is the join's own band, the band in which a vertex still
+    /// counts as at a join (ConformalBase.OtherSideOfAJoin); past it the point belongs to that other part's span, and that
+    /// part's cover decides it. The pelvis the legs own past their start (leg s to -0.14, read on the torso above the
+    /// seat) lies inside the band, as did every end's reach measured under the wider ends (the torso's top to 0.22, an
+    /// arm's root to 0.14, the wrist and the ankle); the chest the join rule reads on the neck lies far past it (neck s
+    /// -0.14 to -2.05), so no layer an open neck root ever reaches can hang a bib over it (review rv-S2.FX-3 finding 1:
+    /// the heavy helm's mail standard did, before the band).</item>
+    /// <item>Any depth where no other reading lies inside its part's span: no part's span holds the point, so the end cap
+    /// is the gap itself (the crease between the leg roots, which the mesher gives the torso alone, to s -0.27 on Arval).</item>
+    /// </list>
+    /// </summary>
+    private static double PastEndReach(LayerInstance a, LayeredLook look, ConformalBase.Reading[] rs, int i)
+    {
+        var lone = true;
+        for (var j = 0; j < rs.Length; j++)
+        {
+            if (j == i) continue;
+            var r = rs[j];
+            foreach (var l in look.Layers)
+                if (!string.Equals(l.PieceId, a.PieceId, StringComparison.Ordinal) && !StrataPlacer.IsPaint(l)
+                    && LayerCoverage.Contains(l.Cover, r.Part, r.S, r.Theta))
+                    return 0;
+            // A blob reading's S is a height off its centre, never past an end: a blob always holds the point it reads.
+            if (r.Blob || r.S is >= 0 and <= 1) lone = false;
+        }
+        return lone ? double.PositiveInfinity : ConformalBase.JoinBandS;
     }
 
     private sealed class Work
@@ -703,7 +906,7 @@ internal static class ConformalLayer
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var notices = new List<string>();
-        var dist = new ConformalCover(cover);
+        var dist = new ConformalCover(cover).Opened(a, b.Look, b.Geo, b.Canon);
         var nb = b.P.Length;
         var w = new Work();
         var baseE = new (double C, double T, double U, int H)[nb];

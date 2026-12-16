@@ -123,29 +123,61 @@ public static class AssetField
     /// <c>inner</c> and <c>covered</c> ones first (they never take a module), then the last in the field's order, and
     /// every dropped edge is NAMED in one notice, never a silent truncation. DEPARTURE (SC-A0): the notices are returned
     /// beside the lines. AR2a types it.
+    ///
+    /// TWO POOLS, ONE EACH (FX-7, audit S1-009/S1-023): a keep-out's cut (class <c>opening</c>) is capped on its OWN,
+    /// against <see cref="SurfaceChart.MaxCutEdgesPerAsset"/>, never pooled with the other nine worn and declared
+    /// classes' <see cref="SurfaceChart.MaxEdgesPerAsset"/>. BoundaryEdges' chaining necessarily splits an irregular
+    /// keep-out's rim (Versyn's dorsal spine, Solteria's wing root) at every convex corner of its own boundary, which
+    /// published dozens of small <c>opening</c> fragments competing with the asset's hem, collar and cuffs for the one
+    /// shared budget of eight; most lost, so most of the cut went unfinished (a notice named them, but a cut takes its
+    /// roll or rim like any other edge, whatever the cap - the owner's rule). The two pools are capped independently
+    /// and then recombined in the field's own order, so the surviving lines are exactly as if one cap had simply grown
+    /// for cut edges: <see cref="SurfaceChart.MaxCutEdgesPerAsset"/> is wide enough that a shipped keep-out's own
+    /// fragments fit inside it, and <see cref="SurfaceChart.MaxEdgesPerAsset"/> keeps its old meaning for everything
+    /// else. Past either budget, the edge is still named in its own notice (G4): never a silent truncation.
     /// </summary>
     public static (IReadOnlyList<SurfaceChart.EdgeLine> Lines, IReadOnlyList<string> Notices) EdgeLines(DetailBuilder.Field field)
     {
         ArgumentNullException.ThrowIfNull(field);
         var edges = field.Anchors.Where(a => a.Kind == GearGrammar.AnchorKind.Edge).ToList();
-        var keep = new List<DetailBuilder.FieldAnchor>(edges);
+        var cut = edges.Where(a => DetailBuilder.EdgeClassOf(a) == "opening").ToList();
+        var worn = edges.Where(a => DetailBuilder.EdgeClassOf(a) != "opening").ToList();
+        var notices = new List<string>();
+        var droppedCut = CapToBudget(cut, SurfaceChart.MaxCutEdgesPerAsset, field.HostId, "cut", notices);
+        var droppedWorn = CapToBudget(worn, SurfaceChart.MaxEdgesPerAsset, field.HostId, "edges", notices);
+        var dropped = new HashSet<string>(droppedCut.Concat(droppedWorn), StringComparer.Ordinal);
+        var lines = edges.Where(a => !dropped.Contains(a.Name))
+                          .Select(a => new SurfaceChart.EdgeLine("edge." + a.Name, DetailBuilder.EdgeClassOf(a), a.Samples.Select(s => s.P).ToList()))
+                          .ToList();
+        return (lines, notices);
+    }
+
+    /// <summary>
+    /// The names <see cref="EdgeLines"/> drops from one budget POOL (the cut class alone, or the other nine classes
+    /// together, FX-7): <c>inner</c> and <c>covered</c> first (they never take a module; never true of the cut pool,
+    /// whose one class always takes one), from the end of the pool's own field order, then whatever is still over the
+    /// pool's own cap, from the end. Appends one notice naming <paramref name="pool"/> and every dropped name when it
+    /// drops anything (G4): the cap is never lifted past its own budget, only lifted to it, so a pool that is still
+    /// over its (generous) budget still says so, by name, never by a silently shrinking picture.
+    /// </summary>
+    private static List<string> CapToBudget(List<DetailBuilder.FieldAnchor> pool, int budget, string hostId, string label, List<string> notices)
+    {
+        var keep = new List<DetailBuilder.FieldAnchor>(pool);
         var dropped = new List<string>();
-        // Inner and covered first (they never take a module), from the end of the field's order; then the last.
-        for (var i = keep.Count - 1; i >= 0 && keep.Count > SurfaceChart.MaxEdgesPerAsset; i--)
+        for (var i = keep.Count - 1; i >= 0 && keep.Count > budget; i--)
             if (!GearGrammar.EdgeTakesModules(DetailBuilder.EdgeClassOf(keep[i])))
             {
                 dropped.Add(keep[i].Name);
                 keep.RemoveAt(i);
             }
-        while (keep.Count > SurfaceChart.MaxEdgesPerAsset)
+        while (keep.Count > budget)
         {
             dropped.Add(keep[^1].Name);
             keep.RemoveAt(keep.Count - 1);
         }
-        var notices = dropped.Count == 0 ? (IReadOnlyList<string>)[]
-            : [$"[layers] {field.HostId}: {edges.Count} edges published, the chart keeps {SurfaceChart.MaxEdgesPerAsset}; dropped {string.Join(", ", dropped.Select(n => "edge." + n))} (D177, RA fix 22)"];
-        var lines = keep.Select(a => new SurfaceChart.EdgeLine("edge." + a.Name, DetailBuilder.EdgeClassOf(a), a.Samples.Select(s => s.P).ToList())).ToList();
-        return (lines, notices);
+        if (dropped.Count > 0)
+            notices.Add($"[layers] {hostId}: {pool.Count} {label} published, the chart keeps {budget}; dropped {string.Join(", ", dropped.Select(n => "edge." + n))} (D177, RA fix 22, FX-7)");
+        return dropped;
     }
 
     /// <summary>
@@ -444,14 +476,20 @@ public static class AssetField
     /// on the host's built outer surface, the part the host's surface is read on there, the host's outward normal (the
     /// crown's straight up, a blob landmark's the blob's surface normal, a loft landmark's the body theta direction the
     /// point was pushed out along) and the host's thickness over the body there (a head shell's size and crown raise
-    /// counted in), which is the host's outer surface <c>LayerBuilder.Children</c> measures a child's root against.</summary>
-    internal readonly record struct LandmarkPoint(Vector3 P, string Part, Vector3 N, double T, double Raise);
+    /// counted in), which is the host's outer surface <c>LayerBuilder.Children</c> measures a child's root against.
+    /// <c>OnBody</c> (row FX-2): the point is a ribbon's seat, laid on its host chain's body (<see cref="BodyHull"/>), so the
+    /// surface a child hung there rests on is that body grown by <c>T</c>, never the seat part's own analytic surface.
+    /// <c>Rides</c> (row FX-2): the joint the seat itself rides, so a child hung there moves with its cord (a bracelet's
+    /// bead with the forearm), never with a joint chosen for it; null for every other landmark (the child's own rule).</summary>
+    internal readonly record struct LandmarkPoint(Vector3 P, string Part, Vector3 N, double T, double Raise, bool OnBody = false,
+                                                  string? Rides = null);
 
     /// <summary><see cref="PointOf"/> as a <see cref="LandmarkPoint"/>; null for a point this asset does not publish.</summary>
     internal static LandmarkPoint? Landmark(LayerInstance asset, string at, PieceBuilder.BaseGeometry geo, CanonMap canon, LayerThickness t,
                                             GearLayersConfig cfg)
     {
         var name = at.StartsWith("point.", StringComparison.Ordinal) ? at["point.".Length..] : at;
+        if (RibbonSeatPoint(asset, name, geo, canon, t, cfg) is { } seat) return seat;
         foreach (var (pname, part, s, theta) in AssetPoints(asset, geo, cfg))
         {
             if (pname != name) continue;
@@ -473,6 +511,39 @@ public static class AssetField
             return new LandmarkPoint(geo.Surface(part, sb, dir, tl), part, dir, tl, 0);
         }
         return null;
+    }
+
+    /// <summary>The name prefix of a ribbon's written seats as points (<c>point.seat.&lt;k&gt;</c>).</summary>
+    internal const string SeatPointPrefix = "seat.";
+
+    /// <summary>
+    /// A RIBBON's written seat k as a point (row FX-2, request IT6-1 option 2): <c>point.seat.&lt;k&gt;</c> of an asset whose
+    /// kind row routes to the ribbon path (a strap or a drape, LayerBuilder.RouteOf: the row's path, never the kind word)
+    /// is its k-th seat, resolved exactly as the builder lays it (<see cref="LayerBuilder.SeatsOf"/>, then
+    /// <see cref="BodyHull.RibbonSeat"/> with no lift): the point the band rests on, on its host chain's body, with that body's
+    /// normal there, so an archetype's own <c>parts</c> (an amulet's pendant, a bracelet's charm, a baldric's buckle) are
+    /// placed by a seat the row itself wrote, with no new kind and no per-item point. Null for anything else (the asset is
+    /// no ribbon, the word is no seat index, the index is past its seats), so every other landmark reads exactly as before.
+    /// <para>NOT THE ANCHOR FIELD'S seat.1 (review rv-S2.FX-2): the anchor field the detail module calls read
+    /// (Deriver.StrapPath, the trim kits' <c>point.seat.*</c> rivets) publishes a ribbon's path ENDS under <c>seat.0</c>
+    /// (its first sample) and <c>seat.1</c> (its LAST), while this landmark's <c>seat.&lt;k&gt;</c> is the k-th WRITTEN seat.
+    /// The two name the same seat at <c>seat.0</c> only (the path's first sample is the band's centreline over its first
+    /// written seat, this landmark the point under it on the body); <c>seat.1</c> names two different
+    /// points in the two mechanisms. Nothing reads <c>point.seat.1</c> by that name today (the rivets take the wildcard
+    /// on the anchor field; the shipped pendant and bead hang at <c>point.seat.0</c>), so the clash is latent; unifying
+    /// the anchor field's end name belongs to that field's owner (request FX-2-2).</para>
+    /// </summary>
+    private static LandmarkPoint? RibbonSeatPoint(LayerInstance asset, string name, PieceBuilder.BaseGeometry geo, CanonMap canon,
+                                                  LayerThickness t, GearLayersConfig cfg)
+    {
+        if (!name.StartsWith(SeatPointPrefix, StringComparison.Ordinal)
+            || !int.TryParse(name[SeatPointPrefix.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var k)
+            || LayerBuilder.RouteOf(asset.Kind, cfg, out _) is not { Path: LayerBuilder.RibbonPath }) return null;
+        var seats = LayerBuilder.SeatsOf(asset, cfg, geo, []);
+        if (k >= seats.Count) return null;
+        var (part, s, theta) = seats[k];
+        var (p, n, tt, _, _) = BodyHull.RibbonSeat(geo, canon, t, part, s, theta, 0, LayerBuilder.SeatRootIn);
+        return new LandmarkPoint(p, part, n, tt, 0, true, geo.RidesAt(part, LayerGeometry.BodyS(canon, part, s)));
     }
 
     /// <summary>
@@ -912,6 +983,12 @@ public static class AssetField
             var hosts = cfg.Regions.Values.Where(r => joint is not null && string.Equals(r.Rides, joint, StringComparison.Ordinal))
                            .SelectMany(r => r.With.Select(w => w.Host).Prepend(r.Host))
                            .Where(geo.Parts.ContainsKey).Distinct(StringComparer.Ordinal).OrderBy(h => h, StringComparer.Ordinal).ToList();
+            // Row FX-3 (request FX-3-2, NOTES N-S2-59): a people's own part JOINED to a general part is read on that part by
+            // the drawn surface (ConformalBase.JoinHostOf: the toes on the foot), so its keep-out cells are read there too.
+            // Read on whichever ridden host lay nearest, the toes' cells fell on the leg past its end while their vertices
+            // read on the foot, and the trim cut nothing the boot drew: the Nerrus and Solteria toes, which their fits keep
+            // out ("every boot opens where the toes emerge"), came out sheathed.
+            if (ConformalBase.JoinHostOf(kit, geo, f.Part) is { } joined && hosts.Contains(joined)) hosts = [joined];
             // The stations the worn stack can meet: the root always (a feature grows from the skin), and every other
             // station whose surface comes within the deepest stack cap of the bare body (layering.stackCap: no worn
             // surface stands further off it), so a crest ridge that runs over the head keeps detail off its whole run
@@ -1288,7 +1365,7 @@ public static class AssetField
 
         private void Coverage()
         {
-            var cells = _a.Kind == "band" ? _shape.ShellCells() : LayerBuilder.PointCopCells(_a) ?? _a.Cover.ToList();
+            var cells = _a.Kind == "band" ? _shape.ShellCells() : LayerBuilder.PointCopCells(_a, _cfg) ?? _a.Cover.ToList();
             var parts = cells.Select(c => c.Part).Distinct(StringComparer.Ordinal).ToList();
             foreach (var part in parts)
             {
@@ -1300,12 +1377,20 @@ public static class AssetField
                 var (lo, hi) = blob ? (-((BlobDef)def).Radii.Y - 0.1, ((BlobDef)def).Radii.Y + 0.1)
                                     : (Math.Max(0, on.Where(c => double.IsFinite(c.S0)).Select(c => c.S0).DefaultIfEmpty(0).Min()),
                                        Math.Min(1, on.Where(c => double.IsFinite(c.S1)).Select(c => c.S1).DefaultIfEmpty(1).Max()));
+                List<CoverCell>? trimmedAway = null;
                 if (blob) on = on.Select(c => c with { S0 = Math.Max(lo, c.S0), S1 = Math.Min(hi, c.S1) }).ToList();
-                // The same keep-out trim the builder cut with (LayerKeepOuts, one home), so a trimmed opening's rim is an
-                // edge where the fans cut it.
-                else on = LayerKeepOuts.Trim(_a, part, on, _fit, _cfg, _geo, _canon, Notices, _kit, _body.Race);
+                else
+                {
+                    // The same keep-out trim the builder cut with (LayerKeepOuts, one home), so a trimmed opening's rim is
+                    // an edge where the fans cut it. FX-7 (audit S1-009/S1-023): kept alongside the trim, never recomputed
+                    // from a keep-out's target and mode (trim, ring, slit, stop each shape the removal differently; this
+                    // asks none of them, it only diffs before against after), so BoundaryEdges below can tell a keep-out's
+                    // own rim from the part's natural span edge atom-for-atom, with no way to disagree with what Trim cut.
+                    trimmedAway = on;
+                    on = LayerKeepOuts.Trim(_a, part, on, _fit, _cfg, _geo, _canon, Notices, _kit, _body.Race);
+                }
                 var cuts = blob ? CutCells(part) : [];
-                BoundaryEdges(part, on, lo, hi, blob, cuts);
+                BoundaryEdges(part, on, lo, hi, blob, cuts, trimmedAway);
                 Face(part, on, lo, hi, blob);
                 if (!blob) Seams(part, on);
             }
@@ -1330,15 +1415,25 @@ public static class AssetField
         /// The boundary of one part's coverage as chained edges (see the file header): atoms at every cell end, unit
         /// segments between a covered atom and an open one, chained through straight and reflex vertices and split at convex
         /// and diagonal ones, sampled every <see cref="EdgeStepS"/> of s and <see cref="EdgeStepDeg"/> of theta.
+        ///
+        /// FX-7 (audit S1-009/S1-023): <paramref name="before"/>, the part's cells BEFORE the keep-out trim (non-blob
+        /// only; Coverage keeps it beside the call), tells an atom the trim removed from one the part's own span simply
+        /// ends at: covered in <paramref name="before"/> but not in <paramref name="cells"/> is a keep-out's own rim, and
+        /// is flagged exactly as a head shell's named <paramref name="cuts"/> already are, so <see cref="Flags"/> and
+        /// then <c>DetailBuilder.ClassifyEdge</c> read it as <c>opening</c> (a cut) whatever direction it happens to face.
+        /// <paramref name="before"/> never changes <paramref name="cells"/>' own boundary or <c>cov</c> below (an atom the
+        /// trim removed is already absent from <paramref name="cells"/>, so <c>Contains(cells, ...)</c> alone already
+        /// reads it as open): the flag adds no geometry, it only names what carved the hole.
         /// </summary>
-        private void BoundaryEdges(string part, List<CoverCell> cells, double lo, double hi, bool blob, List<CoverCell> cuts)
+        private void BoundaryEdges(string part, List<CoverCell> cells, double lo, double hi, bool blob, List<CoverCell> cuts,
+                                    List<CoverCell>? before = null)
         {
             var sb = new SortedSet<double> { LayerBuilder.R9(lo), LayerBuilder.R9(hi) };
-            foreach (var c in cells.Concat(cuts))
+            foreach (var c in cells.Concat(cuts).Concat(before ?? []))
                 foreach (var s in new[] { c.S0, c.S1 })
                     if (double.IsFinite(s) && s > lo && s < hi) sb.Add(LayerBuilder.R9(s));
             var tb = new SortedSet<double> { 0 };
-            foreach (var c in cells.Concat(cuts))
+            foreach (var c in cells.Concat(cuts).Concat(before ?? []))
                 if (c.Th1 - c.Th0 < 360 - 1e-9)
                 {
                     tb.Add(LayerBuilder.R9(LayerBuilder.Wrap(c.Th0)));
@@ -1356,8 +1451,10 @@ public static class AssetField
                 {
                     var sm = (S[i] + S[i + 1]) / 2;
                     var tm = LayerBuilder.Wrap((Th[j] + ThEnd(j)) / 2);
-                    cutAtom[i, j] = cuts.Count > 0 && LayerCoverage.Contains(cuts, part, sm, tm);
-                    cov[i, j] = LayerCoverage.Contains(cells, part, sm, tm) && !cutAtom[i, j];
+                    var inCells = LayerCoverage.Contains(cells, part, sm, tm);
+                    var keepOutRim = before is not null && !inCells && LayerCoverage.Contains(before, part, sm, tm);
+                    cutAtom[i, j] = keepOutRim || (cuts.Count > 0 && LayerCoverage.Contains(cuts, part, sm, tm));
+                    cov[i, j] = inCells && !cutAtom[i, j];
                 }
             bool C(int i, int j) => i >= 0 && i < nS && cov[i, ((j % nT) + nT) % nT];
             bool Cut(int i, int j) => i >= 0 && i < nS && cutAtom[i, ((j % nT) + nT) % nT];
@@ -1511,7 +1608,8 @@ public static class AssetField
 
         /// <summary>The publisher's flags (F2b's EdgeFlags): the hem from the composer's HemParts (RA fix 3), the axilla and
         /// neck bands from the region table (an edge is in the band when its middle sample is), a cut from a head shell's
-        /// named opening. Covered and inner are never set here: exposure is the assembly's (D177).</summary>
+        /// named opening OR (FX-7) a non-blob part's own keep-out rim (BoundaryEdges' <c>before</c>/<c>cells</c> diff).
+        /// Covered and inner are never set here: exposure is the assembly's (D177).</summary>
         private DetailBuilder.EdgeFlags Flags(string part, List<(double S, double Th)> pts, bool cut)
         {
             var mid = pts[pts.Count / 2];
@@ -2255,5 +2353,237 @@ internal sealed class FormSurface(FormShape shape, PieceBuilder.BaseGeometry geo
             if (LayerGeometry.BodyS(canon, part, m) < sBody) lo = m; else hi = m;
         }
         return (lo + hi) / 2;
+    }
+}
+
+// ---- the body a ribbon lies on (row FX-2; audit S1-027) ---------------------------------------------------------------
+
+/// <summary>
+/// THE BODY A RIBBON'S HOST LIES IN, as one signed field: what a ribbon (a strap or a drape, spec 3.8.3: "an L laid over
+/// the outermost present surface") seated on a host part lies on, and what a child hung from that ribbon rests on.
+/// <para>WHY (row FX-2, audit S1-027: "the layered amulet covers 0 px on all five peoples; the bracelet 0 px on Nerrus and
+/// Versyn"). A ribbon's seat used to be read on its OWN part's analytic surface alone (PieceBuilder.BaseGeometry.Surface),
+/// never on the body the mesher draws, which fuses the host with the parts round it. Where the host is wrapped by such a
+/// part, that surface lies inside the drawn body: the neck at the collar's s is buried 0.02-0.06 plan units under the
+/// torso and the trapezius on every people (the neck shows only just under the jaw), and the wrist at the cuff's s lies
+/// 0.001-0.014 inside the hand blob, deepest on Nerrus. A ribbon 0.003 thick laid there meshes inside the body and the
+/// player sees nothing; a standoff of a few thousandths, however it is scaled, cannot reach out of a burial that deep.
+/// So the seat is laid on THIS field instead: a seat buried deeper than the root allowance is moved to the nearest point
+/// of the host's drawn surface (along the field's gradient, so a collar seat under the trapezius rises onto the trapezius
+/// beside the neck, where a necklace really lies, never out sideways over the shoulder), and its normal is the field's
+/// there. A seat the field does not bury keeps its own part's point and direction exactly.</para>
+/// <para>WHICH PARTS BURY A HOST: the parts of its own BODY CHAIN, never another limb. A part's chain is its bone's (the
+/// bone it follows, or the bone of the joint it rides): every part of the axial body (spine, neck, head, jaw, core roles)
+/// is one chain; every other role (an arm, a leg, a wing, a tail, ...) is a chain of its own bone, so the hand blob and a
+/// Versyn talon are in the arm's chain and bury its wrist, and the torso, the trapezius and the head are in the neck's
+/// and bury its collar. A limb is never in the torso's chain: the arm hanging beside the flank is a separate body that
+/// passes beside the flank, so a limb resting against the body (the arm at rest, a folded wing) can never push a torso
+/// strap out onto itself. The join table cannot tell these apart (the arm is joined to the torso exactly as the
+/// trapezius is), so the chain is read from the bones.</para>
+/// <para>WHAT THE FIELD IS: the mesher's own F of spec 3.3 (BodyMesher.FusedField) over the chain's Union parts of the base
+/// recipe, each baked at cell 0 (the finest spacing, as BodyField.ShapeOf and the resolver bake a host), min-joined, and
+/// smooth-joined by smin_k over the pairs inside the chain the recipe declares (a part's own join, every pair of a join
+/// group; the first declaration wins, as the mesher declares them), so the fillet a join grows at a crease (the neck into
+/// the torso) is part of the surface a ribbon lies on. Subtract parts (a carved socket) are left out: they only take
+/// body away, so leaving them out can lift a seat by a carve's depth, never bury one. A part is culled where the point
+/// lies outside its bounds grown by the largest join's reach and a margin, as the mesher culls.</para>
+/// Engine-free, pure, deterministic, thread-safe (immutable after construction); one per (base geometry, chain).
+/// </summary>
+internal sealed class BodyHull
+{
+    /// <summary>One base geometry's baked parts, chains and joins, and its hulls by chain (built once per geometry).</summary>
+    private sealed class Baked
+    {
+        public readonly string[] Ids;
+        public readonly string[] Chains;
+        public readonly BodyGeometry.Shape[] Shapes;
+        public readonly (int A, int B, float K)[] Joins;
+        public readonly Dictionary<string, int> Index = new(StringComparer.Ordinal);
+        public readonly System.Collections.Concurrent.ConcurrentDictionary<string, BodyHull> Hulls = new(StringComparer.Ordinal);
+
+        public Baked(PieceBuilder.BaseGeometry geo)
+        {
+            var parts = geo.Recipe.Parts.Where(p => p.Op == PartOp.Union).ToArray();
+            Ids = parts.Select(p => p.Id).ToArray();
+            Shapes = parts.Select(p => BodyGeometry.Bake(p, geo.Splines, 0f, false)).ToArray();
+            Chains = parts.Select(p => ChainOf(geo, p.Id)).ToArray();
+            for (var i = 0; i < parts.Length; i++) Index.TryAdd(parts[i].Id, i);
+            var declared = new HashSet<(int, int)>();
+            var joins = new List<(int, int, float)>();
+            void Declare(int a, int b, float k)
+            {
+                if (a == b) return;
+                if (declared.Add(a < b ? (a, b) : (b, a))) joins.Add((a, b, k));
+            }
+            for (var i = 0; i < parts.Length; i++)
+                if (parts[i].JoinPart is { } jp && Index.TryGetValue(jp, out var j)) Declare(i, j, parts[i].JoinK);
+            foreach (var g in geo.Recipe.JoinGroups)
+            {
+                var members = g.Parts.Where(Index.ContainsKey).Select(id => Index[id]).ToArray();
+                for (var a = 0; a < members.Length; a++)
+                    for (var b = a + 1; b < members.Length; b++)
+                        Declare(members[a], members[b], g.K);
+            }
+            Joins = joins.ToArray();
+        }
+    }
+
+    private static readonly ConditionalWeakTable<PieceBuilder.BaseGeometry, Baked> Bodies = new();
+
+    /// <summary>The axial chain's name: every part whose bone has an axial role.</summary>
+    private const string Axial = "axial";
+
+    /// <summary>
+    /// The chain a base part belongs to (see the class summary): <see cref="Axial"/> for a part on, or riding, a spine,
+    /// neck, head, jaw or core bone, or on no bone at all; otherwise the bone's own id (an arm and its hand, a leg and its
+    /// foot, a wing, a tail).
+    /// </summary>
+    internal static string ChainOf(PieceBuilder.BaseGeometry geo, string part)
+    {
+        string bone;
+        try
+        {
+            bone = geo.BoneOf(part);
+        }
+        catch (ArgumentException)
+        {
+            return Axial;
+        }
+        return geo.BoneById(bone)?.Role is BoneRole.Spine or BoneRole.Neck or BoneRole.Head or BoneRole.Jaw or BoneRole.Core or null
+            ? Axial : bone;
+    }
+
+    /// <summary>The hull a ribbon seated on <paramref name="host"/> lies on: the host's chain of the composed base body.</summary>
+    public static BodyHull Of(PieceBuilder.BaseGeometry geo, string host)
+    {
+        ArgumentNullException.ThrowIfNull(geo);
+        ArgumentNullException.ThrowIfNull(host);
+        var baked = Bodies.GetValue(geo, g => new Baked(g));
+        var chain = baked.Index.TryGetValue(host, out var h) ? baked.Chains[h] : ChainOf(geo, host);
+        return baked.Hulls.GetOrAdd(chain, c => new BodyHull(baked, c));
+    }
+
+    /// <summary>The cull margin beyond a part's bounds (plan units): far past any seat's step, so a part a seat could lie
+    /// in is never culled.</summary>
+    private const float CullMargin = 0.05f;
+
+    /// <summary>What the field reads where every part is culled: far outside (no seat is moved there).</summary>
+    private const float Outside = 1f;
+
+    /// <summary>The gradient's central-difference step (plan units), BodyField.Project's own.</summary>
+    private const float GradStep = 1e-4f;
+
+    /// <summary>How many steps a buried seat may take to the surface (each the remaining depth along the gradient; a
+    /// distance field converges in a few, a crease in a few more).</summary>
+    private const int LayIterations = 64;
+
+    private readonly BodyGeometry.Shape[] _shapes;
+    private readonly Vector3[] _min, _max;
+    private readonly (int A, int B, float K)[] _joins;
+
+    private BodyHull(Baked baked, string chain)
+    {
+        var members = Enumerable.Range(0, baked.Ids.Length).Where(i => baked.Chains[i] == chain).ToArray();
+        var slot = new Dictionary<int, int>();
+        for (var s = 0; s < members.Length; s++) slot[members[s]] = s;
+        _shapes = members.Select(i => baked.Shapes[i]).ToArray();
+        _joins = baked.Joins.Where(j => slot.ContainsKey(j.A) && slot.ContainsKey(j.B)).Select(j => (slot[j.A], slot[j.B], j.K)).ToArray();
+        var kmax = _joins.Length > 0 ? _joins.Max(j => j.K) : 0f;
+        var grow = new Vector3(1, 1, 1) * (1.5f * kmax + CullMargin);
+        _min = _shapes.Select(s => s.Bounds.Position - grow).ToArray();
+        _max = _shapes.Select(s => s.Bounds.End + grow).ToArray();
+    }
+
+    /// <summary>The field at <paramref name="p"/>: negative inside the chain's drawn body, its distance to the surface outside.</summary>
+    public float Distance(Vector3 p)
+    {
+        Span<float> d = _shapes.Length <= 256 ? stackalloc float[_shapes.Length] : new float[_shapes.Length];
+        var f = Outside;
+        for (var i = 0; i < _shapes.Length; i++)
+        {
+            if (p.X < _min[i].X || p.Y < _min[i].Y || p.Z < _min[i].Z || p.X > _max[i].X || p.Y > _max[i].Y || p.Z > _max[i].Z)
+            {
+                d[i] = float.PositiveInfinity;
+                continue;
+            }
+            d[i] = _shapes[i].Distance(p);
+            if (d[i] < f) f = d[i];
+        }
+        foreach (var (a, b, k) in _joins)
+        {
+            if (float.IsPositiveInfinity(d[a]) || float.IsPositiveInfinity(d[b])) continue;
+            var s = SMin(d[a], d[b], k);
+            if (s < f) f = s;
+        }
+        return f;
+    }
+
+    /// <summary>The field's outward unit normal at <paramref name="p"/> (central differences); a flat spot reads +Y.</summary>
+    public Vector3 Normal(Vector3 p)
+    {
+        var g = new Vector3(Distance(p + new Vector3(GradStep, 0, 0)) - Distance(p - new Vector3(GradStep, 0, 0)),
+                            Distance(p + new Vector3(0, GradStep, 0)) - Distance(p - new Vector3(0, GradStep, 0)),
+                            Distance(p + new Vector3(0, 0, GradStep)) - Distance(p - new Vector3(0, 0, GradStep)));
+        return g.LengthSquared() > 1e-18f ? g.Normalized() : new Vector3(0, 1, 0);
+    }
+
+    /// <summary>
+    /// A point laid on the field's SURFACE (its zero): null when the point is not buried deeper than
+    /// <paramref name="rootIn"/> (the root allowance every seated part sinks by), so that seat keeps its own point; else
+    /// the nearest surface point, stepped along the gradient by the remaining depth until it is reached, with the field's
+    /// normal there. <c>Lost</c> says the steps ran out still buried (the caller says so in a notice; the point is the last
+    /// step's). WHY ONLY THE ZERO, never a level grown by the stack: the baked parts' distances are exact only at their
+    /// surface (a loft's is its section's normalised radius, which grows slower than a true distance away from it), so a
+    /// level t above the surface would be reached too far out (measured: the heavy chest's flank straps, laid at their
+    /// cuirass's t, moved 0.02-0.07 plan units off the plate). The stack is added by the caller along the normal.
+    /// </summary>
+    public (Vector3 P, Vector3 N, bool Lost)? LayOn(Vector3 p, double rootIn)
+    {
+        var f = Distance(p);
+        if (f >= -rootIn) return null;
+        for (var i = 0; i < LayIterations; i++)
+        {
+            p += Normal(p) * (-f + GradStep);
+            f = Distance(p);
+            if (f >= -GradStep) return (p, Normal(p), false);
+        }
+        return (p, Normal(p), true);
+    }
+
+    /// <summary>
+    /// A ribbon's seat on the body (row FX-2): its part's own point at canonical (s, theta) over the stack under it (a
+    /// blob at its equator, a loft in the section at s, as the seat always was), lifted <paramref name="lift"/>; but where
+    /// the host chain's field buries the part's BARE point there (<see cref="LayOn"/>), the bare point is laid on that
+    /// body's surface and the stack and the lift are added along the body's normal there. <c>T</c> is the stack under the
+    /// seat; <c>Laid</c> says the field moved it; <c>Lost</c> that it could not reach the surface.
+    /// </summary>
+    public static (Vector3 P, Vector3 N, double T, bool Laid, bool Lost) RibbonSeat(PieceBuilder.BaseGeometry geo, CanonMap canon,
+        LayerThickness t, string part, double s, double theta, double lift, double rootIn)
+    {
+        var tt = t.Under(part, s, theta);
+        Vector3 surf, bare, dir;
+        if (geo.Parts[part] is BlobDef)
+        {
+            dir = LayerGeometry.BlobDir(part, theta, 0);
+            surf = geo.Surface(part, 0, dir, tt);
+            bare = geo.Surface(part, 0, dir, 0);
+        }
+        else
+        {
+            var sb = LayerGeometry.BodyS(canon, part, s);
+            dir = LayerGeometry.Dir(geo, part, sb, theta);
+            surf = geo.Surface(part, sb, dir, tt);
+            bare = geo.Surface(part, sb, dir, 0);
+        }
+        if (Of(geo, part).LayOn(bare, rootIn) is not { } laid) return (surf + dir * (float)lift, dir, tt, false, false);
+        return (laid.P + laid.N * (float)(tt + lift), laid.N, tt, true, laid.Lost);
+    }
+
+    /// <summary>smin_k of spec 3.3 (BodyMesher.SMin's own rule): k at or below 0 is the plain min.</summary>
+    private static float SMin(float a, float b, float k)
+    {
+        if (!(k > 0f)) return Math.Min(a, b);
+        var h = Math.Max(k - Math.Abs(a - b), 0f);
+        return Math.Min(a, b) - h * h / (4f * k);
     }
 }

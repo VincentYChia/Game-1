@@ -34,11 +34,20 @@ public partial class PeopleLab
         // MOD-1 (the shipped catalogue): the worn half (armour and accessories), through the generic races engine
         // the families and materials sets above already use -- the "catalog" view set (PeopleLab.Weapons.cs's
         // CatalogViews, shared with that file's held half) is this set's own camera rig, near/near_tq/eye8/game14.
-        // CR6: "catalog-low" is the SAME rig with its Eye views' height moved down (CatalogViews(legFraming: true)),
-        // for the two worn slots the leg-crop fix names (CatalogWornFigures picks it by slot, never by item id).
+        // CT-6 (superseding CR6's one lowered "catalog-low" rig): one view set per worn FRAME ROW (PeopleLab.Weapons.cs's
+        // CatalogFrames, one per visual slot), the SAME rungs with the eye moved to that region's share of the figure's
+        // own height (the registry's height argument: the tallest point the capture draws); CatalogWornCells picks the
+        // row by the item's visual slot, never by item id. The helm's HEAD slot keeps "catalog" itself.
         sets.ViewSet(CatalogViewSet, CatalogOwner, (_, _) => CatalogViews());
-        sets.ViewSet(CatalogViewSetLow, CatalogOwner, (_, _) => CatalogViews(legFraming: true));
-        sets.Add(new LabSet { Name = CatalogWorn, Owner = CatalogOwner, InAll = false, UsesLibrary = true, Figures = CatalogWornFigures });
+        foreach (var frame in CatalogFrames)
+            sets.ViewSet(frame.ViewSet, CatalogOwner, (height, _) => CatalogViews(frame, height));
+        // CT-4: `catalog-worn:<paths>` chooses the path(s) the run draws (CatalogWornFilter); the legacy half is these
+        // figures (PersonBody, through the races engine), the layered half its own stage (CatalogWornLayeredStage).
+        sets.Add(new LabSet
+        {
+            Name = CatalogWorn, Owner = CatalogOwner, InAll = false, UsesLibrary = true, Filter = CatalogWornFilter,
+            Figures = CatalogWornFigures, Stage = CatalogWornLayeredStage,
+        });
     }
 
     /// <summary>W2c: one family worn by a families- or materials-set figure: its equipment slot, family, step (1-4) and
@@ -260,11 +269,56 @@ public partial class PeopleLab
     // THE CONTENT. The sets read the layered outfits of the content root the lab runs on. The shipped outfit files are
     // scaffolds until AR3, so the sets refuse, naming why, on a root with none; AR4h captures them on a scratch root that
     // holds AR1a's toy outfits (w19/AR4h/toyroot), and SC-AR3 captures the slice on the merged AR3 rows.
+    //
+    // WHICH PEOPLE (row CT-2, PLAN_DELTA.md section 4; review6/AUDIT_PLAN.md Stage 1). The tier strips and the head-to-toe
+    // figures are drawn on Planoman unless the filter names a race: a race id (any people the kit loaded and did not
+    // refuse) or `races` (all of them, in the lineup's order) draws those strips and figures on each named people, every
+    // figure id then carrying its race first (`<race>.<slot>.<outfit>.t<tier>`, `<race>.full.<outfit>.t<tier>`) so the
+    // peoples never share a folder and the sheet tools group them by race. The figure, its cameras, its masks and its
+    // projections are built exactly as Planoman's (one LayerFig, one CaptureLayered), so a race strip is read by the
+    // same tools as Planoman's. With no race token nothing changes: Planoman, unprefixed ids, the same stage record. The
+    // other sections keep their own people (the lineup and the K1 row already choose theirs).
+    //
+    // A RACE TOKEN IS NEVER GUESSED (the CT-2 review's rule, for every people and every future section). `race-<id>`
+    // names the people <id> whatever else that word means, so every people the kit loads has one spelling that is only a
+    // race. A bare race id is read as a race only where it is nothing else: a word that is also a section keeps its
+    // section meaning (`nerrus` is the K1 row, so `layers:nerrus` draws exactly what it drew before CT-2), and beside a
+    // strip section (strips, gaps, seated) such a word is refused by name, pointing at `race-<id>` and `races`, because
+    // either reading would draw something plausible and wrong; a word that is also an outfit id is refused the same way.
+    // A race token chooses the people of the strips and head-to-toe figures only, so a filter that names one and runs no
+    // strip section is refused too: the run would draw nothing on that people while its record said it had.
+    //
+    // WHICH TIERS AND WHICH SLOTS (row CT-5, PLAN_DELTA.md section 4; request CT-2-1). Two more token kinds, read where the
+    // race token is read and held by the same never-guess rule. A tier token `t1`..`t4` keeps only the named tiers in the
+    // tier strips and head-to-toe figures (the strip sections), so a per-race T1-against-T4 pass draws two tiers, not four;
+    // like a race token it moves those figures only, and a filter that names one and runs no strip section is refused. A
+    // pair token `<slot>.<outfit>` (`chestplate.heavy`) keeps that one per-slot figure wherever the per-slot list is read,
+    // beside any bare outfit id; when the filter names pairs and no bare outfit id, the head-to-toe figures are skipped
+    // (a pair names one slot, never a whole outfit). A tier or pair word that is also a people or an outfit id is refused
+    // by name, and a pair whose slot or outfit this root does not hold is refused with the pairs it does. With neither
+    // token the figures, their ids and the stage record are exactly what they were.
 
     private const string LayersOwner = "PeopleLab.Armor.cs (AR4h)";
 
-    /// <summary>The sections a `layers:` or `slice-armor:` filter may name (any other token names an outfit id).</summary>
+    /// <summary>The sections a `layers:` or `slice-armor:` filter may name (any other token names a race, `races`, or an
+    /// outfit id).</summary>
     private static readonly string[] LayerSections = { "strips", "gaps", "seated", "lineup", "exploded", "tod", "mail", "nerrus", "fp" };
+
+    /// <summary>The filter token that draws the strips and head-to-toe figures on every people (row CT-2).</summary>
+    private const string AllRacesToken = "races";
+
+    /// <summary>The prefix that makes a filter word a race and nothing else (`race-nerrus`): the one spelling of a people
+    /// that no section or outfit id can shadow (the CT-2 review's rule).</summary>
+    private const string RaceTokenPrefix = "race-";
+
+    /// <summary>The sections that draw the tier strips and head-to-toe figures, the only figures a race token moves.</summary>
+    private static readonly string[] StripSections = { "strips", "gaps", "seated" };
+
+    /// <summary>CT-6: the sections that read the per-slot list a pair token narrows on `layers` (the strips block's
+    /// per-slot strips with its gaps and seated views, the lineup, the exploded view and the first-person rows); on
+    /// `slice-armor` none does (its strips, exploded and first-person rows draw the head-to-toe figures only, and it has
+    /// no lineup), so there a pair token with no bare outfit beside it draws nothing in any section.</summary>
+    private static readonly string[] PairSections = { "strips", "gaps", "seated", "lineup", "exploded", "fp" };
 
     /// <summary>The material a layered figure's "item" outfits are drawn in: steel, FW3b's dressed figures' metal, so the
     /// mail readability row is measured against FW3b's numbers on the same material (an outfit row naming its own base
@@ -296,15 +350,16 @@ public partial class PeopleLab
         ("game8", 20f, -18.3f, 72f, 8f, false), ("game14", 20f, -18.3f, 72f, 14f, false),
     };
 
-    /// <summary>`layers:&lt;tokens&gt;` and `slice-armor:&lt;tokens&gt;`: comma-separated section names and outfit ids, each a
-    /// lowercase word, checked before anything loads; whether an outfit id exists is checked by the stage, which has the
-    /// catalog.</summary>
+    /// <summary>`layers:&lt;tokens&gt;` and `slice-armor:&lt;tokens&gt;`: comma-separated section names, race tokens
+    /// (`race-&lt;id&gt;`, a bare race id that is no section, or `races`), tier tokens (`t1`..`t4`), slot pairs
+    /// (`&lt;slot&gt;.&lt;outfit&gt;`) and outfit ids, each a lowercase word, checked
+    /// before anything loads; whether a race or an outfit id exists is checked by the stage, which has the kit and the catalog.</summary>
     private static string? LayersFilter(string? filter)
     {
         if (filter is null) return null;
         foreach (var t in filter.Split(','))
             if (t.Length == 0 || !t.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '.' or '_' or '-'))
-                return $"'{t}' is not a section ({string.Join("|", LayerSections)}) or an outfit id (lowercase words, comma-separated)";
+                return $"'{t}' is not a section ({string.Join("|", LayerSections)}), a race ('{RaceTokenPrefix}<id>', a bare race id that is no section, or '{AllRacesToken}'), a tier (t1..t4), a '<slot>.<outfit>' pair or an outfit id (lowercase words, comma-separated)";
         return null;
     }
 
@@ -371,6 +426,9 @@ public partial class PeopleLab
         public ArrayMesh[]? Uploaded;
         public ArrayMesh? UploadedH;
         public ShaderMaterial? Material;
+        /// <summary>The worn finish <see cref="Material"/> binds (row CT-5: PersonBody's own builder on PersonBody's own
+        /// arguments), null for the identity; set by <see cref="Upload"/>.</summary>
+        public LookFinish? Finish;
     }
 
     private LookAssembler? _layAsm;
@@ -568,8 +626,22 @@ public partial class PeopleLab
     /// <summary>The build's engine meshes (main thread), made once: LOD0 with its channels (ToDetailLookMesh, falling back
     /// to the lite mesh exactly as PeopleLibrary.Lod0Mesh does), LOD1 and LOD2 lite, LOD-H with its channels; and the
     /// look's detail material (PersonBody.DetailMaterialFor's arguments: its INK table, bright ink for an unmuted look,
-    /// tiles per worn plan unit = the base's Unit x the race's gearScale).</summary>
-    private void Upload(LayeredBuild b, List<string> notices)
+    /// tiles per worn plan unit = the base's Unit x the race's gearScale, and the look's worn finish).</summary>
+    /// <remarks>
+    /// THE FINISH (row CT-5, PLAN_DELTA.md section 4; audit Stage 3 S3-001). This method's doc promised
+    /// PersonBody.DetailMaterialFor's arguments, and CR5 added one more there (the look's F4 finish,
+    /// <see cref="WornFinishBuilder.BuildWornFinish"/>) without this copy following, so every layered figure the lab ever
+    /// drew bound <see cref="LookFinish.Identity"/> through PeopleShaders.ApplyFinishLocked's fallback: no variation,
+    /// tarnish, glimmer or metal lift, and steel drew its dark blue albedo at every tier. The finish is now built by the
+    /// SAME call on the SAME arguments the game's PersonBody makes (the look, PeopleLibrary.Context's palette), never a lab
+    /// rule of its own, so a lab picture shows what the game would draw for that look - including the builder's known
+    /// faults (S3-003: one slot per look, in the material of the last piece at the look's highest tier; S3-004: every gear
+    /// family, hair and the painted underlayer included, bound to that slot), which are the builder's to fix and are
+    /// reproduced here on purpose, so the lab makes them visible before the cut-over. Kept on the build
+    /// (<see cref="LayeredBuild.Finish"/>) for the record (<see cref="FinishRecord"/>). The build cache stays sound: the
+    /// finish reads only the pieces' tier and material, both in the look's MeshKey for a tiered piece.
+    /// </remarks>
+    private void Upload(LayeredBuild b, List<string> notices, LayeredBuild? finishFrom = null)
     {
         if (b.Uploaded is not null) return;
         ArrayMesh lod0;
@@ -587,9 +659,62 @@ public partial class PeopleLab
         }
         var gearScale = _kitCatalog.Races.TryGetValue(b.Look.Race, out var race) ? race.GearScale : 1.0;
         var muted = b.Look.Muted ? (_ctx?.Npc ?? NpcLooksConfig.BuiltIn).Muted : null;
+        b.Finish = WornFinishBuilder.BuildWornFinish(b.Look, PeopleLibrary.Context?.Palette);
+        // CT-6: a marked twin (the worn catalogue's item-mask twin) binds its CELL's finish, not one built from its own
+        // marked look: the finish is look-wide (one slot material lifts every tiered piece, S3-003), so a finish built
+        // from the marked material would repaint pieces that are not the item and the twin's difference would no longer
+        // be the item alone (capA: a Solteria's armature and the arming layers moved under every jewellery twin).
+        if (finishFrom is not null) b.Finish = finishFrom.Finish;
         b.Material = PeopleShaders.DetailAvailable
-            ? PeopleShaders.DetailInstance(b.Ink, false, brightInk: !b.Look.Muted, wornUnitTiles: (float)(b.Base.Recipe.Unit * gearScale), muted: muted)
+            ? PeopleShaders.DetailInstance(b.Ink, false, brightInk: !b.Look.Muted, wornUnitTiles: (float)(b.Base.Recipe.Unit * gearScale), muted: muted,
+                                           finish: b.Finish)
             : null;
+    }
+
+    /// <summary>
+    /// What a layered figure's material bound for its finish, for the record (row CT-5; audit S3-006: no record could say
+    /// whether a figure drew the identity). <c>bound</c> is <c>identity</c> (the builder returned none: no palette, or no
+    /// tiered piece, each named in <c>why</c>) or <c>look</c>; <c>tier</c> is the look's highest piece tier, the one the
+    /// builder reads; <c>material</c> is the slot's material and <c>materialsAtTier</c> every material worn at that tier
+    /// (more than one is S3-003's case: one slot paints them all in one material). The slot's terms follow (variation,
+    /// tarnish, glimmer, metal lift, its f0 target) and the gear families bound to it (S3-004's reach).
+    /// <para>WHY THE MATERIAL IS ATTRIBUTED, NOT RE-DERIVED. Copying the builder's "last piece at the highest tier" rule here
+    /// would be a second copy of it, the very drift S3-001 was (this file's copy of PersonBody's material rule). So the
+    /// builder itself answers: each material worn at the top tier is handed to it alone (a one-piece look of that
+    /// material's piece), and the material whose slot equals the bound slot is the slot's material. A slot no candidate
+    /// reproduces, or two candidates reproduce, is listed as such, never guessed.</para>
+    /// </summary>
+    private static JsonObject FinishRecord(LookRecipe look, LookFinish? finish, MaterialPaletteConfig? palette)
+    {
+        var tier = look.Pieces.Select(p => p.Tier).DefaultIfEmpty(0).Max();
+        var rec = new JsonObject { ["bound"] = finish is null ? "identity" : "look", ["tier"] = tier };
+        if (finish is null)
+        {
+            rec["why"] = palette is null ? "no palette in the people context" : "no tiered piece (every piece Tier 0: the legacy kit)";
+            return rec;
+        }
+        var atTier = look.Pieces.Where(p => p.Tier == tier && p.Material.Length > 0).ToList();
+        rec["materialsAtTier"] = new JsonArray(atTier.Select(p => p.Material).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
+                                                     .Select(m => (JsonNode?)m).ToArray());
+        var slot = finish.Slots.Count > 1 ? finish.Slots[1] : FinishSlot.Identity;
+        var owners = atTier.GroupBy(p => p.Material, StringComparer.Ordinal)
+                           .Where(g => WornFinishBuilder.BuildWornFinish(CopyLook(look, new[] { g.Last() }), palette) is { } one
+                                       && one.Slots.Count > 1 && one.Slots[1] == slot)
+                           .Select(g => g.Key).Order(StringComparer.Ordinal).ToList();
+        rec["material"] = owners.Count == 1 ? owners[0] : null;
+        if (owners.Count != 1)
+            rec["materialNote"] = owners.Count == 0 ? "no material worn at the top tier reproduces the bound slot"
+                                                    : $"{owners.Count} materials reproduce the bound slot: {string.Join(", ", owners)}";
+        rec["inPalette"] = owners.Count == 1 && palette is not null && palette.Materials.ContainsKey(owners[0]);
+        rec["slot"] = new JsonObject
+        {
+            ["variation"] = Num(slot.Variation), ["tarnish"] = Num(slot.Tarnish), ["glimmer"] = Num(slot.Glimmer),
+            ["metalLift"] = Num(slot.MetalLift), ["f0"] = new JsonArray(Num(slot.F0R), Num(slot.F0G), Num(slot.F0B)),
+            ["tarnishColour"] = new JsonArray(Num(slot.TarnishR), Num(slot.TarnishG), Num(slot.TarnishB)),
+        };
+        rec["families"] = new JsonArray(SurfaceChart.SubClasses.Where(f => finish.FamilySlots[SurfaceChart.SubClassOf(f)] == 1)
+                                                               .Select(f => (JsonNode?)f).ToArray());
+        return rec;
     }
 
     /// <summary>
@@ -729,9 +854,25 @@ public partial class PeopleLab
     /// the wear, the sentences, the look key, the vertices per level, the build ms, the INK record count, the joints and
     /// each view's projection (joints, ground, pixel scale), so the sheet crops regions and gaps and scales by the record.
     /// Returns the build (for the sections that reuse it) or null on a failure, which is in <paramref name="errors"/>.
+    /// <para>CT-4 (the worn catalog's layered half, CatalogWornLayeredStage) is the one caller of the four optional
+    /// arguments, each defaulting to exactly what the layered sets did before it, so `layers` and `slice-armor` draw and
+    /// record byte-for-byte as they did: <paramref name="compose"/> composes the look in place of
+    /// <see cref="LayeredLook"/> (a SHIPPED item's look instead of a D66 preview), called inside the same try, so a look
+    /// that cannot compose is "not built" with its exception like one that cannot mesh; <paramref name="record"/>'s keys
+    /// are copied over the record's own (the catalog's item columns, its path labels, the item's own material in place
+    /// of OutfitMaterial's preview one); <paramref name="recordKey"/> is the key in metrics_raw.json's figures (the
+    /// catalog's is the figure's folder id, as every races-engine figure's is, so people_sheet_items.py finds its
+    /// pictures by it); <paramref name="plainBackdrop"/> draws the colour pass against the catalog's plain backdrop
+    /// (SetPlainBackdrop, CR6/CT-1), so a layered catalog picture sits on the same backdrop as its legacy twin. CT-6 adds a fifth,
+    /// <paramref name="viewsAt"/>: the views as a function of the build's own height (the worn catalogue's frame rows),
+    /// read once the body is posed; without it the figure's own fixed views draw, as before. And a sixth,
+    /// <paramref name="finishFrom"/>: the build whose finish this figure binds (a marked twin binds its cell's; see
+    /// Upload), none for every other caller.</para>
     /// </summary>
     private async Task<LayeredBuild?> CaptureLayered(string set, LayerFig f, GearDetailsConfig details, List<string> errors,
-                                                     bool masks = true)
+                                                     bool masks = true, Func<LookRecipe>? compose = null, JsonObject? record = null,
+                                                     string? recordKey = null, bool plainBackdrop = false,
+                                                     Func<float, IReadOnlyList<View>>? viewsAt = null, LayeredBuild? finishFrom = null)
     {
         var dir = Path.Combine(_shotDir, set, f.Id);
         Directory.CreateDirectory(dir);
@@ -740,13 +881,14 @@ public partial class PeopleLab
             ["set"] = set, ["group"] = f.Group, ["race"] = f.Race, ["fitsOff"] = f.FitsOff, ["material"] = string.Join(",", f.Wear.Select(w => OutfitMaterial(f.Layers, w.Slot, w.Outfit)).Distinct()),
             ["wear"] = new JsonArray(f.Wear.Select(w => (JsonNode?)new JsonObject { ["slot"] = w.Slot, ["outfit"] = w.Outfit, ["tier"] = w.Tier }).ToArray()),
         };
+        foreach (var (key, value) in record ?? new JsonObject()) rec[key] = value?.DeepClone();
         var recErrors = new JsonArray();
         rec["errors"] = recErrors;
-        _rawFigures[$"{set}:{f.Id}"] = rec;
+        _rawFigures[recordKey ?? $"{set}:{f.Id}"] = rec;
         LayeredBuild b;
         try
         {
-            b = LayeredBuildOf(LayeredLook(f), f.Layers, details, f.LevelH);
+            b = LayeredBuildOf(compose is null ? LayeredLook(f) : compose(), f.Layers, details, f.LevelH);
         }
         catch (Exception e)
         {
@@ -766,14 +908,17 @@ public partial class PeopleLab
         rec["close"] = b.Close.Json(b.Lod0.Regions.Count);
         rec["assets"] = b.Assets;
         rec["pieces"] = new JsonArray(look.Pieces.Select(p => (JsonNode?)(p.PieceId + (p.Stratum.Length > 0 ? $"@{p.Stratum}.t{p.Tier}" : ""))).ToArray());
-        rec["notices"] = new JsonArray(b.Notices.Distinct(StringComparer.Ordinal).Where(n => !n.StartsWith("[body]", StringComparison.Ordinal))
-                                         .Select(n => (JsonNode?)n).ToArray());
+        // CT-4: a record handed in with notices of its own (the catalog's GearLook notices) keeps them ahead of the
+        // build's; with none (`layers`, `slice-armor`) the list is the build's alone, as before.
+        var ownNotices = rec["notices"] is JsonArray given ? given.Select(n => n?.GetValue<string>() ?? "").ToList() : new List<string>();
+        rec["notices"] = new JsonArray(ownNotices.Concat(b.Notices.Distinct(StringComparer.Ordinal).Where(n => !n.StartsWith("[body]", StringComparison.Ordinal)))
+                                                 .Distinct(StringComparer.Ordinal).Select(n => (JsonNode?)n).ToArray());
         var body = await PosedBare(f.Id, look, errors);
         if (body is null) return b;
         try
         {
             var notices = new List<string>();
-            Upload(b, notices);
+            Upload(b, notices, finishFrom);
             foreach (var n in notices) Line(recErrors, n);
             // THE CAPTURE RULE (PROPOSAL rev 2 4.8): a picture is evidence of a look only when it was drawn through the real
             // people shader with the INK inputs wired. The record names the shader each level drew with, so the sheet
@@ -786,8 +931,16 @@ public partial class PeopleLab
                 ["lodH"] = b.UploadedH is { } uh && b.Material is not null && PeopleAssets.HasDetailChannels(uh) ? "people-detail" : "none",
             };
             b.Wiring.WriteTo(shader);
+            // CT-5 (audit S3-006): the finish the detail material bound, beside the shader names, so a record says whether
+            // a figure drew the identity and, when not, in which material and at which tier (LOD1 and LOD2 draw the lite
+            // material, which carries no finish at any time, as in the game: PersonBody.ApplySurfaceMaterial).
+            if (b.Material is not null) shader["finish"] = FinishRecord(b.Look, b.Finish, PeopleLibrary.Context?.Palette);
             rec["shader"] = shader;
             var top = b.Lod0.Core.Rest.Bounds.End.Y - body.Body.Asset!.Rig.Crouch;
+            // CT-6: a caller that frames by the figure's own height (the worn catalogue's frame rows) gets its views
+            // here, at the tallest point this build draws, as CaptureRaceFigure hands its view sets the same number;
+            // every other caller draws the figure's own fixed views, as before.
+            var views = viewsAt?.Invoke(top) ?? f.Views;
             rec["apex"] = Num(b.Lod0.Core.Rest.ApexY);
             rec["joints"] = JointsJson(body);
             rec["crown"] = Num(RaceTree.HitOf(_ctx!.Kit, f.Race, look.Build).Height);
@@ -796,7 +949,8 @@ public partial class PeopleLab
             var levels = new JsonObject();
             _day?.SetFraction(NoonFraction);
             SetMaskModeRace(false, new[] { body });
-            foreach (var v in f.Views)
+            if (plainBackdrop) SetPlainBackdrop(true);
+            foreach (var v in views)
             {
                 var level = LayerLevelOf(v);
                 ShowLayered(body, b, level);
@@ -806,10 +960,13 @@ public partial class PeopleLab
                 await Shot(Path.Combine(dir, v.Name + ".png"));
                 shots.Add((JsonNode?)v.Name);
             }
+            // The plain backdrop is the colour pass's only: put the live sky and ground back before anything else draws
+            // (the mask pass below sets its own black either way; a set without masks goes on to its next figure).
+            if (plainBackdrop) SetPlainBackdrop(false);
             if (masks)
             {
                 SetMaskModeRace(true, new[] { body });
-                foreach (var v in f.Views.Where(v => !v.Name.StartsWith("turn_", StringComparison.Ordinal) && !v.Name.StartsWith("eye4", StringComparison.Ordinal)
+                foreach (var v in views.Where(v => !v.Name.StartsWith("turn_", StringComparison.Ordinal) && !v.Name.StartsWith("eye4", StringComparison.Ordinal)
                                                      && !v.Name.StartsWith("seat", StringComparison.Ordinal)))
                 {
                     ShowLayered(body, b, LayerLevelOf(v));
@@ -859,13 +1016,94 @@ public partial class PeopleLab
         }
         var tokens = _setFilter?.Split(',') ?? Array.Empty<string>();
         var sections = tokens.Where(t => LayerSections.Contains(t)).ToHashSet(StringComparer.Ordinal);
-        var only = tokens.Where(t => !LayerSections.Contains(t)).ToHashSet(StringComparer.Ordinal);
         var known = outfits.Values.SelectMany(v => v.Keys).ToHashSet(StringComparer.Ordinal);
+        // Every people the lab can draw, in the lineup's order: Planoman first, then each race the kit loaded and did not
+        // refuse, in the races block's order. The lineup and the race tokens read this one list, so a race strip and a
+        // lineup figure can never disagree about which peoples exist.
+        var peoples = new[] { KitCatalog.Planoman }.Concat(_kitCatalog.Races.Where(kv => kv.Value.InvalidReason is null && kv.Key != KitCatalog.Planoman)
+                                                                         .Select(kv => kv.Key)).ToList();
+        // The race tokens, each read to the people it names (`races` stays itself): `race-<id>` always, a bare people id
+        // only where it is not a section (a section word keeps its section meaning; see A RACE TOKEN IS NEVER GUESSED).
+        // The bare ids the filter can take, and the advertised list, leave the section words out for the same reason.
+        var bareRaces = peoples.Where(p => !LayerSections.Contains(p)).ToList();
+        string RaceOf(string t) => t.StartsWith(RaceTokenPrefix, StringComparison.Ordinal) ? t[RaceTokenPrefix.Length..] : t;
+        // CT-5: the tier tokens (`t1`..`t4`) and the pair tokens (`<slot>.<outfit>`, a word with a dot), each read by its
+        // shape alone and kept out of the race and outfit readings, so a word is one kind of token only; a word that is
+        // also a people or an outfit id is refused below (see WHICH TIERS AND WHICH SLOTS).
+        static bool IsTier(string t) => t.Length == 2 && t[0] == 't' && t[1] is >= '1' and <= '4';
+        var tierTokens = tokens.Where(t => !LayerSections.Contains(t) && IsTier(t)).ToHashSet(StringComparer.Ordinal);
+        var pairTokens = tokens.Where(t => !LayerSections.Contains(t) && !IsTier(t) && t.Contains('.')).ToHashSet(StringComparer.Ordinal);
+        var raceTokens = tokens.Where(t => !LayerSections.Contains(t) && !tierTokens.Contains(t) && !pairTokens.Contains(t)
+                                           && (t == AllRacesToken || bareRaces.Contains(t) || t.StartsWith(RaceTokenPrefix, StringComparison.Ordinal)))
+                               .ToHashSet(StringComparer.Ordinal);
+        var only = tokens.Where(t => !LayerSections.Contains(t) && !raceTokens.Contains(t) && !tierTokens.Contains(t) && !pairTokens.Contains(t))
+                         .ToHashSet(StringComparer.Ordinal);
+        var raceList = $"{string.Join("|", bareRaces)}|{AllRacesToken}, or {RaceTokenPrefix}<id> for any of {string.Join("|", peoples)}";
+        // A word that names both a people and an outfit cannot be read either way without guessing: refused, naming it.
+        foreach (var t in raceTokens.Where(known.Contains))
+            errors.Add($"[layers] {set}: '{t}' names both a race and an outfit id of this root; the filter cannot tell which is meant");
+        // `race-<id>` must name a people the lab can draw: one the kit refused is named with its reason, any other word is
+        // not a people at all.
+        foreach (var t in raceTokens.Where(t => t != AllRacesToken && !peoples.Contains(RaceOf(t))))
+            errors.Add(_kitCatalog.Races.TryGetValue(RaceOf(t), out var refusedRace) && refusedRace.InvalidReason is not null
+                ? $"[layers] {set}: '{t}' is a race the kit refused ({refusedRace.InvalidReason}); it cannot be drawn"
+                : $"[layers] {set}: '{t}' names no people of the kit (a race is {raceList})");
+        // A section word that is also a people, beside a section that draws the strips: either reading draws something
+        // plausible (the section, or the people's strips), so the word is refused, pointing at the spelling that is only
+        // a race. Alone or beside other sections it keeps its section meaning, unchanged.
+        if (sections.Overlaps(StripSections))
+            foreach (var t in sections.Where(peoples.Contains).OrderBy(x => x, StringComparer.Ordinal))
+                errors.Add($"[layers] {set}: '{t}' names both a section and a race, and this filter also runs a strip section " +
+                           $"({string.Join("|", StripSections)}); it cannot tell which is meant: write '{RaceTokenPrefix}{t}' for that race's strips " +
+                           $"(or '{AllRacesToken}' for every people), or drop the strip section to run the '{t}' section");
+        // A race token chooses the people of the strips and head-to-toe figures only: a filter whose sections draw none
+        // would draw nothing on that people while the stage record named it, so it is refused, naming the sections.
+        if (raceTokens.Count > 0 && sections.Count > 0 && !sections.Overlaps(StripSections))
+            errors.Add($"[layers] {set}: race token(s) {string.Join(", ", raceTokens.OrderBy(x => x, StringComparer.Ordinal))} choose the people of the " +
+                       $"strip sections ({string.Join("|", StripSections)}) only, and this filter runs none of them ({string.Join("|", LayerSections.Where(sections.Contains))})");
+        // CT-5: a tier or pair word that also names a people or an outfit id cannot be read either way without guessing.
+        foreach (var t in tierTokens.Concat(pairTokens).Where(t => peoples.Contains(t) || known.Contains(t)).Order(StringComparer.Ordinal))
+            errors.Add($"[layers] {set}: '{t}' is a {(tierTokens.Contains(t) ? "tier" : "slot pair")} token and also names {(peoples.Contains(t) ? "a race" : "an outfit id")} of this root; the filter cannot tell which is meant");
+        // A pair must name a slot and an outfit this root holds for that slot: anything else would narrow to nothing while
+        // the record named it, so it is refused with the pairs the root does hold.
+        var pairsKnown = LayersSlots.Where(outfits.ContainsKey).SelectMany(sl => outfits[sl].Keys.Select(o => $"{sl}.{o}")).ToHashSet(StringComparer.Ordinal);
+        foreach (var t in pairTokens.Where(t => !pairsKnown.Contains(t) && !known.Contains(t)).Order(StringComparer.Ordinal))
+            errors.Add($"[layers] {set}: '{t}' is not a '<slot>.<outfit>' pair of this root ({string.Join(", ", pairsKnown.Order(StringComparer.Ordinal))})");
+        // A tier token chooses the tiers of the strip sections only (as a race token chooses their people): a filter whose
+        // sections draw none would draw nothing at that tier while the stage record named it, so it is refused.
+        if (tierTokens.Count > 0 && sections.Count > 0 && !sections.Overlaps(StripSections))
+            errors.Add($"[layers] {set}: tier token(s) {string.Join(", ", tierTokens.Order(StringComparer.Ordinal))} choose the tiers of the " +
+                       $"strip sections ({string.Join("|", StripSections)}) only, and this filter runs none of them ({string.Join("|", LayerSections.Where(sections.Contains))})");
+        // CT-6 (request MG-S2.CT-5-1 part 1): a pair token narrows the PER-SLOT list only, and with no bare outfit id
+        // beside it the head-to-toe figures are skipped (Wanted, below), so a filter whose sections read the head-to-toe
+        // figures alone (nerrus, mail, tod; every section of the slice, which draws no per-slot figure) would draw nothing
+        // while the stage record named the pairs. Refused by name, as the tier tokens are above.
+        var pairReaders = slice ? Array.Empty<string>() : PairSections;
+        var pairsRead = sections.Count == 0 ? pairReaders.Length > 0 : sections.Overlaps(pairReaders);
+        if (pairTokens.Count > 0 && only.Count == 0 && !pairsRead)
+            errors.Add($"[layers] {set}: slot pair token(s) {string.Join(", ", pairTokens.Order(StringComparer.Ordinal))} choose the per-slot " +
+                       $"figures of the sections that read them ({(pairReaders.Length == 0 ? $"none on {set}" : string.Join("|", pairReaders))}) only, and this " +
+                       $"filter names no bare outfit and runs none of them ({(sections.Count == 0 ? "every section" : string.Join("|", LayerSections.Where(sections.Contains)))}); " +
+                       "its head-to-toe sections would draw nothing");
         foreach (var t in only.Where(t => !known.Contains(t)))
-            errors.Add($"[layers] {set}: '{t}' is neither a section ({string.Join("|", LayerSections)}) nor an outfit id of this root ({string.Join(", ", known.OrderBy(x => x, StringComparer.Ordinal))})");
+            errors.Add(_kitCatalog.Races.TryGetValue(t, out var refused) && refused.InvalidReason is not null
+                ? $"[layers] {set}: '{t}' is a race the kit refused ({refused.InvalidReason}); it cannot be drawn"
+                : $"[layers] {set}: '{t}' is neither a section ({string.Join("|", LayerSections)}), a race ({raceList}), a tier (t1..t4), a '<slot>.<outfit>' pair nor an outfit id of this root ({string.Join(", ", known.OrderBy(x => x, StringComparer.Ordinal))})");
         if (errors.Count > 0) return errors;
+        // The peoples the strips and head-to-toe figures are drawn on, and whether their ids carry the race: none named is
+        // Planoman alone with unprefixed ids (the set's output before CT-2, unchanged in ids and records); `races` is
+        // every people; otherwise the named ones, in the lineup's order whatever order the filter wrote them in.
+        var stripRaces = raceTokens.Count == 0 ? new List<string> { KitCatalog.Planoman }
+                       : raceTokens.Contains(AllRacesToken) ? peoples
+                       : peoples.Where(p => raceTokens.Select(RaceOf).Contains(p)).ToList();
+        string FigId(string race, string id) => raceTokens.Count == 0 ? id : $"{race}.{id}";
         bool On(string section) => sections.Count == 0 || sections.Contains(section);
-        bool Wanted(string outfit) => only.Count == 0 || only.Contains(outfit);
+        // An outfit's head-to-toe figures (and its per-slot figures) are wanted when the filter names no outfit and no pair,
+        // or names it bare; a pair adds its one per-slot figure only (CT-5), so a pairs-only filter draws no full figure.
+        bool Wanted(string outfit) => only.Count == 0 && pairTokens.Count == 0 || only.Contains(outfit);
+        bool WantedPair(string slot, string outfit) => Wanted(outfit) || pairTokens.Contains($"{slot}.{outfit}");
+        // The strips' tiers (CT-5): the named ones in ascending order, or all four with no tier token (the loop as before).
+        var stripTiers = tierTokens.Count == 0 ? new[] { 1, 2, 3, 4 } : tierTokens.Select(t => t[1] - '0').Order().ToArray();
         if (PeopleShaders.DetailAvailable) PeopleShaders.ConfigureDetails(details);
         var dir = Path.Combine(_shotDir, set);
         Directory.CreateDirectory(dir);
@@ -874,7 +1112,7 @@ public partial class PeopleLab
         var full = known.Where(o => LayersSlots.All(s => outfits.TryGetValue(s, out var row) && row.ContainsKey(o)) && Wanted(o))
                         .OrderBy(o => o, StringComparer.Ordinal).ToList();
         var perSlot = LayersSlots.Where(outfits.ContainsKey)
-                                 .SelectMany(s => outfits[s].Keys.Where(Wanted).OrderBy(o => o, StringComparer.Ordinal).Select(o => (Slot: s, Outfit: o)))
+                                 .SelectMany(s => outfits[s].Keys.Where(o => WantedPair(s, o)).OrderBy(o => o, StringComparer.Ordinal).Select(o => (Slot: s, Outfit: o)))
                                  .ToList();
         IReadOnlyList<LayerWear> FullWear(string outfit, int tier) => LayersSlots.Select(s => new LayerWear(s, outfit, tier)).ToList();
         var height = 1.70f;
@@ -886,21 +1124,34 @@ public partial class PeopleLab
             ["perSlot"] = new JsonArray(perSlot.Select(x => (JsonNode?)$"{x.Slot}.{x.Outfit}").ToArray()),
             ["sections"] = new JsonArray(LayerSections.Where(On).Select(s => (JsonNode?)s).ToArray()),
         };
+        // Only a run that named a race records which (a run without one keeps the record it always wrote); a race token is
+        // refused above unless a strip section runs, so the record never names a people nothing was drawn on.
+        if (raceTokens.Count > 0) meta["races"] = new JsonArray(stripRaces.Select(r => (JsonNode?)r).ToArray());
+        // CT-5, by the same rule: only a run that named tiers or pairs records them.
+        if (tierTokens.Count > 0) meta["tiers"] = new JsonArray(stripTiers.Select(t => (JsonNode?)t).ToArray());
+        if (pairTokens.Count > 0) meta["pairs"] = new JsonArray(pairTokens.Order(StringComparer.Ordinal).Select(p => (JsonNode?)p).ToArray());
         try
         {
             // 1. THE TIER STRIPS (and the seated views and the gap close-ups' source shots).
             if (On("strips") || On("gaps") || On("seated"))
             {
+                // One people at a time (CT-2): each race's strips and head-to-toe figures are the very figures Planoman
+                // gets with the race swapped in, so the cameras (StripViews), masks and projections are Planoman's by
+                // construction. The cameras keep Planoman's 1.70-tile height for every people: one camera set is what
+                // lets a sheet lay the peoples' strips side by side at one scale.
                 var figs = new List<LayerFig>();
-                if (!slice)
-                    foreach (var (slot, outfit) in perSlot)
-                        for (var tier = 1; tier <= 4; tier++)
-                            figs.Add(new LayerFig($"{slot}.{outfit}.t{tier}", "strip", KitCatalog.Planoman, new[] { new LayerWear(slot, outfit, tier) },
-                                                  layers, StripViews(height, seated: slot == "chestplate" && tier is 1 or 4), true, false));
-                foreach (var outfit in full)
-                    for (var tier = 1; tier <= 4; tier++)
-                        figs.Add(new LayerFig($"full.{outfit}.t{tier}", "full", KitCatalog.Planoman, FullWear(outfit, tier), layers,
-                                              StripViews(height, seated: false), true, false));
+                foreach (var race in stripRaces)
+                {
+                    if (!slice)
+                        foreach (var (slot, outfit) in perSlot)
+                            foreach (var tier in stripTiers)
+                                figs.Add(new LayerFig(FigId(race, $"{slot}.{outfit}.t{tier}"), "strip", race, new[] { new LayerWear(slot, outfit, tier) },
+                                                      layers, StripViews(height, seated: slot == "chestplate" && tier is 1 or 4), true, false));
+                    foreach (var outfit in full)
+                        foreach (var tier in stripTiers)
+                            figs.Add(new LayerFig(FigId(race, $"full.{outfit}.t{tier}"), "full", race, FullWear(outfit, tier), layers,
+                                                  StripViews(height, seated: false), true, false));
+                }
                 foreach (var f in figs) await CaptureLayered(set, f, details, errors);
             }
             // 2. THE K1 ROW: the head-to-toe figure on a Nerrus standard build with `--fit none` (no race gear data).
@@ -911,7 +1162,7 @@ public partial class PeopleLab
                                                                 LineupViews(close: true), false, true), details, errors);
             // 3. THE FIT LINEUP (layers only): every outfit at step 3 on every people.
             if (!slice && On("lineup"))
-                foreach (var race in new[] { KitCatalog.Planoman }.Concat(_kitCatalog.Races.Where(kv => kv.Value.InvalidReason is null && kv.Key != KitCatalog.Planoman).Select(kv => kv.Key)))
+                foreach (var race in peoples)
                     foreach (var (slot, outfit) in perSlot)
                         await CaptureLayered(set, new LayerFig($"lineup.{race}.{slot}.{outfit}", "lineup", race, new[] { new LayerWear(slot, outfit, 3) },
                                                                 layers, LineupViews(close: false), false, false), details, errors);
@@ -1363,26 +1614,94 @@ public partial class PeopleLab
 
     private const string CatalogWorn = "catalog-worn";
 
+    // CT-4 (PLAN_DELTA rev 3 row CT-4; audit Stage 0, review6/stage0/CENSUS.md): THE PATH SWITCH. Until CT-4 every worn
+    // catalogue figure composed on the legacy path (the figure's GearPath default, PeopleLab.cs's RaceFig), so the
+    // catalogue showed the revision-3 kit and nothing in a record said so. Now the set draws either path or both from
+    // one command and every record names the path that drew it:
+    //   `catalog-worn`                 the legacy path only (the default, exactly the figures MOD-1 drew);
+    //   `catalog-worn:layered`         the layered path only;
+    //   `catalog-worn:legacy,layered`  both, each item on each people twice (the audit's baseline column beside the
+    //                                  new system), legacy first, whatever order the filter names them in.
+    // WHY TWO DRAWING ROUTES. The legacy figure is drawn by PersonBody through PeopleLibrary (the races engine), the way
+    // the game draws a person today. PeopleLibrary meshes the revision-3 kit only until the armor cut-over (AR8;
+    // PeopleLibrary.cs builds the game's one context with GearPathMode.Legacy), so a layered piece reaching it would be
+    // drawn as the marked placeholder, not as the layered asset. The layered figure is therefore drawn by the chain the
+    // `layers` set already uses (CaptureLayered: LayeredBuildOf, the one layered meshing chain, on the posed bare body
+    // of the same race, build and head), fed the SHIPPED item's look: GearLook.For on the layered path, finished by
+    // ComposeLook with the figure's GearPath set to Layered, exactly as `layers` sets it (LayeredLook). Same views,
+    // same plain backdrop, same noon, same aim: only the path differs between the twins.
+    // WHAT A RECORD SAYS (both paths, the same keys): `gearPath` (the GearPathMode the item was composed on),
+    // `layered` and `structureKey` (GearLookResult.Layered and .StructureKey: true and the outfit's key only when a
+    // layered outfit really composed), `material` (the item's own, GearLookResult.Material), `drawnBy` (which of the two
+    // routes above drew the pictures), and the figure's folder id ends with the path word, so a picture moved out of
+    // its record still says what drew it.
+    // A FAILURE ON THE NEW PATH IS A RECORD, NEVER A FIX HERE (the row: "no gear code changes"). An item whose layered
+    // look cannot compose or mesh is recorded as not built with its exception (CaptureLayered's own rule) and the run
+    // goes on to the next cell; one whose layered request fell back to the revision-3 family (Layered false) is not
+    // built either, its notices the reason, because drawing it through the layered chain would label a revision-3 look
+    // "layered" (LayeredWorn's rule for the `layers` set, the same one).
+
+    /// <summary>The filter word of each path, and the order a run draws them in (legacy first: the baseline).</summary>
+    private static readonly (string Word, GearPathMode Path)[] CatalogWornPaths =
+    {
+        ("legacy", GearPathMode.Legacy), ("layered", GearPathMode.Layered),
+    };
+
+    /// <summary>What drew a worn catalogue figure of each path (the record's <c>drawnBy</c>; see CT-4's header).</summary>
+    private const string CatalogDrawnLegacy = "PersonBody via PeopleLibrary (the revision-3 kit, the game's people path today)";
+    private const string CatalogDrawnLayered = "LayeredMeshing via LayeredBuildOf on the posed bare body (the layers set's chain)";
+
+    /// <summary>`catalog-worn:&lt;paths&gt;`: comma-separated path words (legacy, layered), each at most once, checked
+    /// before anything loads. No filter is the legacy path alone.</summary>
+    private static string? CatalogWornFilter(string? filter)
+    {
+        if (filter is null) return null;
+        var words = filter.Split(',');
+        var known = string.Join("|", CatalogWornPaths.Select(p => p.Word));
+        foreach (var w in words)
+            if (!CatalogWornPaths.Any(p => p.Word == w)) return $"'{w}' is not a gear path ({known}, comma-separated)";
+        if (words.Distinct(StringComparer.Ordinal).Count() != words.Length) return $"a gear path is named twice in '{filter}'";
+        return null;
+    }
+
+    /// <summary>The paths this run draws for the worn catalogue: the filter's, in <see cref="CatalogWornPaths"/>' order,
+    /// or the legacy path alone with no filter (the default the catalogue always had).</summary>
+    private IReadOnlyList<(string Word, GearPathMode Path)> CatalogWornPathsWanted()
+    {
+        var words = _set?.Name == CatalogWorn && _setFilter is { } filter ? filter.Split(',') : new[] { "legacy" };
+        return CatalogWornPaths.Where(p => words.Contains(p.Word)).ToList();
+    }
+
+    /// <summary>One worn catalogue cell: the item on one people on one path, its GearLook result on that path, its
+    /// record keys (item columns, route, path labels) and its folder id (<c>catalog.&lt;item&gt;.&lt;race&gt;.&lt;path&gt;</c>).
+    /// <para>CT-6: <c>Frame</c> is the frame row the cell reads (null for the HEAD slot's first-person rig, and for a
+    /// visual slot with no row, which <c>FrameError</c> names and the framing gate refuses), <c>FrameSlot</c> the
+    /// visual slot that chose it.</para></summary>
+    private sealed record CatalogWornCell(EquipmentItem Item, string Race, GearPathMode Path, string Word, GearLookResult Result,
+                                          JsonObject Record, string Id, string ViewSet, CatalogFrame? Frame = null,
+                                          string FrameSlot = "", string? FrameError = null);
+
     /// <summary>
-    /// MOD-1's worn catalogue figures: every shipped armour and accessory item (IsWornSlot, PeopleLab.Weapons.cs) on
-    /// all five peoples (Planoman plus every loaded race) -- the catalogue's 9 of the 38 shipped items that are worn;
-    /// the held 29 are CatalogHeldStage's. Each figure wears the item as itself (GearLook.For, never a WornFamily
-    /// demo) over the race's bare pieces and states, the same as every other races-set figure (ComposeLook's generic
-    /// path), so a race's replacements and hide rules apply exactly as they would in play. GearLook.For's own
-    /// Notices (a route that misses, a no-recipe tier default) are computed once, here, and carried in the record,
-    /// not dropped: this is the first worn hook to call GearLook.For directly rather than through LegacyWear's
-    /// hand-rolled piece listing, and a silent miss would be the one new path that never says so.
+    /// MOD-1's worn catalogue cells on one path: every shipped armour and accessory item (IsWornSlot, PeopleLab.Weapons.cs)
+    /// on all five peoples (Planoman plus every loaded race) -- the catalogue's 9 of the 38 shipped items that are worn;
+    /// the held 29 are CatalogHeldStage's. Each cell wears the item as itself (GearLook.For, never a WornFamily demo) over
+    /// the race's bare pieces and states, the same as every other races-set figure (ComposeLook's generic path), so a
+    /// race's replacements and hide rules apply exactly as they would in play. GearLook.For's own Notices (a route that
+    /// misses, a no-recipe tier default, a layered request that fell back) are computed once, here, on a context carrying
+    /// the cell's path (CT-4), and carried in the record, not dropped: a silent miss would be the one new path that never
+    /// says so. The route and the game-path column stay read on the lab's own context, the one the game composes with.
     /// </summary>
-    private List<RaceFig> CatalogWornFigures()
+    private List<CatalogWornCell> CatalogWornCells(GearPathMode path, string word)
     {
         var ctx = _ctx!;
+        var pathCtx = ctx.WithPaths(path, HeldPathMode.Legacy, ctx.Details, ctx.Layers);
         var kit = ctx.Kit;
         var races = kit.Races.Keys.Prepend(KitCatalog.Planoman).Distinct(StringComparer.Ordinal).OrderBy(r => r, StringComparer.Ordinal).ToArray();
-        var list = new List<RaceFig>();
+        var list = new List<CatalogWornCell>();
         foreach (var item in CatalogueItems().Where(i => IsWornSlot(i.Slot)))
             foreach (var race in races)
             {
-                var result = GearLook.For(item, item.Slot, ctx, race);
+                var result = GearLook.For(item, item.Slot, pathCtx, race);
                 var routeNotices = new List<string>();
                 var route = GearLook.Route(item, item.Slot, ctx, routeNotices);
                 var record = new JsonObject
@@ -1395,14 +1714,269 @@ public partial class PeopleLab
                     // MOD-1's game-path column (see PeopleLab.Weapons.cs's CatalogHeldStage and ProvenanceGolden.cs's
                     // file header for why this one route, read on _ctx itself, IS the game's path today).
                     ["gamePath"] = route.IsMiss ? "MISS" : "reaches",
+                    // CT-4: which path composed the item and what drew it (see CT-4's header).
+                    ["gearPath"] = path.ToString(), ["layered"] = result.Layered, ["structureKey"] = result.StructureKey,
+                    ["material"] = result.Material,
+                    ["drawnBy"] = path == GearPathMode.Layered ? CatalogDrawnLayered : CatalogDrawnLegacy,
                 };
-                // CR6: the leg-focused slots read through the lower-eyed "catalog-low" rig (IsLegFocusedSlot, by
-                // slot, never by item id); every worn catalog figure draws its colour pass against the plain
-                // backdrop (PlainBackdrop), never the live gameplay sky/ground.
-                var viewSet = IsLegFocusedSlot(item.Slot) ? CatalogViewSetLow : CatalogViewSet;
-                list.Add(Fig($"catalog.{item.ItemId}.{race}", "worn", race, views: viewSet)
-                         with { Set = CatalogWorn, Worn = _ => new WornGear(result.Pieces, result.ArmSplayDeg), Record = record, PlainBackdrop = true });
+                // CT-6: the cell's frame, from the item's own body region (CatalogFrameOf: its visual slot, never its
+                // id), recorded so a picture says which rig drew it; every worn catalog figure draws its colour pass
+                // against the plain backdrop (PlainBackdrop, CR6), never the live gameplay sky/ground.
+                var (frameSlot, frame, frameError) = CatalogFrameOf(item, result);
+                var viewSet = frame?.ViewSet ?? CatalogViewSet;
+                record["frameSlot"] = frameSlot;
+                record["frameViewSet"] = viewSet;
+                record["frameEyeShare"] = frame is null ? null : Num(frame.EyeShare);
+                record["frameSlots"] = new JsonArray(result.Pieces.Select(p => p.Slot).Distinct(StringComparer.Ordinal).Select(s => (JsonNode?)s).ToArray());
+                list.Add(new CatalogWornCell(item, race, path, word, result, record, $"catalog.{item.ItemId}.{race}.{word}", viewSet,
+                                             frame, frameSlot, frameError));
             }
         return list;
+    }
+
+    /// <summary>
+    /// CT-6: the frame a worn cell reads, from its item's own body region (PeopleLab.Weapons.cs's frame rule): the
+    /// VISUAL slot of the item's equip slot (KitCatalog.DefaultSlot, the kit's own table: FEET, LEGS, FOREARMS, TORSO,
+    /// HEAD), or for a slot with no such row (the accessory slot) the slot its look's piece is authored on (the
+    /// subtype's kit piece or layered jewellery family: NECK, WRIST, FINGER; the first piece's when a future item
+    /// composes several, every one listed in the record's frameSlots). HEAD reads the first-person "catalog" rig
+    /// (null frame, no error); a slot with no frame row is null with the reason, which the framing gate refuses by name
+    /// rather than framing the item by a guess.
+    /// </summary>
+    private static (string Slot, CatalogFrame? Frame, string? Error) CatalogFrameOf(EquipmentItem item, GearLookResult result)
+    {
+        var slot = KitCatalog.DefaultSlot.TryGetValue(item.Slot, out var armourSlot) ? armourSlot
+                 : result.Pieces.Select(p => p.Slot).FirstOrDefault(s => s.Length > 0) ?? "";
+        if (slot == CatalogEyeSlot) return (slot, null, null);
+        var frame = CatalogFrames.FirstOrDefault(f => f.VisualSlot == slot);
+        return frame is not null ? (slot, frame, null)
+             : (slot, null, $"visual slot '{slot}' (equip slot '{item.Slot}') has no catalogue frame row (PeopleLab.Weapons.cs CatalogFrames)");
+    }
+
+    /// <summary>The worn catalogue's figure for a cell (either path): the race's preview figure wearing the cell's
+    /// pieces, on the cell's GearPath (so ComposeLook finishes it on that path's context, as `layers` does for its own).</summary>
+    private RaceFig CatalogWornFig(CatalogWornCell c)
+        => Fig(c.Id, "worn", c.Race, views: c.ViewSet)
+           with
+           {
+               Set = CatalogWorn, GearPath = c.Path, Worn = _ => new WornGear(c.Result.Pieces, c.Result.ArmSplayDeg),
+               Record = c.Record, PlainBackdrop = true,
+           };
+
+    // CT-6: THE ITEM'S OWN MASK. A worn figure is one skinned mesh (body and item together), and its mask passes cover
+    // the whole figure, so neither says where the ITEM is in the frame. Each drawn cell therefore gets a MARKED TWIN: the
+    // same look with the cell's own pieces (the ones with an equip slot; the race's pieces have none, BareOf's rule) in
+    // the marked material (the mail readability row's FW3b twin, MarkedMaterial), drawn by the same route, pose, views,
+    // noon and plain backdrop. A material moves no triangle and no placement, so the pixels that differ between the
+    // cell's colour shot and its twin's are exactly the item's VISIBLE pixels (FigureLuma's rule: a channel more than
+    // 0.06 apart): the item's own mask, written as imask_<view>.png beside the cell's pictures. The twins live under
+    // their own set folder (catalog-worn-mark), never in catalog-worn, so the sheets read the cells alone.
+
+    /// <summary>The marked twins' set (folder and record "set") and their id suffix (a twin's record key must differ
+    /// from its cell's, both being metrics_raw.json figures).</summary>
+    private const string CatalogWornMark = "catalog-worn-mark";
+    private const string CatalogMarkSuffix = ".mark";
+
+    /// <summary>The cell's look with its own pieces in the marked material (the twin's look, either path).</summary>
+    private LookRecipe CatalogMarkedLook(CatalogWornCell c)
+    {
+        var look = ComposeLook(CatalogWornFig(c));
+        return CopyLook(look, look.Pieces.Select(p => p.EquipSlot.Length > 0 ? p with { Material = MarkedMaterial } : p).ToList());
+    }
+
+    /// <summary>The twin's record: which cell it marks, on which path, in which material (nothing a sheet groups by).</summary>
+    private static JsonObject CatalogMarkRecord(CatalogWornCell c)
+        => new() { ["markOf"] = c.Id, ["gearPath"] = c.Path.ToString(), ["markedMaterial"] = MarkedMaterial, ["frameViewSet"] = c.ViewSet };
+
+    /// <summary>The legacy twin of a cell: its figure with the marked look, under the twins' set.</summary>
+    private RaceFig CatalogWornMarkFig(CatalogWornCell c)
+        => CatalogWornFig(c) with
+           {
+               Id = c.Id + CatalogMarkSuffix, Set = CatalogWornMark, Look = _ => CatalogMarkedLook(c), Record = CatalogMarkRecord(c),
+           };
+
+    /// <summary>The legacy half of the worn catalogue (drawn by the races engine, PersonBody): every cell on the legacy
+    /// path when the run draws it (no filter, or a filter naming `legacy`), each followed by its marked twin (CT-6);
+    /// none otherwise.</summary>
+    private List<RaceFig> CatalogWornFigures()
+        => CatalogWornPathsWanted().Where(p => p.Path == GearPathMode.Legacy)
+                                   .SelectMany(p => CatalogWornCells(p.Path, p.Word))
+                                   .SelectMany(c => new[] { CatalogWornFig(c), CatalogWornMarkFig(c) }).ToList();
+
+    /// <summary>
+    /// The layered half of the worn catalogue (CT-4), a stage run after the legacy figures: every cell on the layered
+    /// path, drawn by CaptureLayered (the `layers` set's chain) on the same catalogue views (the cell's frame set, read
+    /// from the registry at the figure's own height exactly as the races engine reads it for the legacy twin), the same
+    /// plain backdrop and the same noon, its record under the figure's folder id beside its legacy twin's, then its
+    /// marked twin (CT-6). Each cell is captured on its own, so a cell that is not built (its exception in its record,
+    /// CaptureLayered's rule; or a request that fell back to the revision-3 family) never stops the next. Then, for
+    /// every path the run drew, THE FRAMING GATE (CT-6, <see cref="CatalogFramingGate"/>). Returns every error, which
+    /// fails the run's exit code as the `layers` set's not-built figures do.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> CatalogWornLayeredStage()
+    {
+        var errors = new List<string>();
+        var gated = CatalogWornPathsWanted().Where(p => p.Path == GearPathMode.Legacy).SelectMany(p => CatalogWornCells(p.Path, p.Word)).ToList();
+        var wanted = CatalogWornPathsWanted().Where(p => p.Path == GearPathMode.Layered).ToList();
+        var layers = _ctx?.Layers as GearLayersCatalog;
+        var details = _ctx?.Details;
+        if (wanted.Count > 0 && (layers is null || details is null))
+            errors.Add($"[peoplelab] {CatalogWorn}: the layered path needs the layered config and the detail library (layers {(layers is null ? "absent" : "loaded")}, details {(details is null ? "absent" : "loaded")})");
+        else if (wanted.Count > 0)
+        {
+            var cells = wanted.SelectMany(p => CatalogWornCells(p.Path, p.Word)).ToList();
+            GD.Print($"[peoplelab] {CatalogWorn}: {cells.Count} layered cell(s) -> {Path.Combine(_shotDir, CatalogWorn)}");
+            var built = 0;
+            foreach (var c in cells)
+            {
+                if (!c.Result.Layered)
+                {
+                    // Not drawn: the layered chain would draw a revision-3 look and the record would call it layered.
+                    var rec = new JsonObject { ["set"] = CatalogWorn, ["group"] = "worn" };
+                    foreach (var (key, value) in c.Record) rec[key] = value?.DeepClone();
+                    var msg = $"[layers] {c.Id}: not built: the item did not compose on the layered path: {string.Join("; ", c.Result.Notices)}";
+                    rec["errors"] = new JsonArray((JsonNode?)msg);
+                    _rawFigures[c.Id] = rec;
+                    errors.Add(msg);
+                    continue;
+                }
+                var fig = new LayerFig(c.Id, "worn", c.Race, new[] { new LayerWear(c.Item.Slot, c.Result.Family, c.Result.Step) }, layers!,
+                                       CatalogViews(c.Frame), LevelH: false, FitsOff: false);
+                // CT-6: the cell's views at its own height, from the same registry row the legacy twin reads (RaceViews:
+                // the view set the cell chose, at the tallest point the build draws, as CaptureRaceFigure passes it).
+                IReadOnlyList<View> ViewsAt(float top) => RaceViews(c.ViewSet, top, 2.6f * top);
+                var before = errors.Count;
+                try
+                {
+                    var b = await CaptureLayered(CatalogWorn, fig, details!, errors, compose: () => ComposeLook(CatalogWornFig(c)),
+                                                 record: c.Record, recordKey: c.Id, plainBackdrop: true, viewsAt: ViewsAt);
+                    if (b is not null && errors.Count == before)
+                    {
+                        built++;
+                        gated.Add(c);
+                        // The marked twin (colour only: the item's mask is the twin's difference, not a mask pass).
+                        var markId = c.Id + CatalogMarkSuffix;
+                        await CaptureLayered(CatalogWornMark, fig with { Id = markId }, details!, errors, masks: false,
+                                             compose: () => CatalogMarkedLook(c), record: CatalogMarkRecord(c),
+                                             recordKey: markId, plainBackdrop: true, viewsAt: ViewsAt, finishFrom: b);
+                    }
+                }
+                catch (Exception e)
+                {
+                    var msg = $"[layers] {c.Id}: capture failed: {e.GetType().Name}: {e.Message}";
+                    errors.Add(msg);
+                    if (_rawFigures[c.Id] is JsonObject r && r["errors"] is JsonArray errs) Line(errs, msg);
+                }
+                WriteRaw();
+            }
+            GD.Print($"[peoplelab] {CatalogWorn}: layered {built} of {cells.Count} cell(s) built and drawn clean, {errors.Count} error(s)");
+        }
+        errors.AddRange(CatalogFramingGate(gated));
+        WriteRaw();
+        return errors;
+    }
+
+    // =================================================================================================================
+    // CT-6: THE FRAMING GATE (the done-when's text gate; request MG-S2.CT-4-1's "the item mask's bounding box touches no
+    // frame edge at near and near_tq", the check CT-3 applies to a held item's own mask, EdgesTouched). For every cell
+    // the run drew, on either path: in each gate view the item's own mask (the marked twin's difference, above) must
+    // cover some pixel (an item the view cannot see would pass any edge check silently) and touch no frame edge; in the
+    // close view of a jewellery slot it must also cover at least CatalogCloseMinPx pixels, so a ring, an amulet or a
+    // bracelet can be judged there. Every number is printed per cell ([frame] lines) and written into the cell's record
+    // (`framing`), and every miss is an error that fails the run. Thresholds fixed before the first measurement (CT-6's
+    // PROGRESS.md): no edge, more than 0 px, close at least 120 px.
+    // =================================================================================================================
+
+    /// <summary>The views the framing gate reads (the read ladder's near rungs and the jewellery close view).</summary>
+    private static readonly string[] CatalogGateViews = { "near", "near_tq", CatalogCloseView };
+
+    /// <summary>The fewest item pixels a jewellery cell's close view may show (an 11 x 11 px patch at the 1080 px frame:
+    /// about a third of a ring's full disc at the close distance, the least a reviewer can judge a band and a stone on).</summary>
+    private const int CatalogCloseMinPx = 120;
+
+    /// <summary>A pixel is the item's when its colour and its marked twin's differ by more than this in any channel
+    /// (FigureLuma's 0.06, in bytes).</summary>
+    private const int CatalogMarkDiffByte = 15;
+
+    private List<string> CatalogFramingGate(IReadOnlyList<CatalogWornCell> cells)
+    {
+        var errors = new List<string>();
+        var views = 0;
+        var failed = 0;
+        foreach (var c in cells)
+        {
+            var dir = Path.Combine(_shotDir, CatalogWorn, c.Id);
+            var markDir = Path.Combine(_shotDir, CatalogWornMark, c.Id + CatalogMarkSuffix);
+            var framing = new JsonObject { ["frameSlot"] = c.FrameSlot, ["viewSet"] = c.ViewSet };
+            var cellErrors = new List<string>();
+            if (c.FrameError is { } fe) cellErrors.Add(fe);
+            var line = new List<string>();
+            foreach (var v in CatalogGateViews)
+            {
+                var shot = Path.Combine(dir, v + ".png");
+                var mark = Path.Combine(markDir, v + ".png");
+                if (v == CatalogCloseView && c.Frame is not { Close: true }) continue;
+                views++;
+                if (!File.Exists(shot) || !File.Exists(mark))
+                {
+                    cellErrors.Add($"{v}: {(File.Exists(shot) ? "its marked twin" : "the cell")} drew no {v}.png; the item's mask cannot be read");
+                    continue;
+                }
+                var (px, box, edges) = ItemMask(shot, mark, Path.Combine(dir, "imask_" + v + ".png"));
+                framing[v] = new JsonObject
+                {
+                    ["itemPx"] = px, ["bbox"] = box is { } bb ? new JsonArray(bb.X0, bb.Y0, bb.X1, bb.Y1) : null,
+                    ["edges"] = new JsonArray(edges.Select(e => (JsonNode?)e).ToArray()), ["mask"] = "imask_" + v,
+                };
+                line.Add($"{v} px={px} edges={(edges.Count == 0 ? "-" : string.Join("+", edges))}");
+                if (px == 0) cellErrors.Add($"{v}: the item covers no pixel; it cannot be judged in this view");
+                if (edges.Count > 0) cellErrors.Add($"{v}: the item's own mask touches the {string.Join(", ", edges)} edge(s); part of it is cut by the frame");
+                if (v == CatalogCloseView && px < CatalogCloseMinPx) cellErrors.Add($"{v}: the item covers {px} px, under the close view's {CatalogCloseMinPx}");
+            }
+            framing["pass"] = cellErrors.Count == 0;
+            framing["errors"] = new JsonArray(cellErrors.Select(e => (JsonNode?)e).ToArray());
+            if (_rawFigures[c.Id] is JsonObject rec) rec["framing"] = framing;
+            GD.Print($"[frame] {c.Id} {c.FrameSlot} {c.ViewSet}: {string.Join("; ", line)} {(cellErrors.Count == 0 ? "PASS" : "FAIL")}");
+            if (cellErrors.Count == 0) continue;
+            failed++;
+            errors.AddRange(cellErrors.Select(e => $"[frame] {c.Id}: {e}"));
+        }
+        GD.Print($"[frame] {CatalogWorn} framing gate: {cells.Count} cell(s), {views} view(s), {cells.Count - failed} pass, {failed} fail (close min {CatalogCloseMinPx} px)");
+        return errors;
+    }
+
+    /// <summary>
+    /// The item's own mask of one view: the pixels whose colour differs from the marked twin's (CatalogMarkDiffByte),
+    /// written as a white-on-black PNG to <paramref name="maskPath"/>, with their count, their bounding box (inclusive
+    /// pixel corners; null when empty) and the frame edges it touches (EdgesTouched, CT-3's own check).
+    /// </summary>
+    private static (int Px, (int X0, int Y0, int X1, int Y1)? Box, List<string> Edges) ItemMask(string shotPath, string markPath, string maskPath)
+    {
+        var a = Image.LoadFromFile(shotPath);
+        var m = Image.LoadFromFile(markPath);
+        if (a.GetWidth() != m.GetWidth() || a.GetHeight() != m.GetHeight())
+            throw new InvalidOperationException($"{shotPath} and its marked twin differ in size ({a.GetWidth()}x{a.GetHeight()} vs {m.GetWidth()}x{m.GetHeight()})");
+        a.Convert(Image.Format.Rgb8);
+        m.Convert(Image.Format.Rgb8);
+        var da = a.GetData();
+        var dm = m.GetData();
+        var w = a.GetWidth();
+        var h = a.GetHeight();
+        var mask = new byte[w * h];
+        var px = 0;
+        int x0 = w, y0 = h, x1 = -1, y1 = -1;
+        for (var i = 0; i < w * h; i++)
+        {
+            var d = Math.Max(Math.Abs(da[3 * i] - dm[3 * i]), Math.Max(Math.Abs(da[3 * i + 1] - dm[3 * i + 1]), Math.Abs(da[3 * i + 2] - dm[3 * i + 2])));
+            if (d <= CatalogMarkDiffByte) continue;
+            mask[i] = 255;
+            px++;
+            var x = i % w;
+            var y = i / w;
+            x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); x1 = Math.Max(x1, x); y1 = Math.Max(y1, y);
+        }
+        var img = Image.CreateFromData(w, h, false, Image.Format.L8, mask);
+        img.SavePng(maskPath);
+        return (px, px == 0 ? null : (x0, y0, x1, y1), EdgesTouched(img));
     }
 }

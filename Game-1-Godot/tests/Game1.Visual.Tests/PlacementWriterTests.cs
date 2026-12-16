@@ -214,7 +214,11 @@ public class PlacementWriterTests
         Assert.Equal(2, caps.Count);
         foreach (var cap in caps)
         {
-            var cells = LayerBuilder.PointCopCells(cap with { Cover = [] });
+            // Row FX-3 (request FX-3-4): the cap's reach is the row kinds.cop.point, read by ONE reader
+            // (StrataPlacer.PointCopCell) for both homes, so the builder reads it through the loaded config; with no config
+            // there is no row, so no cell (G4: never a built-in reach).
+            Assert.Null(LayerBuilder.PointCopCells(cap with { Cover = [] }));
+            var cells = LayerBuilder.PointCopCells(cap with { Cover = [] }, c.Config);
             Assert.NotNull(cells);
             Assert.Equal(cells, cap.Cover.ToList());
             var place = LayeredBench.Placement(look, cap, c.Config);

@@ -243,6 +243,40 @@ public static class LayerBuilder
     /// <summary>A kind row's path and seat (<see cref="PathSeats"/>).</summary>
     public readonly record struct KindRoute(string Path, string Seat);
 
+    /// <summary>The ribbon path's word (<see cref="PathSeats"/>): a strap or a drape laid through its seats.</summary>
+    internal const string RibbonPath = "ribbon";
+
+    /// <summary>How far a plate's inner face is rooted into what it rests on (plan): so the union is sealed, never a
+    /// hairline gap the lattice could open. Row FX-2: also how deep a ribbon's seat may lie in its host's body (BodyHull: its chain of the composed body) before it
+    /// counts as buried and is laid on the body's surface (<see cref="BodyHull.LayOn"/>), so a seat sunk by no more than
+    /// every seated part sinks by keeps its point.</summary>
+    internal const double SeatRootIn = 0.001;
+
+    /// <summary>
+    /// ROW FX-2 (G4): whether a ribbon point seated on <paramref name="part"/> lies deeper in its HOST'S body than half
+    /// the band's <paramref name="thick"/>ness, so the band's outer face is under the skin there: the post-condition of
+    /// the lay, read on the same field the seat was laid on (<see cref="BodyHull.Of"/>, the host's chain).
+    /// <para>WHY THE HOST'S CHAIN ONLY, never the whole body: G4's clause is a drape that meshes inside its HOST. A part
+    /// of another chain (the arm beside the flank, the hand by the thigh) is a separately posed body: where it crosses
+    /// a band at the base pose depends on the pose, not on the band (the arm swings away from the strap it rests on),
+    /// so the builder, which builds at the base pose, cannot judge it; the rest-pose crossing gate of the chest rows
+    /// (FX-5, FX-6) is what reports a limb crossing gear. And a band passing UNDER a limb is hidden by that limb, not
+    /// buried in its own host.</para>
+    /// <para>WHAT IT CAN CATCH TODAY: every buried seat is laid on this field's surface and lifted outward by the stack
+    /// under it and the row's standoff, which the loader refuses below 0 (GearLayersConfig's NonNegative: "a size is 0
+    /// or more"), so with the shipped rules a point fails this only where its seat was lost (never reached the
+    /// surface, said on its own) or a future lift rule sinks it. That is the point of a post-condition: the next rule
+    /// that sinks a band is said by the build, not found in a capture (JewelleryDrapeTests plants a sunk band against
+    /// it).</para>
+    /// </summary>
+    internal static bool SunkInHost(PieceBuilder.BaseGeometry geo, string part, Vector3 p, double thick)
+        => BodyHull.Of(geo, part).Distance(p) < -thick / 2;
+
+    /// <summary>The one notice for a ribbon of which <paramref name="inside"/> of <paramref name="total"/> points are
+    /// <see cref="SunkInHost"/> (G4, D21): it is drawn where it lies, and said.</summary>
+    internal static string InsideNotice(string pieceId, string kind, int inside, int total)
+        => $"[layers] {pieceId}: {inside} of {total} points of the {kind} lie inside the body (it meshes inside its host there); drawn where they lie (G4, D21)";
+
     /// <summary>
     /// The path and seat the kinds row of <paramref name="kind"/> names, or null with the reason in
     /// <paramref name="miss"/> when the kind has no row, the row names no path or seat, or names a word the four paths do
@@ -321,17 +355,24 @@ public static class LayerBuilder
         return forms with { Pieces = pieces, RecipeHash = HashOf(BodyText(forms), pieces) };
     }
 
-    /// <summary>The coverage a cop at a POINT stands on (see FormBuilder.PointCop): the front quarter of its foot blob
-    /// below the middle, or null for a cop whose landmark is no TOE (one home: the builder cuts it and AssetField publishes
-    /// its edges from it).</summary>
-    internal static List<CoverCell>? PointCopCells(LayerInstance a)
+    /// <summary>The coverage a cop at a POINT stands on (see FormBuilder.PointCop): the cell <c>kinds.cop.point</c> gives
+    /// on its foot blob (row FX-3: the cap's reach is a row, read by <see cref="StrataPlacer.PointCopCell"/>, the composer's
+    /// own reader, so the two homes cannot drift), or null for a cop whose landmark is no TOE or a row that is missing
+    /// (said in <paramref name="notices"/>). The builder cuts it and AssetField publishes its edges from it. With no
+    /// <paramref name="cfg"/> there is no row to read, so there is no cell (never a built-in reach: G4).</summary>
+    internal static List<CoverCell>? PointCopCells(LayerInstance a, GearLayersConfig? cfg = null, List<string>? notices = null)
     {
         if (a.Kind != "cop" || a.Cover.Count > 0) return null;
         var at = a.Params["region"] is JsonValue rv && rv.TryGetValue<string>(out var r) ? r : a.Profile.CrownAt;
         if (at is null || !at.StartsWith("TOE.", StringComparison.Ordinal)) return null;
         var side = at.Length > 4 ? at[4].ToString() : "R";
         var foot = $"foot.{(side == "X" ? (a.AssetId.EndsWith(".L", StringComparison.Ordinal) ? "L" : "R") : side)}";
-        return [new CoverCell(foot, double.NegativeInfinity, 0, -60, 60, true)];
+        if (cfg is null)
+        {
+            notices?.Add($"[layers] {a.PieceId}: a point cop read with no layers config has no kinds.cop.point row, so no cell (G4)");
+            return null;
+        }
+        return StrataPlacer.PointCopCell(foot, cfg, a.PieceId, notices) is { } cell ? [cell] : null;
     }
 
     // ---- shared piece plumbing ---------------------------------------------------------------------------------------
@@ -413,6 +454,63 @@ public static class LayerBuilder
             foreach (var f in p.Forms) sb.Append(f.Json.ToJsonString()).Append(';');
         }
         return LookHash.Fnv1a64(sb.ToString());
+    }
+
+    /// <summary>The seats of a strap or a drape, resolved to canonical (part, s, theta); a seat that names nothing
+    /// resolvable is one notice and is left out. Static since row FX-2, so the anchor field resolves a ribbon's
+    /// <c>point.seat.&lt;k&gt;</c> (AssetField.Landmark) from the very list the builder lays the band through.</summary>
+    internal static List<(string Part, double S, double Theta)> SeatsOf(LayerInstance a, GearLayersConfig cfg, PieceBuilder.BaseGeometry geo,
+                                                                        List<string> notices)
+    {
+        var list = new List<(string, double, double)>();
+        // The seats are read by the ROW'S SHAPE, never the kind word (row W2): a seat list, or a from/to pair (a drape's
+        // two ends) when the row writes no list.
+        var nodes = a.Params["seats"] as JsonArray;
+        if (a.Params["seats"] is null && (a.Params["from"] is not null || a.Params["to"] is not null))
+            nodes = new JsonArray(a.Params["from"]?.DeepClone(), a.Params["to"]?.DeepClone());
+        foreach (var node in nodes ?? [])
+        {
+            if (node is JsonObject o && o["part"] is JsonValue pv && pv.TryGetValue<string>(out var p) && Num(o["s"]) is { } s)
+            {
+                list.Add((LayerGeometry.Sided(p, a.AssetId), s, Num(o["theta"]) ?? 0));
+                continue;
+            }
+            if (node is not JsonValue v || !v.TryGetValue<string>(out var word))
+            {
+                notices.Add($"[layers] {a.PieceId}: a seat is a selector or {{part, s, theta}}; one is neither and is left out (D21)");
+                continue;
+            }
+            word = LayerGeometry.Sided(word, a.AssetId);
+            if (word.StartsWith("seam.side.", StringComparison.Ordinal))
+            {
+                // A strap ACROSS a side seam, at the flank's middle height: from 12 degrees in front of the seam to 12
+                // behind it (the cuirass's flank straps join the front and back plates there).
+                var right = word.EndsWith(".R", StringComparison.Ordinal);
+                var th = right ? 90.0 : 270.0;
+                var flank = cfg.Regions.TryGetValue(right ? "flank.R" : "flank.L", out var fr) ? (fr.Lo.Value + fr.Hi.Value) / 2 : 0.5;
+                list.Add(("torso", flank, th - (right ? 12 : -12)));
+                list.Add(("torso", flank, th + (right ? 12 : -12)));
+                continue;
+            }
+            // A landmark path (NECKLINE, a SHOULDER-RIDGE, CENTRE-BACK, CENTRE-FRONT) or another asset's EDGE: the body
+            // field's landmark (VAS 2.4 item 5: the builder holds no body fact; AssetField.PeopleField publishes it).
+            if (AssetField.PeopleField.PathSeat(word, cfg, geo) is { } lm)
+            {
+                list.Add(lm);
+                continue;
+            }
+            var sel = SelectorParser.ParseCover(word, out _);
+            var cells = LayerCoverage.Compile([word], cfg, out var errors);
+            if (sel is null || errors.Count > 0 || cells.Count == 0)
+            {
+                notices.Add($"[layers] {a.PieceId}: seat '{word}' resolves to no region (D21)");
+                continue;
+            }
+            var c = cells[0];
+            var sMid = double.IsFinite(c.S0) && double.IsFinite(c.S1) ? (c.S0 + c.S1) / 2 : 0;
+            list.Add((c.Part, sMid, (c.Th0 + c.Th1) / 2));
+        }
+        return list;
     }
 
     // =================================================================================================================
@@ -748,14 +846,14 @@ public static class LayerBuilder
 
         /// <summary>
         /// A cop at a POINT (spec 3.8.3: <c>TOE.X</c>, <c>TOE.X.k</c>): the composer compiles no coverage for a landmark,
-        /// so the cop covers the front quarter of the foot blob below its middle (phi -60..60, the toe cap's reach) and is
+        /// so the cop covers the cell kinds.cop.point gives on its foot blob (row FX-3: the toe box, sole to top) and is
         /// domed by its crown there: a patch over the blob, carved to that sector like any blob shell. Its thickness reads
         /// the placement's stations on the foot (request AR/2: the composer gives a POINT cop its coverage, and the writer
         /// its stations); with none it is built over bare skin and says so.
         /// </summary>
         private void PointCop()
         {
-            if (PointCopCells(_a) is not { } cells || !_geo.Parts.TryGetValue(cells[0].Part, out var def) || def is not BlobDef)
+            if (PointCopCells(_a, _cfg, _notices) is not { } cells || !_geo.Parts.TryGetValue(cells[0].Part, out var def) || def is not BlobDef)
             {
                 _notices.Add($"[layers] {_a.PieceId}: a cop with no coverage and no TOE landmark on a foot blob has no place to stand (D21)");
                 return;
@@ -871,6 +969,15 @@ public static class LayerBuilder
             if (!_geo.Parts.TryGetValue(part, out var def))
             {
                 _notices.Add($"[layers] {_a.PieceId}: lames on '{part}', which the body has no part for (D21)");
+                return;
+            }
+            // A lame stack that meshes nothing is a notice naming the piece, never a silent empty mesh (G4, the
+            // 2026-09-18 audit's "every finding was a SILENT PLAUSIBLE DEFAULT"): a span with no length is exactly
+            // the geometry every lame below would be built on, so it is caught once here, before the loop, rather
+            // than once per k.
+            if (!(s1 > s0))
+            {
+                _notices.Add($"[layers] {_a.PieceId}: a lame stack's span has no length ({Fmt(s0)} to {Fmt(s1)}); nothing is drawn (D21)");
                 return;
             }
             var axis = AxisOf(kinds);
@@ -1071,7 +1178,28 @@ public static class LayerBuilder
                 forms.AddRange(Fan(part, new Hole(la - 0.002, lb + 0.002, th1, th0 + 360, double.PositiveInfinity), id, null));
         }
 
-        private void BlobLame(string part, int k, double la, double lb, double th0, double th1, double flare)
+        /// <summary>
+        /// S1-038 (audit, found by FX-3): on a FOOT blob, a tier-1 lame wide enough that its half-height passes
+        /// <see cref="FootLameSafeRatio"/> of the blob's own horizontal reach meshed no LOD0 vertex at all on the
+        /// Versyn (a narrower foot than Planoman's, whose T1 sabaton is the same width but builds) - with no notice
+        /// (request FX-3-5; the empty piece was measured, never explained, through <c>ShippedArmourBench.EmptyPieces</c>).
+        /// Forcing the lame count up to what the next tier already uses (<c>FX8_FORCEN</c>'s diagnostic, S2.FX-8's own
+        /// investigation) made it build every time, so the fix halves an over-wide foot lame instead of handing the
+        /// mesher a band it cannot resolve: a lame already inside the ratio is untouched (byte-identical geometry, so
+        /// Planoman's T1 sabaton and every other already-building cell keep their exact plate count), and only a band
+        /// that crosses it splits into two over its own [la, lb], each named and reported (G4: a split is a notice
+        /// naming the piece, never a silent change). Scoped to the audited host (<c>foot</c>) rather than every blob
+        /// lame (a hand's lames.hand.X is a separate row's finding if the same symptom is ever measured there; this
+        /// row fixes what S1-038 found, not a guess at every blob the ratio might also touch).
+        /// </summary>
+        private const string FootHostPrefix = "foot";
+
+        /// <summary>The widest a foot lame's half-height may be, as a fraction of the blob's larger horizontal radius,
+        /// before it is split (S1-038): set between the Versyn T1 sabaton's failing ratio (0.222) and the Planoman T1
+        /// sabaton's building one (0.159), so the fix changes exactly the measured failure and nothing already fine.</summary>
+        private const double FootLameSafeRatio = 0.19;
+
+        private void BlobLame(string part, int k, double la, double lb, double th0, double th1, double flare, string idSuffix = "")
         {
             var blob = (BlobDef)_geo.Parts[part];
             var t = BlobT(part, _a.Cover.Where(c => c.Part == part).ToList());
@@ -1081,6 +1209,23 @@ public static class LayerBuilder
             var ys = new[] { la, lb }.Select(f => blob.Radii.Y * (1 - 2 * f)).ToArray();
             var yMid = (ys[0] + ys[1]) / 2;
             var halfH = Math.Abs(ys[0] - ys[1]) / 2;
+            if (!(halfH > 0) || !(thick > 0))
+            {
+                _notices.Add($"[layers] {_a.PieceId}: lame {k} has no height or thickness to build (D21)");
+                return;
+            }
+            if (idSuffix.Length == 0 && part.StartsWith(FootHostPrefix, StringComparison.Ordinal))
+            {
+                var safe = FootLameSafeRatio * Math.Max(blob.Radii.X, blob.Radii.Z);
+                if (halfH > safe)
+                {
+                    var mid = (la + lb) / 2;
+                    _notices.Add($"[layers] {_a.PieceId}: lame {k} splits in two (half-height {Fmt(halfH)} over the foot's safe {Fmt(safe)}; S1-038)");
+                    BlobLame(part, k, la, mid, th0, th1, flare, "a");
+                    BlobLame(part, k, mid, lb, th0, th1, flare, "b");
+                    return;
+                }
+            }
             var ctrl = new JsonArray();
             const int Steps = 8;
             for (var i = 0; i <= Steps; i++)
@@ -1089,7 +1234,7 @@ public static class LayerBuilder
                 var (surf, normal) = LayerGeometry.BlobPoint(_geo, part, th, yMid, 0);
                 ctrl.Add(V(surf + normal * (float)(thick / 2 - RootIn)));
             }
-            var id = $"{_a.PieceId}.lame{k}";
+            var id = $"{_a.PieceId}.lame{k}{idSuffix}";
             var json = new JsonObject
             {
                 ["id"] = id, ["kind"] = "loft", ["ctrl"] = ctrl,
@@ -1100,9 +1245,8 @@ public static class LayerBuilder
             Group(part).Add(new KitForm { Kind = KitFormKind.Part, Json = json, Id = id, PartKind = "loft", IsMass = true });
         }
 
-        /// <summary>How far a plate's inner face is rooted into what it rests on (plan): so the union is sealed, never a
-        /// hairline gap the lattice could open.</summary>
-        private const double RootIn = 0.001;
+        /// <summary>How far a plate's inner face is rooted into what it rests on (plan): the outer class's one number.</summary>
+        private const double RootIn = SeatRootIn;
 
         // ---- the hanging panel ---------------------------------------------------------------------------------------
 
@@ -1135,11 +1279,16 @@ public static class LayerBuilder
                     if (!sides.Any(x => Math.Abs(x - a) < 1e-9)) sides.Add(a);
                     if (sidedLeg is null && a > 1e-9 && a < 180 - 1e-9 && !sides.Any(x => Math.Abs(x - (360 - a)) < 1e-9)) sides.Add(360 - a);
                 }
+            // Row FX-1 (audit S1-002, S3-035; G4): a hang with no side is REFUSED BY NAME, never built as an empty piece.
+            // It used to add a notice and return, so the piece came out with 0 forms and LookAssembler then refused the
+            // whole look with "no mesh was handed in for the look's piece ...", the cause lost on the way (no capture and
+            // no battery log ever printed it): chestplate.light and chestplate.padded failed so on every people and tier.
+            // The load already says it (GearLayersFileReader.HangSidesAtEveryWeight, CheckWornHangSides); this is the
+            // same miss said where the look is built, in the exception that stops it, so whoever builds the look reads
+            // the asset and the rule, not a symptom three calls later.
             if (sides.Count == 0)
-            {
-                _notices.Add($"[layers] {_a.PieceId}: a hang needs sides (spec 3.8.3); nothing is drawn (D21)");
-                return;
-            }
+                throw new InvalidOperationException($"{_a.PieceId}: a hang needs sides (spec 3.8.3): neither its archetype's row, " +
+                                                    "its weight row nor its wear entry names one, so it would mesh nothing (G4)");
             var (hangerPart, hangerS, edgeKnown) = HangerEdge();
             var nf = _cfg.Layering.NoFloat;
             var sealTop = nf.HangSealTop;
@@ -1392,7 +1541,16 @@ public static class LayerBuilder
                 {
                     var row = arch.Geometry;
                     if (row["part"] is JsonValue pv && pv.TryGetValue<string>(out var part) && Num(row["s"]) is { } s)
+                    {
+                        // Row FX-1 (audit S1-002, G4): the writer puts a station on every hang whose hanger the look
+                        // WEARS (StrataPlacer.HangerEdge), so no station here means the hanger is not in the look, and
+                        // this seat is read from the hanger archetype's own band row, a belt nobody draws: the padded
+                        // chest's skirt hung so, silently, from the light chest's belt. Kept as the seat (the panel
+                        // still hangs where that band would be), but said, naming the asset and the hanger.
+                        _notices.Add($"[layers] {_a.PieceId}: hanger '{hanger}' is not in the look (no station), so the panel hangs " +
+                                     $"at {id}'s own band row ({part} s {Fmt(s)}), where nothing is drawn (C-3, G4)");
                         return (part, s - (Num(row["w"]) ?? 0) / 2, true);
+                    }
                 }
             }
             _notices.Add($"[layers] {_a.PieceId}: hanger '{hanger}' has no station in the placement and no band row; the panel hangs at its row's top (request AR/2)");
@@ -1543,6 +1701,12 @@ public static class LayerBuilder
 
         // ---- the strap and the drape -------------------------------------------------------------------------------------
 
+        /// <summary>The builder's own seat reading of this ribbon (request MG-S2.FX-2-1: PlacementWriterTests.
+        /// TheSeatsAreTheBuildersOwn reads this private method by reflection, so the Core port StrataPlacer.Seats is
+        /// pinned to the builder itself, never a third copy); the list is LayerBuilder.SeatsOf's, unchanged - the
+        /// builder's own calls (just below) stay on SeatsOf directly.</summary>
+        private List<(string Part, double S, double Theta)> Seats() => SeatsOf(_a, _cfg, _geo, _notices);
+
         /// <summary>
         /// A strap or a drape (spec 3.8.3): an L laid over the outermost present surface through its seats (2-5 written
         /// seats, each a region's or a sub-arc's centre or an explicit {part, s, theta}; a SEAM seat <c>seam.side.X</c> is a
@@ -1572,9 +1736,16 @@ public static class LayerBuilder
             }
             if (size == RibbonSizeRow)
             {
-                width = (Num(_a.Params["width"]) ?? 0.06) * gear;
+                // ROW FX-2 (audit S1-027): a drape SIZES AND STANDS OFF FROM ITS HOST'S OWN RADIUS on this people. Its row
+                // writes width and standoff for Planoman's host (the standoff a W6 fraction of bulk.hostRadius, the width
+                // a plan extent at the same body); both are carried to this people by its own host's radius over that
+                // reference (RibbonHostScale), never by the people's whole gear scale, so a Solteria collar (a neck 0.81
+                // of Planoman's under a 0.93 gear scale) gets a cord in proportion to her neck, and a Nerrus wrist one in
+                // proportion to his.
+                var host = RibbonHostScale(gear);
+                width = (Num(_a.Params["width"]) ?? 0.06) * host;
                 thick = _cfg.Layering.DeltaMin;
-                standoff = Num(_a.Params["standoff"]) ?? 0.002;
+                standoff = (Num(_a.Params["standoff"]) ?? 0.002) * host;
             }
             else
             {
@@ -1588,7 +1759,7 @@ public static class LayerBuilder
                 }
                 standoff = 0;
             }
-            var seats = Seats();
+            var seats = SeatsOf(_a, _cfg, _geo, _notices);
             if (seats.Count < 2)
             {
                 _notices.Add($"[layers] {_a.PieceId}: a {_a.Kind} needs at least two seats it can resolve (spec 3.8.3); nothing is drawn (D21)");
@@ -1615,6 +1786,13 @@ public static class LayerBuilder
                 pts.Add(p);
                 normals.Add(n);
             }
+            // ROW FX-2 (fix guideline G4): a band that still lies inside its host is said, never drawn silently. Its points
+            // were laid on the host's body (SeatPoint, which counts them), so this holds unless a seat could not reach the
+            // surface; a point whose centre is deeper inside than half the band's thickness means the band meshes inside
+            // its host there (<see cref="SunkInHost"/>, which says why it reads the host's chain only).
+            if (_lostSeats > 0)
+                _notices.Add($"[layers] {_a.PieceId}: {_lostSeats} seat point(s) of the {_a.Kind} lie inside the body and could not be laid on its surface; drawn where they lie (G4, D21)");
+            if (_insidePoints > 0) _notices.Add(InsideNotice(_a.PieceId, _a.Kind, _insidePoints, pts.Count));
             var rides = _geo.RidesAt(seats[seats.Count / 2].Part, LayerGeometry.BodyS(_canon, seats[seats.Count / 2].Part, seats[seats.Count / 2].S));
             var id = $"{_a.PieceId}.{_a.Kind}";
             var json = new JsonObject
@@ -1632,75 +1810,60 @@ public static class LayerBuilder
         internal const string RibbonSizeModule = "module", RibbonSizeRow = "row";
 
         /// <summary>A strap point: on the part's surface at (s, theta) with the stack under it (the station keys), out by
-        /// half the strap's thickness less the root (so the strap rests on it, rooted), with the surface normal.</summary>
+        /// half the strap's thickness less the root (so the strap rests on it, rooted), with the surface normal. ROW FX-2:
+        /// the surface is the DRAWN body's (<see cref="BodyHull.RibbonSeat"/>): a seat its own part puts inside a
+        /// neighbour (the collar under the trapezius, the cuff inside the hand) is laid on its host chain's drawn body there, with
+        /// the body's normal; a seat no neighbour buries keeps its own part's point and direction byte for byte.</summary>
         private (Vector3 P, Vector3 N) SeatPoint(string part, double s, double theta, double thick, double standoff)
         {
-            var sb = LayerGeometry.BodyS(_canon, part, s);
-            var t = _t.Under(part, s, theta);
-            if (_geo.Parts[part] is BlobDef)
-            {
-                var dir = LayerGeometry.BlobDir(part, theta, 0);
-                var surf = _geo.Surface(part, 0, dir, t);
-                return (surf + dir * (float)(standoff + thick / 2 - RootIn), dir);
-            }
-            var d = LayerGeometry.Dir(_geo, part, sb, theta);
-            var p = _geo.Surface(part, sb, d, t);
-            return (p + d * (float)(standoff + thick / 2 - RootIn), d);
+            var (p, n, _, _, lost) = BodyHull.RibbonSeat(_geo, _canon, _t, part, s, theta, standoff + thick / 2 - RootIn, RootIn);
+            if (lost) _lostSeats++;
+            if (SunkInHost(_geo, part, p, thick)) _insidePoints++;
+            return (p, n);
         }
 
-        /// <summary>The seats of a strap or a drape, resolved to canonical (part, s, theta); a seat that names nothing
-        /// resolvable is one notice and is left out.</summary>
-        private List<(string Part, double S, double Theta)> Seats()
+        /// <summary>Seat points of this ribbon that could not be laid on the body's surface, and points whose centre lies
+        /// deeper in its host's body than half the band's thickness (each said once by Strap).</summary>
+        private int _lostSeats, _insidePoints;
+
+
+        /// <summary>
+        /// ROW FX-2: the factor a drape's row width and standoff take on this people: its HOST'S OWN RADIUS here over the
+        /// reference radius its row was written for (bulk.hostRadius of the archetype's host word, Planoman's), each
+        /// measured by the one rule bulk.hostRadius states (a loft part's widest section's smaller radius, a blob's
+        /// smallest radius) on the part its first seat names. Where the catalog carries no bulk table (a frozen fixture
+        /// written in plan units throughout, GearLayersConfig.OptionalLayersKeys) the people's gear scale is kept, as every
+        /// plan-unit extent takes it; where it carries one but the archetype names no host the table has, that is one
+        /// notice and the gear scale is used (G4: never a silent stand-in; JewelleryDrapeTests plants an amulet row with
+        /// its host word taken out and reads this notice, and the gear-scale width, on a non-Planoman people). The second
+        /// notice, a host part with no radius, guards a part the rule cannot measure: a loft with no sections, or a slab,
+        /// facet or membrane (PartKind); every seat a shipped or plantable ribbon names is a loft or a blob with sections
+        /// (a seat on any other kind then stops the build at the seat's own surface read, PieceBuilder.BaseGeometry.Surface,
+        /// which reads it as a loft), so it is a guard for a future part kind, never reached by data today.
+        /// </summary>
+        private double RibbonHostScale(double gear)
         {
-            var list = new List<(string, double, double)>();
-            // The seats are read by the ROW'S SHAPE, never the kind word (row W2): a seat list, or a from/to pair (a drape's
-            // two ends) when the row writes no list.
-            var nodes = _a.Params["seats"] as JsonArray;
-            if (_a.Params["seats"] is null && (_a.Params["from"] is not null || _a.Params["to"] is not null))
-                nodes = new JsonArray(_a.Params["from"]?.DeepClone(), _a.Params["to"]?.DeepClone());
-            foreach (var node in nodes ?? [])
+            if (_cfg.Bulk is not { } bulk) return gear;
+            var seats = SeatsOf(_a, _cfg, _geo, []);
+            var word = bulk.Hosts.TryGetValue(_a.AssetId, out var w) ? w : bulk.Hosts.TryGetValue(GearLayers.BaseOf(_a.AssetId), out w) ? w : null;
+            if (word is null || !bulk.HostRadius.TryGetValue(word, out var reference) || !(reference > 0) || seats.Count == 0
+                || !_geo.Parts.TryGetValue(seats[0].Part, out var def))
             {
-                if (node is JsonObject o && o["part"] is JsonValue pv && pv.TryGetValue<string>(out var p) && Num(o["s"]) is { } s)
-                {
-                    list.Add((LayerGeometry.Sided(p, _a.AssetId), s, Num(o["theta"]) ?? 0));
-                    continue;
-                }
-                if (node is not JsonValue v || !v.TryGetValue<string>(out var word))
-                {
-                    _notices.Add($"[layers] {_a.PieceId}: a seat is a selector or {{part, s, theta}}; one is neither and is left out (D21)");
-                    continue;
-                }
-                word = LayerGeometry.Sided(word, _a.AssetId);
-                if (word.StartsWith("seam.side.", StringComparison.Ordinal))
-                {
-                    // A strap ACROSS a side seam, at the flank's middle height: from 12 degrees in front of the seam to 12
-                    // behind it (the cuirass's flank straps join the front and back plates there).
-                    var right = word.EndsWith(".R", StringComparison.Ordinal);
-                    var th = right ? 90.0 : 270.0;
-                    var flank = _cfg.Regions.TryGetValue(right ? "flank.R" : "flank.L", out var fr) ? (fr.Lo.Value + fr.Hi.Value) / 2 : 0.5;
-                    list.Add(("torso", flank, th - (right ? 12 : -12)));
-                    list.Add(("torso", flank, th + (right ? 12 : -12)));
-                    continue;
-                }
-                // A landmark path (NECKLINE, a SHOULDER-RIDGE, CENTRE-BACK, CENTRE-FRONT) or another asset's EDGE: the body
-                // field's landmark (VAS 2.4 item 5: the builder holds no body fact; AssetField.PeopleField publishes it).
-                if (AssetField.PeopleField.PathSeat(word, _cfg, _geo) is { } lm)
-                {
-                    list.Add(lm);
-                    continue;
-                }
-                var sel = SelectorParser.ParseCover(word, out _);
-                var cells = LayerCoverage.Compile([word], _cfg, out var errors);
-                if (sel is null || errors.Count > 0 || cells.Count == 0)
-                {
-                    _notices.Add($"[layers] {_a.PieceId}: seat '{word}' resolves to no region (D21)");
-                    continue;
-                }
-                var c = cells[0];
-                var sMid = double.IsFinite(c.S0) && double.IsFinite(c.S1) ? (c.S0 + c.S1) / 2 : 0;
-                list.Add((c.Part, sMid, (c.Th0 + c.Th1) / 2));
+                _notices.Add($"[layers] {_a.PieceId}: the {_a.Kind} names no host of bulk.hostRadius it can be sized from ({word ?? "(none)"}); its width and standoff take the people's gear scale (G4)");
+                return gear;
             }
-            return list;
+            double radius = def switch
+            {
+                LoftDef l => l.Prof.Length > 0 ? l.Prof.Max(k => Math.Min(k.A, k.B)) : 0,
+                BlobDef b => Math.Min(b.Radii.X, Math.Min(b.Radii.Y, b.Radii.Z)),
+                _ => 0,
+            };
+            if (!(radius > 0))
+            {
+                _notices.Add($"[layers] {_a.PieceId}: the {_a.Kind}'s host part {seats[0].Part} has no radius to size it from; its width and standoff take the people's gear scale (G4)");
+                return gear;
+            }
+            return radius / reference;
         }
 
         // ---- archetype parts (C-4) -----------------------------------------------------------------------------------
@@ -1737,10 +1900,20 @@ public static class LayerBuilder
                 var off = src["off"] is JsonArray oa ? Vec(oa) : Vector3.Zero;
                 json["id"] = id;
                 json["swatch"] = src["surface"] is JsonValue sv && sv.TryGetValue<string>(out var surf) ? surf : Surface;
-                if (json["center"] is JsonArray ca) json["center"] = V(point + off + Vec(ca));
+                // ROW FX-2: a child hung at a RIBBON's seat (an amulet's pendant at point.seat.0) hangs off a cord that lies on
+                // its host chain's body, so where its row's offset puts a point of it inside that body (a pendant dropped below
+                // the collar meets the chest as it bulges forward) the point rests on the body instead (BodyHull.LayOn, then
+                // out by the stack under the seat along the body's normal): the child lies against the chest, half in it like every rooted child, never
+                // swallowed by it. A point the body does not bury stays where the row puts it, so a row offset clear of
+                // the body is still measured below as floating, never hidden. Every other landmark is untouched.
+                Vector3 Rest(Vector3 q) => landmark.OnBody && BodyHull.Of(_geo, landmark.Part).LayOn(q, RootIn) is { } laid ? laid.P + laid.N * (float)landmark.T : q;
+                if (json["center"] is JsonArray ca) json["center"] = V(Rest(point + off + Vec(ca)));
                 if (json["ctrl"] is JsonArray ctrl)
-                    json["ctrl"] = new JsonArray(ctrl.OfType<JsonArray>().Select(c => (JsonNode)V(point + off + Vec(c))).ToArray());
-                json["rides"] ??= _a.Cover.Count > 0 ? _geo.RidesAt(_a.Cover[0].Part, 0.5) : "spine.2";
+                    json["ctrl"] = new JsonArray(ctrl.OfType<JsonArray>().Select(c => (JsonNode)V(Rest(point + off + Vec(c)))).ToArray());
+                // ROW FX-2: a child hung at a ribbon's seat rides the seat's own joint (LandmarkPoint.Rides), so a bracelet's
+                // bead goes where the wrist goes; the cover rule below had sent a coverless ribbon's child to spine.2, and the
+                // bead hung in the air beside the posed figure (capture capFinal, near_tq, every people).
+                json["rides"] ??= landmark.Rides ?? (_a.Cover.Count > 0 ? _geo.RidesAt(_a.Cover[0].Part, 0.5) : "spine.2");
                 json[LayerGeometry.FrameKey] = LayerGeometry.BindFrame;
                 var kind = json["kind"] is JsonValue kv && kv.TryGetValue<string>(out var kk) ? kk : "slab";
                 var voidPart = json["swatch"]!.GetValue<string>() == "void";
@@ -1776,6 +1949,10 @@ public static class LayerBuilder
         /// </summary>
         private bool InsideHost(Vector3 p, AssetField.LandmarkPoint landmark)
         {
+            // ROW FX-2: a ribbon's seat lies on its host's body (the host's chain, BodyHull), so a child hung there is
+            // rooted in that body grown by the stack under the seat, the surface it rests on, never in the seat part's own
+            // analytic surface (the collar's neck lies under the trapezius and the chest).
+            if (landmark.OnBody) return BodyHull.Of(_geo, landmark.Part).Distance(p) <= landmark.T + RootIn;
             var part = landmark.Part;
             if (!_geo.Parts.TryGetValue(part, out var def)) return false;
             if (def is BlobDef blob)
@@ -2580,6 +2757,8 @@ internal static class LayerKeepOuts
                                        PieceBuilder.BaseGeometry geo, CanonMap canon, List<string> notices, PeopleKit? kit, string? race)
     {
         var list = cells.ToList();
+        if (fit is not null && fit.KeepOuts.Count > 0 && geo.Parts.TryGetValue(part, out var bdef) && bdef is BlobDef blob)
+            return TrimJoinedOnBlob(a, part, list, blob, fit, cfg, geo, canon, kit, race);
         if (fit is null || fit.KeepOuts.Count == 0 || !geo.Parts.TryGetValue(part, out var def) || def is not LoftDef loft) return list;
         var spanLo = cells.Where(c => double.IsFinite(c.S0)).Select(c => c.S0).DefaultIfEmpty(0).Min();
         var spanHi = cells.Where(c => double.IsFinite(c.S1)).Select(c => c.S1).DefaultIfEmpty(1).Max();
@@ -2651,6 +2830,35 @@ internal static class LayerKeepOuts
                 }
                 list = Subtract(list, cut);
             }
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// Row FX-3 (request FX-3-2, NOTES N-S2-59): on a BLOB, the keep-outs of the people's own parts JOINED to it. Since row
+    /// FX-3 such a part is read on its join blob (ConformalBase.JoinHostOf: the toes on the foot), and AssetField.KeepOutCells
+    /// reads its feature cells there too, so a fit that keeps the part out must cut the blob's cells round it, or the boot
+    /// that now reaches the toes would sheath the very toes the Nerrus and Solteria fits open ("every boot opens where the
+    /// toes emerge"). The cut is the feature's own cells grown by the row's pad (in height, and round the blob's longitude by
+    /// the pad over the blob's mean radius), for the modes that cut round a feature (trim, ring); a stop or a slit runs
+    /// along a loft's s and has no meaning on a blob, so it is left to the loft rule above. A feature that is not joined
+    /// to this blob (an ear, a fin) is untouched here: its vertices were never read on the blob. Needs the kit and the race
+    /// (a race feature resolves through them); with neither nothing is cut, as the loft rule's coverage-only overload.
+    /// </summary>
+    private static List<CoverCell> TrimJoinedOnBlob(LayerInstance a, string part, List<CoverCell> list, BlobDef blob, RaceLayerFit fit,
+                                                    GearLayersConfig cfg, PieceBuilder.BaseGeometry geo, CanonMap canon, PeopleKit? kit, string? race)
+    {
+        if (kit is null || race is null) return list;
+        var mean = Math.Max(1e-3, (blob.Radii.X + blob.Radii.Y + blob.Radii.Z) / 3.0);
+        foreach (var k in fit.KeepOuts)
+        {
+            if (k.Strata is { Count: > 0 } strata && !strata.Contains(a.Stratum, StringComparer.Ordinal)) continue;
+            if (k.Mode is not ("trim" or "ring") || k.Of.StartsWith("piece:", StringComparison.Ordinal)) continue;
+            var features = GearLayersLint.FeatureParts(k.Of, race, kit.Catalog, out _);
+            if (!features.Any(f => ConformalBase.JoinHostOf(kit, geo, f.Part) == part)) continue;
+            var padTh = k.Pad / mean * 180 / Math.PI;
+            foreach (var t in AssetField.KeepOutCells(k.Of, cfg, kit, race, geo, canon, out _).Where(t => t.Part == part))
+                list = Subtract(list, new CoverCell(part, t.S0 - k.Pad, t.S1 + k.Pad, t.Th0 - padTh, t.Th1 + padTh, true));
         }
         return list;
     }

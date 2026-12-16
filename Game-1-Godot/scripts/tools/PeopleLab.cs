@@ -112,6 +112,22 @@ public partial class PeopleLab : Node3D
     private MeshInstance3D _ground = null!;
     private DayNightCycle? _day;
     private global::Godot.Environment _maskEnv = null!;
+    // CT-1: the live WorldLook environment (the one the WorldEnvironment node draws), kept so a colour backdrop can be
+    // copied from it at the moment of each colour pass (ColourBackdropEnv), never restated by hand.
+    private global::Godot.Environment _worldEnv = null!;
+
+    /// <summary>CT-1 (audit ledger S1-001; request CT-1-1, ruled 2026-12-10, which replaced the Q1 mid-grey default):
+    /// the colour backdrop's flat LIGHT neutral grey. The game draws a figure against a bright noon sky and ground
+    /// (displayed luminance about 225-230 of 255), and the game's glow carries a backdrop's brightness into the figure
+    /// standing on it (see ColourBackdropEnv), so a figure reads as the game draws it only against a backdrop about as
+    /// bright as the game's. The ruling's rule: the lowest flat grey between sRGB 0.85 and 0.9 that brings every valid
+    /// S1-001 pair within 10% of its pre-CR6 sky capture and keeps a bright item legible beside a Nerrus steel one.
+    /// 0.85, the floor of that range, already holds (11 of 11 pairs, 0.93 to 1.00 of the sky-lit luminance); through
+    /// the copied filmic tone map and contrast adjustment it displays 230, the sky's own value (measured with the fog's
+    /// sky affect zeroed: 0.50 displays 77, 0.61 displays 127, 0.75 displays 193). A mid-grey cannot hold: 0.61 (127
+    /// displayed) left the figures 0.59 to 0.90 of the sky-lit capture. A retuned WorldLook tone map or glow moves
+    /// the displayed value with it, so this is re-measured by CT-1's gate (ct1_luma.py), never re-guessed.</summary>
+    private static readonly Color ColourBackdropGrey = new(0.85f, 0.85f, 0.85f);
 
     private string _shotDir = "";
     private string _setName = "all";
@@ -154,8 +170,10 @@ public partial class PeopleLab : Node3D
     /// only for CatalogViews' new three-quarter row. A figure-based view (Aim's orbit branch) never reads it: there
     /// <see cref="Yaw"/> alone already turns the camera around the stationary body correctly.</para>
     /// </summary>
+    /// <para><see cref="Pose"/> (CT-3): an item view's first-person rest pose (<see cref="Fp42Pose"/>): where the hand is
+    /// and which viewmodel.json key put it there. Null on every body view; an item view with none is held at the anchor.</para>
     private sealed record View(string Name, float Yaw, float Pitch, float Fov, float Dist, bool Eye, bool Item = false,
-                               float EyeY = EyeHeight, float ItemTwist = 0f);
+                               float EyeY = EyeHeight, float ItemTwist = 0f, Fp42Pose? Pose = null);
 
     public override void _Ready()
     {
@@ -627,6 +645,7 @@ public partial class PeopleLab : Node3D
         var (sat, con, glow, fog, sdfgi) = (wb.Saturation, wb.Contrast, wb.GlowStrength, wb.EnableVolumetricFog, wb.EnableSdfgi);
         wb.Free();
         var look = WorldLook.Build(_stage, sat, con, glow, fog, sdfgi, dayNight: true);
+        _worldEnv = look.Env;
         _day = look.DayNight;
         if (_day is not null)
         {
@@ -717,34 +736,185 @@ public partial class PeopleLab : Node3D
         v.AddRange(ExamineSides.Select(s => new View($"eye8_{s.Name}", s.Yaw, 0f, eye, 8f, true)));
         v.AddRange(ExamineSides.Select(s => new View($"game14_{s.Name}", s.Yaw, -18.3f, 72f, 14f, false)));
         v.AddRange(ExamineSides.Select(s => new View($"eye14_{s.Name}", s.Yaw, 0f, eye, 14f, true)));
-        if (held) v.Add(Fp42().View);
+        if (held) v.Add(Fp42());
         return v;
     }
 
-    private (View View, Vector3 Hand)? _fp42;
+    /// <summary>
+    /// CT-3 (audit S2-008): one item's first-person rest pose, read from viewmodel.json for the item's OWN pose class.
+    /// <see cref="Key"/> names the key that posed it (<c>poses.sword_2h.rest</c>, <c>poses.toolSwing.rest -&gt;
+    /// poses.tool.rest</c>, <c>poses.bow.bowRest</c>) or <c>none</c>, and <see cref="Note"/> says why when it is none or
+    /// when the off hand was mirrored, so a record never shows a pose without saying where it came from (before CT-3
+    /// every item was held at sword_1h's rest, silently). <see cref="Anchor"/> is the anchor's rest hand before any class
+    /// offset (framing target 1's point), <see cref="Hand"/> the grip after it (target 1b's); both in rig space (x right,
+    /// y up, z forward, tiles). Pitch, yaw and roll are the key's orientation in rig space, degrees, 0 where it sets none.
+    /// </summary>
+    /// <para><see cref="OffHand"/> (CT-3, request CT-3-2, NOTES N-S2-50): the pose came from viewmodel.json's off-hand
+    /// table (<c>offhand.&lt;family&gt;</c>), so the item is judged by spec 6.4 target 5 (the lower-left quadrant and the
+    /// family's coverage cap, <see cref="Target5"/>) instead of the main hand's grip-inside rule: a shield at arm's length is
+    /// "mostly off screen in every first-person game" (FPV-10), its grip under the frame's bottom edge by design.</para>
+    private sealed record Fp42Pose(string Key, string Note, Vector3 Anchor, Vector3 Hand, float Pitch, float Yaw, float Roll,
+                                   bool Left, string Family = "", bool OffHand = false)
+    {
+        /// <summary>
+        /// An UPRIGHT hold (spec 6.4 target 2: "off the top is allowed for the upright holds: sword_2h, hammer_2h, staff
+        /// and the bow's upper limb"): a rest whose item axis rises more than it reaches, pitch over 45 degrees. Read from
+        /// the pose's own number, never from a class word, so a re-tuned or new class is classified by its data: today
+        /// sword_2h 62, hammer_2h 70 and staff 75 are upright and every other rest (fishing_rod's 45 included) is not.
+        /// The bow's upper limb needs no allowance: its tip is along the aim, inside the frame, and the limb above it
+        /// is an edge the rule already excuses.
+        /// </summary>
+        public bool Upright => Pitch > UprightPitch;
+    }
+
+    /// <summary>The pitch over which a rest is an upright hold (see <see cref="Fp42Pose.Upright"/>): 45 degrees, the
+    /// angle where an axis is as much up as out, so "upright" means nearer vertical than level.</summary>
+    private const float UprightPitch = 45f;
+
+    /// <summary>The keys of a pose class that are its rest, in order (spec 6.5): <c>rest</c>, then the bow's
+    /// <c>bowRest</c>. A new class with either key is posed with no edit here.</summary>
+    private static readonly string[] Fp42RestKeys = { "rest", "bowRest" };
+
+    /// <summary>
+    /// Spec 6.4 framing target 5's coverage caps, by off-hand family: "covering at most 25% of the screen (tower), 15%
+    /// (kite) or 8% (buckler)". The spec's own numbers, keyed by the family word the held look carries (the same word
+    /// viewmodel.json's off-hand table is keyed by); a family with no cap here is judged by the quadrant alone, and its
+    /// record says so.
+    /// </summary>
+    private static readonly Dictionary<string, float> Target5Caps = new(StringComparer.Ordinal)
+    {
+        ["buckler"] = 0.08f, ["kite"] = 0.15f, ["tower"] = 0.25f,
+    };
+
+    private ViewmodelConfig? _viewmodel;
+    private View? _fp42;
+
+    /// <summary>viewmodel.json, read once, lazily (only a set with an item view loads it), so a tuned file is the frame the
+    /// sheet shows; a missing file warns and the built-in copy runs.</summary>
+    private ViewmodelConfig Viewmodel()
+    {
+        if (_viewmodel is not null) return _viewmodel;
+        var (vm, warning, _) = ViewmodelConfig.Load(_root);
+        if (warning is not null) Warn($"[peoplelab] {ViewmodelConfig.FileName}: {warning} (fp42 uses the built-in copy)");
+        return _viewmodel = vm;
+    }
 
     /// <summary>
     /// <b>fp42</b> (spec 12.1, F1b): an item alone where first person holds it, until the viewmodel exists (I1 replaces it
     /// with the real viewmodel frame). 90 horizontal (the FOV slider's default, D3: 58.72 vertical, rendered into the 16:9
-    /// frame <see cref="ItemPxW"/> x <see cref="Px"/>, first person's own screen), the rest hand from viewmodel.json's
-    /// anchor table at 90 (0.21 right, 0.146 down, 0.42 forward: "0.42 tiles") plus the sword_1h rest key's hand offset,
-    /// the item turned by that key's pitch and yaw. Read from the file, lazily (only a set with an item view loads it), so
-    /// a tuned viewmodel.json is the frame the sheet shows; a missing file warns and the built-in copy runs.
+    /// frame <see cref="ItemPxW"/> x <see cref="Px"/>, first person's own screen). This is the view a SET lists (its name
+    /// and lens); every item it frames is re-posed by its own class (<see cref="Fp42View"/>), so the pose here is only the
+    /// anchor's rest hand, level and straight, said as <c>none</c> on any item that names no pose class (CT-3: never a
+    /// silent sword_1h).
     /// </summary>
-    private (View View, Vector3 Hand) Fp42()
+    private View Fp42()
+        => _fp42 ??= Fp42View(Fp42PoseOf("", false) with
+        {
+            Note = "the view names no pose class: fp42 holds the item at the anchor's rest hand, level and straight",
+        });
+
+    /// <summary>The fp42 view of one pose: the pose's pitch and yaw, at the hand's depth (CT-3).</summary>
+    private View Fp42View(Fp42Pose pose)
+        => new("fp42", pose.Yaw, pose.Pitch, VerticalFov(EyeFovH), pose.Hand.Z, false, Item: true, Pose: pose);
+
+    /// <summary>
+    /// CT-3 (audit S2-008): the rest pose of <paramref name="poseClass"/> (HeldLook.PoseClass: the class word, "tool",
+    /// "toolSwing", "offhand", "unarmed"), from viewmodel.json's anchor table at 90 (0.21 right, 0.146 down, 0.42
+    /// forward: "0.42 tiles") plus the class's rest key: the first of <see cref="Fp42RestKeys"/> the class carries, as
+    /// a keyframe, or as a reference the file resolves (toolSwing's <c>"tool.rest"</c>; a bare class word names that
+    /// class's key of the same name). <paramref name="left"/> (HeldLook.AttachLeft: the bow, D12, and every off-hand
+    /// item) mirrors the anchor's x, spec 3.6: "hand offsets are added to the anchor's rest hand (the off hand mirrors
+    /// x)", and the key's own offset and orientation are added as written, in rig space. A class with no rest key
+    /// (an off-hand shield's "offhand", a class viewmodel.json has no row for) is held at the anchor, level and
+    /// straight, and the pose's Key is <c>none</c> with the reason in its Note.
+    /// </summary>
+    private Fp42Pose Fp42PoseOf(string poseClass, bool left, string family = "")
     {
-        if (_fp42 is { } done) return done;
-        var (vm, warning, _) = ViewmodelConfig.Load(_root);
-        if (warning is not null) Warn($"[peoplelab] {ViewmodelConfig.FileName}: {warning} (fp42 uses the built-in copy)");
+        var vm = Viewmodel();
         var (rig, hand) = vm.AnchorAt(EyeFovH);
-        PoseKey? rest = vm.Poses.TryGetValue("sword_1h", out var cls) && cls.Keys.TryGetValue("rest", out var key) ? key : null;
-        if (rest is null) Warn($"[peoplelab] {ViewmodelConfig.FileName}: no poses.sword_1h.rest; fp42 holds the item level and straight");
-        var h = new Vector3((float)(rig.X + hand.X + (rest?.Hand.X ?? 0)), (float)(rig.Y + hand.Y + (rest?.Hand.Y ?? 0)),
-                            (float)(rig.Z + hand.Z + (rest?.Hand.Z ?? 0)));
-        var view = new View("fp42", (float)(rest?.Yaw ?? 0), (float)(rest?.Pitch ?? 0), VerticalFov(EyeFovH), h.Z, false, Item: true);
-        _fp42 = (view, h);
-        return (view, h);
+        var anchor = new Vector3((float)(rig.X + (left ? -hand.X : hand.X)), (float)(rig.Y + hand.Y), (float)(rig.Z + hand.Z));
+        // CT-3-2 (NOTES N-S2-50): an item in the left hand whose FAMILY has a row in viewmodel.json's off-hand table rests
+        // there (spec 3.6: "the off hand's rest point as an offset from the mirrored anchor hand ... and the item's yaw"),
+        // before any pose class: an off-hand shield's pose class ("offhand") names no keyframe, and its table row is its
+        // rest. The bow is left-handed too, but has no table row, so it falls through to its own pose class (bowRest).
+        if (left && family.Length > 0 && vm.Offhand.TryGetValue(family, out var oh))
+            return new Fp42Pose($"offhand.{family}",
+                                "the off hand's rest (viewmodel.json offhand table; the anchor's x mirrored, spec 3.6); judged by spec 6.4 target 5",
+                                anchor, anchor + new Vector3((float)oh.Hand.X, (float)oh.Hand.Y, (float)oh.Hand.Z),
+                                0f, (float)oh.Yaw, 0f, true, family, OffHand: true);
+        PoseKey? rest = null;
+        var key = "none";
+        var note = "";
+        if (!vm.Poses.TryGetValue(poseClass, out var cls))
+            note = $"pose class '{poseClass}' has no entry in {ViewmodelConfig.FileName} poses: held at the anchor's rest hand, level and straight";
+        else
+        {
+            foreach (var name in Fp42RestKeys)
+            {
+                if (cls.Keys.TryGetValue(name, out var k)) { (rest, key) = (k, $"poses.{poseClass}.{name}"); break; }
+                if (!cls.Refs.TryGetValue(name, out var target)) continue;
+                var dot = target.IndexOf('.');
+                var (tc, tk) = dot < 0 ? (target, name) : (target[..dot], target[(dot + 1)..]);
+                if (vm.Poses.TryGetValue(tc, out var tcls) && tcls.Keys.TryGetValue(tk, out var tkey))
+                {
+                    (rest, key) = (tkey, $"poses.{poseClass}.{name} -> poses.{tc}.{tk}");
+                    break;
+                }
+                note = $"poses.{poseClass}.{name} names '{target}', which is not a keyframe in {ViewmodelConfig.FileName}: ";
+            }
+            if (rest is null)
+                note += $"pose class '{poseClass}' has no rest key ({string.Join(" or ", Fp42RestKeys)}): held at the anchor's rest hand, level and straight";
+        }
+        if (rest is not null && left) note = "the off hand: the anchor's x mirrored (spec 3.6)";
+        var o = rest?.Hand ?? default;
+        return new Fp42Pose(key, note, anchor, anchor + new Vector3((float)o.X, (float)o.Y, (float)o.Z),
+                            (float)(rest?.Pitch ?? 0), (float)(rest?.Yaw ?? 0), (float)(rest?.Roll ?? 0), left, family);
     }
+
+    /// <summary>
+    /// Spec 6.4 framing target 5 on an fp42 mask (CT-3-2): "the off-hand item in the lower-left quadrant (x_h &lt; 0, y &lt; 0),
+    /// covering at most" its family's cap (<see cref="Target5Caps"/>). Read from the coverage mask itself, the pixels the
+    /// item covers (red over half, as <see cref="EdgesTouched"/> reads them): <c>coverage</c> is their share of the whole
+    /// frame, <c>outside</c> the share of them outside the lower-left quadrant (right of the frame's vertical centre line or
+    /// above its horizontal one). Passes when the item covers some pixel, none lies outside the quadrant, and the coverage
+    /// is within the family's cap (no cap: the quadrant alone, said in <c>cap</c>).
+    /// </summary>
+    private static JsonObject Target5(Image mask, Fp42Pose pose, out bool pass)
+    {
+        var w = mask.GetWidth();
+        var h = mask.GetHeight();
+        var red = (Image)mask.Duplicate();
+        red.Convert(Image.Format.R8);
+        var data = red.GetData();
+        long covered = 0, outside = 0;
+        for (var y = 0; y < h; y++)
+            for (var x = 0; x < w; x++)
+            {
+                if (data[y * w + x] <= 127) continue;
+                covered++;
+                if (x >= w / 2 || y < h / 2) outside++;
+            }
+        var coverage = covered / (double)(w * h);
+        var capped = Target5Caps.TryGetValue(pose.Family, out var cap);
+        pass = covered > 0 && outside == 0 && (!capped || coverage <= cap);
+        return new JsonObject
+        {
+            // fp42 is first person's default view only (EyeFovH); the spec measures target 5 at FOV 60, 90 and 120, so
+            // the record says which one this is and no reader takes it for the full check (review rv-S2.CT-3 #4).
+            ["target"] = $"spec 6.4 target 5 at FOV {EyeFovH:0} only (the spec also measures 60 and 120)", ["family"] = pose.Family, ["coverage"] = Num(coverage),
+            ["cap"] = capped ? Num(cap) : $"none for family '{pose.Family}' (the quadrant alone)",
+            ["outside"] = Num(covered == 0 ? 0 : outside / (double)covered), ["pass"] = pass,
+        };
+    }
+
+    /// <summary>The fp42 pose's record fields (CT-3): the key that posed the item, why (when it is none or mirrored), and
+    /// the orientation it was held at, so a sheet labels each fp42 picture with its own rest.</summary>
+    private static JsonObject Fp42PoseJson(Fp42Pose p) => new()
+    {
+        ["restKey"] = p.Key, ["restNote"] = p.Note, ["pitch"] = Num(p.Pitch), ["yaw"] = Num(p.Yaw), ["roll"] = Num(p.Roll),
+        ["left"] = p.Left, ["upright"] = p.Upright, ["hand"] = new JsonArray(Num(p.Hand.X), Num(p.Hand.Y), Num(p.Hand.Z)),
+        ["family"] = p.Family, ["offHand"] = p.OffHand,
+    };
 
     /// <summary>
     /// The camera of an item view: a first-person eye, level, 1.55 tiles over the stage origin (fact 3), looking down
@@ -759,15 +929,21 @@ public partial class PeopleLab : Node3D
     /// +X points up by the rest pitch and out to the right by the rest yaw: d = (sin yaw cos pitch, sin pitch,
     /// cos yaw cos pitch). Godot's camera looks down its own -Z, so a rig point (x, y, z) is camera-local (x, y, -z). The
     /// item's +Y is the camera's up made square to +X, so the blade's flat faces the player as a held sword's does.
+    /// CT-3: the hand and the roll are the view's own pose's (<see cref="Fp42PoseOf"/>); the roll turns the item about its
+    /// own +X (right-handed, so a positive roll carries +Y toward +Z), and is applied only when the key sets one, so every
+    /// rest with no roll is placed exactly as before.
     /// </summary>
     private Transform3D Fp42Item(View v)
     {
-        var hand = Fp42().Hand;
+        var pose = v.Pose ?? Fp42().Pose!;
+        var hand = pose.Hand;
         var p = Mathf.DegToRad(v.Pitch);
         var y = Mathf.DegToRad(v.Yaw);
         var x = new Vector3(MathF.Sin(y) * MathF.Cos(p), MathF.Sin(p), -MathF.Cos(y) * MathF.Cos(p));
         var up = (Vector3.Up - x * x.Dot(Vector3.Up)).Normalized();
-        return Fp42Camera * new Transform3D(new Basis(x, up, x.Cross(up)), new Vector3(hand.X, hand.Y, -hand.Z));
+        var basis = new Basis(x, up, x.Cross(up));
+        if (pose.Roll != 0f) basis = basis.Rotated(x, Mathf.DegToRad(pose.Roll));
+        return Fp42Camera * new Transform3D(basis, new Vector3(hand.X, hand.Y, -hand.Z));
     }
 
     /// <summary>Places the camera for an item view (fp42): the level eye of <see cref="Fp42Camera"/>, at the view's lens.
@@ -779,8 +955,9 @@ public partial class PeopleLab : Node3D
     }
 
     /// <summary>
-    /// Where an item view draws the grip, beside framing target 1 (spec 6.4: first person's rest hand at height-normalised
-    /// (0.50, -0.62)). The item views render into the 16:9 frame (<see cref="ItemPxW"/> x <see cref="Px"/>), where a
+    /// Where an item view draws the grip, beside framing targets 1 and 1b (spec 6.4: the anchor's rest hand, before any
+    /// class offset, within 0.05 of height-normalised (0.50, -0.62); each class's rest hand, after its offset, within
+    /// 0.15 of it; CT-3: the off hand's target mirrored in x, as its anchor is). The item views render into the 16:9 frame (<see cref="ItemPxW"/> x <see cref="Px"/>), where a
     /// height-normalised x is NDC x itself (x_h = NDC_x * aspect / (16/9), spec 6.4) and y is NDC y (screen down), so a
     /// pixel is (1 + NDC) W / 2 across and (1 + NDC) H / 2 down: target 1 is (1440, 874.8). A grip more than 0.05 from the
     /// target (target 1's own tolerance) warns: the camera is not where first person's would be, and the sheet's fp42 row
@@ -788,16 +965,41 @@ public partial class PeopleLab : Node3D
     /// </summary>
     private JsonObject ProjectItem(string figure, View v)
     {
+        var pose = v.Pose ?? Fp42().Pose!;
         var grip = _cam.UnprojectPosition(Fp42Item(v).Origin);
-        var target = new Vector2((1f + 0.50f) * ItemPxW / 2f, (1f + 0.62f) * Px / 2f);
-        var dxh = (grip.X - target.X) / (ItemPxW / 2f);
-        var dy = (grip.Y - target.Y) / (Px / 2f);
-        var off = MathF.Sqrt(dxh * dxh + dy * dy);
-        if (off > 0.05f) Warn($"[peoplelab] {figure}: fp42's grip projects {off:0.000} (height-normalised) from framing target 1, over 0.05");
-        return new JsonObject
+        var anchor = _cam.UnprojectPosition(Fp42Camera * new Vector3(pose.Anchor.X, pose.Anchor.Y, -pose.Anchor.Z));
+        var target = new Vector2((1f + (pose.Left ? -0.50f : 0.50f)) * ItemPxW / 2f, (1f + 0.62f) * Px / 2f);
+        float Off(Vector2 at)
+        {
+            var dxh = (at.X - target.X) / (ItemPxW / 2f);
+            var dy = (at.Y - target.Y) / (Px / 2f);
+            return MathF.Sqrt(dxh * dxh + dy * dy);
+        }
+        var anchorOff = Off(anchor);
+        var off = Off(grip);
+        if (!pose.OffHand && anchorOff > 0.05f) Warn($"[peoplelab] {figure}: fp42's anchor hand projects {anchorOff:0.000} (height-normalised) from framing target 1, over 0.05");
+        if (!pose.OffHand && off > 0.15f) Warn($"[peoplelab] {figure}: fp42's grip ({pose.Key}) projects {off:0.000} (height-normalised) from framing target 1, over target 1b's 0.15");
+        var o = new JsonObject
         {
             ["frame"] = new JsonArray(ItemPxW, Px), ["grip"] = Px2(grip), ["gripTarget"] = Px2(target), ["gripOff"] = Num(off),
+            ["anchor"] = Px2(anchor), ["anchorOff"] = Num(anchorOff),
         };
+        foreach (var (k, n) in Fp42PoseJson(pose).ToList()) o[k] = n?.DeepClone();
+        return o;
+    }
+
+    /// <summary>
+    /// CT-3: how a world point sits against the frame the viewport renders now: "" inside, "top" when it is in front
+    /// of the camera and leaves through the top edge alone (above the frame, within its width), "out" otherwise. The
+    /// upright holds' allowance (spec 6.4 target 2, <see cref="Fp42Pose.Upright"/>) excuses "top" and nothing else.
+    /// </summary>
+    private string FrameExit(Vector3 world)
+    {
+        if (_cam.IsPositionBehind(world)) return "out";
+        var p = _cam.UnprojectPosition(world);
+        var size = _vp!.Size;
+        if (p.X < 0f || p.X >= size.X || p.Y >= size.Y) return "out";
+        return p.Y < 0f ? "top" : "";
     }
 
     /// <summary>
@@ -980,6 +1182,9 @@ public partial class PeopleLab : Node3D
             Line(errors, $"{f.Id}: the item was not built: {e.GetType().Name}: {e.Message}");
             return;
         }
+        // CT-3: the figure's own first-person rest (Fp42PoseOf), so a spear is held as a spear is; a figure that names
+        // none keeps the set's view, which says "none" in its record.
+        if (f.Pose is { } fp) views = views.Select(v => v.Item ? Fp42View(fp) : v).ToList();
         _stage.AddChild(item);
         foreach (var b in bodies) b.Root.Visible = false;
         var meshes = item.FindChildren("*", nameof(MeshInstance3D), true, false).OfType<MeshInstance3D>().ToList();
@@ -1011,6 +1216,18 @@ public partial class PeopleLab : Node3D
                 var mask = await Shot(path("mask_" + v.Name));
                 shots.Add((JsonNode?)("mask_" + v.Name));
                 var edges = EdgesTouched(mask);
+                // CT-3-2: an off-hand rest is judged by spec 6.4 target 5, never by the main hand's grip-inside rule.
+                if ((v.Pose ?? Fp42().Pose!) is { OffHand: true } offPose)
+                {
+                    var t5 = Target5(mask, offPose, out var t5Pass);
+                    if (proj[v.Name] is JsonObject r5)
+                    {
+                        r5["edges"] = new JsonArray(edges.Select(e => (JsonNode?)e).ToArray());
+                        r5["target5"] = t5;
+                    }
+                    if (!t5Pass) Warn($"[peoplelab] {f.Id}: {v.Name}'s off-hand item ({offPose.Key}) misses spec 6.4 target 5: {t5.ToJsonString()}");
+                    continue;
+                }
                 // FW5 (review-2 note N22; request WE2h-1): the warning is for an item whose TIP or GRIP point leaves the
                 // frame. A real sword's grip runs on under the fist past the bottom edge, which first person draws
                 // (spec 5.14.4), so a mask touching the bottom edge alone is the item held as it is held, not a frame
@@ -1021,9 +1238,12 @@ public partial class PeopleLab : Node3D
                 var grip = item.GlobalTransform.Origin;
                 var tip = item.GlobalTransform * new Vector3(tipAlong, 0f, 0f);
                 var gripIn = PointInFrame(grip);
-                var tipIn = PointInFrame(tip);
+                // CT-3 (spec 6.4 target 2): an upright hold's tip and blade may leave through the top edge alone.
+                var upright = (v.Pose ?? Fp42().Pose!).Upright;
+                bool Seen(Vector3 world) => PointInFrame(world) || (upright && FrameExit(world) == "top");
+                var tipIn = Seen(tip);
                 var xf = item.GlobalTransform;
-                var frontOut = front.Count(p => !PointInFrame(xf * p));
+                var frontOut = front.Count(p => !Seen(xf * p));
                 if (proj[v.Name] is JsonObject rec)
                 {
                     rec["edges"] = new JsonArray(edges.Select(e => (JsonNode?)e).ToArray());
@@ -1133,17 +1353,56 @@ public partial class PeopleLab : Node3D
     }
 
     /// <summary>
-    /// CR6: a COLOUR capture's backdrop, for the catalog's non-mask shots -- ground hidden, the same flat/black
-    /// environment the coverage pass already uses in place of the live gameplay sky/ground WorldLook draws through
-    /// SetMaskMode's "off" state. Unlike SetMaskMode this never swaps MSAA to the mask's 4x or any mesh's material:
-    /// it only answers "what sits behind the item", for a shot that still draws the item's own real material. Called
-    /// right after the colour pass's own SetMaskMode(false, ...) / SetMaskModeRace(false, ...), which already put
-    /// every other piece of state (ground, material, MSAA) back to the ordinary game look that call expects.
+    /// CR6: a COLOUR capture's backdrop, for the catalog's non-mask shots -- ground hidden and a flat background in
+    /// place of the live gameplay sky/ground WorldLook draws through SetMaskMode's "off" state. Unlike SetMaskMode this
+    /// never swaps MSAA to the mask's 4x or any mesh's material: it only answers "what sits behind the item", for a
+    /// shot that still draws the item's own real material. Called right after the colour pass's own
+    /// SetMaskMode(false, ...) / SetMaskModeRace(false, ...) and after the pass has set its hour, which already put
+    /// every other piece of state (ground, material, MSAA, the sun) back to the ordinary game look that call expects.
+    /// <para>CT-1 (audit ledger S1-001): CR6 drew this backdrop with <c>_maskEnv</c> itself -- ambient light off and a
+    /// linear tone map -- so every catalog colour image came out 2 to 7 times darker than the game draws the same
+    /// item, its hues pulled toward the material's darkest channel. The backdrop now comes from ColourBackdropEnv, a
+    /// copy of the game's own environment with only the background changed; the mask pass (SetMaskMode,
+    /// SetMaskModeRace) still renders against <c>_maskEnv</c>'s black, so the coverage reading is untouched.</para>
     /// </summary>
     private void SetPlainBackdrop(bool on)
     {
         _ground.Visible = !on;
-        _cam.Environment = on ? _maskEnv : null;
+        _cam.Environment = on ? ColourBackdropEnv() : null;
+    }
+
+    /// <summary>
+    /// CT-1: the colour backdrop's environment -- a copy of the live WorldLook environment (WorldLook.cs, read only)
+    /// with <c>BackgroundMode = Color</c> and the flat neutral grey, so ONLY the background pixels differ from the
+    /// game's: the sky still lights the figure (<c>AmbientLightSource = Sky</c>, as WorldLook sets it) and still shows
+    /// in its sheen (<c>ReflectedLightSource = Sky</c>, set explicitly because WorldLook leaves it at its default,
+    /// Background, which under a Color background would reflect the flat grey instead of the sky the game reflects);
+    /// the filmic tone map, exposure, adjustments, glow, fog and SSAO ride along unchanged in the copy (the fog's
+    /// sky affect excepted, below: it tints only the background).
+    /// <para>What this cannot hold: the game's glow has a bloom term (every pixel feeds the glow at
+    /// <c>GlowBloom</c>, not only the over-threshold ones) and its soft-light blend lays that glow back over the
+    /// figure, so the figure's displayed brightness follows how bright its backdrop is. That is why the grey is a
+    /// LIGHT one matched to the sky's displayed brightness (ColourBackdropGrey): against a mid-grey a figure read up
+    /// to about 40% darker than against the noon sky (ledger S1-001's pairs; request CT-1-1). Glow is kept rather
+    /// than switched off because without it the figure reads darker still (0.46 to 0.74 of the sky-lit capture), so
+    /// dropping it would move further from the game, not closer.</para>
+    /// <para>Copied at every call rather than once at stage build: the day/night cycle writes the live environment's
+    /// ambient energy and fog colour for the hour a pass sets (DayNightCycle, held still between sets but moved by the
+    /// time-of-day sheets), so a copy taken now is the light this pass's hour has, never a stale noon. The copy is
+    /// shallow: the Sky resource (and so its already-computed radiance) is shared with the world, not rebuilt.</para>
+    /// </summary>
+    private global::Godot.Environment ColourBackdropEnv()
+    {
+        var env = (global::Godot.Environment)_worldEnv.Duplicate(false);
+        env.BackgroundMode = global::Godot.Environment.BGMode.Color;
+        env.BackgroundColor = ColourBackdropGrey;
+        env.AmbientLightSource = global::Godot.Environment.AmbientSource.Sky;
+        env.ReflectedLightSource = global::Godot.Environment.ReflectionSource.Sky;
+        // The fog's sky affect is the one copied term that acts ONLY on the background: kept, it lays the world's
+        // blue fog light over the grey (measured (124,134,144) instead of a neutral grey), so it is zeroed; the fog
+        // itself, which is what touches the figure, is left exactly as the game has it.
+        env.FogSkyAffect = 0f;
+        return env;
     }
 
     // =================================================================================================================
@@ -1410,7 +1669,7 @@ public partial class PeopleLab : Node3D
                                   Func<LookContext, LookRecipe>? Look = null, Func<Node3D>? Item = null,
                                   string? GearSpec = null, string? HeldSpec = null,
                                   GearPathMode GearPath = GearPathMode.Legacy, HeldPathMode HeldPath = HeldPathMode.Legacy,
-                                  bool PlainBackdrop = false);
+                                  bool PlainBackdrop = false, Fp42Pose? Pose = null);
 
     // THE FIGURE HOOKS (review 2, RV4R2-13; task F2e). Before them every figure was composed in one private method with no
     // gear path and no held slot (fact 179), so the armor track (layered outfits) and the weapons track (composed held
@@ -1810,7 +2069,8 @@ public partial class PeopleLab : Node3D
             SetMaskModeRace(false, bodies);
             // CR6: a catalog figure's colour shots draw a plain backdrop, never the live gameplay sky/ground this
             // call just put back; SetMaskModeRace(false, ...) above already restored every other piece of state
-            // (ground visible, real material, MSAA off) this only overrides the one thing CR6 asks to change.
+            // (ground visible, real material, MSAA off) this only overrides the one thing CR6 asks to change. CT-1:
+            // that backdrop keeps the game's light (ColourBackdropEnv), so only the background pixels change.
             if (f.PlainBackdrop) SetPlainBackdrop(true);
             foreach (var v in views)
             {

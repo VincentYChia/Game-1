@@ -776,7 +776,7 @@ public sealed class LookAssembler
     /// and, offset by <see cref="ConformalMaskBase"/>, in every coverage mask key, so a change to ConformalLayer's surface
     /// or to the coverage mask rule can never serve a surface or a mask the previous rule made. Bump it with any such change.
     /// </summary>
-    public const int ConformalVersion = 4;
+    public const int ConformalVersion = 5;
 
     /// <summary>The mask-key version space of the coverage rule (<see cref="CutCoverageMask"/>): ConformalMaskBase +
     /// <see cref="ConformalVersion"/>, far from <see cref="MaskVersion"/> (1) and <see cref="LayeredMaskVersion"/> (2), so

@@ -1211,6 +1211,31 @@ public static class StrataPlacer
 
     /// <summary>The ord one past the outermost stratum: "below" it is everything worn (the whole stack at a point).</summary>
     public const int AllStrata = 8;
+
+    /// <summary>
+    /// Row FX-3 (request FX-3-2, ruled in NOTES N-S2-59): the cell a cop at a POINT landmark on the foot covers, from the
+    /// kind row <c>kinds.cop.point</c> of gear-layers.json: <c>phi</c> its arc round the foot blob (0 the toe) and
+    /// <c>y</c> its height band on the blob, each end a number (plan units from the blob's centre) or the blob's own end
+    /// word, <c>bottom</c> or <c>apex</c> (the region table's words). ONE reader for both homes (this composer, and
+    /// LayerBuilder.PointCopCells for a cop the composer gave no cell), so the cell the builder cuts and the cell Core
+    /// sees can never differ. A missing or malformed row is a notice naming it and NO cell (G4: never a silent default),
+    /// so the cop then builds nothing and says so where it is built.
+    /// </summary>
+    public static CoverCell? PointCopCell(string foot, GearLayersConfig cfg, string where, List<string>? notices)
+    {
+        ArgumentNullException.ThrowIfNull(foot);
+        ArgumentNullException.ThrowIfNull(cfg);
+        static double? End(JsonNode? n)
+            => n is JsonValue v && v.TryGetValue<string>(out var w) ? w switch { "bottom" => double.NegativeInfinity, "apex" => double.PositiveInfinity, _ => null }
+             : LayeredComposer.Num(n);
+        var row = cfg.Kinds.GetValueOrDefault("cop")?["point"] as JsonObject;
+        if (row?["phi"] is JsonArray { Count: 2 } phi && LayeredComposer.Num(phi[0]) is { } a0 && LayeredComposer.Num(phi[1]) is { } a1 && a1 > a0 && a1 - a0 <= 360
+            && row["y"] is JsonArray { Count: 2 } y && End(y[0]) is { } y0 && End(y[1]) is { } y1 && y1 > y0)
+            return new CoverCell(foot, y0, y1, a0, a1, true);
+        notices?.Add($"[layers] {where}: kinds.cop.point (a point cop's reach: phi [a0, a1], y [lo, hi]) is missing or malformed in " +
+                     $"{GearLayersConfig.LayersFile}, so the cop at a toe covers no cell (G4)");
+        return null;
+    }
 }
 
 /// <summary>The implementing half of the layered composers (spec 4.8): <see cref="GearLayers.Compose"/>,
@@ -1840,10 +1865,15 @@ internal static class LayeredComposer
         // cuts it to (LayerBuilder.PointCopCells, its one home until now; PlacementWriterTests pins the two equal). Before,
         // the composer compiled NO cell for a point, so nothing in Core could see the cap: no station (the writer left it
         // over bare skin, inside the sabaton), no visibility, no exposure. Its dome stays centred by its region word.
-        if (kind == "cop" && cells.Count == 0 && sel.Count == 0 && PointCopFoot(Str(g["region"]), side) is { } foot)
-            cells.Add(new CoverCell(foot, double.NegativeInfinity, 0, -60, 60, true));
+        // Row FX-3 (audit S1-031, request FX-3-2): the cap's REACH is a row, kinds.cop.point (PointCopCell), read here and by
+        // LayerBuilder.PointCopCells alike. It was the code's own "below the middle", which put a pale crescent along the
+        // sole line under the leather dome: a sole with bare toes above it, every boot an open sandal.
+        if (kind == "cop" && cells.Count == 0 && sel.Count == 0 && PointCopFoot(Str(g["region"]), side) is { } foot
+            && StrataPlacer.PointCopCell(foot, cfg, where, notices) is { } cap)
+            cells.Add(cap);
         return cells;
     }
+
 
     /// <summary>The foot blob a cop at a TOE landmark stands on (<c>TOE.R</c> its own side; <c>TOE.X</c>, <c>TOE.X.k</c> the
     /// instance's side, right on an unsided asset), or null for any other region word.</summary>

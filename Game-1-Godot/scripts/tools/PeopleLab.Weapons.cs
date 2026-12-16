@@ -18,7 +18,10 @@ namespace Game1.Godot;
 //     person's rest frame, the item's V level), and the two play-distance rows `game14` and `eye14` (LOD0), each in colour
 //     at noon and as a coverage mask. Every item of a class is placed with its GRIP on one point, so two tiers' masks are
 //     registered by the hand that holds them and the T1/T4 overlay, the bracket's XOR and the signature's IoU need no
-//     alignment guess.
+//     alignment guess. CT-8: `near_tq` (the catalogue's three-quarter twist) joins the rungs, and an item whose span runs
+//     ACROSS its grip (a bow's limbs, a shield's board: BroadsideFaceOf, read from its own geometry) shows its FACE, its
+//     thinnest axis to the lens, instead of the blade's flat, so its pictures and area numbers measure its face, never
+//     its thickness.
 //   * Both T4 signature candidates (O37): the class row's candidates in turn, each drawn as the winner (the row's own
 //     candidate list rotated; no candidate is authored here), so the owner compares the shapes the data declares.
 //   * The sign words `crescent` and `jagged` at T1-T4 (the stamp's tier ladder: a punched line, a ring, the relief
@@ -71,6 +74,13 @@ public partial class PeopleLab
     // sword_1h (the longsword at T4, about 1.06 tiles grip to tip plus its pommel) is whole in the frame.
     private const float SliceNearDist = 1.6f;
 
+    // CT-3 (audit S2-012 / PREP 3.1): every broadside rung FITS the item it frames, the way the lineup fits its group
+    // into turnDist (PeopleLab.cs: "the group's width fits at 0.95 x it"): a rung keeps its own distance when the item
+    // lies within this share of the frame's half-width and half-height, and otherwise steps back just far enough that it
+    // does (FitDist). Before CT-3 the rods, the spears and the staff ran off the 1.6-tile near frame, so their butts and
+    // tips could not be examined. The share is the lineup's own number, fixed before any measurement.
+    private const float SliceFill = 0.95f;
+
     private string? _sliceClass;        // slice-held:<class>; null: the default slice
     private EquipmentDatabase? _heldItems;
 
@@ -79,7 +89,7 @@ public partial class PeopleLab
     {
         // The held figures' cameras: first person's rest frame only (the item alone, from the figure's own look; see the
         // file header). Not recorded in raceViews: no races or armor figure uses it.
-        sets.ViewSet(HeldFigViews, SliceOwner, (_, _) => new List<View> { Fp42().View });
+        sets.ViewSet(HeldFigViews, SliceOwner, (_, _) => new List<View> { Fp42() });
         sets.Add(new LabSet
         {
             Name = SliceHeld, Owner = SliceOwner, UsesLibrary = true,
@@ -212,15 +222,19 @@ public partial class PeopleLab
         foreach (var (id, spec) in specs)
         {
             JsonObject record;
+            Fp42Pose? pose = null;
             try
             {
                 var look = HeldLookOf(spec, ctx);
+                // CT-3: an item is held at its own route's pose class; a bare key at its class's (ClassPoseOf).
+                pose = spec.StartsWith("item:", StringComparison.Ordinal) ? Fp42PoseOf(look.PoseClass, look.AttachLeft, look.Family) : ClassPoseOf(cls, ctx);
                 var composed = ComposeSpec(HeldGrammar.KeyOf(look, false), ctx.Weapons, ctx);
                 record = new JsonObject
                 {
                     ["heldSpec"] = spec, ["heldKeyText"] = look.KeyText(), ["heldMeshKey"] = look.MeshKey(ctx.Kit.KitVersion, false).ToString("x16"),
                     ["class"] = look.Family, ["form"] = look.Form, ["tier"] = look.Step, ["material"] = look.Material,
                     ["style"] = look.Variant, ["sign"] = look.Sign, ["sentence"] = HeldGrammar.Sentence(composed),
+                    ["restKey"] = pose.Key, ["restNote"] = pose.Note,
                 };
             }
             catch (Exception e)
@@ -231,7 +245,7 @@ public partial class PeopleLab
             var held = spec;
             list.Add(Fig(id, "held", KitCatalog.Planoman, views: HeldFigViews) with
             {
-                Set = SliceHeld, HeldSpec = spec, HeldPath = HeldPathMode.Composed, Record = record,
+                Set = SliceHeld, HeldSpec = spec, HeldPath = HeldPathMode.Composed, Record = record, Pose = pose,
                 // The item the fp42 view frames: the figure's OWN held entry, composed again from its spec on the same
                 // context, so the picture is of exactly the item the look carries.
                 Item = () => HeldNodeOf(ComposeSpec(HeldGrammar.KeyOf(HeldLookOf(held, ctx), false), ctx.Weapons, ctx), ctx, v: true, out _),
@@ -252,6 +266,9 @@ public partial class PeopleLab
         public string? Time { get; init; }
         public float Fraction { get; init; } = NoonFraction;
         public IReadOnlyList<string>? Views { get; init; }
+        /// <summary>CT-3: the first-person rest its fp42 view holds it at (the item's own pose class, or its class's).
+        /// Null: the set's view, which says "none".</summary>
+        public Fp42Pose? Pose { get; init; }
     }
 
     // The time-of-day strip (review-2 note N25, RV4R2-69; widened to all five by request IT8d-4): the T4 item at every
@@ -268,15 +285,21 @@ public partial class PeopleLab
     private static (string Name, float Fraction)[] SliceTimes => GearTimes;
     private static readonly string[] SliceTimeViews = { "eye8", "game14" };
 
-    /// <summary>The stage's broadside cameras (see the file header). fp42 is the figure machinery's own (F1b).</summary>
+    /// <summary>The stage's broadside cameras (see the file header). fp42 is the figure machinery's own (F1b).
+    /// <para>CT-8: <c>near_tq</c>, the catalogue's own three-quarter row (CatalogViews: the examination sheet's "tq"
+    /// angle as the item's twist), so every class, including the ones no shipped item composes to (kite, tower, turret),
+    /// is checked off the frame at near and near_tq, and an item turned to its face is seen turning off it. Added after
+    /// near; no other rung's camera, distance or placement moves (each rung's run distance is fitted on its own).</para></summary>
     private List<View> SliceViews()
     {
         var eye = VerticalFov(EyeFovH);
+        var tq = ExamineSides.First(s => s.Name == "tq").Yaw;
         return new List<View>
         {
             new("near", 0f, 0f, eye, SliceNearDist, true),
+            new("near_tq", tq, 0f, eye, SliceNearDist, true) { ItemTwist = tq },
             new("eye8", 0f, 0f, eye, 8f, true),
-            Fp42().View,
+            Fp42(),
             new("game14", 20f, -18.3f, 72f, 14f, false),
             new("eye14", 0f, 0f, eye, 14f, true),
         };
@@ -296,12 +319,13 @@ public partial class PeopleLab
         var file = parts.FileOf(row.Chassis)!;
         var material = cls == SliceDefaultClass ? SliceSteel : ReferenceMaterialOf(cls, ctx, notes);
         var span = HeldGrammar.GripSpanOf("default", row.Hands);
+        var pose = ClassPoseOf(cls, ctx);
         var rows = new List<SliceRow>();
         foreach (var form in file.Forms.Where(f => f.Class == cls && !f.Latent))
             foreach (var style in SliceStyles.Where(s => s < row.Styles))
                 for (var tier = GearGrammar.MinTier; tier <= GearGrammar.MaxTier; tier++)
                     rows.Add(new SliceRow($"strip.{cls}.{form.Id}.s{style}.t{tier}", "strip",
-                                          new HeldKey(cls, form.Id, span, tier, "", "", material, style, false), w, 0));
+                                          new HeldKey(cls, form.Id, span, tier, "", "", material, style, false), w, 0) { Pose = pose });
         // O37: each signature candidate as the T4 winner. Candidate 1 is the shipped catalog's own T4; candidate k > 1 is
         // the class row's candidate list rotated so k is first, parsed through the real catalog parser (the data's own
         // candidates, never authored here). One candidate only: the second is said missing, with the data request to add it.
@@ -315,18 +339,18 @@ public partial class PeopleLab
             }
             var cat = k == 0 ? w : CatalogWithCandidate(w, cls, k);
             rows.Add(new SliceRow($"o37.{cls}.{row.Standard}.c{k + 1}", "o37",
-                                  new HeldKey(cls, row.Standard, span, GearGrammar.MaxTier, "", "", material, 0, false), cat, k + 1));
+                                  new HeldKey(cls, row.Standard, span, GearGrammar.MaxTier, "", "", material, 0, false), cat, k + 1) { Pose = pose });
         }
         foreach (var sign in SliceSigns)
             for (var tier = GearGrammar.MinTier; tier <= GearGrammar.MaxTier; tier++)
                 rows.Add(new SliceRow($"sign.{cls}.{row.Standard}.{sign}.t{tier}", "sign",
-                                      new HeldKey(cls, row.Standard, span, tier, "", sign, material, 0, false), w, 0));
+                                      new HeldKey(cls, row.Standard, span, tier, "", sign, material, 0, false), w, 0) { Pose = pose });
         // N25: the T4 standard form at style 0, the item the tier strip ends on, at each hour (the same key, so the three
         // pictures differ only by the light).
         foreach (var (time, fraction) in SliceTimes)
             rows.Add(new SliceRow($"tod.{cls}.{row.Standard}.t{GearGrammar.MaxTier}.{time}", "tod",
                                   new HeldKey(cls, row.Standard, span, GearGrammar.MaxTier, "", "", material, 0, false), w, 0)
-            { Time = time, Fraction = fraction, Views = SliceTimeViews });
+            { Time = time, Fraction = fraction, Views = SliceTimeViews, Pose = pose });
         if (_sliceClass is null)
             foreach (var rep in SliceRepresentatives)
             {
@@ -336,9 +360,11 @@ public partial class PeopleLab
                     continue;
                 }
                 var m = ReferenceMaterialOf(rep, ctx, notes);
+                var repPose = ClassPoseOf(rep, ctx);
                 foreach (var tier in new[] { GearGrammar.MinTier, GearGrammar.MaxTier })
                     rows.Add(new SliceRow($"rep.{rep}.{r.Standard}.t{tier}", "rep",
-                                          new HeldKey(rep, r.Standard, HeldGrammar.GripSpanOf("default", r.Hands), tier, "", "", m, 0, false), w, 0));
+                                          new HeldKey(rep, r.Standard, HeldGrammar.GripSpanOf("default", r.Hands), tier, "", "", m, 0, false), w, 0)
+                    { Pose = repPose });
             }
         return rows;
     }
@@ -347,16 +373,35 @@ public partial class PeopleLab
     /// headless probe's rule, so the two read one material per class).</summary>
     private string ReferenceMaterialOf(string cls, LookContext ctx, JsonArray notes)
     {
+        if (ReferenceHeldOf(cls, ctx) is { } h) return h.Material;
+        notes.Add((JsonNode?)$"class {cls}: no shipped item composes to it, so its rows are drawn in iron");
+        return "iron";
+    }
+
+    /// <summary>The composed held look of a class's lowest-tier shipped item (ReferenceMaterialOf's rule), or null when
+    /// no shipped item composes to the class.</summary>
+    private HeldLook? ReferenceHeldOf(string cls, LookContext ctx)
+    {
         var db = HeldItems();
         foreach (var item in db.Items.Keys.Select(db.CreateEquipmentFromId).OfType<EquipmentItem>().OrderBy(i => i.Tier))
         {
             var hand = item.Slot == "offHand" ? "off" : item.Slot == "mainHand" ? "main" : item.ItemType == "tool" ? "tool" : null;
             if (hand is null) continue;
-            if (WeaponModelLook.For(item, hand, true, ctx).Held is { Grammar: > 0 } h && h.Family == cls) return h.Material;
+            if (WeaponModelLook.For(item, hand, true, ctx).Held is { Grammar: > 0 } h && h.Family == cls) return h;
         }
-        notes.Add((JsonNode?)$"class {cls}: no shipped item composes to it, so its rows are drawn in iron");
-        return "iron";
+        return null;
     }
+
+    /// <summary>
+    /// CT-3: the first-person rest a class's KEYS are held at (a slice strip has no item behind it): the pose class and
+    /// hand side of the class's reference item (its lowest-tier shipped item, the same item ReferenceMaterialOf reads,
+    /// so a strip of sickles is held as the shipped sickle is: toolSwing, tool.rest), else the class word itself on the
+    /// class row's own attach side (a kite or a tower: no shipped item). Read from the data, never from a class list.
+    /// </summary>
+    private Fp42Pose ClassPoseOf(string cls, LookContext ctx)
+        => ReferenceHeldOf(cls, ctx) is { } h
+            ? Fp42PoseOf(h.PoseClass, h.AttachLeft, h.Family)
+            : Fp42PoseOf(cls, ctx.Weapons.Parts?.ClassOf(cls)?.Attach == "off", cls);
 
     /// <summary>
     /// The catalog with <paramref name="cls"/>'s signature candidates rotated so candidate <paramref name="k"/> (0-based)
@@ -400,9 +445,13 @@ public partial class PeopleLab
             return errors;
         }
         var views = SliceViews();
+        var runDist = SliceRunDist(rows, ctx, views);
         var rec = new JsonObject
         {
             ["set"] = SliceHeld, ["class"] = _sliceClass ?? SliceDefaultClass, ["px"] = Px, ["itemPxW"] = ItemPxW,
+            // CT-3: each broadside rung's distance for this whole run (FitDist over every row), so every strip of the
+            // class stays registered by its grip at one scale; a rung the items already fit keeps its own distance.
+            ["runDist"] = new JsonObject(runDist.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)Num(kv.Value)))),
             ["gripLead"] = SliceGripLead, ["eyeHeight"] = EyeHeight, ["grammar"] = ctx.Weapons.GrammarVersion,
             ["views"] = ViewsJson(views), ["notes"] = notes,
             // The class row's distance word (D135): the sheet gates the bracket of an `outline` class and flags a `thin` one.
@@ -457,7 +506,7 @@ public partial class PeopleLab
                 var shots = new JsonArray();
                 var proj = new JsonObject();
                 var rowViews = row.Views is { } names ? views.Where(v => names.Contains(v.Name)).ToList() : views;
-                await CaptureSliceItem(row, spec, ctx, rowViews, Path.Combine(dir, row.Id), shots, proj, rowErrors, r);
+                await CaptureSliceItem(row, spec, ctx, rowViews, Path.Combine(dir, row.Id), shots, proj, rowErrors, r, runDist: runDist);
                 r["shots"] = shots;
                 r["proj"] = proj;
                 builder ??= (string?)r["builder"];
@@ -476,6 +525,64 @@ public partial class PeopleLab
         return errors;
     }
 
+    /// <summary>
+    /// CT-3: one distance per broadside rung for a whole slice run: the farthest FitDist any of its rows needs, from each
+    /// row's own LOD0 positions (built here once more, without an upload). One distance for the run, not one per item,
+    /// because the strips are registered by the GRIP at one scale (the file header: two tiers' masks overlay with no
+    /// alignment guess, and the area checks compare their pixels); the catalogue, whose items are each read alone, fits
+    /// per item instead. A row that does not compose is skipped here (the stage reports it).
+    /// </summary>
+    private Dictionary<string, float> SliceRunDist(List<SliceRow> rows, LookContext ctx, List<View> views)
+    {
+        var dist = views.Where(v => !v.Item).ToDictionary(v => v.Name, v => v.Dist);
+        foreach (var row in rows)
+        {
+            Vector3[] points;
+            try { points = HeldPointsOf(ComposeSpec(row.Key, row.Weapons, ctx), ctx); }
+            catch (Exception) { continue; }
+            foreach (var v in views.Where(v => !v.Item && (row.Views is null || row.Views.Contains(v.Name))))
+                dist[v.Name] = MathF.Max(dist[v.Name], FitDist(v, points));
+        }
+        return dist;
+    }
+
+    /// <summary>The item's LOD0 positions in its own frame (grip at the origin, +X along it), from the builder
+    /// HeldNodeOf would use, with nothing uploaded: the stand-in's while HeldBuilder is still WE0's stub.</summary>
+    private Vector3[] HeldPointsOf(HeldSpec spec, LookContext ctx)
+    {
+        if (_heldBuilderReal != false)
+        {
+            try { return HeldBuilder.Build(spec, ctx.Weapons, ctx.Details!, _cfg, _par).Lod0.Core.Positions; }
+            catch (NotImplementedException e) when (e.Message.Contains("WE2a", StringComparison.Ordinal)) { }
+        }
+        return StandInHeld(spec, ctx, new List<string>()).Positions;
+    }
+
+    /// <summary>
+    /// CT-3: the distance a broadside rung <paramref name="v"/> needs so that every one of the item's
+    /// <paramref name="points"/> (its own frame) lies within <see cref="SliceFill"/> of the square frame's half-width and
+    /// half-height, never nearer than the rung's own distance. Closed form, no search: the camera's axes for a view do
+    /// not depend on its distance (Aim moves the camera along one ray), so PlaceSliceItem's placement is fixed relative
+    /// to the look point, and a point at lateral offset u and depth z toward the camera (both from the look point) is
+    /// inside when |u| &lt;= tan(fov/2) x fill x (d - z), that is d &gt;= |u| / (tan(fov/2) x fill) + z. The item views
+    /// (fp42) are never fitted: they are first person's own frame.
+    /// </summary>
+    private float FitDist(View v, IReadOnlyList<Vector3> points)
+    {
+        if (v.Item || points.Count == 0) return v.Dist;
+        // PlaceSliceItem's own placement, from the one helper both read (review rv-S2.CT-3 #3).
+        var (basis, grip, look, right, up, back) = BroadsidePlacement(v, points);
+        var t = MathF.Tan(Mathf.DegToRad(v.Fov) * 0.5f) * SliceFill;
+        var need = v.Dist;
+        foreach (var p in points)
+        {
+            var q = grip + basis * p - look;
+            var lateral = MathF.Max(MathF.Abs(q.Dot(right)), MathF.Abs(q.Dot(up)));
+            need = MathF.Max(need, lateral / t + q.Dot(back));
+        }
+        return need;
+    }
+
     private static void WriteSliceRecord(string dir, JsonObject rec)
         => File.WriteAllText(Path.Combine(dir, "stage.json"), rec.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
 
@@ -485,11 +592,17 @@ public partial class PeopleLab
     /// material against the black, linear environment), each view's projection recorded.
     /// <paramref name="plainBackground"/> (CR6, default false: every slice-held caller keeps its own look unchanged):
     /// true draws the colour pass's backdrop plain (SetPlainBackdrop) instead of the live gameplay sky/ground,
-    /// for the catalog's held half (CatalogHeldStage); the mask pass is unaffected either way.
+    /// for the catalog's held half (CatalogHeldStage); the mask pass is unaffected either way. CT-1: the plain
+    /// backdrop is a copy of the game's own environment with only the background changed (ColourBackdropEnv), so
+    /// the item is lit, reflected and tone-mapped exactly as the game draws it.
+    /// <para>CT-3: <paramref name="runDist"/> (slice-held: SliceRunDist) gives each broadside rung its run's distance;
+    /// null (the catalogue) fits each rung to this item alone (FitDist on its LOD0). Each rung's record keeps its own
+    /// distance as <c>rungDist</c> beside the one drawn at. The item view (fp42) is held at the row's own
+    /// <see cref="SliceRow.Pose"/>, named in the record.</para>
     /// </summary>
     private async Task CaptureSliceItem(SliceRow row, HeldSpec spec, LookContext ctx, List<View> views, string dir,
                                         JsonArray shots, JsonObject proj, JsonArray errors, JsonObject r,
-                                        bool plainBackground = false)
+                                        bool plainBackground = false, IReadOnlyDictionary<string, float>? runDist = null)
     {
         Directory.CreateDirectory(dir);
         string P(string name) => Path.Combine(dir, name + ".png");
@@ -500,6 +613,20 @@ public partial class PeopleLab
         foreach (var n in how.Notices) Line(errors, n);
         var length = how.Length;
         r["length"] = Num(length);
+        var rungDist = views.ToDictionary(v => v.Name, v => v.Dist);
+        // CT-8: which face the broadside rungs show, from the item's own LOD0 (BroadsideFaceOf), so a text gate can hold
+        // every bow and board row to "across its grip" and every other row to the first rule without opening a picture.
+        r["broadside"] = BroadsideFaceOf(how.Points).Name;
+        views = views.Select(v => v.Item
+                ? (row.Pose is { } p ? Fp42View(p) : v)
+                : v with { Dist = runDist is not null && runDist.TryGetValue(v.Name, out var d) ? d : FitDist(v, how.Points) })
+            .ToList();
+        var fpPose = views.FirstOrDefault(v => v.Item)?.Pose;
+        if (fpPose is not null)
+        {
+            r["restKey"] = fpPose.Key;
+            r["restNote"] = fpPose.Note;
+        }
         _stage.AddChild(lod0);
         _stage.AddChild(vNode);
         var nodes = new[] { lod0, vNode };
@@ -529,7 +656,7 @@ public partial class PeopleLab
                     _vp!.Size = v.Item ? new Vector2I(ItemPxW, Px) : new Vector2I(Px, Px);
                     foreach (var n in nodes) n.Visible = n == NodeFor(v);
                     var node = NodeFor(v);
-                    var (grip, axis) = PlaceSliceItem(node, v);
+                    var (grip, axis) = PlaceSliceItem(node, v, how.Points);
                     var tip = grip + axis * length;
                     if (!mask)
                     {
@@ -541,6 +668,10 @@ public partial class PeopleLab
                             ["pxPerTile"] = Num(_vp.Size.Y / (2.0 * dist * Math.Tan(Mathf.DegToRad(v.Fov) * 0.5))),
                             ["grip"] = Px2(_cam.UnprojectPosition(grip)), ["tip"] = Px2(_cam.UnprojectPosition(tip)),
                         };
+                        var pj = (JsonObject)proj[v.Name]!;
+                        if (!v.Item) pj["rungDist"] = Num(rungDist[v.Name]);
+                        // fp42: framing targets 1 and 1b and the pose's own key (ProjectItem, the figure path's same read).
+                        else foreach (var (k, n) in ProjectItem(row.Id, v).Where(kv => kv.Key is not ("frame" or "grip")).ToList()) pj[k] = n?.DeepClone();
                         await Shot(P(v.Name));
                         shots.Add((JsonNode?)v.Name);
                         if (row.Time is not null) r["light"] = LightsNow();
@@ -551,6 +682,29 @@ public partial class PeopleLab
                         shots.Add((JsonNode?)("mask_" + v.Name));
                         var edges = EdgesTouched(img);
                         if (proj[v.Name] is JsonObject pv) pv["edges"] = new JsonArray(edges.Select(e => (JsonNode?)e).ToArray());
+                        // CT-3-2 (NOTES N-S2-50): an off-hand rest (offhand.<family>) is judged by spec 6.4 target 5 - the
+                        // lower-left quadrant and the family's coverage cap - instead of the grip-inside rule below.
+                        if (v.Item && (v.Pose ?? Fp42().Pose!) is { OffHand: true } offPose)
+                        {
+                            var t5 = Target5(img, offPose, out var t5Pass);
+                            if (proj[v.Name] is JsonObject p5) p5["target5"] = t5;
+                            if (t5Pass)
+                                Line((JsonArray)(r["firstPersonNotes"] ??= new JsonArray()),
+                                     $"fp42: the off hand ({offPose.Key}) passes spec 6.4 target 5: coverage {(double)t5["coverage"]!:0.0000}, cap {t5["cap"]!.ToJsonString()}, all in the lower-left quadrant");
+                            else
+                            {
+                                // Spec 6.4 classes target 5 as a FLAG WITH A PICTURE, never as blocking ("Blocking ... 1, 1b, 2,
+                                // 3, 7, 8, 9, 10 and 12. Flags with pictures: 4, 5, 6 and 11"; FPV-10: target 5 "stays a flag;
+                                // W4e tunes against it on the shipped config"), and the figure path (CaptureItemViews) already
+                                // warns on the same miss. So a miss goes to the row's fp42Flags, naming its picture and the
+                                // viewmodel.json row W4e tunes, and to the run's warnings - never to errors. The family's cap
+                                // and the quadrant are unchanged; only the class is the spec's own (review rv-S2.CT-3 #1).
+                                Line((JsonArray)(r["fp42Flags"] ??= new JsonArray()),
+                                     $"FLAG (spec 6.4 target 5; W4e tunes viewmodel.json {offPose.Key}): the off-hand item misses it: {t5.ToJsonString()}; picture {P(v.Name)}");
+                                Warn($"[peoplelab] {row.Id}: fp42's off-hand item ({offPose.Key}) misses spec 6.4 target 5 (a flag): {t5.ToJsonString()}");
+                            }
+                            continue;
+                        }
                         if (edges.Count == 0) continue;
                         // First person's rest frame shows the business end and the guard above the fist; the grip and
                         // pommel run on under the fist and out of the frame, which is what first person draws (spec
@@ -562,9 +716,49 @@ public partial class PeopleLab
                             var s = _cam.UnprojectPosition(p);
                             return s.X >= 0 && s.Y >= 0 && s.X < _vp.Size.X && s.Y < _vp.Size.Y;
                         }
+                        // CT-3 (spec 6.4 target 2): an UPRIGHT hold (Fp42Pose.Upright: sword_2h, hammer_2h, staff at their own
+                        // rests) carries its tip up past the top of first person's screen, and the game shows exactly that,
+                        // so for it a tip leaving through the top edge alone is the hold, not a cut; the grip must stay in.
+                        var upright = v.Item && (v.Pose ?? Fp42().Pose!).Upright && FrameExit(tip) == "top";
                         if (v.Item && Inside(grip) && Inside(tip))
+                        {
+                            // Which part crosses each edge (wording only, the rule is unchanged; review rv-S2.CT-3 #6: the
+                            // bows' note once called the upper limb "the grip"). Read from the item's own built geometry
+                            // (how.Points, its frame, +X along the grip): an item whose span across its grip (Y or Z) is
+                            // over twice its length along it (a bow: limbs above and below a riser only a hand deep; no
+                            // blade, haft or tool head comes near that) touches the frame with that span, not with its
+                            // grip, and off the top that is spec 6.4
+                            // target 2's named allowance (the bow's upper limb). Otherwise toButt points on screen from the
+                            // tip toward the butt: an edge on its side (its component toward that edge over a quarter of
+                            // its length) is the grip running on under the fist (spec 5.14.4), any other the far end.
+                            var toButt = _cam.UnprojectPosition(grip) - _cam.UnprojectPosition(tip);
+                            var spanWide = SpansAcrossGrip(how.Points);
+                            var notes = (JsonArray)(r["firstPersonNotes"] ??= new JsonArray());
+                            if (spanWide)
+                            {
+                                if (edges.Contains("top"))
+                                    Line(notes, "fp42: the item's span across its grip (a bow's upper limb) runs on past the top edge (spec 6.4 target 2 allows the bow's upper limb off the top)");
+                                if (edges.Any(e => e != "top"))
+                                    Line(notes, $"fp42: the item's span across its grip (a bow's lower limb) runs on under the fist past the {string.Join(", ", edges.Where(e => e != "top"))} edge (first person hides it, spec 5.14.4)");
+                            }
+                            else
+                            {
+                                var quarter = toButt.Length() * 0.25f;
+                                bool GripSide(string e) => e switch
+                                {
+                                    "left" => -toButt.X > quarter, "right" => toButt.X > quarter, "top" => -toButt.Y > quarter, _ => toButt.Y > quarter,
+                                };
+                                var gripEdges = edges.Where(GripSide).ToList();
+                                var farEdges = edges.Where(e => !GripSide(e)).ToList();
+                                if (gripEdges.Count > 0)
+                                    Line(notes, $"fp42: the grip runs on under the fist past the {string.Join(", ", gripEdges)} edge (first person hides it, spec 5.14.4)");
+                                if (farEdges.Count > 0)
+                                    Line(notes, $"fp42: the far end (past the tip point) touches the {string.Join(", ", farEdges)} edge; the tip and grip points are inside");
+                            }
+                        }
+                        else if (v.Item && Inside(grip) && upright)
                             Line((JsonArray)(r["firstPersonNotes"] ??= new JsonArray()),
-                                 $"fp42: the grip runs on under the fist past the {string.Join(", ", edges)} edge (first person hides it, spec 5.14.4)");
+                                 $"fp42: an upright hold ({(v.Pose ?? Fp42().Pose!).Key}): the tip runs on past the top edge (spec 6.4 target 2 allows it); edges {string.Join(", ", edges)}");
                         else
                             Line(errors, $"{v.Name}: the item runs off the frame at the {string.Join(", ", edges)} edge(s); part of it cannot be examined");
                     }
@@ -586,12 +780,16 @@ public partial class PeopleLab
     }
 
     /// <summary>
-    /// Places the camera for <paramref name="v"/> and the item broadside to it: the item's +X along the screen's right, its
-    /// +Z (the blade's width, the guard's span: the composed items' frame) along the screen's up, so its flat (the item's
-    /// Y) faces the lens, with the GRIP <see cref="SliceGripLead"/> left of the look point. fp42 places it at first person's
-    /// rest anchor instead (F1b's Fp42Item: the rest pitch and yaw). Returns the grip's world point and the item's +X.
+    /// Places the camera for <paramref name="v"/> and the item broadside to it, showing the face
+    /// <see cref="BroadsideFaceOf"/> reads from the item's own built <paramref name="points"/>: a blade-like item with its
+    /// +X along the screen's right, its +Z (the blade's width, the guard's span: the composed items' frame) along the
+    /// screen's up, so its flat (the item's Y) faces the lens, with the GRIP <see cref="SliceGripLead"/> left of the look
+    /// point; an item whose span runs ACROSS its grip (a bow's limbs, a shield's board) turned a quarter so its thinnest
+    /// axis faces the lens, its grip on the look point. fp42 places it at first person's rest anchor instead (F1b's
+    /// Fp42Item: the rest pitch and yaw). Returns the grip's world point and the record's grip-to-tip axis: the item's
+    /// +X for fp42, the screen's right for every broadside item (see the return below).
     /// </summary>
-    private (Vector3 Grip, Vector3 Axis) PlaceSliceItem(Node3D node, View v)
+    private (Vector3 Grip, Vector3 Axis) PlaceSliceItem(Node3D node, View v, IReadOnlyList<Vector3> points)
     {
         if (v.Item)
         {
@@ -600,6 +798,26 @@ public partial class PeopleLab
             AimItem(v);
             return (t.Origin, t.Basis.X.Normalized());
         }
+        var (basis, grip, _, right, _, _) = BroadsidePlacement(v, points);
+        node.GlobalTransform = new Transform3D(basis, grip);
+        // Every broadside item returns the SCREEN'S RIGHT, exactly as before CT-8, face-turned or not (review rv-S2.CT-8
+        // #1). The record's grip and tip pixels are the frame people_sheet_weapons._frame measures in (the bulk row,
+        // turns, tip angle, film, glimmer and the area T4/T1 all hang off the grip-to-tip axis), so that axis must lie in
+        // the image plane. A board's own +X is its LENS axis once it is turned to its face, and its grip sits on the look
+        // point, so its tip pixel would land on its grip pixel and every one of those readings would go n/a while the run
+        // still exits 0. The screen's right is the item's +X for a blade-like item at every rung but near_tq (whose record
+        // has always read it so) and for a bow at every rung but near_tq too (its role swap keeps X right).
+        return (grip, right);
+    }
+
+    /// <summary>
+    /// The broadside rungs' one placement (aims the camera for <paramref name="v"/>): the item's basis, its grip's world
+    /// point, the look point and the camera's right, up and back. PlaceSliceItem draws from it and FitDist fits to it, so
+    /// the two can never drift apart (review rv-S2.CT-3 #3: FitDist once re-derived the same math, kept in step by a
+    /// comment). The distance does not change the axes (Aim moves the camera along one ray), which FitDist relies on.
+    /// </summary>
+    private (Basis Basis, Vector3 Grip, Vector3 Look, Vector3 Right, Vector3 Up, Vector3 Back) BroadsidePlacement(View v, IReadOnlyList<Vector3> points)
+    {
         var target = new Vector3(0f, EyeHeight, 0f);
         Aim(target, v);
         var cb = _cam.GlobalTransform.Basis;
@@ -612,16 +830,114 @@ public partial class PeopleLab
         // item to a three-quarter angle -- it always re-faces the camera. The extra rotation around the camera's
         // own up axis is the one thing that actually turns the object; 0 for every view but CatalogViews' new
         // "near_tq" row, so "near", "eye8" and "game14" place exactly as they did before this row.
-        var basis = new Basis(right, -back, up).Rotated(up, Mathf.DegToRad(v.ItemTwist));
+        // CT-8: the face turn (BroadsideFaceOf) is applied in the item's own frame, first, so the twist above still turns
+        // the placed item about the camera's up; a blade-like item's turn is the identity, so its basis is the one it
+        // had before CT-8 to the bit.
+        var face = BroadsideFaceOf(points);
+        var basis = new Basis(right, -back, up).Rotated(up, Mathf.DegToRad(v.ItemTwist)) * face.Turn;
         var look = v.Eye ? new Vector3(0f, v.EyeY, 0f) : target;
-        var grip = look - right * SliceGripLead;
-        node.GlobalTransform = new Transform3D(basis, grip);
-        return (grip, right);
+        // The grip lead centres a LENGTH that runs one way from the grip (a sword's 1 tile to its right); an item whose
+        // span runs across its grip (both ways from it: a bow's limbs, a shield's board) is already centred on its grip.
+        return (basis, look - right * (face.Across ? 0f : SliceGripLead), look, right, up, back);
+    }
+
+    /// <summary>
+    /// CT-8 (audit Stage 2, ledger S2-O01 and S2-O05): which side of a held item the broadside rungs show, read from the
+    /// item's OWN built geometry in its own frame (grip at the origin, +X along the grip), never from an item id, a class
+    /// or a chassis name, so a new chassis that lies across its grip is shown by its face with no edit here.
+    /// <para>WHY. The rig's first rule (X right, Z up, Y to the lens) assumes the composed items' frame of a blade: the
+    /// length along +X, the flat in XZ. A bow's limbs and a shield's board lie ACROSS the grip instead (the probe,
+    /// checkpoints/people/S2.CT-8/1/probe_extents.log: a bow spans 1.2-1.6 tiles in Y, curves 0.08-0.14 in X and is 0.05
+    /// deep in Z; a board spans 0.55-0.73 in Y and Z and is 0.07-0.10 deep in X), so the first rule drew a bow as a short
+    /// cylinder and a shield as its rim, and every area and outline number on them measured thickness.</para>
+    /// <para>THE RULE. (1) An item spans across its grip when <see cref="SpansAcrossGrip"/> holds (the read fp42's notes
+    /// already make: its span in Y or Z over twice its length in X; measured by BroadsideFaceTests on every composed item,
+    /// T1-T4: a bow 9.9-14.1x, a board 7.5-7.8x, every blade, haft, pole, tool head, the turret, the flask and every
+    /// station 1.3x or under). Any other item keeps the first rule exactly (its turn is the
+    /// identity). (2) A spanning item's THINNEST axis faces the lens, by ONE role swap with Y (the first rule's lens axis):
+    /// that axis takes the lens and Y takes its old place, so the third axis keeps its first-rule role (a bow keeps X
+    /// right, its limbs come up and show their curve; a board keeps Z up, its face comes round to the lens). A spanning
+    /// item whose thinnest axis is already Y keeps the first rule's turn. (3) The lens sees the side the item stands PROUD
+    /// on along that axis (its bounds' centre off the grip by over <see cref="ProudShare"/> of its depth: a shield's boss
+    /// and face, never its back planks), and the moved Y's sign keeps the turn a rotation (det +1, never a mirror); an
+    /// item level about its grip along it (a bow) keeps Y positive (the upper nock up) and the lens side follows from the
+    /// rotation. (4) A spanning item's grip sits on the look point (BroadsidePlacement): its span runs both ways from
+    /// the grip.</para>
+    /// </summary>
+    private static BroadsideFace BroadsideFaceOf(IReadOnlyList<Vector3> points)
+    {
+        if (!SpansAcrossGrip(points)) return BroadsideFace.Blade;
+        var lo = new[] { points.Min(p => p.X), points.Min(p => p.Y), points.Min(p => p.Z) };
+        var hi = new[] { points.Max(p => p.X), points.Max(p => p.Y), points.Max(p => p.Z) };
+        var ext = new[] { hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2] };
+        // The thinnest axis; a tie keeps the lower axis (X before Y before Z), so the choice is the same on every run.
+        var c = Enumerable.Range(0, 3).OrderBy(i => ext[i]).ThenBy(i => i).First();
+        const int lensAxis = 1;
+        if (c == lensAxis)
+            return BroadsideFace.Blade with { Across = true, Name = "across its grip, its thinnest axis Y already to the lens (the first rule's turn)" };
+        // The first rule's role of each item axis, in the first rule's own frame (screen right, away from the lens,
+        // screen up): X right, Y away from the lens, Z up. The swap gives c the lens role and Y c's old role.
+        static Vector3 Role(int axis) => axis switch { 0 => new Vector3(1f, 0f, 0f), 1 => new Vector3(0f, 1f, 0f), _ => new Vector3(0f, 0f, 1f) };
+        var cols = new[] { Role(0), Role(1), Role(2) };
+        cols[lensAxis] = Role(c);
+        cols[c] = Role(lensAxis);
+        // Toward the lens is -Y in that frame (its +Y is -back: away from the camera).
+        var proud = (lo[c] + hi[c]) * 0.5f;
+        var proudSide = MathF.Abs(proud) > ProudShare * ext[c] ? MathF.Sign(proud) : 0;
+        if (proudSide != 0) cols[c] = new Vector3(0f, -proudSide, 0f);
+        if (new Basis(cols[0], cols[1], cols[2]).Determinant() < 0f)
+        {
+            if (proudSide != 0) cols[lensAxis] = -cols[lensAxis];
+            else cols[c] = -cols[c];
+        }
+        // The record's words: which item axis, with its sign, shows on each screen axis.
+        string Shows(Vector3 screen)
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                var d = cols[i].Dot(screen);
+                if (MathF.Abs(d) > 0.5f) return (d > 0f ? "+" : "-") + "XYZ"[i];
+            }
+            return "?";
+        }
+        var name = $"across its grip: {Shows(new Vector3(1f, 0f, 0f))} right, {Shows(new Vector3(0f, 0f, 1f))} up, {Shows(new Vector3(0f, -1f, 0f))} toward the lens"
+                   + (proudSide != 0 ? " (the side it stands proud on)" : " (level about its grip)");
+        return new BroadsideFace(new Basis(cols[0], cols[1], cols[2]), true, name);
+    }
+
+    /// <summary>CT-8: the share of an item's depth its bounds' centre must sit off the grip, along the axis that faces
+    /// the lens, for that side to count as the side it stands proud on (a buckler's sits 22% off, a bow's 0). Fixed
+    /// before any measurement.</summary>
+    private const float ProudShare = 0.05f;
+
+    /// <summary>
+    /// CT-8: an item spans across its grip when its span in Y or Z (across the grip) is over twice its length in X (along
+    /// it): a bow's limbs above and below a riser only a hand deep, a shield's board; no blade, haft, pole or tool head
+    /// comes near that. The one read: fp42's notes (CaptureSliceItem) and the broadside face (BroadsideFaceOf) both call
+    /// it, so the two can never disagree on which items lie across their grips. False for no points.
+    /// </summary>
+    private static bool SpansAcrossGrip(IReadOnlyList<Vector3> points)
+    {
+        if (points.Count == 0) return false;
+        float Span(Func<Vector3, float> axis) => points.Max(axis) - points.Min(axis);
+        return MathF.Max(Span(q => q.Y), Span(q => q.Z)) > 2f * Span(q => q.X);
+    }
+
+    /// <summary>CT-8: an item's broadside face: the turn applied in its own frame before the rig's placement, whether it
+    /// spans across its grip (its grip then sits on the look point), and the record's words for it.</summary>
+    private sealed record BroadsideFace(Basis Turn, bool Across, string Name)
+    {
+        /// <summary>The first rule: X right, Z up, Y to the lens; the grip led left by SliceGripLead.</summary>
+        public static readonly BroadsideFace Blade = new(Basis.Identity, false, "blade-like: +X right, +Z up, +Y away from the lens (the first rule)");
     }
 
     /// <summary>What a held node was built from: the builder ("HeldBuilder" or the labelled stand-in), its vertex counts,
     /// the item's length along +X (grip to its far end) and the build's notices.</summary>
-    private sealed record HeldBuild(string Builder, int Lod0Verts, int VVerts, float Length, IReadOnlyList<string> Notices);
+    private sealed record HeldBuild(string Builder, int Lod0Verts, int VVerts, float Length, IReadOnlyList<string> Notices)
+    {
+        /// <summary>CT-3: the built LOD's positions in the item's frame (FitDist fits the broadside rungs to them).</summary>
+        public Vector3[] Points { get; init; } = Array.Empty<Vector3>();
+    }
 
     private bool? _heldBuilderReal;
 
@@ -664,7 +980,7 @@ public partial class PeopleLab
                 else notes.Add("the detail path is off on this device: the item is drawn on the lite held material");
                 var node = new Node3D { Name = "heldItem" };
                 node.AddChild(mi);
-                how = new HeldBuild("HeldBuilder", l0, vv, LengthOf(arrays.Core), notes);
+                how = new HeldBuild("HeldBuilder", l0, vv, LengthOf(arrays.Core), notes) { Points = arrays.Core.Positions };
                 return node;
             }
             catch (NotImplementedException e) when (e.Message.Contains("WE2a", StringComparison.Ordinal))
@@ -677,7 +993,7 @@ public partial class PeopleLab
         }
         var standIn = StandInHeld(spec, ctx, notes);
         how = new HeldBuild("stand-in (parts only; HeldBuilder pending, WE2a)", standIn.Positions.Length, standIn.Positions.Length,
-                            LengthOf(standIn), notes);
+                            LengthOf(standIn), notes) { Points = standIn.Positions };
         var smi = new MeshInstance3D
         {
             Name = "heldStandIn", Mesh = PeopleAssets.ToStaticMesh(standIn), MaterialOverride = null,
@@ -815,10 +1131,6 @@ public partial class PeopleLab
 
     private const string CatalogHeld = "catalog-held";
     private const string CatalogViewSet = "catalog";
-    // CR6: a second name for the same rungs, for the two worn slots whose own fitting (below the waist) a first-
-    // person player's eye height crops at "near" -- registered beside CatalogViewSet in RegisterArmorSets, and
-    // picked by CatalogWornFigures per item, never per id (PeopleLab.Armor.cs).
-    private const string CatalogViewSetLow = "catalog-low";
     private const string CatalogOwner = "PeopleLab.Armor.cs + PeopleLab.Weapons.cs (MOD-1)";
 
     private EquipmentDatabase? _catalogueEquipment;
@@ -826,41 +1138,104 @@ public partial class PeopleLab
     /// <summary>
     /// near (slice-held's own 1.6-tile design rung), near_tq, eye8 and game14: the three rungs MOD-1's done-when
     /// names plus CR6's three-quarter row, shared by the worn (PeopleLab.Armor.cs) and held halves of the catalogue
-    /// through the "catalog"/"catalog-low" view sets. Height and turntable distance are unused (as
-    /// PeopleLab.Armor.cs's own ArmorViews cases ignore them too): every row here is a fixed-distance read, never a
-    /// turntable.
-    /// <para>CR6's two fixes: <paramref name="legFraming"/> true (CatalogViewSetLow, the leggings/boots slots) moves
-    /// each Eye view's own <see cref="View.EyeY"/> down to that view's OWN frame's half-height at its distance, so
-    /// the ground always sits inside the frame and the legs are never cropped off its bottom; false (every other
-    /// worn slot, and every held item, which has no legs to crop) keeps the ordinary first-person EyeHeight every
-    /// other eye view in the lab still reads at. <c>near_tq</c> reuses the examination sheet's own three-quarter
-    /// angle (<see cref="ExamineSides"/>' "tq"), so the catalog shows an angle too, not only dead-on front.</para>
+    /// through the "catalog" view set and the worn frame sets (<see cref="CatalogFrames"/>). Height and turntable
+    /// distance are unused by the no-frame rig (as PeopleLab.Armor.cs's own ArmorViews cases ignore them too): every
+    /// row here is a fixed-distance read, never a turntable.
+    /// <para>With no <paramref name="frame"/> (every held item, and the HEAD slot's worn cells) each Eye view reads at
+    /// the ordinary first-person EyeHeight, exactly the four views this rig always drew. CT-6: a worn cell's frame row
+    /// moves each Eye view's own <see cref="View.EyeY"/> to the row's share of the figure's OWN height
+    /// (<paramref name="height"/>, the tallest point the capture draws, the one number the view registry hands a
+    /// factory, so a short Arval and a tall Nerrus are each framed on their own body, never on Planoman's), and a
+    /// jewellery row adds one <c>close</c> eye view (<see cref="CatalogCloseDist"/>, scaled with the height) at the same eye, where a
+    /// ring, an amulet or a bracelet covers enough pixels to be judged. The rungs' distances, lenses and angles never
+    /// move: near is still the 1.6-tile design rung, so a framed boot and an unframed helm read at one scale.
+    /// <c>near_tq</c> reuses the examination sheet's own three-quarter angle (<see cref="ExamineSides"/>' "tq").</para>
     /// </summary>
-    private List<View> CatalogViews(bool legFraming = false)
+    private List<View> CatalogViews(CatalogFrame? frame = null, float height = 0f)
     {
         var eye = VerticalFov(EyeFovH);
         var tq = ExamineSides.First(s => s.Name == "tq").Yaw;
-        float EyeAt(float dist, float fov) => legFraming ? dist * MathF.Tan(Mathf.DegToRad(fov) * 0.5f) : EyeHeight;
-        return new List<View>
+        var eyeY = frame is null ? EyeHeight : frame.EyeShare * height;
+        var views = new List<View>
         {
-            new("near", 0f, 0f, eye, SliceNearDist, true) { EyeY = EyeAt(SliceNearDist, eye) },
+            new("near", 0f, 0f, eye, SliceNearDist, true) { EyeY = eyeY },
             // ItemTwist (CR6): Yaw=tq genuinely orbits the camera for a figure (a worn catalog item); it alone does
             // nothing for a held item (PlaceSliceItem's broadside placement), so ItemTwist carries the SAME angle
             // to the one place that actually turns a standalone item.
-            new("near_tq", tq, 0f, eye, SliceNearDist, true) { EyeY = EyeAt(SliceNearDist, eye), ItemTwist = tq },
-            new("eye8", 0f, 0f, eye, 8f, true) { EyeY = EyeAt(8f, eye) },
+            new("near_tq", tq, 0f, eye, SliceNearDist, true) { EyeY = eyeY, ItemTwist = tq },
+            new("eye8", 0f, 0f, eye, 8f, true) { EyeY = eyeY },
             new("game14", 20f, -18.3f, 72f, 14f, false),
         };
+        if (frame is { Close: true })
+            views.Add(new View(CatalogCloseView, 0f, 0f, eye, CatalogCloseDist * height / CatalogCloseRefHeight, true) { EyeY = eyeY });
+        return views;
     }
+
+    // =================================================================================================================
+    // CT-6 (PLAN_DELTA rev 3 row CT-6; request MG-S2.CT-4-1): THE WORN CATALOGUE'S FRAME RULE. Until CT-6 every worn
+    // cell read through the first-person eye rig (or CR6's lowered twin of it for two slots named in a list), so a boot
+    // ran off the bottom edge at near and near_tq on every people, the chest items' skirts and faulds did the same,
+    // and a ring, an amulet or a bracelet was never legible in any view. Now each worn cell's frame is chosen from its
+    // item's own BODY REGION, read from data, never from an item id:
+    //   * the region is a VISUAL slot (humanoid-kit.json's visualSlots): an armour slot's own one
+    //     (KitCatalog.DefaultSlot: FEET for boots, LEGS for leggings, FOREARMS for gauntlets, TORSO, HEAD), an
+    //     accessory's the slot its subtype's piece is authored on (the kit piece, or gear-layers.json's jewellery
+    //     family on the layered path: NECK, WRIST, FINGER), so a new subtype on a new piece is framed by its piece's
+    //     slot alone;
+    //   * each visual slot is one row below: where the eye sits, as a share of the figure's own height, and whether
+    //     the region is small enough to need the close view. HEAD keeps the first-person rig unchanged (the helm
+    //     already sits at eye height); every other row centres the camera on its region at the same rungs.
+    // Each share is its region's middle on the five peoples' rest poses (sole to ankle for FEET, sole to hip for LEGS,
+    // knuckles to elbow for FOREARMS, mid-thigh to collar for TORSO, whose items hang faulds and skirts below the hip
+    // and pauldrons above the collar: on a Nerrus the two bound it, the layered faulds meeting the bottom edge at
+    // near_tq at 0.62 (capB) and the legacy pauldrons the top edge at 0.55 (capC), so TORSO sits midway; the knuckles,
+    // the wrist and the collar for the three jewellery slots), a fraction of the body's height so it holds on any body
+    // the kit can grow, and it is checked on every capture by the framing gate (PeopleLab.Armor.cs's
+    // CatalogFramingGate: the item's own mask touches no frame edge), never assumed.
+    // =================================================================================================================
+
+    /// <summary>One worn frame row: the visual slot it frames, the view set it registers under, the eye's height as a
+    /// share of the figure's own height, and whether the region takes the close view.</summary>
+    private sealed record CatalogFrame(string VisualSlot, string ViewSet, float EyeShare, bool Close);
+
+    /// <summary>The close view's name and distance (CT-6): 0.70 tiles on a body of the reference height (Planoman's
+    /// 1.70), scaled with the figure's own height, holds the body's whole width (both hands, about 0.2 tiles either side
+    /// of a Planoman's axis at rest) and the error of a share of height inside the frame, so one front view serves a
+    /// right-hand ring and a left-wrist bracelet alike, about 1370 px per tile on a Planoman. Scaled, not fixed: a
+    /// Nerrus's hands sit 0.27 tiles out and its share of height overshoots by its horns, and capA's fixed 0.70 cut a
+    /// Nerrus's ring and bracelet at the frame's edge.</summary>
+    private const string CatalogCloseView = "close";
+    private const float CatalogCloseDist = 0.70f;
+    private const float CatalogCloseRefHeight = 1.70f;
+
+    /// <summary>
+    /// The frame rows, one per visual slot of humanoid-kit.json's visualSlots but HEAD (every word a piece can be
+    /// authored on, so no worn item falls through to a frame nobody chose; a word with no row is refused by name in
+    /// CatalogFrameOf's caller, never framed by a guess). HEAD's cells keep the "catalog" rig.
+    /// </summary>
+    private static readonly IReadOnlyList<CatalogFrame> CatalogFrames = new CatalogFrame[]
+    {
+        new("NECK", "catalog-neck", 0.77f, true),
+        new("SHOULDERS", "catalog-shoulders", 0.78f, false),
+        new("TORSO", "catalog-torso", 0.585f, false),
+        new("BACK", "catalog-back", 0.62f, false),
+        new("UPPER_ARMS", "catalog-upper-arms", 0.66f, false),
+        new("FOREARMS", "catalog-forearms", 0.52f, false),
+        new("HANDS", "catalog-hands", 0.46f, false),
+        new("WRIST", "catalog-wrist", 0.48f, true),
+        new("FINGER", "catalog-finger", 0.44f, true),
+        new("WAIST", "catalog-waist", 0.55f, false),
+        new("HOLSTER", "catalog-holster", 0.55f, false),
+        new("LEGS", "catalog-legs", 0.28f, false),
+        new("FEET", "catalog-feet", 0.07f, false),
+    };
+
+    /// <summary>The visual slot that keeps the first-person "catalog" rig (the helm's own region sits at eye height).</summary>
+    private const string CatalogEyeSlot = "HEAD";
 
     /// <summary>The worn equip slots (IT2's and the provenance golden's own split): every other slot (a weapon, the
     /// shield or a tool) is held.</summary>
     private static bool IsWornSlot(string slot) => slot is "helmet" or "chestplate" or "gauntlets" or "leggings" or "boots" or "accessory";
-
-    /// <summary>CR6: the worn slots whose own fitting sits below the waist, by SLOT, never by item id -- the catalog's
-    /// camera for these (CatalogViewSetLow) reads lower than a first-person player's own eye height, so a leggings or
-    /// boots capture is not cropped at "near" the way the generic worn height crops them.</summary>
-    private static bool IsLegFocusedSlot(string slot) => slot is "leggings" or "boots";
 
     /// <summary>The hand a shipped item is held in (ReferenceMaterialOf's own rule, shared here so the two never
     /// drift): offHand/mainHand name their hand; any other slot (a tool's own slot name: pickaxe, axe, sickle, ...)
@@ -907,8 +1282,22 @@ public partial class PeopleLab
         Directory.CreateDirectory(dir);
         var ctx = HeldCtx();
         var legacy = _ctx!;
+        // CT-3 (the owner, 2026-12-10: "a POV screenshot for tools/weapons would be nice too, because that is how it
+        // actually appears in game too"): the held half adds first person's own frame, each item at its own class's rest
+        // (the row's Pose below). Added here, not in CatalogViews: the worn half's figures share those rungs and have no
+        // item to frame.
         var views = CatalogViews();
-        var rec = new JsonObject { ["set"] = CatalogHeld, ["px"] = Px, ["itemPxW"] = ItemPxW, ["views"] = ViewsJson(views) };
+        views.Add(Fp42());
+        // CT-4 (PLAN_DELTA row CT-4 as amended 2026-12-10; audit ledger S2-001): this stage has drawn the COMPOSED held
+        // path since MOD-1 (HeldCtx: HeldPathMode.Composed; every row through HeldNodeOf, HeldBuilder), and the route and
+        // game-path columns are the only reads made on the legacy context. So the held half of CT-4 is labels only: the
+        // stage and every row say which held path drew them (heldPath) and with which builder (builder: CaptureSliceItem
+        // writes the one HeldNodeOf used; "none" where no mesh was drawn). A legacy default here would empty the
+        // catalogue: every row would read Grammar 0 and be skipped below.
+        var rec = new JsonObject
+        {
+            ["set"] = CatalogHeld, ["px"] = Px, ["itemPxW"] = ItemPxW, ["views"] = ViewsJson(views), ["heldPath"] = ctx.HeldPath.ToString(),
+        };
         var recRows = new JsonObject();
         rec["rows"] = recRows;
         var items = CatalogueItems().Where(i => !IsWornSlot(i.Slot)).ToList();
@@ -920,6 +1309,8 @@ public partial class PeopleLab
             {
                 ["type"] = item.ItemType, ["subtype"] = item.Subtype, ["slot"] = item.Slot, ["tier"] = Num(item.Tier),
                 ["tags"] = new JsonArray(item.Tags.Select(t => (JsonNode?)t).ToArray()),
+                // CT-4: the held path that drew the row, and its builder until CaptureSliceItem names the real one.
+                ["heldPath"] = ctx.HeldPath.ToString(), ["builder"] = "none",
             };
             recRows[item.ItemId] = r;
             var rowErrors = new JsonArray();
@@ -945,7 +1336,8 @@ public partial class PeopleLab
             HeldSpec spec;
             try
             {
-                row = new SliceRow($"catalog.{item.ItemId}", "catalog", HeldGrammar.KeyOf(held, false), ctx.Weapons, 0);
+                row = new SliceRow($"catalog.{item.ItemId}", "catalog", HeldGrammar.KeyOf(held, false), ctx.Weapons, 0)
+                { Pose = Fp42PoseOf(held.PoseClass, held.AttachLeft, held.Family) };
                 spec = ComposeSpec(row.Key, row.Weapons, ctx);
                 r["sentence"] = HeldGrammar.Sentence(spec);
             }
@@ -960,7 +1352,8 @@ public partial class PeopleLab
                 var shots = new JsonArray();
                 var proj = new JsonObject();
                 // CR6: the catalog's own plain backdrop, never the live gameplay sky/ground slice-held's own strips
-                // still draw through (plainBackground defaults false for every other CaptureSliceItem caller).
+                // still draw through (plainBackground defaults false for every other CaptureSliceItem caller). CT-1:
+                // the same game-lit backdrop the worn half uses (ColourBackdropEnv), never the mask pass's black.
                 await CaptureSliceItem(row, spec, ctx, views, Path.Combine(dir, item.ItemId), shots, proj, rowErrors, r,
                                       plainBackground: true);
                 r["shots"] = shots;

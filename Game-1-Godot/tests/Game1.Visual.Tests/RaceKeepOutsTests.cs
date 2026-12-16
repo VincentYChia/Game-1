@@ -283,6 +283,208 @@ public class RaceKeepOutsTests
         Assert.True(red.Count == 0, string.Join("\n", red));
     }
 
+    // ---- CT-7: the keep-out cells on the SHIPPED templates (a report, never a gate) ----------------------------------
+
+    /// <summary>Whether a keep-out cell lies under a coverage: any of its samples (s at a quarter, half and three quarters
+    /// of its span, theta every 15 degrees or less across its arc, both ends just inside) is inside the cells. A cell is
+    /// a rectangle in (s, theta), so a sparse grid of its own interior is the honest reading; its centre alone would miss a
+    /// cut that leaves one corner of a wide cell covered.</summary>
+    private static bool Covered(IReadOnlyList<CoverCell> coverage, CoverCell cell)
+    {
+        var s0 = Math.Max(0, cell.S0);
+        var s1 = Math.Min(1, cell.S1);
+        var th0 = cell.Th0;
+        var th1 = cell.Th1 < cell.Th0 ? cell.Th1 + 360 : cell.Th1;
+        var steps = Math.Max(2, (int)Math.Ceiling((th1 - th0) / 15));
+        foreach (var f in new[] { 0.25, 0.5, 0.75 })
+            for (var k = 0; k <= steps; k++)
+            {
+                var th = th0 + (th1 - th0) * Math.Clamp(k / (double)steps, 0.02, 0.98);
+                if (LayerCoverage.Contains(coverage, cell.Part, s0 + (s1 - s0) * f, LayerBuilder.Wrap(th))) return true;
+            }
+        return false;
+    }
+
+    /// <summary>
+    /// One cell's keep-out report: a line per layered piece the look draws. For each of the people's keep-out rules that
+    /// applies to the piece (its strata), the rule's own cells (AssetField.KeepOutCells, the resolver G1 counts, the call
+    /// the builder's cut and the detail skip both read) on the piece's loft parts, how many of them its composed coverage
+    /// lies over, and how many its coverage still lies over AFTER the cut the game makes for it. A <c>yield</c> rule cuts
+    /// nothing by design (the shell yields round the feature), so its cells stay covered and are counted apart; a
+    /// <c>piece:</c> target is the assembler's keep-out, never a coverage cell.
+    /// <para>THE CUT IS READ FROM THE PIECE'S ROUTE, NEVER RECOMPUTED FOR EVERY KIND (review rv-S2.CT-7, its major finding):
+    /// <see cref="ShippedArmourBench.CutOf"/> says whether the game cuts this piece (the conformal path's LoftShell, the
+    /// paint suit under assembly) by its kinds row. Only then is "after" the trim (LayerKeepOuts.Trim with the kit and the
+    /// people, every rule at once, as LayerBuilder cuts); a piece on a route no builder cuts (a lame stack, a hang, a strap)
+    /// keeps its composed coverage, so its "after" IS its "before", the line says why, and a non-zero count goes on the
+    /// still list like any other. A piece whose coverage lies on no loft part (a head shell on the head blob) is NOT READ
+    /// here (LayerKeepOuts.Trim and this count read loft cells only) and says so, never a "0 covered" it did not measure.</para>
+    /// <para><paramref name="trimFitOff"/> is the negative control's switch only: the rules are still resolved from the
+    /// people's fit, but the trim is handed no fit (the catalog's fits off, LayerKeepOuts.Trim's own null case), so a cut
+    /// piece shows what its coverage would leave over the feature.</para>
+    /// </summary>
+    private static (string Text, int Pieces, int Read, List<string> StillCovered) KeepOutReport(ShippedArmourBench.Cell cell, GearLayersCatalog catalog,
+                                                                                               bool trimFitOff = false)
+    {
+        var sb = new StringBuilder();
+        if (cell.Error is not null)
+        {
+            sb.Append($"[ct7keep] {cell.Label}: not built: {cell.ErrorText}\n");
+            sb.Append(ShippedArmourBench.NoticeLines(cell, "ct7keep"));
+            return (sb.ToString(), 0, 0, []);
+        }
+        var look = cell.Look!;
+        var kit = PeopleShipped.Kit.Value;
+        var cfg = catalog.Config;
+        var fit = catalog.FitsOff ? null : cfg.Fit.GetValueOrDefault(look.Race);
+        var geo = LayerGeometry.Base(kit, look.Race, look.Build, look.Head);
+        var canon = LayerGeometry.Canon(kit, look.Race, look.Build, look.Head);
+        var pieces = look.Pieces.Where(p => p.Source is not null).Select(p => p.Source!.Instance).ToList();
+        sb.Append($"[ct7keep] {cell.Label}: built on {look.Race}.{look.Build}.{look.Head}; {pieces.Count} layered pieces drawn; " +
+                  $"{(fit is null ? "no fit" : $"a fit with {fit.KeepOuts.Count} keep-outs")}; {cell.Notices.Count} chain notices" +
+                  $"{(trimFitOff ? "; NEGATIVE CONTROL: the trim is handed no fit" : "")}\n");
+        sb.Append(ShippedArmourBench.NoticeLines(cell, "ct7keep"));
+        var still = new List<string>();
+        var read = 0;
+        foreach (var a in pieces)
+        {
+            var head = $"[ct7keep]   {cell.Label} {a.PieceId} ({a.Kind}, {a.Stratum})";
+            var loft = a.Cover.Select(c => c.Part).Distinct(StringComparer.Ordinal)
+                        .Where(p => geo.Parts.TryGetValue(p, out var def) && def is LoftDef).OrderBy(p => p, StringComparer.Ordinal).ToList();
+            if (loft.Count == 0)
+            {
+                var parts = a.Cover.Select(c => c.Part).Distinct(StringComparer.Ordinal).OrderBy(p => p, StringComparer.Ordinal).ToList();
+                sb.Append($"{head}: not read: no loft part (its coverage lies on {(parts.Count == 0 ? "no part" : string.Join(", ", parts))}; " +
+                          "the keep-out cut and this count read loft cells only)\n");
+                continue;
+            }
+            read++;
+            if (fit is null || fit.KeepOuts.Count == 0)
+            {
+                sb.Append($"{head}: 0 keep-out cells (the {look.Race} has no keep-out rule)\n");
+                continue;
+            }
+            var rules = fit.KeepOuts.Where(k => k.Strata is not { Count: > 0 } s || s.Contains(a.Stratum, StringComparer.Ordinal)).ToList();
+            var (cut, why) = ShippedArmourBench.CutOf(a, cfg);
+            var before = new Dictionary<string, List<CoverCell>>(StringComparer.Ordinal);
+            var after = new Dictionary<string, List<CoverCell>>(StringComparer.Ordinal);
+            foreach (var part in loft)
+            {
+                before[part] = LayerGeometry.OnPart(geo, a.Cover.Where(c => c.Part == part));
+                after[part] = cut ? LayerKeepOuts.Trim(a, part, before[part], trimFitOff ? null : fit, cfg, geo, canon, [], kit, look.Race) : before[part];
+            }
+            int total = 0, under = 0, left = 0, yielded = 0;
+            var perRule = new List<string>();
+            foreach (var k in rules)
+            {
+                if (k.Of.StartsWith("piece:", StringComparison.Ordinal))
+                {
+                    perRule.Add($"{k.Of} {k.Mode}: a piece target (the assembler's keep-out)");
+                    continue;
+                }
+                var cells = AssetField.KeepOutCells(k.Of, cfg, kit, look.Race, geo, canon, out _).Where(c => before.ContainsKey(c.Part)).ToList();
+                var b = cells.Count(c => Covered(before[c.Part], c));
+                var n = cells.Count(c => Covered(after[c.Part], c));
+                total += cells.Count;
+                under += b;
+                if (k.Mode == "yield") yielded += n; else left += n;
+                if (cells.Count > 0) perRule.Add($"{k.Of} {k.Mode}: {cells.Count}/{b}/{n}");
+            }
+            sb.Append($"{head}: {rules.Count} rules apply; {total} keep-out cells on its loft parts, {under} under its coverage before the cut, " +
+                      $"{left} covered after it{(yielded > 0 ? $" (+{yielded} under yield rules, kept by design)" : "")} ({(cut ? "cut by " : "NOT CUT: ")}{why})" +
+                      $"{(perRule.Count == 0 ? "" : " [cells/before/after: " + string.Join("; ", perRule) + "]")}\n");
+            if (left > 0) still.Add($"{cell.Label} {a.PieceId}: {left} keep-out cells covered after the cut{(cut ? "" : $" ({why})")}");
+        }
+        return (sb.ToString(), pieces.Count, read, still);
+    }
+
+    /// <summary>
+    /// CT-7 (review5 PLAN_DELTA row CT-7; audit review6 S1-004): THE KEEP-OUT CELL CHECK ON THE SHIPPED ARMOUR. G1 above reads
+    /// the rules (each people's keep-outs hold cells) and the toy figure's cases build the toy outfits; this one runs the same
+    /// resolver (AssetField.KeepOutCells, with the shipped fits) against every claimed template of the shipped
+    /// <c>gear-outfits-*.json</c> files, loaded as the lab's <c>layers</c> set loads them (<see cref="ShippedArmourBench"/>),
+    /// worn alone at T1 and T4 on all five peoples, and prints one line per drawn layered piece: the keep-out cells on its
+    /// parts, how many its coverage lies over, and how many it still covers after the builder's cut.
+    /// <para>IT REPORTS, IT DOES NOT GATE (the row's contract): a template the lab's chain cannot build prints "not built" with
+    /// the exception (today chestplate.light and chestplate.padded, audit S1-002), and a piece that still covers a keep-out
+    /// cell prints the count. The case passes when every buildable cell is measured; it carries the armour gate trait, which
+    /// the default suite filters (<c>Armor!=Gate</c>). <c>CT7_REPORT</c> names a folder for the text.</para>
+    /// </summary>
+    [Fact]
+    [Trait(ArmorTestGates.Trait, ArmorTestGates.Gate)]
+    public void EveryShippedTemplatesPiecesReportTheirKeepOutCells()
+    {
+        var (catalog, warning, loadNotices) = ShippedArmourBench.Shipped.Value;
+        var templates = ShippedArmourBench.Templates(catalog);
+        var sb = new StringBuilder();
+        sb.Append($"[ct7keep] the shipped layered catalog: warning {warning ?? "none"}; {loadNotices.Count} load and lint notices; fits for " +
+                  $"{string.Join(", ", catalog.Config.Fit.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key} ({kv.Value.KeepOuts.Count} rules)"))}\n");
+        foreach (var n in loadNotices) sb.Append("  [ct7load] ").Append(n).Append('\n');
+        sb.Append($"[ct7keep] {templates.Count} claimed templates x tiers {string.Join("/", ShippedArmourBench.Tiers.Select(t => "T" + t))} x peoples " +
+                  $"{string.Join("/", ShippedArmourBench.Peoples)}\n");
+        var cells = ShippedArmourBench.All(catalog);
+        var reports = new (string Text, int Pieces, int Read, List<string> Still)[cells.Count];
+        Parallel.For(0, cells.Count, new ParallelOptions { MaxDegreeOfParallelism = 6 }, i => reports[i] = KeepOutReport(cells[i], catalog));
+        var empty = new List<string>();
+        for (var i = 0; i < cells.Count; i++)
+        {
+            sb.Append(reports[i].Text);
+            if (cells[i].Error is null && reports[i].Pieces == 0) empty.Add(cells[i].Label);
+        }
+        var built = cells.Count(x => x.Error is null);
+        var still = reports.SelectMany(r => r.Still).ToList();
+        var unread = ShippedArmourBench.Unread(cells, reports.Select(r => r.Read).ToList());
+        sb.Append($"[ct7keep] summary: {cells.Count} cells, {built} built, {cells.Count - built} not built " +
+                  $"({string.Join(", ", cells.Where(x => x.Error is not null).GroupBy(x => $"{x.Slot}.{x.Outfit}").Select(g => $"{g.Key} x{g.Count()}"))}); " +
+                  $"{reports.Sum(r => r.Pieces)} layered pieces drawn, {reports.Sum(r => r.Read)} read (a loft part); " +
+                  $"built templates with 0 pieces read: {(unread.Count == 0 ? "none" : string.Join(", ", unread))}; " +
+                  $"{still.Count} still cover a keep-out cell after the cut\n");
+        foreach (var s in still) sb.Append("  [ct7still] ").Append(s).Append('\n');
+        var text = sb.ToString();
+        _out.WriteLine(text);
+        ShippedArmourBench.Save("ct7_keepouts.txt", text);
+        Assert.Equal(templates.Count * ShippedArmourBench.Tiers.Length * ShippedArmourBench.Peoples.Length, cells.Count);
+        Assert.True(templates.Count > 0, "the shipped outfit files claim no template: the report would measure nothing");
+        Assert.True(built > 0, "no shipped template built on any people: the report measured nothing");
+        Assert.True(empty.Count == 0, "a built cell drew no layered piece, so the report measured nothing there: " + string.Join(", ", empty));
+    }
+
+    /// <summary>
+    /// THE KEEP-OUT REPORT'S NEGATIVE CONTROL (review rv-S2.CT-7: its "covered after the cut" was never shown able to be
+    /// non-zero). The first shipped cell, in report order at T1 on a people whose fit has keep-out rules, is reported twice
+    /// by the SAME report: once as the game cuts it, and once with the trim handed no fit (the catalog's fits off,
+    /// LayerKeepOuts.Trim's own null case; the rules still resolved from the fit). With the cut off, a piece the game cuts
+    /// must leave keep-out cells covered after it, so the still list must grow: were "after" hardwired to zero, or read the
+    /// wrong coverage, both readings would agree and this case is red. The cell is found by the data (the first one whose
+    /// uncut reading leaves a cell covered), never named by a template or an item.
+    /// </summary>
+    [Fact]
+    [Trait(ArmorTestGates.Trait, ArmorTestGates.Gate)]
+    public void TheShippedKeepOutReportReadsACellTheCutWouldLeaveCovered()
+    {
+        var (catalog, _, _) = ShippedArmourBench.Shipped.Value;
+        var peoples = ShippedArmourBench.Peoples.Where(r => catalog.Config.Fit.GetValueOrDefault(r) is { KeepOuts.Count: > 0 }).ToList();
+        Assert.True(peoples.Count > 0, "no people's fit carries a keep-out rule: the control has nothing to cut");
+        foreach (var (slot, outfit) in ShippedArmourBench.Templates(catalog))
+            foreach (var race in peoples)
+            {
+                var cell = ShippedArmourBench.Build(catalog, slot, outfit, ShippedArmourBench.Tiers[0], race);
+                if (cell.Error is not null) continue;
+                var off = KeepOutReport(cell, catalog, trimFitOff: true);
+                if (off.StillCovered.Count == 0) continue;
+                var on = KeepOutReport(cell, catalog);
+                _out.WriteLine(off.Text);
+                _out.WriteLine($"[ct7keepctl] {cell.Label}: the trim handed no fit leaves {off.StillCovered.Count} pieces covering keep-out cells; " +
+                               $"the game's cut leaves {on.StillCovered.Count}");
+                foreach (var s in off.StillCovered) _out.WriteLine("  [ct7keepctl] off: " + s);
+                foreach (var s in on.StillCovered) _out.WriteLine("  [ct7keepctl] on: " + s);
+                Assert.True(off.StillCovered.Count > on.StillCovered.Count,
+                            $"{cell.Label}: the cut changed nothing the report reads ({off.StillCovered.Count} uncut, {on.StillCovered.Count} cut)");
+                return;
+            }
+        Assert.Fail("no shipped cell's coverage lies over a keep-out cell with the cut off: the control found nothing to read");
+    }
+
     // ---- (G4) the toy figure builds on every people -----------------------------------------------------------------
 
     private static readonly (string Slot, string Outfit, int Tier)[] Heavy =

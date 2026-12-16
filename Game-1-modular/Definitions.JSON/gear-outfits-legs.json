@@ -3,15 +3,16 @@
     "version": "1.0",
     "created": "2026-10-13",
     "purpose": "SYSTEM CONFIGURATION, not game content. The layered outfits of the leggings and boots slots: each outfit names which shared archetypes of gear-layers.json cover which body regions at its weight, with placement keys only; the archetypes own the geometry, the idioms own every edge and module, material owns colour. Outfits only: no archetype is defined here (D171). See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md sections 3.8.9 and 3.8.18.",
-    "revised": "2026-12-08",
-    "status": "S2.LANE-C (PLAN_DELTA rev 3, 'From AW-LEGS' and 'From AW-FEET'): the slot's first real content, a light and a heavy template for both leggings (AW-LEGS) and boots (AW-FEET; there is no separate gear-outfits-feet.json on disk - the feet slot's outfits already live here, beside leggings, D171's 'the layered outfits of the leggings AND BOOTS slots' in this file's own purpose line above). AR0's scaffold claimed both slots with no rows, so every legging and boot drew the revision-3 (legacy) kit; this row is the layered path's first of each, so GearPath=Layered now reaches steel_leggings (heavy) and iron_boots (light). The medium and robes weights stay unclaimed and still draw the legacy kit (D171)."
+    "revised": "2026-12-12",
+    "status": "S2.LANE-C (PLAN_DELTA rev 3, 'From AW-LEGS' and 'From AW-FEET'): the slot's first real content, a light and a heavy template for both leggings (AW-LEGS) and boots (AW-FEET; there is no separate gear-outfits-feet.json on disk - the feet slot's outfits already live here, beside leggings, D171's 'the layered outfits of the leggings AND BOOTS slots' in this file's own purpose line above). AR0's scaffold claimed both slots with no rows, so every legging and boot drew the revision-3 (legacy) kit; this row is the layered path's first of each, so GearPath=Layered now reaches steel_leggings (heavy) and iron_boots (light). The medium and robes weights stay unclaimed and still draw the legacy kit (D171). Row FX-3 (audit S1-030): every leggings outfit wears soft.hose.seat after its hose, the one unsided soft piece over the torso's last span before the legs (hips:0.00-0.12, the slot's own allowance), so trousers of every weight close the crotch by the same row; a chest worn over them hides it (StrataPlacer.ResolveSlots: the chest over the leggings at the hips)."
   },
   "outfits": {
     "leggings": {
       "light": {
         "baseMaterial": "item", "idiom": "cloth",
         "wear": [
-          { "asset": "soft.hose.X" }
+          { "asset": "soft.hose.X" },
+          { "asset": "soft.hose.seat" }
         ],
         "_": "S2.LANE-C ('From AW-LEGS': 'as AW-HEAD', the light template for a future light-weight legs item; no shipped item wears it yet, steel_leggings is heavy). soft.hose.X (byWeight light: material cloth, delta 0.2026r, cover part:leg.X:0.00-0.88) is the soft stratum's one leg shell; idiom 'cloth' (not 'light') because this row's own material is cloth, not leather (gear-layers.json strata.soft.idiom: leather -> light, cloth -> cloth, matching this archetype's truthful read, section 3: the look is read from the asset's own resolved material, never forced to match a sibling slot's idiom choice)."
       },
@@ -19,6 +20,7 @@
         "baseMaterial": "item", "idiom": "plate",
         "wear": [
           { "asset": "soft.hose.X" },
+          { "asset": "soft.hose.seat" },
           { "asset": "mail.chausses.X" },
           { "asset": "rigid.cuisse.X" },
           { "asset": "cop.knee.X" },

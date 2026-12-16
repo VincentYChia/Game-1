@@ -345,13 +345,128 @@ public static class GearLook
                 Tier = inst.Tier, Stratum = inst.Stratum, Ply = inst.Ply, Source = new LayerSource(o, inst, null),
             });
         }
-        var splay = equipSlot == "chestplate" ? (float)(row?.ArmSplayDeg ?? 0) : 0f;
+        var splay = equipSlot == "chestplate" ? ChestSplay(row, outfitId, o.Layers, layers.Config, notices) : 0f;
         var flair = ctx.IsPlayer ? ItemFlair(item, equipSlot, "armor", ctx, notices) : new List<FlairItem>();
         return new GearLookResult(pieces, outfitId, weight, step, o.Variant, material, splay, flair, notices)
         {
             Layered = true,
             StructureKey = o.StructureKey,
         };
+    }
+
+    /// <summary>
+    /// A layered chest outfit's arm splay (row FX-5; audit S3-034; widened by row FX-6, NOTES N-S2-61, the owner's
+    /// "outline can be bulkier... be tasteful about it"): the LARGER of its own <c>armSplayDeg</c> (a heavier chest
+    /// stands thicker off the torso, so the arms rest further out: the shipped rows write the legacy kit's 6 light, 8.5
+    /// padded and 12.5 heavy) and the splay that clears its widest hanging piece at the hand (<see cref="ClearingSplayDeg"/>),
+    /// bounded by the data ceiling (<see cref="LayeringRow.ArmSplayCeilingDeg"/>, the plan's own 16 degrees: "never an
+    /// A-pose"). WHY NEVER 0: PlayerLook takes a chest's splay as written (a 0 is not null), so the old <c>?? 0</c>
+    /// pinned every layered chest's arms at 0 degrees, closer to the torso than no chest at all, with the hands inside
+    /// the reach of the fauld, the tassets and the skirt. An outfit with no splay (a row the shipped files never ship:
+    /// ChestArmSplayTests pins every shipped chest) is said here, naming it, and its arms stand at the unclad figure's
+    /// splay (<see cref="PlayerLook.DefaultSplayDeg"/>), the one value that is never a pose the chest chose: a named
+    /// default (fix guideline G4), never a silent one. WHERE THE CEILING BINDS (the clearing angle itself is over it): the
+    /// arms stand at the ceiling and a notice names the outfit, so a residual crossing is said, never hidden (G4); the
+    /// hang's own narrowing at the hand's height is a further row (request, row FX-6).
+    /// </summary>
+    private static float ChestSplay(OutfitRow? row, string outfitId, IReadOnlyList<LayerInstance> layers, GearLayersConfig cfg, List<string> notices)
+    {
+        float weight;
+        if (row?.ArmSplayDeg is { } s) weight = (float)s;
+        else
+        {
+            notices.Add(string.Create(CultureInfo.InvariantCulture,
+                $"[layers] chestplate.{outfitId}: no armSplayDeg, so the arms stand at the unclad splay {PlayerLook.DefaultSplayDeg:0.###}, not by the chest's weight (row FX-5, G4)"));
+            weight = PlayerLook.DefaultSplayDeg;
+        }
+        var ceiling = (float)cfg.Layering.ArmSplayCeilingDeg;
+        var margin = (float)cfg.Layering.ArmSplayClearMarginDeg;
+        if (ClearingSplayDeg(layers, cfg) is not { } clear) return weight;
+        var wanted = clear + margin;
+        if (wanted <= weight) return weight;
+        if (wanted > ceiling)
+            notices.Add(string.Create(CultureInfo.InvariantCulture,
+                $"[layers] chestplate.{outfitId}: the splay that clears its widest hanging piece ({wanted:0.###}) is over the {ceiling:0.###} ceiling (row FX-6, G4); the arms stand at the ceiling and the piece may still cross at the hand"));
+        return Math.Min(wanted, ceiling);
+    }
+
+    /// <summary>
+    /// Row FX-6: the splay at which the arm's own fist (<see cref="EnvelopeEstimate.Hand"/>'s model, the generic body
+    /// every other data-level splay lint reads, <see cref="EnvelopeBody.Revision2"/>, never a per-race mesh) clears the
+    /// farthest reach of the outfit's widest hanging piece (<see cref="EnvelopeEstimate.Panel"/>'s model, the same one the
+    /// legacy kit's own tasset-hem width gate reads), at the side nearest the hand's own azimuth (90 degrees from the
+    /// front, the body's lateral side, where the arm hangs at rest). Null when the outfit hangs nothing, or every hanging
+    /// piece already clears at splay 0. A hanging piece's own geometry is read at the side nearest 90 among its <c>sides</c>
+    /// (the one the panel and the hand's lateral reach are both measured against); a piece whose reach cannot be cleared
+    /// by any splay up to 90 degrees (an asin argument over 1) is read as needing 90, so the ceiling always binds it and
+    /// the caller's notice fires, never a silent NaN.
+    /// </summary>
+    private static float? ClearingSplayDeg(IReadOnlyList<LayerInstance> layers, GearLayersConfig cfg)
+    {
+        var body = EnvelopeBody.Revision2;
+        var torsoR = cfg.Bulk?.HostRadius.GetValueOrDefault("torso", 0.0852) ?? 0.0852;
+        float? worst = null;
+        foreach (var inst in layers)
+        {
+            if (inst.Kind != "hang") continue;
+            foreach (var mirrorOf in MirroredSides(inst.Params))
+            {
+                var standoff = ParamByAngle(inst.Params, "standoff", mirrorOf) ?? 0;
+                var thick = ParamByAngle(inst.Params, "thick", mirrorOf) ?? 0;
+                var length = ParamByAngle(inst.Params, "length", mirrorOf) ?? 0;
+                var flareDeg = ParamByAngle(inst.Params, "flare", mirrorOf) ?? 0;
+                var halfWidth = (ParamByAngle(inst.Params, "width", mirrorOf) ?? 0) / 2;
+                var reach = EnvelopeEstimate.Panel(body, 1.0, 0.0, torsoR, 0.0, standoff, thick, length, flareDeg, halfWidth, mirrorOf);
+                var rEnd = body.HandLateralR;
+                var reachAtZero = Math.Sqrt(body.HandForward * body.HandForward + body.ShoulderZ * body.ShoulderZ) + rEnd;
+                if (reach <= reachAtZero) continue;
+                var z = Math.Sqrt((reach - rEnd) * (reach - rEnd) - body.HandForward * body.HandForward);
+                var sinTheta = Math.Clamp((z - body.ShoulderZ) / body.HandDrop, 0, 1);
+                var deg = (float)(Math.Asin(sinTheta) * 180.0 / Math.PI);
+                if (worst is null || deg > worst) worst = deg;
+            }
+        }
+        return worst;
+    }
+
+    /// <summary>A hang's <c>sides</c> entries, each mirrored to its 0-180 reading (<see cref="ClearingSplayDeg"/>'s own
+    /// convention: 0 front, 90 the body's lateral side, 180 back), deduplicated. EVERY side is read, not only the one
+    /// nearest the hand's own azimuth: a panel's widest reach may sit at a diagonal side (the light skirt's own
+    /// standoff outlier at 45, request FX-5-3), and the hand's exact rest azimuth is the rig's own, not this estimate's
+    /// to assume. Empty for a hang with no <c>sides</c> array (G4 already refuses that at build, the builder's own
+    /// notice; this reader never throws on it).</summary>
+    private static IEnumerable<double> MirroredSides(JsonObject p)
+    {
+        if (p["sides"] is not JsonArray arr) yield break;
+        var seen = new HashSet<double>();
+        foreach (var n in arr)
+            if (n is JsonValue v && v.TryGetValue<double>(out var side))
+            {
+                var m = side > 180 ? 360 - side : side;
+                if (seen.Add(m)) yield return m;
+            }
+    }
+
+    /// <summary>A hang param's value at an angle (<c>FormBuilder.ByAngle</c>'s own rule, re-read here in Core: a scalar
+    /// as written, or a map of angle to value, linearly interpolated, clamped at its ends): kept in Core, never a
+    /// dependency on the Godot-side builder, so <see cref="ClearingSplayDeg"/> stays a pure function of the resolved
+    /// instance params <see cref="GearLayers.Compose"/> already carries.</summary>
+    private static double? ParamByAngle(JsonObject p, string key, double angle)
+    {
+        if (!p.TryGetPropertyValue(key, out var n) || n is null) return null;
+        if (n is JsonValue sv && sv.TryGetValue<double>(out var scalar)) return scalar;
+        if (n is not JsonObject o) return null;
+        var keys = new List<(double A, double V)>();
+        foreach (var (k, vn) in o)
+            if (double.TryParse(k, NumberStyles.Float, CultureInfo.InvariantCulture, out var a) && vn is JsonValue vv && vv.TryGetValue<double>(out var v))
+                keys.Add((a, v));
+        keys.Sort((x, y) => x.A.CompareTo(y.A));
+        if (keys.Count == 0) return null;
+        if (angle <= keys[0].A) return keys[0].V;
+        for (var i = 1; i < keys.Count; i++)
+            if (angle <= keys[i].A)
+                return keys[i - 1].V + (keys[i].V - keys[i - 1].V) * (angle - keys[i - 1].A) / Math.Max(1e-9, keys[i].A - keys[i - 1].A);
+        return keys[^1].V;
     }
 
     /// <summary>

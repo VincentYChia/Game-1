@@ -14,7 +14,11 @@ namespace Game1.Godot;
 /// <c>v = S x part length</c> and <c>u = theta / 2pi x N x basePeriod</c>, with ONE repeat count N per (asset, part)
 /// (<see cref="RepeatCount"/>), so mail rows wrap exactly at every ring and the period stretches smoothly with the
 /// section instead of tearing along a contour; its tangent; its distance to each published EDGE of its asset (at most
-/// <see cref="MaxEdgesPerAsset"/>, cached WITH the piece, never uploaded) - taken from the COVERAGE where the edge carries
+/// <see cref="MaxEdgesPerAsset"/> of the nine other worn and declared classes, PLUS at most
+/// <see cref="MaxCutEdgesPerAsset"/> of a keep-out's own cut (FX-7: its own budget, so an irregular keep-out's dozens of
+/// split fragments - Versyn's dorsal spine, Solteria's wing root - never starve the hem, the collar or the cuffs of
+/// their own eight, and are themselves finished up to their own, wider budget), cached WITH the piece, never uploaded
+/// - taken from the COVERAGE where the edge carries
 /// it (<see cref="EdgeLine.Cover"/>, W5: the cut-line evaluator's exact signed distance, so a scalloped hem's trim follows
 /// its scallop), else from its polyline; its seam weight; its region indices; and, on
 /// blobs and slabs at the detail levels, its bind-space position and normal, so biplanar patterns never swim when a
@@ -27,8 +31,25 @@ public static class SurfaceChart
     /// step, 2 px, on your own forearm), <c>RGBA_HALF</c> on LOD0 (drawn from 6 tiles out, where half is ample).</summary>
     public enum ChannelPrecision { Float, Half }
 
-    /// <summary>The most published edges one asset keeps distances to (spec 5.12.4).</summary>
+    /// <summary>The most published edges of the nine other worn and declared classes one asset keeps distances to
+    /// (spec 5.12.4); a keep-out's own cut (class <c>opening</c>) is bounded separately, by
+    /// <see cref="MaxCutEdgesPerAsset"/>.</summary>
     public const int MaxEdgesPerAsset = 8;
+    /// <summary>FX-7 (audit S1-009/S1-023): the most CUT edges (class <c>opening</c>) one asset keeps distances to, its
+    /// own budget beside <see cref="MaxEdgesPerAsset"/>'s pool of the other nine - so a keep-out whose own rim
+    /// <c>AssetField.BoundaryEdges</c> necessarily splits at every convex corner of its irregular shape (a spine, a wing
+    /// root) never starves, and is never itself starved by, the hem/collar/cuffs/armholes/leads it shares the asset
+    /// with. MEASURED, not guessed (KeepOutCutEdgesTests.NoShippedTemplateDropsAChartEdgeAtT1OrT4 through the real
+    /// ShippedArmourBench path): Versyn's dorsal-spine keep-out, shared by every chest weight because it is the RACE's
+    /// own K2 keep-out, publishes up to 53 "opening" fragments on one asset (chestplate.heavy's mail.hauberk) - a first
+    /// try at 32 (four times the worn pool) still dropped and failed the gate, which is exactly G4's point: the cap is
+    /// never asserted from a guess, it is measured against the worst shipped shape and the gate stays red until it
+    /// covers it. 64 - eight times the worn pool, comfortable headroom over the measured 53 - while the per-vertex
+    /// distance pass it costs is still paid once at build time, never uploaded (the class doc above). The owner's rule
+    /// the row answers: "a cut gets a finished edge like any other edge, whatever the chart's cap" - so the cap for a
+    /// cut is lifted here, by this one widened budget, rather than merging its fragments into one polyline at
+    /// publication.</summary>
+    public const int MaxCutEdgesPerAsset = 64;
     /// <summary>z is clamped to +-this many cells of its level, and is +this many cells where no edge is near.</summary>
     public const float EdgeClampCells = 4f;
     /// <summary>The convexity post-pass's one fixed field step at every level (plan units), so LOD-H and LOD0 agree
@@ -337,8 +358,17 @@ public static class SurfaceChart
         if (side.PartLocal.Count != n || side.VertexPart.Length != n || side.VertexSecond.Length != n
             || side.VertexD1.Length != n || side.VertexD2.Length != n)
             throw new ArgumentException($"the mesh side has {side.PartLocal.Count} part-local coordinates for {n} vertices; it must be the same mesh", nameof(side));
-        if (edges.Count > MaxEdgesPerAsset)
-            throw new ArgumentException($"{edges.Count} published edges; an asset keeps distances to at most {MaxEdgesPerAsset} (spec 5.12.4)", nameof(edges));
+        // FX-7: the two pools AssetField.EdgeLines caps independently, checked independently here too, so a caller that
+        // bypasses it (or a future one) is told exactly which pool it overran, never a single blended number that could
+        // pass by starving the other. A plain loop, not a LINQ call: this file takes no System.Linq using.
+        var cutEdgeCount = 0;
+        foreach (var e in edges)
+            if (e.EdgeClass == "opening") cutEdgeCount++;
+        var wornEdgeCount = edges.Count - cutEdgeCount;
+        if (wornEdgeCount > MaxEdgesPerAsset)
+            throw new ArgumentException($"{wornEdgeCount} published edges outside a keep-out's cut; an asset keeps distances to at most {MaxEdgesPerAsset} of those (spec 5.12.4, FX-7)", nameof(edges));
+        if (cutEdgeCount > MaxCutEdgesPerAsset)
+            throw new ArgumentException($"{cutEdgeCount} published cut edges (class 'opening'); an asset keeps distances to at most {MaxCutEdgesPerAsset} of those (spec 5.12.4, FX-7)", nameof(edges));
         if (!(cell > 0f)) throw new ArgumentOutOfRangeException(nameof(cell), cell, "the level's cell is positive (tiles)");
         if (table.Count >= InkRegions.NoRegionByte)
             throw new ArgumentException($"{table.Count} INK records on one piece; a region index is a byte below {InkRegions.NoRegionByte}", nameof(table));
