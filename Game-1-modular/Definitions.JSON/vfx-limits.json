@@ -1,0 +1,42 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "created": "2026-09-18",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The ceilings the VfxBudget arbiter enforces. Adds no content and modifies no existing file; same posture as visual-rows.json.",
+    "why": "The caps were C# literals inside VfxBudget.cs, which contradicts the project's own standard that visual parameters live in configuration JSON. Tuning how much a machine may draw meant editing and rebuilding the arbiter, so nobody tuned it and the numbers were never measured against a real fight plus a live minigame overlay.",
+    "degrade": "If this file is missing or will not parse, the arbiter keeps the literal defaults it shipped with (identical to the values below) and pushes ONE warning. Nothing throws; headless tests that never start the autoload never read the file at all.",
+    "scopes": "Three independent sub-budgets so one surface can never starve another: combat is the 3D field, crafting is the 2D Workshop overlay (minigame bursts, score popups, ambient emitters), screen is full-surface UI flourish. Each has its own ceilings and they are never pooled.",
+    "softVsHard": "Reservations are prioritised (Ambient < BodyDetail < EnemyTell < PlayerTell < Critical). PlayerTell reserves against hardLive/hardPerFrame, EnemyTell against softLive/softPerFrame, and BodyDetail/Ambient against three quarters of softLive. So the same numbers express one ladder: cosmetic sparkle thins first, then body detail, then enemy tells, and a player-facing tell keeps drawing until the hard ceiling.",
+    "critical": "Priority.Critical (an attack's telegraph and strike root) is NEVER refused and is accounted in its own pool, so it cannot consume any ceiling here. It is still counted in the live-instance readout, because a class that is invisible to the leak check is a class whose leaks are never found.",
+    "onHit": "Hitting a live ceiling refuses the reservation and the caller draws nothing — no exception, no half-built node. Hitting a per-frame ceiling refuses too, except for callers that route through the spill queue, which defers the spawn to a later frame instead of dropping it.",
+    "spill": "cap is how many deferred spawns may wait at once; past it the OLDEST is dropped, because under sustained overload the stale one is the one nobody is still looking at. drainPerFrame is how many are replayed per frame — raising it smooths spikes faster but lets one overloaded frame push its cost into the next.",
+    "tuning": "Raise a softLive when a surface visibly thins during normal play; raise hardPerFrame when a legitimate burst (a Legendary result banner, a boss death) looks truncated on its first frame. Values are clamped on load: every number is at least 1, and each hard ceiling is raised to at least its soft counterpart if the file says otherwise."
+  },
+  "scopes": {
+    "combat": {
+      "softLive": 140,
+      "hardLive": 220,
+      "softPerFrame": 40,
+      "hardPerFrame": 80
+    },
+    "crafting": {
+      "softLive": 80,
+      "hardLive": 120,
+      "softPerFrame": 30,
+      "hardPerFrame": 50
+    },
+    "screen": {
+      "softLive": 40,
+      "hardLive": 60,
+      "softPerFrame": 16,
+      "hardPerFrame": 24
+    }
+  },
+  "spill": {
+    "cap": 96,
+    "drainPerFrame": 12
+  },
+  "diagnostics": {
+    "windowSeconds": 2.0
+  }
+}

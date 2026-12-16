@@ -53,6 +53,38 @@ public static class AttackProfileGenerator
             new("overhead", "arc", 60, 1.6, 600, 240, 420, 1, new[] { "physical" }, true, 1.3)),
     };
 
+    /// <summary>
+    /// The nine archetype categories, exposed so a consumer can be checked AGAINST the table rather
+    /// than against a hand-copied list of it. Adding a tenth archetype then moves this set, and any
+    /// per-category table that has not grown with it fails at its own assertion instead of quietly
+    /// rendering the tenth creature as the first one.
+    /// </summary>
+    public static IReadOnlyCollection<string> Categories => Archetypes.Keys;
+
+    /// <summary>
+    /// Every "{category}_{verb}" key this table can produce - 9 categories x 3 slots = 27, all
+    /// distinct (bite appears under both beast and dragon, but "beast_bite" and "dragon_bite" do
+    /// not collide). Composed the same way <see cref="Generate"/> composes it on its last line, and
+    /// read out of the table itself rather than transcribed, so a renamed verb cannot leave a
+    /// coverage list agreeing with a stale copy of reality. Deliberately not reflection over the
+    /// private field: a rename must break the build, not the behaviour.
+    ///
+    /// This set is EXHAUSTIVE OF THE TABLE, not of the runtime. Generate prefixes the key with
+    /// def.Category even when that category has no archetype row - the enemy silently borrows
+    /// beast's templates but keeps its own name - so a hostile shipped as, say, "critter" produces
+    /// "critter_bite", which will never appear here. That is a genuine content gap and a consumer
+    /// should treat such a key as unresolved rather than widening its matching to swallow it.
+    /// </summary>
+    public static IEnumerable<string> AllAttackKeys()
+    {
+        foreach (var (category, slots) in Archetypes)
+        {
+            yield return $"{category}_{slots.Primary.Id}";
+            yield return $"{category}_{slots.Secondary.Id}";
+            yield return $"{category}_{slots.Heavy.Id}";
+        }
+    }
+
     // attack_profile_generator.py:97-105 — keyword CONTAINMENT, dict order
     private static readonly (string Keyword, double Windup, double Recovery, bool Heavy)[] BehaviorMods =
     {

@@ -1,0 +1,38 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "created": "2026-11-15",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The armor domain's own rows of the modifier stack (Game-1-Godot/docs/VISUAL_ASSET_SYSTEM.md section 4; API decision 33: the per-domain row files are F5's). The loader reads every visual-modifiers*.json in ordinal order, so a row here is a row of the one catalog; only visual-modifiers.json may hold the settings (R14). Read by Game1.Core.Looks.Modifiers.ModifierCatalog only.",
+    "rows": "armor.thin, the owner's 'everything should be more thin' as one knob on every worn layer step (PROPOSAL 3.3), moved here unchanged from visual-modifiers.json: it is the one row that names the armor domain alone."
+  },
+  "rows": {
+    "armor.thin": {
+      "why": "The owner's 'everything should be more thin' as ONE knob (PROPOSAL 3.3): a multiplier on every armor layer step. W6t (PLAN_DELTA rev 3, LANE-A): 0.35 lands the soft stratum's base at 4-7% of the torso radius (0.0575r, today's 0.16432r x 0.35) and the rigid stratum's at 4-6% (0.0493r, today's 0.140845r x 0.35), the PROPOSAL 3.3 band; gear-layers.json and every outfit file stay byte-unchanged (GearLayersConfig.ArmorThinStep folds this row alone into the loader's step, W6t). Tune the whole catalog here, never per outfit.",
+      "when": {
+        "domain": "armor"
+      },
+      "effects": [
+        {
+          "layer": "L1",
+          "select": {
+            "purpose": [
+              "offset-plate",
+              "cop",
+              "lames",
+              "splints",
+              "cascade",
+              "tiles",
+              "band",
+              "strap",
+              "drape",
+              "head-shell",
+              "connector"
+            ]
+          },
+          "param": "step",
+          "mul": 0.35
+        }
+      ]
+    }
+  }
+}

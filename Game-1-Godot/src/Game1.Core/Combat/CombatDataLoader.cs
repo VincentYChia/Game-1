@@ -8,20 +8,45 @@ namespace Game1.Core.Combat;
 /// </summary>
 public static class CombatGen
 {
+    /// <summary>
+    /// The ten player weapon classes: shape, arc, reach and the three timings, one row each.
+    ///
+    /// RADIUS IS GODOT-ONLY DESIGN DATA. Python's <c>_WEAPON_PROFILES</c> has no radius key.
+    /// <see cref="GenerateWeaponAttack"/> deliberately does not read this column (it takes reach from
+    /// its <c>weaponRange</c> argument, as Python does), so the parity golden cannot see it. The one
+    /// reader is <see cref="WeaponReach"/> below. For an arc class it is the hitbox radius the player's
+    /// swing compiles with (outer reach = 0.8 + Radius). For the bow it is the arrow's travel. Arc,
+    /// timing and reach live in one row on purpose: they are balanced against each other.
+    ///
+    /// Why these values (WEAPON_INTEGRATION_SPEC D1/D2): unarmed stays at 1.8 so bare hands, and with
+    /// them the parity trace, are bit-identical to before reach was wired; no weapon is shorter than
+    /// a fist, so equipping one never costs reach; spear is the longest melee because it was the only
+    /// legitimate long melee in 2D; and bow 10.0 is Python's projectile baseRange, unchanged. Content
+    /// <c>range</c> is NOT read for the swing: it was authored for a 2D game with no click gate, where
+    /// a staff of range 8 swung a 9.8-tile arc nobody balanced.
+    /// </summary>
     public static readonly Dictionary<string, (string Shape, double Arc, double Radius, double Windup, double Active, double Recovery)>
         WeaponProfiles = new()
         {
-            ["sword_1h"] = ("arc", 55, 0, 300, 200, 240),
-            ["sword_2h"] = ("arc", 75, 0, 500, 300, 400),
-            ["dagger"] = ("arc", 25, 0, 160, 120, 160),
-            ["axe"] = ("arc", 65, 0, 400, 240, 360),
-            ["mace"] = ("arc", 50, 0, 440, 260, 400),
-            ["hammer_2h"] = ("arc", 75, 0, 600, 360, 500),
-            ["spear"] = ("arc", 15, 0, 360, 200, 300),
-            ["staff"] = ("arc", 30, 0, 400, 240, 320),
-            ["bow"] = ("projectile", 0, 0, 600, 100, 400),
-            ["unarmed"] = ("arc", 50, 0, 200, 160, 200),
+            ["sword_1h"] = ("arc", 55, 2.0, 300, 200, 240),
+            ["sword_2h"] = ("arc", 75, 2.4, 500, 300, 400),
+            ["dagger"] = ("arc", 25, 1.8, 160, 120, 160),
+            ["axe"] = ("arc", 65, 2.0, 400, 240, 360),
+            ["mace"] = ("arc", 50, 2.0, 440, 260, 400),
+            ["hammer_2h"] = ("arc", 75, 2.4, 600, 360, 500),
+            ["spear"] = ("arc", 15, 2.8, 360, 200, 300),
+            ["staff"] = ("arc", 30, 2.2, 400, 240, 320),
+            ["bow"] = ("projectile", 0, 10.0, 600, 100, 400),
+            ["unarmed"] = ("arc", 50, 1.8, 200, 160, 200),
         };
+
+    /// <summary>
+    /// The reach a player strike of <paramref name="weaponClass"/> compiles with: its WeaponProfiles Radius.
+    /// The ONE reader of that column. Throws KeyNotFoundException for a word that is not a profile key -
+    /// callers pass WeaponClass.Resolve's Class, which is always a key, so a throw is a caller bug and must
+    /// be loud rather than fall through to unarmed the way GenerateWeaponAttack does.
+    /// </summary>
+    public static double WeaponReach(string weaponClass) => WeaponProfiles[weaponClass].Radius;
 
     public static readonly Dictionary<string, int[]> ElementColors = new()
     {

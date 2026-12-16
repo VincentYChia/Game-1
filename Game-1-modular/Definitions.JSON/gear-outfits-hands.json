@@ -1,0 +1,31 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "created": "2026-10-13",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The layered outfits of the gauntlets slot: each outfit names which shared archetypes of gear-layers.json cover which body regions at its weight, with placement keys only; the archetypes own the geometry, the idioms own every edge and module, material owns colour. Outfits only: no archetype is defined here (D171). See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md sections 3.8.9 and 3.8.18.",
+    "revised": "2026-12-08",
+    "status": "S2.LANE-C (PLAN_DELTA rev 3, 'From AW-HANDS'): the slot's first real content, a light and a heavy gauntlet template (as AW-HEAD). AR0's scaffold claimed the slot with no rows, so every gauntlet drew the revision-3 (legacy) kit; this row is the layered path's first gauntlet, so GearPath=Layered now reaches iron_studded_gauntlets (which wears the LIGHT template below: the item is tagged light despite its name, D18's 'the item's own tags choose the weight, never the item's own name'). The medium and robes weights stay unclaimed and still draw the legacy kit (D171)."
+  },
+  "outfits": {
+    "gauntlets": {
+      "light": {
+        "baseMaterial": "item", "idiom": "light",
+        "wear": [
+          { "asset": "soft.glove.X" },
+          { "asset": "rigid.bracer.X" }
+        ],
+        "_": "S2.LANE-C ('From AW-HANDS': 'iron_studded_gauntlets resolves from its JSON alone'; spec section 3.8.18.5's 'gauntlets light' row literally: 'soft.glove.X (light row); rigid.bracer.X (light row: part:arm.X:0.62-0.97)'; 3.8.18.6's own look, 'leather gloves AND BRACERS, a stud field on the bracers'). iron_studded_gauntlets' own tags are ['armor','hands','light','flexible'] (items-smithing-2.JSON) - a light item despite its 'gauntlets' subtype word, and its own recipe (iron_ingot 2, wolf_pelt 3) is mostly leather by material weight, matching its narrative ('leather gloves reinforced with iron studs... light enough for dexterity'). soft.glove.X is the soft stratum's one hand archetype (kind headShell, byWeight light: material leather, delta 0.3794r, cover hand.X+wrist.X): the studs themselves are gear-details.json's own rivet module on the glove's idiom, never a second rigid piece here (THIN_FINISH_PLAN: details are colour or film outside the hitbox, never bulk) - a light gauntlet stays a light gauntlet, the studs are its finish, not a reason to add a plate. rigid.bracer.X (byWeight light: material leather, delta 0.27397r, cover part:arm.X:0.62-0.97) is the forearm vambrace the spec's own look names explicitly ('and bracers') - leather, like the glove, not a reason to promote the whole template to plate."
+      },
+      "heavy": {
+        "baseMaterial": "item", "idiom": "plate",
+        "wear": [
+          { "asset": "rigid.bracer.X" },
+          { "asset": "cop.elbow.X" },
+          { "asset": "rigid.gauntlet.X" },
+          { "asset": "lames.hand.X" }
+        ],
+        "_": "S2.LANE-C ('From AW-HANDS': 'as AW-HEAD', the heavy template for a future heavy-weight hands item; no shipped item wears it yet). rigid.bracer.X (byWeight heavy: material item, delta 0.22831r, cover part:arm.X:0.52-1.00) is the forearm vambrace; cop.elbow.X (byWeight heavy: material item, crown 0.77626r) is its elbow cop - there is no separate wrist/forearm slot in this game (items-smithing-2.JSON: only head/chest/hands/legs/feet), so the forearm armor that would sit between a cuirass's pauldron and a gauntlet lives in the HANDS template, not the chest one (chest.heavy's own rigid.rerebrace.X stops at the upper arm, section 3.8's own comment there), the classic vambrace-and-gauntlet pairing. rigid.gauntlet.X (headShell, hand host, size R+(0.3794r,0.3252r,0.3252r), no byWeight - one row, worn under any weight key the same way D3b's rigid.helm is) is the hand shell; lames.hand.X (lames, ply 1, span [hand.X,0,1,30,150], no byWeight) is the back-of-hand articulation over it, same pairing cop.toe.X/rigid.sabaton.X use on the foot (legs.boots.heavy, this plan's own feet template, below)."
+      }
+    }
+  }
+}

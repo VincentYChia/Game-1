@@ -40,12 +40,25 @@ public sealed class EnemyAttackDef
     public List<string> StatusTags { get; init; } = new();
 }
 
+/// <summary>
+/// Where <see cref="EnemyDefinition.Category"/> came from. The loader parses a
+/// missing <c>category</c> as <c>"beast"</c>, and before this existed nothing
+/// could tell a real beast from a hostile whose author forgot the key: both got
+/// beast's size, beast's attacks and (for bodies) beast's plan. The body
+/// resolver gates on <see cref="JsonMissing"/> so the default is loud instead.
+/// <see cref="Code"/> is the zero value on purpose: every definition built in
+/// code (probes, <c>SynthDefinition</c>, the CombatDataLoader stub, test stubs)
+/// sets its <c>required</c> Category explicitly and needs no edit to pass.
+/// </summary>
+public enum CategorySource { Code = 0, Json, JsonMissing }
+
 public sealed class EnemyDefinition
 {
     public required string EnemyId { get; init; }
     public required string Name { get; init; }
     public required long Tier { get; init; }
     public required string Category { get; init; }
+    public CategorySource CategorySource { get; init; }
     public required string Behavior { get; init; }
     public double MaxHealth { get; init; }
     public double DamageMin { get; init; }
@@ -61,6 +74,33 @@ public sealed class EnemyDefinition
     public string Narrative { get; init; } = "";
     public List<string> Tags { get; init; } = new();
     public string? IconPath { get; init; }
+
+    // Presentation-only projections of the raw JSON, read by the body resolver
+    // and nothing else. They exist because the base-schema
+    // hostiles-testing-integration.JSON keeps its abilities as top-level
+    // specialAbilities[] objects, which ParseData never resolves (Tags,
+    // SpecialAbilities and Ai.SpecialAbilities all come back empty), and because
+    // WES files list ability ids with no abilities block, so the ids survive
+    // only in Ai.SpecialAbilities. Tags and ability ids are two lists so no
+    // consumer has to guess which strings are abilities. Gameplay fields are
+    // deliberately untouched: the EnemyTests golden projects its fields by name
+    // and must not move.
+
+    /// <summary>metadata.tags, then the tags of each top-level
+    /// specialAbilities[] entry; deduplicated, first occurrence kept. Empty for
+    /// a code-built definition.</summary>
+    public IReadOnlyList<string> PresentationTags { get; init; } = Array.Empty<string>();
+
+    /// <summary>aiPattern.specialAbilities, then each top-level
+    /// specialAbilities[].abilityId; deduplicated, first occurrence kept. Empty
+    /// for a code-built definition.</summary>
+    public IReadOnlyList<string> PresentationAbilityIds { get; init; } = Array.Empty<string>();
+
+    /// <summary>The file name (no directory) this definition was parsed from;
+    /// empty for a code-built definition. Three enemies load twice (the base
+    /// and Update-1 copies of hostiles-testing-integration.JSON), so diagnostics
+    /// need to say which object they are looking at.</summary>
+    public string SourceFile { get; init; } = "";
 
     // enemy.py:135-153 — computed visual size (category base × tier, cap 8)
     private static readonly Dictionary<string, double> CategoryBaseSize = new()
@@ -124,11 +164,11 @@ public sealed class EnemyDatabase
     public void LoadFromFile(string filepath)
     {
         var data = JsonNode.Parse(File.ReadAllText(filepath))!.AsObject();
-        ParseData(data);
+        ParseData(data, Path.GetFileName(filepath));
         Loaded = true;
     }
 
-    private void ParseData(JsonObject data)
+    private void ParseData(JsonObject data, string sourceFile)
     {
         // enemy.py:277-295 — top-level abilities array, referenced by id
         var abilityMap = new Dictionary<string, SpecialAbility>();
@@ -188,12 +228,33 @@ public sealed class EnemyDatabase
             if (string.IsNullOrEmpty(iconPath) && enemyId.Length > 0)
                 iconPath = $"enemies/{enemyId}.png";
 
+            // Only a string counts as present: J.Str falls back to "beast" for
+            // a null or non-string value exactly as it does for an absent key,
+            // so either one is the same silent default the gate must see.
+            var categorySource =
+                e.TryGetPropertyValue("category", out var catNode)
+                && catNode is JsonValue catValue && catValue.TryGetValue<string>(out _)
+                    ? CategorySource.Json : CategorySource.JsonMissing;
+
+            // The base-schema per-enemy specialAbilities[] objects; non-objects
+            // carry neither tags nor an id, so they contribute nothing.
+            var topSpecials = J.Arr(e, "specialAbilities").OfType<JsonObject>().ToList();
+            var presentationTags = FirstOccurrences(
+                Strings(metadata, "tags")
+                    .Concat(topSpecials.SelectMany(s => Strings(s, "tags"))));
+            var presentationAbilityIds = FirstOccurrences(
+                abilityIds.Concat(topSpecials.Select(s => J.Str(s, "abilityId"))));
+
             var def = new EnemyDefinition
             {
                 EnemyId = enemyId,
                 Name = J.Str(e, "name", "Unknown Enemy"),
                 Tier = (long)J.Num(e, "tier", 1),
                 Category = J.Str(e, "category", "beast"),
+                CategorySource = categorySource,
+                PresentationTags = presentationTags,
+                PresentationAbilityIds = presentationAbilityIds,
+                SourceFile = sourceFile,
                 Behavior = J.Str(e, "behavior", "passive_patrol"),
                 MaxHealth = J.Num(stats, "health", 50),
                 DamageMin = dmgMin,
@@ -228,6 +289,20 @@ public sealed class EnemyDatabase
                 return (scalar, scalar);
         }
         return (defMin, defMax);
+    }
+
+    /// <summary>Ordinal dedup keeping the first occurrence, with empty strings
+    /// dropped (an absent abilityId reads as ""; it is not an id). Written out
+    /// rather than Enumerable.Distinct so the order is a stated property here,
+    /// not an implementation detail the resolver's pinned derivations lean on.</summary>
+    private static List<string> FirstOccurrences(IEnumerable<string> xs)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<string>();
+        foreach (var x in xs)
+            if (x.Length > 0 && seen.Add(x))
+                result.Add(x);
+        return result;
     }
 
     private static List<string> Strings(JsonObject o, string key) =>

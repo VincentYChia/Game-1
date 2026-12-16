@@ -1,0 +1,713 @@
+{
+  "metadata": {
+    "kitVersion": 1,
+    "version": "1.0",
+    "created": "2026-10-04",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The people kit: the humanoid base body (one species row), the arm bind, builds, heads, hair, beards, tones, the player's defaults and mark, the motion numbers, the visual slots, the layer rules, every armor, hair, faction and worn-prop piece, the families of every armor slot with their four tier steps, variants and signatures, the hide rules, the width envelope, the clearance check, the budgets and the level-of-detail ladders. Units are PLAN UNITS (tiles = plan units x the build's fit; 1.475 at the standard build), thicknesses included. See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md section 3.1.",
+    "degrade": "STRICT (CBS D20): there is no built-in copy. If this file is missing, will not parse or has a block of the wrong type, ONE warning is pushed, PeopleConfigs.Available is false and the game runs capsule mode (D61). A piece or family missing a required key is marked invalid (one notice) and draws the marked placeholder; a piece id defined twice is an error (one notice, both definitions invalid). Keys named metadata or why, and any key starting with _, are prose at every level and are never read (metadata.kitVersion is the one exception); any other unknown key is one notice naming its path.",
+    "pieces": "One object per piece: id (required; an id ending in .X is authored for the RIGHT side and mirrored to .L, every .X inside it naming the same side), slot (a visualSlots word; optional where D84 resolves it from the family table or a replacement), layer (0-5; a replacement may omit it and inherits the replaced piece's), surface (skin|hair|eye|under|body|trim|hum|void|tabard|emblem), material (a fixed material, optional), group (a hide group, optional), firstPerson (show|hide, optional; default show for UPPER_ARMS, FOREARMS, HANDS, WRIST, FINGER and hide elsewhere), covers (a base part the piece must enclose at rest, optional) and parts.",
+    "forms": "A part is a KIT FORM ({form: shell|band|cut|pad|tube|panel|studs}, section 3.1.5) or a SPECIES PART in CBS's JSON ({kind: loft|blob|slab|facet|membrane}, or {gen: ...}) placed by a kit 'place' object instead of an absolute centre. shell: base, span (lofts only), t (a number or [[s,t],...]), caps. band: base, s, w, d. cut: a slab or blob species part with form cut, optionally in (the form id it carves) and k (default 0). pad: place (a seat), step. tube: bone, joint, span, t (the relative d: a number or [[s,d],...]). panel: joint, side (front|back|outer or degrees from front toward outer), top, length, width, thick, standoff, flare, scallop ([n, depth], optional). studs: place (a seat: ds and dang step each stud; or an anchor: step), n, r, tip (optional).",
+    "place": "seat: {part, s (a number or [s0,s1]), dir (front|back|outer|top or [x,y,z])}, standoff, halfDepth (optional: the part's half-depth along dir, else computed), off. anchor: head|hand.X|foot.X (D73), off. joint: a joint id, off. panelEdge: a piece id holding a panel, edge (bottom), out. Components of off, radii, half and of a loft's ctrl under an anchor may be expressions in R.x, R.y, R.z (the anchored blob's build-scaled radii) with + - * / ( ) and sin/cos in degrees, written as strings. An arm-chain form is authored in the hanging frame (D78) and turned into the bind by the piece builder.",
+    "tuning": "W2c tunes the numbers here with captures, inside the rules KitCatalogTests lints (layering, ids, no borrowing, slots, cuts, tones); every change goes in its records with the capture that justified it."
+  },
+
+  "base": {
+    "plan": "biped", "stance": "upright", "units": "H", "fit": 1.475,
+    "idle": "WeightShift", "death": "ToppleBack", "rim": 0.0, "bodySwatch": "skin",
+    "review": { "features": ["round head", "mitten fists", "upright stance"], "camera": { "az": 20, "pitch": -8, "fov": 60 } },
+    "palette": { "skin":  { "hex": "#B34D4D", "mat": "matte" },
+                 "under": { "hex": "#4DB34D", "mat": "matte" },
+                 "shoe":  { "hex": "#4D4DB3", "mat": "vinyl" },
+                 "eye":   { "hex": "#2A1E18", "mat": "gloss" } },
+    "bones": [
+      { "id": "spine", "role": "Spine", "ctrl": [[0,0.50,0],[0,0.64,0],[0.01,0.78,0],[0.015,0.90,0]], "joints": [0,1,2] },
+      { "id": "neck", "role": "Neck", "parent": "spine", "parentJoint": 2, "ctrl": [[0.015,0.90,0],[0.025,0.975,0]], "joints": [0] },
+      { "id": "head", "role": "Head", "parent": "neck", "parentJoint": 0, "ctrl": [[0.025,0.975,0],[0.04,1.20,0]], "joints": [0] },
+      { "id": "jaw", "role": "Jaw", "parent": "head", "parentJoint": 0, "ctrl": [[0.05,1.02,0],[0.10,1.00,0]], "joints": [0] },
+      { "id": "arm.R", "role": "Arm", "parent": "spine", "parentJoint": 2, "mirror": true, "joints": [0,1,2],
+        "ctrl": [[0,0.925,0.135],[0.01,0.779,0.257],[0.025,0.642,0.373],[0.04,0.603,0.405]] },
+      { "id": "leg.R", "role": "Leg", "parent": "spine", "parentJoint": 0, "mirror": true, "joints": [0,1,2],
+        "ctrl": [[0,0.50,0.060],[0.015,0.27,0.062],[0,0.065,0.062],[0.06,0.02,0.062]], "foot": [0.025,0,0.062] }
+    ],
+    "parts": [
+      { "id": "torso", "kind": "loft", "bone": "spine", "prof": [[0,0.075,0.105],[0.35,0.068,0.092],[0.75,0.080,0.118],[1,0.072,0.110]], "swatch": "skin",
+        "regions": [ { "kind": "set", "swatch": "under", "when": { "s": [0, 1] } } ] },
+      { "id": "neck", "kind": "loft", "bone": "neck", "prof": [[0,0.042,0.042],[1,0.038,0.038]], "join": { "part": "torso", "k": 0.03 }, "swatch": "skin" },
+      { "id": "head", "kind": "blob", "center": { "bone": "head", "s": 0.35 }, "radii": [0.090,0.098,0.084], "rides": "head.0", "join": { "part": "neck", "k": 0.03 }, "swatch": "skin" },
+      { "id": "eye.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": { "bone": "head", "s": 0.30, "off": [0.082,-0.01,0.034] }, "radii": [0.012,0.012,0.012], "rides": "head.0", "swatch": "eye" },
+      { "id": "arm.R", "kind": "loft", "bone": "arm.R", "mirror": true, "prof": [[0,0.040,0.040],[0.5,0.036,0.036],[1,0.032,0.032]], "join": { "part": "torso", "k": 0.012 }, "swatch": "skin",
+        "regions": [ { "kind": "set", "swatch": "under", "when": { "s": [0, 0.40] }, "soft": 0.02 } ] },
+      { "id": "hand.R", "kind": "blob", "mirror": true, "center": { "bone": "arm.R", "s": 1 }, "radii": [0.042,0.040,0.036], "e": 2.6, "rides": "arm.R.2", "join": { "part": "arm.R", "k": 0.015 }, "swatch": "skin" },
+      { "id": "leg.R", "kind": "loft", "bone": "leg.R", "mirror": true, "prof": [[0,0.054,0.054],[0.5,0.042,0.042],[1,0.033,0.033]], "join": { "part": "torso", "k": 0.04 }, "swatch": "skin",
+        "regions": [ { "kind": "set", "swatch": "under", "when": { "s": [0, 0.88] }, "soft": 0.02 } ] },
+      { "id": "foot.R", "kind": "blob", "mirror": true, "center": { "bone": "leg.R", "s": 1, "off": [0.03,-0.015,0] }, "radii": [0.065,0.026,0.034], "e": 2.4, "rides": "leg.R.2", "join": { "part": "leg.R", "k": 0.015 }, "swatch": "shoe" }
+    ],
+    "sockets": {
+      "MAW": { "joint": "head.0", "bone": "jaw", "s": 0.6, "off": [0,0,0] },
+      "HAND.R": { "bone": "arm.R", "tip": true }, "HAND.L": { "bone": "arm.L", "tip": true },
+      "LIMB.R": { "joint": "leg.R.2", "foot": true },
+      "CORE": { "joint": "spine.2", "off": [0.08,0,0] },
+      "BASE": { "joint": "root", "at": [0,0,0] }
+    }
+  },
+
+  "arms": { "bindSplayDeg": 40,
+            "hangCtrl": [[0,0.925,0.135],[0.01,0.735,0.135],[0.025,0.555,0.135],[0.04,0.505,0.135]] },
+  "builds": {
+    "slim":     { "fit": 1.405, "armZ": 0.97, "legZ": 0.97, "limb": 0.94, "weight": 0.30 },
+    "standard": { "fit": 1.475, "armZ": 1.00, "legZ": 1.00, "limb": 1.00, "weight": 0.45 },
+    "broad":    { "fit": 1.530, "armZ": 1.03, "legZ": 1.03, "limb": 1.07, "weight": 0.25 }
+  },
+  "heads": {
+    "round":  { "radii": [0.090,0.098,0.084], "e": 2.0 },
+    "long":   { "radii": [0.084,0.108,0.080], "e": 2.0 },
+    "square": { "radii": [0.092,0.094,0.086], "e": 3.2 }
+  },
+  "hair":   { "none": [], "crop": ["hair.crop"], "long": ["hair.crop", "hair.tail"], "knot": ["hair.crop", "hair.knot"] },
+  "beards": { "none": [], "short": ["beard.short"], "full": ["beard.full"] },
+  "tones": {
+    "skin": ["#A07C60", "#8A6A50", "#765A44", "#5E4636", "#3E2E24"],
+    "hair": ["#2A2018", "#4A382C", "#6E5A44", "#8C8274", "#1A1614"]
+  },
+  "player": {
+    "build": "standard", "head": "round", "hair": "crop", "beard": "none", "skin": 1, "hairTone": 1,
+    "underlayer": "#4E5A6A",
+    "mark": { "color": "#FFE9C4", "strength": 0.45, "power": 2.5, "lightRef": 0.62, "lightMin": 0.25 },
+    "nameplate": { "text": "Player", "lift": 0.35, "own": false, "farTiles": 160 }
+  },
+  "motion": {
+    "walkToRunSpeed": 2.5,
+    "walk": { "armSwingDeg": 18, "leanDeg": 0 },
+    "run":  { "stride": 0.75, "duty": 0.38, "lift": 0.12, "armPumpDeg": 32, "leanDeg": 8, "leanSprintDeg": 14, "sprintSpeed": 9.6 },
+    "look": { "split": { "spine.2": 0.30, "neck.0": 0.30, "head.0": 0.40 }, "pitchClampDeg": 45, "yawClampDeg": 70 },
+    "airborne": { "kneeDeg": 25, "armRaiseDeg": 15 },
+    "wristLimit": { "cone": 80, "twist": 60 },
+    "gestures": {
+      "cast":   { "hand": [0.45, 0.10], "inMs": 200, "holdMs": 100, "outMs": 300 },
+      "chop":   { "ms": 400 },
+      "hoe":    { "hz": 0.8, "amp": 0.10 },
+      "hammer": { "hz": 0.8, "amp": 0.10 },
+      "ledger": { "headDownDeg": 20 },
+      "read":   { "headDownDeg": 20 },
+      "wave":   { "hz": 1.2, "ampDeg": 20 },
+      "point":  {},
+      "nod":    { "ampDeg": 10, "ms": 600 },
+      "salute": {},
+      "stand":  {}
+    }
+  },
+
+  "visualSlots": ["HEAD", "TORSO", "SHOULDERS", "UPPER_ARMS", "FOREARMS", "HANDS", "WAIST", "LEGS", "FEET", "BACK", "HOLSTER", "NECK", "WRIST", "FINGER"],
+  "layering": { "tMin": 0.014, "bandMin": 0.015, "visibleStep": 0.015, "standoff": 0.006 },
+
+  "pieces": [
+    { "_section": "3.1.6 hair and beards (layer 0)" },
+    { "id": "hair.crop", "slot": "HEAD", "layer": 0, "surface": "hair", "group": "hair.top", "parts": [
+        { "form": "shell", "base": "head", "t": 0.014 },
+        { "form": "cut", "kind": "blob", "place": { "anchor": "head", "off": [0.02, -0.065, 0] }, "radii": [0.125, 0.075, 0.125] },
+        { "form": "cut", "kind": "slab", "place": { "anchor": "head", "off": ["R.x", 0.015, 0] }, "half": [0.050, 0.040, 0.072] } ] },
+    { "id": "hair.tail", "slot": "HEAD", "layer": 0, "surface": "hair", "group": "hair.tail", "parts": [
+        { "kind": "slab", "place": { "anchor": "head", "off": ["-R.x+0.010", -0.080, 0] }, "half": [0.022, 0.075, 0.060], "taper": 0.2 } ] },
+    { "id": "hair.knot", "slot": "HEAD", "layer": 0, "surface": "hair", "group": "hair.top", "parts": [
+        { "kind": "blob", "place": { "anchor": "head", "off": [-0.050, "R.y-0.010", 0] }, "radii": [0.032, 0.032, 0.032] } ] },
+    { "id": "beard.short", "slot": "HEAD", "layer": 0, "surface": "hair", "group": "beard", "parts": [
+        { "kind": "blob", "place": { "anchor": "head", "off": [0.060, -0.080, 0] }, "radii": [0.040, 0.032, 0.058], "e": 2.2 } ] },
+    { "id": "beard.full", "slot": "HEAD", "layer": 0, "surface": "hair", "group": "beard", "parts": [
+        { "kind": "blob", "place": { "anchor": "head", "off": [0.050, -0.095, 0] }, "radii": [0.050, 0.055, 0.072], "e": 2.2 } ] },
+
+    { "_section": "3.1.6 the faction tabard and its emblems (villagers only; layer 5)" },
+    { "id": "faction.tabard", "slot": "TORSO", "layer": 5, "surface": "tabard", "parts": [
+        { "kind": "membrane", "id": "faction.tabard.front", "place": { "seat": { "part": "torso", "s": [0, 0.95], "dir": "front" }, "standoff": 0.006 }, "width": 0.20, "thickness": 0.006, "rides": "spine.1" },
+        { "kind": "membrane", "id": "faction.tabard.back", "place": { "seat": { "part": "torso", "s": [0, 0.95], "dir": "back" }, "standoff": 0.006 }, "width": 0.20, "thickness": 0.006, "rides": "spine.1" } ] },
+    { "id": "faction.tabard.flap.X", "slot": "WAIST", "layer": 5, "surface": "tabard", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": "front", "top": 0.50, "length": 0.10, "width": 0.10, "thick": 0.006, "standoff": 0.006, "flare": 4 } ] },
+    { "id": "faction.emblem.circle", "slot": "TORSO", "layer": 5, "surface": "emblem", "parts": [
+        { "kind": "blob", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.008 }, "radii": [0.004, 0.070, 0.070] } ] },
+    { "id": "faction.emblem.circle.back", "slot": "TORSO", "layer": 5, "surface": "emblem", "parts": [
+        { "kind": "blob", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.008 }, "radii": [0.004, 0.070, 0.070] } ] },
+    { "id": "faction.emblem.triangle", "slot": "TORSO", "layer": 5, "surface": "emblem", "parts": [
+        { "kind": "facet", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.008 }, "rot": [0, 0, 90], "sides": 3, "radius": 0.075, "halfDepth": 0.004 } ] },
+    { "id": "faction.emblem.triangle.back", "slot": "TORSO", "layer": 5, "surface": "emblem", "parts": [
+        { "kind": "facet", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.008 }, "rot": [0, 0, 90], "sides": 3, "radius": 0.075, "halfDepth": 0.004 } ] },
+    { "id": "faction.emblem.square", "slot": "TORSO", "layer": 5, "surface": "emblem", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.008 }, "half": [0.004, 0.055, 0.055] } ] },
+    { "id": "faction.emblem.square.back", "slot": "TORSO", "layer": 5, "surface": "emblem", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.008 }, "half": [0.004, 0.055, 0.055] } ] },
+    { "id": "faction.emblem.diamond", "slot": "TORSO", "layer": 5, "surface": "emblem", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.008 }, "half": [0.004, 0.055, 0.055], "rot": [45, 0, 0] } ] },
+    { "id": "faction.emblem.diamond.back", "slot": "TORSO", "layer": 5, "surface": "emblem", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.008 }, "half": [0.004, 0.055, 0.055], "rot": [45, 0, 0] } ] },
+    { "id": "faction.emblem.star", "slot": "TORSO", "layer": 5, "surface": "emblem", "parts": [
+        { "kind": "blob", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.008 }, "radii": [0.004, 0.030, 0.030] },
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.008, "off": [0, "0.040*cos(0)", "0.040*sin(0)"] }, "half": [0.004, 0.032, 0.012], "rot": [0, 0, 0] },
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.008, "off": [0, "0.040*cos(72)", "0.040*sin(72)"] }, "half": [0.004, 0.032, 0.012], "rot": [72, 0, 0] },
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.008, "off": [0, "0.040*cos(144)", "0.040*sin(144)"] }, "half": [0.004, 0.032, 0.012], "rot": [144, 0, 0] },
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.008, "off": [0, "0.040*cos(216)", "0.040*sin(216)"] }, "half": [0.004, 0.032, 0.012], "rot": [216, 0, 0] },
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.008, "off": [0, "0.040*cos(288)", "0.040*sin(288)"] }, "half": [0.004, 0.032, 0.012], "rot": [288, 0, 0] } ] },
+    { "id": "faction.emblem.star.back", "slot": "TORSO", "layer": 5, "surface": "emblem", "parts": [
+        { "kind": "blob", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.008 }, "radii": [0.004, 0.030, 0.030] },
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.008, "off": [0, "0.040*cos(0)", "0.040*sin(0)"] }, "half": [0.004, 0.032, 0.012], "rot": [0, 0, 0] },
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.008, "off": [0, "0.040*cos(72)", "0.040*sin(72)"] }, "half": [0.004, 0.032, 0.012], "rot": [72, 0, 0] },
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.008, "off": [0, "0.040*cos(144)", "0.040*sin(144)"] }, "half": [0.004, 0.032, 0.012], "rot": [144, 0, 0] },
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.008, "off": [0, "0.040*cos(216)", "0.040*sin(216)"] }, "half": [0.004, 0.032, 0.012], "rot": [216, 0, 0] },
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.008, "off": [0, "0.040*cos(288)", "0.040*sin(288)"] }, "half": [0.004, 0.032, 0.012], "rot": [288, 0, 0] } ] },
+    { "id": "faction.emblem.cross", "slot": "TORSO", "layer": 5, "surface": "emblem", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.008 }, "half": [0.004, 0.070, 0.018] },
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.008 }, "half": [0.004, 0.018, 0.070] } ] },
+    { "id": "faction.emblem.cross.back", "slot": "TORSO", "layer": 5, "surface": "emblem", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.008 }, "half": [0.004, 0.070, 0.018] },
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.008 }, "half": [0.004, 0.018, 0.070] } ] },
+    { "id": "faction.emblem.crescent", "slot": "TORSO", "layer": 5, "surface": "emblem", "parts": [
+        { "kind": "loft", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.008, "halfDepth": 0.004 },
+          "ctrl": [[0, "0.065*cos(-140)", "0.065*sin(-140)"], [0, "0.065*cos(-70)", "0.065*sin(-70)"], [0, 0.065, 0], [0, "0.065*cos(70)", "0.065*sin(70)"], [0, "0.065*cos(140)", "0.065*sin(140)"]],
+          "prof": [[0, 0.004, 0.006], [0.5, 0.004, 0.022], [1, 0.004, 0.006]] } ] },
+    { "id": "faction.emblem.crescent.back", "slot": "TORSO", "layer": 5, "surface": "emblem", "parts": [
+        { "kind": "loft", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.008, "halfDepth": 0.004 },
+          "ctrl": [[0, "0.065*cos(-140)", "0.065*sin(-140)"], [0, "0.065*cos(-70)", "0.065*sin(-70)"], [0, 0.065, 0], [0, "0.065*cos(70)", "0.065*sin(70)"], [0, "0.065*cos(140)", "0.065*sin(140)"]],
+          "prof": [[0, 0.004, 0.006], [0.5, 0.004, 0.022], [1, 0.004, 0.006]] } ] },
+    { "id": "faction.emblem.chevron", "slot": "TORSO", "layer": 5, "surface": "emblem", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.008, "off": [0, -0.011, 0.0386] }, "half": [0.004, 0.060, 0.016], "rot": [-40, 0, 0] },
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.008, "off": [0, -0.011, -0.0386] }, "half": [0.004, 0.060, 0.016], "rot": [40, 0, 0] } ] },
+    { "id": "faction.emblem.chevron.back", "slot": "TORSO", "layer": 5, "surface": "emblem", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.008, "off": [0, -0.011, 0.0386] }, "half": [0.004, 0.060, 0.016], "rot": [-40, 0, 0] },
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.008, "off": [0, -0.011, -0.0386] }, "half": [0.004, 0.060, 0.016], "rot": [40, 0, 0] } ] },
+
+    { "_section": "3.1.6 worn props (villagers only)" },
+    { "id": "prop.pack", "slot": "BACK", "layer": 4, "surface": "body", "material": "cloth", "parts": [
+        { "kind": "slab", "id": "prop.pack.bag", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.006 }, "half": [0.075, 0.140, 0.210], "bevel": 0.02 },
+        { "kind": "loft", "id": "prop.pack.bedroll", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "back" }, "standoff": 0.006, "halfDepth": 0.075, "off": [0, 0.170, 0] },
+          "ctrl": [[0, 0, -0.27], [0, 0, 0.27]], "prof": [[0, 0.045, 0.045], [1, 0.045, 0.045]] } ] },
+    { "id": "prop.strawhat", "slot": "HEAD", "layer": 4, "surface": "body", "material": "bamboo", "group": "cap", "parts": [
+        { "kind": "slab", "id": "prop.strawhat.crown", "place": { "anchor": "head", "off": [0, 0.085, 0] }, "half": ["R.x+0.008", "R.y-0.063", "R.z+0.008"], "bevel": 0.03 },
+        { "kind": "loft", "id": "prop.strawhat.brim", "place": { "anchor": "head", "off": [0, 0.045, 0] },
+          "ctrl": [["0.1275*cos(0)", 0, "0.1275*sin(0)"], ["0.1275*cos(30)", 0, "0.1275*sin(30)"], ["0.1275*cos(60)", 0, "0.1275*sin(60)"],
+                   ["0.1275*cos(90)", 0, "0.1275*sin(90)"], ["0.1275*cos(120)", 0, "0.1275*sin(120)"], ["0.1275*cos(150)", 0, "0.1275*sin(150)"],
+                   ["0.1275*cos(180)", 0, "0.1275*sin(180)"], ["0.1275*cos(210)", 0, "0.1275*sin(210)"], ["0.1275*cos(240)", 0, "0.1275*sin(240)"],
+                   ["0.1275*cos(270)", 0, "0.1275*sin(270)"], ["0.1275*cos(300)", 0, "0.1275*sin(300)"], ["0.1275*cos(330)", 0, "0.1275*sin(330)"],
+                   ["0.1275*cos(360)", 0, "0.1275*sin(360)"]],
+          "prof": [[0, 0.004, 0.0375], [1, 0.004, 0.0375]],
+          "_note": "A flat ring from radius 0.09 to 0.165 (mid radius 0.1275, half-width 0.0375), 0.008 thick. In the loft's sagittal frame a horizontal ring's N is vertical, so a (0.004) is the thickness and b (0.0375) the radial half-width." } ] },
+    { "id": "prop.apron", "slot": "TORSO", "layer": 5, "surface": "body", "material": "cloth", "parts": [
+        { "kind": "slab", "id": "prop.apron.bib", "place": { "seat": { "part": "torso", "s": [0.10, 0.80], "dir": "front" }, "standoff": 0.020 }, "half": [0.010, 0.14, 0.09] },
+        { "form": "band", "id": "prop.apron.tie", "base": "torso", "s": 0.10, "w": 0.03, "d": 0.015 } ] },
+    { "id": "prop.apron.flap.X", "slot": "WAIST", "layer": 5, "surface": "body", "material": "cloth", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": "front", "top": 0.50, "length": 0.22, "width": 0.10, "thick": 0.010, "standoff": 0.010, "flare": 4 } ] },
+    { "id": "prop.softcap", "slot": "HEAD", "layer": 1, "surface": "body", "material": "cloth", "group": "cap", "covers": "head", "parts": [
+        { "form": "shell", "base": "head", "t": 0.014 },
+        { "form": "cut", "kind": "slab", "place": { "anchor": "head", "off": [0, -0.075, 0] }, "half": [0.20, 0.080, 0.20] } ] },
+
+    { "_section": "3.1.7 accessories (players; hum marks the hummed part)" },
+    { "id": "acc.amulet", "slot": "NECK", "layer": 5, "surface": "body", "parts": [
+        { "kind": "blob", "id": "acc.amulet.disc", "swatch": "hum", "place": { "seat": { "part": "torso", "s": 0.90, "dir": "front" }, "standoff": 0.004 }, "radii": [0.008, 0.022, 0.022], "e": 2.0 },
+        { "form": "tube", "id": "acc.amulet.cord", "bone": "neck", "joint": "neck.0", "span": [0.2, 0.5], "t": 0.004 } ] },
+    { "id": "acc.bracelet", "slot": "WRIST", "layer": 5, "surface": "body", "parts": [
+        { "form": "tube", "id": "acc.bracelet.band", "bone": "arm.L", "joint": "arm.L.1", "span": [0.78, 0.84], "t": 0.010 },
+        { "kind": "blob", "id": "acc.bracelet.stone", "swatch": "hum", "place": { "seat": { "part": "arm.L", "s": 0.81, "dir": "outer" }, "standoff": 0.010 }, "radii": [0.010, 0.010, 0.010] } ] },
+    { "id": "acc.ring", "slot": "FINGER", "layer": 5, "surface": "body", "parts": [
+        { "kind": "blob", "swatch": "hum", "place": { "anchor": "hand.R", "off": ["R.x-0.004", -0.020, 0] }, "radii": [0.008, 0.008, 0.008] } ] },
+
+    { "_section": "3.1.7 chest: robes (cloth; splay 6)" },
+    { "id": "robe.torso", "layer": 1, "surface": "body", "parts": [ { "form": "shell", "base": "torso", "span": [0, 1], "t": 0.016 } ] },
+    { "id": "robe.sleeve.X", "slot": "UPPER_ARMS", "layer": 1, "surface": "body", "parts": [
+        { "form": "shell", "base": "arm.X", "span": [0, 0.75], "t": [[0, 0.016], [0.75, 0.024]], "caps": ["round", "flat"] } ] },
+    { "id": "robe.cuff.X", "slot": "FOREARMS", "layer": 1, "surface": "body", "group": "sleeve.cuff", "parts": [
+        { "form": "shell", "base": "arm.X", "span": [0.75, 1.0], "t": [[0.75, 0.024], [1, 0.030]], "caps": ["flat", "flat"] } ] },
+    { "id": "robe.panel.F.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "robe.panel", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": "front", "top": 0.52, "length": 0.40, "width": 0.095, "thick": 0.010, "standoff": 0.010, "flare": 12 } ] },
+    { "id": "robe.panel.O.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "robe.panel", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": "outer", "top": 0.52, "length": 0.40, "width": 0.095, "thick": 0.010, "standoff": 0.010, "flare": 12 } ] },
+    { "id": "robe.panel.B.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "robe.panel", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": "back", "top": 0.52, "length": 0.22, "width": 0.095, "thick": 0.010, "standoff": 0.010, "flare": 8 } ] },
+    { "id": "robe.panel.BS.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "robe.panel", "parts": [
+        { "form": "panel", "joint": "leg.X.1", "side": "back", "top": 0.30, "length": 0.18, "width": 0.095, "thick": 0.010, "standoff": 0.020, "flare": 8 } ] },
+    { "id": "robe.sash", "slot": "WAIST", "layer": 3, "surface": "trim", "parts": [ { "form": "band", "base": "torso", "s": 0.14, "w": 0.06, "d": 0.018 } ] },
+    { "id": "robe.panelhem.F.X", "slot": "WAIST", "layer": 4, "surface": "trim", "group": "robe.panel", "parts": [
+        { "kind": "slab", "place": { "panelEdge": "robe.panel.F.X", "edge": "bottom", "out": 0.004 }, "half": [0.006, 0.015, 0.050] } ] },
+    { "id": "robe.panelhem.O.X", "slot": "WAIST", "layer": 4, "surface": "trim", "group": "robe.panel", "parts": [
+        { "kind": "slab", "place": { "panelEdge": "robe.panel.O.X", "edge": "bottom", "out": 0.004 }, "half": [0.006, 0.015, 0.050] } ] },
+    { "id": "robe.panelhem.B.X", "slot": "WAIST", "layer": 4, "surface": "trim", "group": "robe.panel", "parts": [
+        { "kind": "slab", "place": { "panelEdge": "robe.panel.B.X", "edge": "bottom", "out": 0.004 }, "half": [0.006, 0.015, 0.050] } ] },
+    { "id": "robe.mantle", "slot": "TORSO", "layer": 2, "surface": "body", "group": "mantle", "parts": [
+        { "form": "shell", "base": "torso", "span": [0.82, 1.0], "t": 0.034, "caps": ["flat", "round"] } ] },
+    { "id": "robe.mantle.bell.X", "slot": "TORSO", "layer": 4, "surface": "body", "group": "mantle", "parts": [
+        { "form": "tube", "bone": "arm.X", "joint": "arm.X.0", "span": [0, 0.36], "t": [[0, 0.004], [0.36, 0.033]] } ] },
+    { "id": "robe.panel.D.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "robe.panel", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": 45, "top": 0.52, "length": 0.40, "width": 0.095, "thick": 0.010, "standoff": 0.032, "flare": 10 } ] },
+    { "id": "robe.collar", "slot": "NECK", "layer": 4, "surface": "body", "parts": [
+        { "form": "tube", "bone": "neck", "joint": "neck.0", "span": [0, 0.9], "t": [[0, 0.010], [0.9, 0.022]] } ] },
+    { "id": "robe.knot.X", "layer": 4, "surface": "trim", "parts": [
+        { "kind": "blob", "place": { "seat": { "part": "torso", "s": 0.14, "dir": [0.7, 0, 0.7] }, "standoff": 0 }, "radii": [0.020, 0.020, 0.020] } ] },
+
+    { "_section": "3.1.7 chest: light (leather; splay 6)" },
+    { "id": "tunic.torso", "layer": 1, "surface": "body", "parts": [ { "form": "shell", "base": "torso", "span": [0, 1], "t": 0.014 } ] },
+    { "id": "tunic.sleeve.X", "slot": "UPPER_ARMS", "layer": 1, "surface": "body", "parts": [
+        { "form": "shell", "base": "arm.X", "span": [0, 0.42], "t": 0.014, "caps": ["round", "flat"] } ] },
+    { "id": "tunic.belt", "slot": "WAIST", "layer": 3, "surface": "trim", "parts": [ { "form": "band", "base": "torso", "s": 0.12, "w": 0.045, "d": 0.016 } ] },
+    { "id": "tunic.hem.F.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.front", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": "front", "top": 0.52, "length": 0.12, "width": 0.09, "thick": 0.008, "standoff": 0.010, "flare": 6 } ] },
+    { "id": "tunic.hem.O.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.chest", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": "outer", "top": 0.52, "length": 0.12, "width": 0.09, "thick": 0.008, "standoff": 0.010, "flare": 6 } ] },
+    { "id": "tunic.hemband", "layer": 3, "surface": "trim", "parts": [ { "form": "band", "base": "torso", "s": 0.03, "w": 0.035, "d": 0.016 } ] },
+    { "id": "tunic.studs", "layer": 4, "surface": "trim", "parts": [
+        { "form": "studs", "place": { "seat": { "part": "torso", "s": 0.80, "dir": "front" } }, "n": 3, "ds": -0.10, "dang": 0, "r": 0.016 },
+        { "form": "studs", "place": { "seat": { "part": "torso", "s": 0.80, "dir": ["cos(25)", 0, "sin(25)"] } }, "n": 3, "ds": -0.10, "dang": 0, "r": 0.016 },
+        { "form": "studs", "place": { "seat": { "part": "torso", "s": 0.80, "dir": ["cos(25)", 0, "-sin(25)"] } }, "n": 3, "ds": -0.10, "dang": 0, "r": 0.016 } ] },
+    { "id": "tunic.peplum.F.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.front", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": 0, "top": 0.50, "length": 0.15, "width": 0.09, "thick": 0.010, "standoff": 0.022, "flare": 24 } ] },
+    { "id": "tunic.peplum.D.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.front", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": 45, "top": 0.50, "length": 0.15, "width": 0.09, "thick": 0.010, "standoff": 0.040, "flare": 24 } ] },
+    { "id": "tunic.peplum.O.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.chest", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": 90, "top": 0.50, "length": 0.15, "width": 0.09, "thick": 0.010, "standoff": 0.022, "flare": 24 } ] },
+    { "id": "tunic.halfcape.X", "slot": "BACK", "layer": 4, "surface": "body", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.95, "dir": "back" }, "standoff": 0.006, "off": [0, 0, 0.06] }, "half": [0.010, 0.13, 0.07], "rot": [0, 0, 10] } ] },
+    { "id": "pad.light.X", "slot": "SHOULDERS", "layer": 4, "surface": "trim", "group": "shoulder", "parts": [
+        { "form": "pad", "place": { "seat": { "part": "arm.X", "s": 0, "dir": [0, 0.80, 0.60] }, "standoff": 0.006 }, "step": 2 } ] },
+
+    { "_section": "3.1.7 chest: padded (medium; quilted cloth; splay 8)" },
+    { "id": "padded.torso", "layer": 1, "surface": "body", "parts": [
+        { "form": "shell", "base": "torso", "span": [0, 1], "t": [[0, 0.028], [0.5, 0.034], [1, 0.030]] } ] },
+    { "id": "padded.rib.1", "layer": 3, "surface": "body", "parts": [ { "form": "band", "base": "torso", "s": 0.20, "w": 0.06, "d": 0.015 } ] },
+    { "id": "padded.rib.2", "layer": 3, "surface": "body", "parts": [ { "form": "band", "base": "torso", "s": 0.40, "w": 0.06, "d": 0.015 } ] },
+    { "id": "padded.rib.3", "layer": 3, "surface": "body", "parts": [ { "form": "band", "base": "torso", "s": 0.60, "w": 0.06, "d": 0.015 } ] },
+    { "id": "padded.rib.4", "layer": 3, "surface": "body", "parts": [ { "form": "band", "base": "torso", "s": 0.80, "w": 0.06, "d": 0.015 } ] },
+    { "id": "padded.sleeve.X", "slot": "UPPER_ARMS", "layer": 1, "surface": "body", "parts": [
+        { "form": "shell", "base": "arm.X", "span": [0, 0.55], "t": 0.022, "caps": ["round", "flat"] } ] },
+    { "id": "pad.medium.X", "slot": "SHOULDERS", "layer": 4, "surface": "trim", "group": "shoulder", "parts": [
+        { "form": "pad", "place": { "seat": { "part": "arm.X", "s": 0, "dir": [0, 0.71, 0.71] }, "standoff": 0.006 }, "step": 2 } ] },
+    { "id": "padded.skirt.F.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.front", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": "front", "top": 0.52, "length": 0.14, "width": 0.10, "thick": 0.016, "standoff": 0.010, "flare": 0 } ] },
+    { "id": "padded.skirt.B.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.chest", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": "back", "top": 0.52, "length": 0.14, "width": 0.10, "thick": 0.016, "standoff": 0.010, "flare": 0 } ] },
+    { "id": "padded.collar", "slot": "NECK", "layer": 4, "surface": "trim", "parts": [
+        { "form": "tube", "bone": "neck", "joint": "neck.0", "span": [0, 0.7], "t": 0.010 } ] },
+    { "id": "padded.lacing", "layer": 4, "surface": "trim", "parts": [
+        { "form": "studs", "place": { "seat": { "part": "torso", "s": 0.85, "dir": "front" } }, "n": 4, "ds": -0.15, "dang": 0, "r": 0.016 } ] },
+    { "id": "padded.puff.X", "slot": "UPPER_ARMS", "layer": 4, "surface": "body", "firstPerson": "hide", "parts": [
+        { "form": "tube", "bone": "arm.X", "joint": "arm.X.0", "span": [0.05, 0.42], "t": [[0.05, 0.004], [0.24, 0.030], [0.42, 0.004]] } ] },
+    { "id": "padded.skirt.D.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.front", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": 45, "top": 0.52, "length": 0.14, "width": 0.10, "thick": 0.016, "standoff": 0.038, "flare": 12 } ] },
+    { "id": "padded.skirt.O.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.chest", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": 90, "top": 0.52, "length": 0.14, "width": 0.10, "thick": 0.016, "standoff": 0.010, "flare": 12 } ] },
+    { "id": "pad.medium.double.X", "slot": "SHOULDERS", "layer": 4, "surface": "body", "group": "shoulder", "parts": [
+        { "form": "pad", "place": { "seat": { "part": "arm.X", "s": 0.10, "dir": [0, 0.30, 0.95] }, "standoff": 0.020 }, "step": 1 } ] },
+
+    { "_section": "3.1.7 chest: mail (medium; the item's metal; splay 8)" },
+    { "id": "mail.torso", "layer": 1, "surface": "body", "parts": [ { "form": "shell", "base": "torso", "span": [0, 1], "t": 0.026 } ] },
+    { "id": "mail.sleeve.X", "slot": "UPPER_ARMS", "layer": 1, "surface": "body", "parts": [
+        { "form": "shell", "base": "arm.X", "span": [0, 0.82], "t": 0.020, "caps": ["round", "flat"] } ] },
+    { "id": "mail.skirt.F.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.front", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": "front", "top": 0.52, "length": 0.24, "width": 0.10, "thick": 0.008, "standoff": 0.010, "flare": 4, "scallop": [4, 0.012] } ] },
+    { "id": "mail.skirt.B.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.chest", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": "back", "top": 0.52, "length": 0.24, "width": 0.10, "thick": 0.008, "standoff": 0.010, "flare": 4, "scallop": [4, 0.012] } ] },
+    { "id": "mail.skirt.O.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.chest", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": "outer", "top": 0.52, "length": 0.24, "width": 0.10, "thick": 0.008, "standoff": 0.010, "flare": 8, "scallop": [4, 0.012] } ] },
+    { "id": "mail.belt", "slot": "WAIST", "layer": 3, "surface": "trim", "parts": [ { "form": "band", "base": "torso", "s": 0.10, "w": 0.04, "d": 0.016 } ] },
+    { "id": "mail.skirthem.F.X", "slot": "WAIST", "layer": 4, "surface": "trim", "group": "hem.front", "parts": [
+        { "kind": "slab", "place": { "panelEdge": "mail.skirt.F.X", "edge": "bottom", "out": 0.004 }, "half": [0.006, 0.012, 0.052] } ] },
+    { "id": "mail.skirthem.B.X", "slot": "WAIST", "layer": 4, "surface": "trim", "group": "hem.chest", "parts": [
+        { "kind": "slab", "place": { "panelEdge": "mail.skirt.B.X", "edge": "bottom", "out": 0.004 }, "half": [0.006, 0.012, 0.052] } ] },
+    { "id": "mail.skirthem.O.X", "slot": "WAIST", "layer": 4, "surface": "trim", "group": "hem.chest", "parts": [
+        { "kind": "slab", "place": { "panelEdge": "mail.skirt.O.X", "edge": "bottom", "out": 0.004 }, "half": [0.006, 0.012, 0.052] } ] },
+    { "id": "mail.breast", "layer": 4, "surface": "trim", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.72, "dir": "front" }, "standoff": 0.004 }, "half": [0.012, 0.075, 0.085], "bevel": 0.008 } ] },
+    { "id": "mail.tier.30.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.front", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": 30, "top": 0.40, "length": 0.22, "width": 0.10, "thick": 0.008, "standoff": 0.036, "flare": 12, "scallop": [4, 0.012] } ] },
+    { "id": "mail.tier.60.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.chest", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": 60, "top": 0.40, "length": 0.22, "width": 0.10, "thick": 0.008, "standoff": 0.046, "flare": 12, "scallop": [4, 0.012] } ] },
+    { "id": "mail.tier.90.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.chest", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": 90, "top": 0.40, "length": 0.22, "width": 0.10, "thick": 0.008, "standoff": 0.036, "flare": 12, "scallop": [4, 0.012] } ] },
+    { "id": "mail.tippet.X", "slot": "UPPER_ARMS", "layer": 4, "surface": "body", "firstPerson": "hide", "parts": [
+        { "form": "tube", "bone": "arm.X", "joint": "arm.X.0", "span": [0.10, 0.40], "t": [[0.10, 0.004], [0.40, 0.024]] } ] },
+    { "id": "pad.medium.spike.X", "slot": "SHOULDERS", "layer": 4, "surface": "body", "group": "shoulder", "parts": [
+        { "kind": "facet", "place": { "seat": { "part": "arm.X", "s": 0, "dir": [0, 0.71, 0.71] }, "standoff": 0.074, "halfDepth": 0.008 }, "rot": [45, 0, 0], "sides": 4, "radius": 0.016, "halfDepth": 0.008, "tip": [0.030, 0],
+          "_note": "On the step-2 medium pad's top face: that pad stands 0.006 + 2 x 0.034 = 0.074 off the seat, so the spike's base sits on it; rot turns the facet's axis (local y) onto the pad's normal." } ] },
+
+    { "_section": "3.1.7 chest: heavy (the item's metal; splay 10): chest plate at T1-T2, full plate at T3-T4" },
+    { "id": "plate.torso", "layer": 1, "surface": "body", "parts": [
+        { "form": "shell", "base": "torso", "span": [0, 1], "t": [[0, 0.020], [0.45, 0.027], [0.75, 0.049], [1, 0.041]] } ] },
+    { "id": "plate.breast", "layer": 4, "surface": "body", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.004 }, "half": [0.016, 0.085, 0.092], "bevel": 0.010, "taper": 0.15 } ] },
+    { "id": "plate.ridge", "layer": 4, "surface": "body", "parts": [
+        { "kind": "facet", "place": { "seat": { "part": "torso", "s": 0.70, "dir": "front" }, "standoff": 0.036, "off": [0, -0.01, 0] }, "rot": [90, 0, 0], "sides": 3, "radius": 0.012, "halfDepth": 0.075 } ] },
+    { "id": "arming.sleeve.X", "slot": "UPPER_ARMS", "layer": 1, "surface": "body", "material": "cloth_padded", "parts": [
+        { "form": "shell", "base": "arm.X", "span": [0, 0.48], "t": 0.018, "caps": ["round", "flat"] } ] },
+    { "id": "pauldron.X", "slot": "SHOULDERS", "layer": 4, "surface": "body", "group": "shoulder", "parts": [
+        { "form": "pad", "place": { "seat": { "part": "arm.X", "s": 0, "dir": [0, 0.71, 0.71] }, "standoff": 0.006 }, "step": 3 } ] },
+    { "id": "pauldron.lame.X", "slot": "SHOULDERS", "layer": 4, "surface": "body", "group": "shoulder", "parts": [
+        { "form": "pad", "place": { "seat": { "part": "arm.X", "s": 0.12, "dir": [0, 0.30, 0.95] }, "standoff": 0.010 }, "step": 1 } ] },
+    { "id": "plate.fauld", "slot": "WAIST", "layer": 3, "surface": "body", "parts": [ { "form": "band", "base": "torso", "s": 0.06, "w": 0.08, "d": 0.016 } ] },
+    { "id": "plate.gorget", "slot": "NECK", "layer": 3, "surface": "trim", "parts": [ { "form": "band", "base": "torso", "s": 0.97, "w": 0.05, "d": 0.018 } ] },
+    { "id": "plate.sleeve.X", "slot": "UPPER_ARMS", "surface": "body", "parts": [
+        { "form": "shell", "base": "arm.X", "span": [0, 0.55], "t": 0.030, "caps": ["round", "flat"] } ] },
+    { "id": "plate.tasset.F.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.front", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": "front", "top": 0.52, "length": 0.20, "width": 0.09, "thick": 0.012, "standoff": 0.010, "flare": 8 } ] },
+    { "id": "plate.tasset.O.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.chest", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": "outer", "top": 0.52, "length": 0.20, "width": 0.09, "thick": 0.012, "standoff": 0.010, "flare": 8 } ] },
+    { "id": "plate.lame.1", "layer": 3, "surface": "body", "parts": [ { "form": "band", "base": "torso", "s": 0.20, "w": 0.07, "d": 0.015 } ] },
+    { "id": "plate.lame.2", "layer": 3, "surface": "body", "parts": [ { "form": "band", "base": "torso", "s": 0.28, "w": 0.07, "d": 0.018 } ] },
+    { "id": "plate.lame.3", "layer": 3, "surface": "body", "parts": [ { "form": "band", "base": "torso", "s": 0.36, "w": 0.07, "d": 0.021 } ] },
+    { "id": "pauldron.lame2.X", "slot": "SHOULDERS", "layer": 4, "surface": "body", "group": "shoulder", "parts": [
+        { "form": "pad", "place": { "seat": { "part": "arm.X", "s": 0.22, "dir": [0, 0.20, 0.98] }, "standoff": 0.010 }, "step": 1 } ] },
+    { "id": "pauldron.great.X", "surface": "body", "parts": [
+        { "form": "pad", "place": { "seat": { "part": "arm.X", "s": 0, "dir": [0, 0.71, 0.71] }, "standoff": 0.006 }, "step": 4 } ] },
+    { "id": "pauldron.haute.X", "slot": "SHOULDERS", "layer": 4, "surface": "body", "group": "shoulder", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "arm.X", "s": 0, "dir": [0, 0.71, 0.71] }, "standoff": 0.120 }, "half": [0.008, 0.040, 0.050] } ] },
+
+    { "_section": "3.1.7 helmet: robes (cloth)" },
+    { "id": "hood.deep", "layer": 1, "surface": "body", "group": "hood", "covers": "head", "parts": [
+        { "form": "shell", "base": "head", "t": 0.024 },
+        { "form": "cut", "kind": "slab", "place": { "anchor": "head", "off": ["R.x", -0.010, 0] }, "half": [0.065, 0.070, 0.064] } ] },
+    { "id": "hood.drape", "slot": "NECK", "layer": 2, "surface": "body", "parts": [
+        { "form": "shell", "base": "neck", "span": [0, 1], "t": 0.030 } ] },
+    { "id": "hood.band", "slot": "NECK", "layer": 3, "surface": "trim", "parts": [ { "form": "band", "base": "neck", "s": 0.5, "w": 0.3, "d": 0.016 } ] },
+    { "id": "hood.mantle", "slot": "TORSO", "layer": 2, "surface": "body", "group": "mantle", "parts": [
+        { "form": "shell", "base": "torso", "span": [0.85, 1], "t": 0.034, "caps": ["flat", "round"] } ] },
+    { "id": "hood.rim", "layer": 4, "surface": "body", "group": "hood", "parts": [
+        { "kind": "loft", "place": { "anchor": "head", "off": [0.068, -0.012, 0] },
+          "ctrl": [[0, "(R.y+0.007)*sin(-40)", "(R.z+0.034)*cos(-40)"], [0, "(R.y+0.007)*sin(-20)", "(R.z+0.034)*cos(-20)"],
+                   [0, "(R.y+0.007)*sin(0)", "(R.z+0.034)*cos(0)"], [0, "(R.y+0.007)*sin(20)", "(R.z+0.034)*cos(20)"],
+                   [0, "(R.y+0.007)*sin(40)", "(R.z+0.034)*cos(40)"], [0, "(R.y+0.007)*sin(60)", "(R.z+0.034)*cos(60)"],
+                   [0, "(R.y+0.007)*sin(80)", "(R.z+0.034)*cos(80)"], [0, "(R.y+0.007)*sin(100)", "(R.z+0.034)*cos(100)"],
+                   [0, "(R.y+0.007)*sin(120)", "(R.z+0.034)*cos(120)"], [0, "(R.y+0.007)*sin(140)", "(R.z+0.034)*cos(140)"],
+                   [0, "(R.y+0.007)*sin(160)", "(R.z+0.034)*cos(160)"], [0, "(R.y+0.007)*sin(180)", "(R.z+0.034)*cos(180)"],
+                   [0, "(R.y+0.007)*sin(200)", "(R.z+0.034)*cos(200)"], [0, "(R.y+0.007)*sin(220)", "(R.z+0.034)*cos(220)"]],
+          "prof": [[0, 0.032, 0.032], [1, 0.032, 0.032]] } ] },
+    { "id": "hood.peak", "layer": 4, "surface": "body", "parts": [
+        { "kind": "facet", "place": { "anchor": "head", "off": [-0.045, "R.y+0.015", 0] }, "rot": [-20, 0, 0], "sides": 4, "radius": 0.030, "halfDepth": 0.05, "tip": [0.09, 0] } ] },
+
+    { "_section": "3.1.7 helmet: light (leather)" },
+    { "id": "cap.soft", "layer": 1, "surface": "body", "group": "cap", "covers": "head", "parts": [
+        { "form": "shell", "base": "head", "t": 0.014 },
+        { "form": "cut", "kind": "slab", "place": { "anchor": "head", "off": [0, -0.075, 0] }, "half": [0.20, 0.080, 0.20] } ] },
+    { "id": "cap.bill", "layer": 4, "surface": "body", "parts": [
+        { "kind": "slab", "place": { "anchor": "head", "off": ["R.x-0.010", 0.012, 0] }, "half": [0.040, 0.006, 0.070], "rot": [0, 0, -8] } ] },
+    { "id": "cap.flap.X", "layer": 4, "surface": "body", "parts": [
+        { "kind": "slab", "place": { "anchor": "head", "off": [0, -0.040, "R.z+0.008"] }, "half": [0.040, 0.040, 0.006] } ] },
+    { "id": "cap.band", "layer": 4, "surface": "body", "parts": [
+        { "kind": "blob", "place": { "anchor": "head", "off": [0, 0.012, 0] }, "radii": ["R.x+0.030", "R.y-0.086", "R.z+0.030"] } ] },
+    { "id": "cap.feather", "layer": 4, "surface": "body", "parts": [
+        { "kind": "slab", "place": { "anchor": "head", "off": [-0.030, "R.y+0.045", "R.z-0.005"] }, "half": [0.006, 0.075, 0.026], "rot": [-25, 0, 0] } ] },
+    { "id": "cap.plume", "layer": 4, "surface": "body", "parts": [
+        { "kind": "slab", "place": { "anchor": "head", "off": [-0.020, "R.y+0.060", 0.040] }, "half": [0.006, 0.09, 0.020], "rot": [-15, 0, 0] } ] },
+
+    { "_section": "3.1.7 helmet: medium (the item's metal)" },
+    { "id": "helm.open", "layer": 4, "surface": "body", "group": "helm", "covers": "head", "parts": [
+        { "kind": "blob", "id": "helm.open.shell", "place": { "anchor": "head", "off": [-0.004, 0.012, 0] }, "radii": ["R.x+0.014", "R.y+0.012", "R.z+0.014"], "e": 2.4 },
+        { "form": "cut", "kind": "slab", "place": { "anchor": "head", "off": ["R.x", -0.040, 0] }, "half": [0.070, 0.062, 0.072] },
+        { "form": "cut", "kind": "slab", "place": { "anchor": "head", "off": [0, -0.150, 0] }, "half": [0.200, 0.050, 0.200] } ] },
+    { "id": "helm.nasal", "layer": 4, "surface": "body", "parts": [
+        { "kind": "slab", "place": { "anchor": "head", "off": ["R.x+0.012", -0.004, 0] }, "half": [0.006, 0.040, 0.010] } ] },
+    { "id": "helm.open.rim", "layer": 4, "surface": "trim", "parts": [
+        { "kind": "blob", "place": { "anchor": "head", "off": [-0.004, 0.022, 0] }, "radii": ["R.x+0.032", "R.y-0.084", "R.z+0.032"] } ] },
+    { "id": "helm.cheek.X", "layer": 4, "surface": "body", "parts": [
+        { "kind": "slab", "place": { "anchor": "head", "off": [0.030, -0.052, "R.z+0.020"] }, "half": [0.045, 0.042, 0.007], "rot": [-28, 0, 0] } ] },
+    { "id": "helm.tail", "layer": 4, "surface": "body", "parts": [
+        { "kind": "slab", "place": { "anchor": "head", "off": ["-R.x-0.012", -0.070, 0] }, "half": [0.008, 0.036, "R.z+0.045"], "rot": [0, 0, -25] } ] },
+    { "id": "helm.comb", "layer": 4, "surface": "body", "parts": [
+        { "kind": "slab", "place": { "anchor": "head", "off": [-0.004, "R.y+0.032", 0] }, "half": [0.075, 0.022, 0.006] } ] },
+
+    { "_section": "3.1.7 helmet: heavy (the item's metal)" },
+    { "id": "helm.great", "layer": 4, "surface": "body", "group": "helm", "covers": "head", "parts": [
+        { "kind": "slab", "place": { "anchor": "head", "off": [0.006, -0.004, 0] }, "half": ["R.x+0.018", "R.y+0.022", "R.z+0.018"], "bevel": 0.030, "taper": 0.04 } ] },
+    { "id": "helm.great.slit", "layer": 4, "surface": "void", "parts": [
+        { "kind": "slab", "place": { "anchor": "head", "off": ["R.x+0.024", -0.022, 0] }, "half": [0.004, 0.008, 0.070] } ] },
+    { "id": "helm.great.rim", "layer": 4, "surface": "trim", "parts": [
+        { "kind": "slab", "place": { "anchor": "head", "off": [0.006, "-R.y-0.016", 0] }, "half": ["R.x+0.033", "R.y-0.088", "R.z+0.033"] } ] },
+    { "id": "helm.great.breaths", "layer": 4, "surface": "trim", "parts": [
+        { "form": "studs", "place": { "anchor": "head", "off": ["R.x+0.034", -0.060, 0.030] }, "n": 3, "step": [0, -0.020, 0], "r": 0.012 },
+        { "form": "studs", "place": { "anchor": "head", "off": ["R.x+0.034", -0.060, -0.030] }, "n": 3, "step": [0, -0.020, 0], "r": 0.012 } ] },
+    { "id": "helm.great.horn.X", "layer": 4, "surface": "body", "parts": [
+        { "kind": "loft", "place": { "anchor": "head" },
+          "ctrl": [[-0.005, 0.090, "R.z-0.010"], [-0.005, 0.135, "R.z+0.060"], [-0.020, 0.220, "R.z+0.085"]],
+          "prof": [[0, 0.040, 0.040], [0.5, 0.027, 0.027], [1, 0.009, 0.009]] } ] },
+    { "id": "helm.great.fin", "layer": 4, "surface": "body", "parts": [
+        { "kind": "slab", "place": { "anchor": "head", "off": [-0.010, "R.y+0.045", 0] }, "half": [0.110, 0.035, 0.006], "taper": 0.5 } ] },
+
+    { "_section": "3.1.7 gauntlets: every piece in hide group gauntlets, envelope-exempt by its equipment slot; shells are layer 2" },
+    { "id": "wraps.hand.X", "slot": "HANDS", "layer": 2, "surface": "body", "group": "gauntlets", "covers": "hand.X", "parts": [
+        { "form": "shell", "base": "hand.X", "t": 0.014 } ] },
+    { "id": "wraps.arm.X", "slot": "FOREARMS", "layer": 2, "surface": "body", "group": "gauntlets", "parts": [
+        { "form": "shell", "base": "arm.X", "span": [0.72, 1.0], "t": 0.014, "caps": ["flat", "flat"] } ] },
+    { "id": "wraps.band.X", "layer": 3, "surface": "body", "group": "gauntlets", "parts": [ { "form": "band", "base": "arm.X", "s": 0.74, "w": 0.05, "d": 0.016 } ] },
+    { "id": "wraps.bell.X", "layer": 4, "surface": "body", "group": "gauntlets", "parts": [
+        { "form": "tube", "bone": "arm.X", "joint": "arm.X.1", "span": [0.68, 0.87], "t": [[0.68, 0.002], [0.87, 0.048]] } ] },
+    { "id": "wraps.tassel.X", "layer": 4, "surface": "body", "group": "gauntlets", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "arm.X", "s": 0.95, "dir": "outer" }, "standoff": 0.004, "off": [0, -0.03, 0] }, "half": [0.004, 0.040, 0.010] } ] },
+    { "id": "glove.X", "slot": "HANDS", "layer": 2, "surface": "body", "group": "gauntlets", "covers": "hand.X", "parts": [
+        { "form": "shell", "base": "hand.X", "t": 0.014 } ] },
+    { "id": "bracer.light.X", "layer": 2, "surface": "body", "group": "gauntlets", "parts": [
+        { "form": "shell", "base": "arm.X", "span": [0.62, 0.97], "t": 0.014, "caps": ["flat", "flat"] } ] },
+    { "id": "glove.studs.X", "layer": 4, "surface": "trim", "group": "gauntlets", "parts": [
+        { "form": "studs", "place": { "anchor": "hand.X", "off": ["R.x+0.016", -0.020, -0.016] }, "n": 3, "step": [0, 0, 0.016], "r": 0.012 } ] },
+    { "id": "bracer.band.X", "layer": 3, "surface": "trim", "group": "gauntlets", "parts": [ { "form": "band", "base": "arm.X", "s": 0.66, "w": 0.04, "d": 0.016 } ] },
+    { "id": "bracer.studs.X", "layer": 4, "surface": "trim", "group": "gauntlets", "parts": [
+        { "form": "studs", "place": { "seat": { "part": "arm.X", "s": 0.70, "dir": "outer" } }, "n": 3, "ds": 0.07, "dang": 0, "r": 0.016 } ] },
+    { "id": "bracer.flare.X", "layer": 4, "surface": "body", "group": "gauntlets", "parts": [
+        { "form": "tube", "bone": "arm.X", "joint": "arm.X.1", "span": [0.54, 0.66], "t": [[0.54, 0.056], [0.66, 0.002]] } ] },
+    { "id": "bracer.fin.X", "layer": 4, "surface": "body", "group": "gauntlets", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "arm.X", "s": 0.80, "dir": "outer" }, "standoff": 0.004 }, "half": [0.050, 0.020, 0.0055],
+          "_note": "Spec 3.1.7 writes h=(0.050,0.020,0.004), which stands 0.004 + 2 x 0.004 = 0.012 off the bracer, under D17's visibleStep 0.015 (KitCatalogTests' seated lint). The fin's half-depth along its seat is the smallest change that satisfies the rule: 0.004 + 2 x 0.0055 = 0.015 (W0d records, departure 1)." } ] },
+    { "id": "glove.cuffed.X", "slot": "HANDS", "layer": 2, "surface": "body", "group": "gauntlets", "covers": "hand.X", "parts": [
+        { "form": "shell", "base": "hand.X", "t": 0.016 } ] },
+    { "id": "cuff.flare.X", "layer": 4, "surface": "trim", "group": "gauntlets", "parts": [
+        { "form": "tube", "bone": "arm.X", "joint": "arm.X.1", "span": [0.88, 0.97], "t": [[0.88, 0.000], [0.97, 0.016]] } ] },
+    { "id": "bracer.medium.X", "layer": 2, "surface": "body", "group": "gauntlets", "parts": [
+        { "form": "shell", "base": "arm.X", "span": [0.60, 0.90], "t": 0.016, "caps": ["flat", "flat"] } ] },
+    { "id": "couter.X", "layer": 4, "surface": "trim", "group": "gauntlets", "parts": [
+        { "kind": "blob", "place": { "seat": { "part": "arm.X", "s": 0.45, "dir": "back" }, "standoff": 0.004 }, "radii": [0.034, 0.030, 0.032], "e": 2.6 } ] },
+    { "id": "cuff.flare2.X", "layer": 4, "surface": "trim", "group": "gauntlets", "parts": [
+        { "form": "tube", "bone": "arm.X", "joint": "arm.X.1", "span": [0.72, 0.88], "t": [[0.72, 0.002], [0.88, 0.070]] } ] },
+    { "id": "bracer.spikes.X", "layer": 4, "surface": "body", "group": "gauntlets", "parts": [
+        { "form": "studs", "place": { "seat": { "part": "arm.X", "s": 0.62, "dir": "outer" } }, "n": 3, "ds": 0.04, "dang": 0, "r": 0.016, "tip": [0.030, 0] } ] },
+    { "id": "gauntlet.block.X", "slot": "HANDS", "layer": 4, "surface": "body", "group": "gauntlets", "covers": "hand.X", "parts": [
+        { "kind": "slab", "place": { "anchor": "hand.X", "off": [0.004, 0, 0] }, "half": ["R.x+0.014", "R.y+0.012", "R.z+0.012"], "bevel": 0.012 } ] },
+    { "id": "vambrace.X", "layer": 4, "surface": "body", "group": "gauntlets", "parts": [
+        { "form": "tube", "bone": "arm.X", "joint": "arm.X.1", "span": [0.52, 0.86], "t": 0.008 } ] },
+    { "id": "gauntlet.cuff.X", "layer": 4, "surface": "body", "group": "gauntlets", "parts": [
+        { "form": "tube", "bone": "arm.X", "joint": "arm.X.1", "span": [0.84, 0.93], "t": [[0.84, 0.008], [0.93, 0.024]] } ] },
+    { "id": "couter.great.X", "surface": "trim", "parts": [
+        { "kind": "blob", "place": { "seat": { "part": "arm.X", "s": 0.45, "dir": [-0.5, 0, 0.87] }, "standoff": 0.004 }, "radii": [0.054, 0.048, 0.050], "e": 2.6 } ] },
+    { "id": "knuckle.ridge.X", "layer": 4, "surface": "trim", "group": "gauntlets", "parts": [
+        { "form": "studs", "place": { "anchor": "hand.X", "off": ["R.x+0.026", -0.010, -0.020] }, "n": 3, "step": [0, 0, 0.020], "r": 0.014 } ] },
+    { "id": "gauntlet.spikes.X", "layer": 4, "surface": "body", "group": "gauntlets", "parts": [
+        { "form": "studs", "place": { "anchor": "hand.X", "off": ["R.x+0.030", 0.015, -0.020] }, "n": 3, "step": [0, 0, 0.020], "r": 0.014, "tip": [0.030, 0] } ] },
+
+    { "_section": "3.1.7 leggings" },
+    { "id": "trousers.loose.X", "layer": 1, "surface": "body", "parts": [
+        { "form": "shell", "base": "leg.X", "span": [0, 0.90], "t": [[0, 0.014], [0.9, 0.020]], "caps": ["round", "flat"] } ] },
+    { "id": "trousers.ankleband.X", "layer": 3, "surface": "body", "parts": [ { "form": "band", "base": "leg.X", "s": 0.86, "w": 0.04, "d": 0.016 } ] },
+    { "id": "trousers.billow.X", "surface": "body", "parts": [
+        { "form": "shell", "base": "leg.X", "span": [0, 0.90], "t": [[0, 0.014], [0.42, 0.020], [0.55, 0.074], [0.63, 0.024], [0.84, 0.022], [0.9, 0.020]], "caps": ["round", "flat"] } ] },
+    { "id": "trousers.wraps.X", "layer": 3, "surface": "body", "parts": [
+        { "form": "band", "base": "leg.X", "s": 0.62, "w": 0.02, "d": 0.016 },
+        { "form": "band", "base": "leg.X", "s": 0.70, "w": 0.02, "d": 0.016 },
+        { "form": "band", "base": "leg.X", "s": 0.78, "w": 0.02, "d": 0.016 } ] },
+    { "id": "trousers.X", "layer": 1, "surface": "body", "parts": [
+        { "form": "shell", "base": "leg.X", "span": [0, 0.88], "t": 0.014, "caps": ["round", "flat"] } ] },
+    { "id": "trousers.kneeband.X", "layer": 3, "surface": "trim", "parts": [ { "form": "band", "base": "leg.X", "s": 0.55, "w": 0.04, "d": 0.016 } ] },
+    { "id": "kneepad.light.X", "layer": 4, "surface": "trim", "group": "shin", "parts": [
+        { "kind": "blob", "place": { "seat": { "part": "leg.X", "s": 0.46, "dir": "front" }, "standoff": 0.002 }, "radii": [0.026, 0.030, 0.030], "e": 2.4 } ] },
+    { "id": "legs.kneeguard.X", "layer": 4, "surface": "body", "group": "shin", "parts": [
+        { "form": "tube", "bone": "leg.X", "joint": "leg.X.1", "span": [0.46, 0.60], "t": [[0.46, 0.004], [0.53, 0.070], [0.60, 0.050]] } ] },
+    { "id": "trousers.cross.X", "layer": 3, "surface": "body", "parts": [
+        { "form": "band", "base": "leg.X", "s": 0.64, "w": 0.02, "d": 0.016 },
+        { "form": "band", "base": "leg.X", "s": 0.73, "w": 0.02, "d": 0.016 },
+        { "form": "band", "base": "leg.X", "s": 0.82, "w": 0.02, "d": 0.016 } ] },
+    { "id": "legs.padded.X", "layer": 1, "surface": "body", "parts": [
+        { "form": "shell", "base": "leg.X", "span": [0, 0.58], "t": 0.022, "caps": ["round", "flat"] } ] },
+    { "id": "kneepad.X", "layer": 4, "surface": "trim", "group": "shin", "parts": [
+        { "kind": "blob", "place": { "seat": { "part": "leg.X", "s": 0.46, "dir": "front" }, "standoff": 0.002 }, "radii": [0.032, 0.036, 0.036], "e": 2.6 } ] },
+    { "id": "legs.rib.X", "layer": 3, "surface": "body", "parts": [
+        { "form": "band", "base": "leg.X", "s": 0.20, "w": 0.05, "d": 0.015 },
+        { "form": "band", "base": "leg.X", "s": 0.40, "w": 0.05, "d": 0.015 } ] },
+    { "id": "fauld.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.legs", "parts": [
+        { "form": "panel", "joint": "leg.X.0", "side": "front", "top": 0.52, "length": 0.12, "width": 0.08, "thick": 0.012, "standoff": 0.010, "flare": 4 } ] },
+    { "id": "legs.padded.puff.X", "surface": "body", "parts": [
+        { "form": "shell", "base": "leg.X", "span": [0, 0.58], "t": [[0, 0.022], [0.34, 0.022], [0.47, 0.076], [0.58, 0.030]], "caps": ["round", "flat"] } ] },
+    { "id": "kneepad.spike.X", "layer": 4, "surface": "body", "group": "shin", "parts": [
+        { "kind": "facet", "place": { "seat": { "part": "leg.X", "s": 0.46, "dir": "front" }, "standoff": 0.066, "halfDepth": 0 }, "rot": [0, 0, -90], "sides": 4, "radius": 0.012, "tip": [0.025, 0],
+          "_note": "On the kneepad's face: kneepad.X stands 0.002 + 2 x 0.032 = 0.066 off the seat; rot turns the facet's axis (local y) onto front (+x)." } ] },
+    { "id": "cuisse.X", "layer": 1, "surface": "body", "parts": [
+        { "form": "shell", "base": "leg.X", "span": [0, 0.46], "t": 0.022, "caps": ["round", "flat"] } ] },
+    { "id": "greave.X", "layer": 4, "surface": "body", "parts": [
+        { "form": "tube", "bone": "leg.X", "joint": "leg.X.1", "span": [0.52, 0.92], "t": 0.010 } ] },
+    { "id": "poleyn.X", "layer": 4, "surface": "trim", "group": "shin", "parts": [
+        { "kind": "blob", "place": { "seat": { "part": "leg.X", "s": 0.48, "dir": "front" }, "standoff": 0.004 }, "radii": [0.036, 0.040, 0.038], "e": 2.8 } ] },
+    { "id": "tasset.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.legs", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "leg.X", "s": 0.10, "dir": [0.6, 0, 0.8] }, "standoff": 0.006 }, "half": [0.012, 0.075, 0.060], "rot": [0, 0, -8] } ] },
+    { "id": "cuisse.rim.X", "layer": 3, "surface": "trim", "parts": [ { "form": "band", "base": "leg.X", "s": 0.46, "w": 0.03, "d": 0.016 } ] },
+    { "id": "tasset.lame.X", "slot": "WAIST", "layer": 4, "surface": "body", "group": "hem.legs", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "leg.X", "s": 0.10, "dir": [0.6, 0, 0.8] }, "standoff": 0.006, "off": [0, -0.07, 0] }, "half": [0.012, 0.075, 0.060], "rot": [0, 0, -8] } ] },
+    { "id": "poleyn.broad.X", "surface": "trim", "group": "shin", "parts": [
+        { "kind": "blob", "place": { "seat": { "part": "leg.X", "s": 0.49, "dir": "front" }, "standoff": 0.004 }, "radii": [0.044, 0.042, 0.075], "e": 2.8 } ] },
+    { "id": "greave.flare.X", "layer": 4, "surface": "body", "group": "shin", "parts": [
+        { "form": "tube", "bone": "leg.X", "joint": "leg.X.1", "span": [0.52, 0.60], "t": [[0.52, 0.056], [0.60, 0.004]] } ] },
+    { "id": "poleyn.wing.X", "layer": 4, "surface": "body", "group": "shin", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "leg.X", "s": 0.49, "dir": "front" }, "standoff": 0.004, "halfDepth": 0.044, "off": [0, 0, 0.079] }, "half": [0.030, 0.034, 0.004],
+          "_note": "On the broad poleyn's outer side: the poleyn's centre is the same seat at its half-depth 0.044, and its outer side is 0.075 out; the wing's 0.004 half-thickness puts its inner face there." } ] },
+
+    { "_section": "3.1.7 boots: boot shells are layer 2 (over the trousers)" },
+    { "id": "shoe.X", "layer": 2, "surface": "body", "covers": "foot.X", "parts": [ { "form": "shell", "base": "foot.X", "t": 0.014 } ] },
+    { "id": "shoe.toeband.X", "layer": 4, "surface": "body", "parts": [
+        { "kind": "slab", "place": { "anchor": "foot.X", "off": [0.030, 0.004, 0] }, "half": [0.012, "R.y+0.030", "R.z+0.030"] } ] },
+    { "id": "shoe.cuff.X", "layer": 4, "surface": "body", "parts": [
+        { "form": "tube", "bone": "leg.X", "joint": "leg.X.1", "span": [0.74, 0.85], "t": [[0.74, 0.002], [0.85, 0.050]] } ] },
+    { "id": "shoe.point.X", "layer": 4, "surface": "body", "parts": [
+        { "kind": "facet", "place": { "anchor": "foot.X", "off": ["R.x+0.010", 0.004, 0] }, "rot": [0, 0, -90], "sides": 4, "radius": 0.016, "tip": [0.04, 0] } ] },
+    { "id": "boot.X", "layer": 2, "surface": "body", "covers": "foot.X", "parts": [ { "form": "shell", "base": "foot.X", "t": 0.014 } ] },
+    { "id": "boot.shaft.X", "layer": 2, "surface": "body", "parts": [
+        { "form": "shell", "base": "leg.X", "span": [0.80, 1.0], "t": 0.014, "caps": ["flat", "flat"] } ] },
+    { "id": "boot.toecap.X", "layer": 4, "surface": "trim", "parts": [
+        { "kind": "slab", "place": { "anchor": "foot.X", "off": [0.045, 0.004, 0] }, "half": [0.030, "R.y+0.020", "R.z+0.020"] } ] },
+    { "id": "boot.band.X", "layer": 3, "surface": "trim", "parts": [ { "form": "band", "base": "leg.X", "s": 0.84, "w": 0.03, "d": 0.016 } ] },
+    { "id": "boot.buckle.X", "layer": 4, "surface": "trim", "parts": [
+        { "form": "studs", "place": { "seat": { "part": "leg.X", "s": 0.90, "dir": "outer" } }, "n": 2, "ds": 0.04, "dang": 0, "r": 0.016 } ] },
+    { "id": "boot.tall.X", "layer": 2, "surface": "body", "parts": [
+        { "form": "shell", "base": "leg.X", "span": [0.62, 0.80], "t": 0.014, "caps": ["flat", "flat"] } ] },
+    { "id": "boot.tall.flare.X", "layer": 4, "surface": "body", "group": "shin", "parts": [
+        { "form": "tube", "bone": "leg.X", "joint": "leg.X.1", "span": [0.62, 0.67], "t": [[0.62, 0.034], [0.67, 0.004]] } ] },
+    { "id": "boot.foldcuff.X", "layer": 4, "surface": "body", "parts": [
+        { "form": "tube", "bone": "leg.X", "joint": "leg.X.1", "span": [0.78, 0.84], "t": 0.016 } ] },
+    { "id": "boot.cuff.X", "layer": 4, "surface": "trim", "parts": [
+        { "form": "tube", "bone": "leg.X", "joint": "leg.X.1", "span": [0.78, 0.82], "t": [[0.78, 0.010], [0.82, 0.020]] } ] },
+    { "id": "boot.shin.X", "layer": 4, "surface": "trim", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "leg.X", "s": 0.70, "dir": "front" }, "standoff": 0.004 }, "half": [0.008, 0.050, 0.030] } ] },
+    { "id": "boot.cuff.great.X", "surface": "trim", "parts": [
+        { "form": "tube", "bone": "leg.X", "joint": "leg.X.1", "span": [0.75, 0.85], "t": [[0.75, 0.070], [0.85, 0.010]] } ] },
+    { "id": "boot.spur.X", "layer": 4, "surface": "body", "parts": [
+        { "kind": "facet", "place": { "anchor": "foot.X", "off": ["-R.x-0.010", 0.010, 0] }, "rot": [0, 0, 90], "sides": 4, "radius": 0.010, "tip": [0.03, 0] } ] },
+    { "id": "sabaton.X", "layer": 4, "surface": "body", "covers": "foot.X", "parts": [
+        { "kind": "slab", "place": { "anchor": "foot.X", "off": [0.004, 0.006, 0] }, "half": ["R.x+0.012", "R.y+0.012", "R.z+0.010"], "bevel": 0.010 } ] },
+    { "id": "sabaton.seg.X", "layer": 4, "surface": "body", "parts": [
+        { "kind": "slab", "place": { "anchor": "foot.X", "off": [0.020, "R.y+0.022", 0] }, "half": [0.012, 0.006, 0.040] },
+        { "kind": "slab", "place": { "anchor": "foot.X", "off": [-0.010, "R.y+0.022", 0] }, "half": [0.012, 0.006, 0.040] } ] },
+    { "id": "boot.ankle.X", "layer": 4, "surface": "body", "parts": [
+        { "form": "tube", "bone": "leg.X", "joint": "leg.X.1", "span": [0.92, 0.98], "t": 0.016 } ] },
+    { "id": "sabaton.toe.X", "layer": 4, "surface": "body", "parts": [
+        { "kind": "facet", "place": { "anchor": "foot.X", "off": ["R.x+0.016", 0.006, 0] }, "rot": [0, 0, -90], "sides": 4, "radius": 0.020, "tip": [0.04, 0] } ] },
+    { "id": "sabaton.flare.X", "layer": 4, "surface": "body", "parts": [
+        { "form": "tube", "bone": "leg.X", "joint": "leg.X.1", "span": [0.74, 0.85], "t": [[0.74, 0.004], [0.85, 0.052]] } ] },
+    { "id": "sabaton.paw.X", "layer": 4, "surface": "body", "parts": [
+        { "kind": "slab", "place": { "anchor": "foot.X", "off": [0.030, 0.006, 0] }, "half": [0.040, "R.y+0.010", "R.z+0.030"] } ] },
+    { "id": "sabaton.wing.X", "layer": 4, "surface": "body", "parts": [
+        { "kind": "slab", "place": { "seat": { "part": "leg.X", "s": 0.97, "dir": "outer" }, "standoff": 0.020 }, "half": [0.004, 0.030, 0.035] } ] }
+  ],
+
+  "families": {
+    "chestplate": {
+      "robes": { "weight": "robes", "baseMaterial": "cloth", "armSplayDeg": 6,
+        "steps": { "1": ["robe.torso", "robe.sleeve.X", "robe.cuff.X", "robe.panel.F.X", "robe.panel.O.X", "robe.panel.B.X", "robe.panel.BS.X", "robe.sash"],
+                   "2": ["robe.panelhem.F.X", "robe.panelhem.O.X", "robe.panelhem.B.X"],
+                   "3": ["robe.mantle", "robe.mantle.bell.X", "robe.panel.D.X"],
+                   "4": ["robe.collar"] },
+        "replaces": {},
+        "variants": [ { "id": "v0", "add": ["robe.knot.R"], "remove": [] }, { "id": "v1", "add": ["robe.knot.L"], "remove": [] } ],
+        "signature": ["robe.collar"] },
+      "light": { "weight": "light", "baseMaterial": "leather", "armSplayDeg": 6,
+        "steps": { "1": ["tunic.torso", "tunic.sleeve.X", "tunic.belt", "tunic.hem.F.X", "tunic.hem.O.X"],
+                   "2": ["tunic.hemband"],
+                   "3": ["tunic.studs", "tunic.peplum.F.X", "tunic.peplum.D.X", "tunic.peplum.O.X"],
+                   "4": ["tunic.halfcape.R"] },
+        "replaces": {},
+        "variants": [ { "id": "v0", "add": [], "remove": [] }, { "id": "v1", "add": ["pad.light.R"], "remove": [] }, { "id": "v2", "add": ["pad.light.L"], "remove": [] } ],
+        "signature": ["tunic.halfcape.R"] },
+      "padded": { "weight": "medium", "baseMaterial": "cloth_padded", "armSplayDeg": 8,
+        "steps": { "1": ["padded.torso", "padded.rib.1", "padded.rib.2", "padded.rib.3", "padded.rib.4", "padded.sleeve.X", "pad.medium.X", "padded.skirt.F.X", "padded.skirt.B.X"],
+                   "2": ["padded.collar"],
+                   "3": ["padded.lacing", "padded.puff.X", "padded.skirt.D.X", "padded.skirt.O.X"],
+                   "4": ["pad.medium.double.X"] },
+        "replaces": {},
+        "variants": [],
+        "signature": ["pad.medium.double.X"] },
+      "mail": { "weight": "medium", "baseMaterial": "item", "armSplayDeg": 8,
+        "steps": { "1": ["mail.torso", "mail.sleeve.X", "mail.skirt.F.X", "mail.skirt.B.X", "mail.skirt.O.X", "pad.medium.X", "mail.belt"],
+                   "2": ["mail.skirthem.F.X", "mail.skirthem.B.X", "mail.skirthem.O.X"],
+                   "3": ["mail.breast", "mail.tier.30.X", "mail.tier.60.X", "mail.tier.90.X", "mail.tippet.X"],
+                   "4": ["pad.medium.spike.X"] },
+        "replaces": {},
+        "variants": [],
+        "signature": ["pad.medium.spike.X"] },
+      "heavy": { "weight": "heavy", "baseMaterial": "item", "armSplayDeg": 10,
+        "steps": { "1": ["plate.torso", "plate.breast", "plate.ridge", "arming.sleeve.X", "pauldron.X", "pauldron.lame.X", "plate.fauld"],
+                   "2": ["plate.gorget"],
+                   "3": ["plate.lame.1", "plate.lame.2", "plate.lame.3", "pauldron.lame2.X"],
+                   "4": ["pauldron.haute.X"] },
+        "replaces": { "3": { "arming.sleeve.X": "plate.sleeve.X", "plate.fauld": ["plate.tasset.F.X", "plate.tasset.O.X"] },
+                      "4": { "pauldron.X": "pauldron.great.X" } },
+        "variants": [ { "id": "v0", "add": [], "remove": [] },
+                      { "id": "v1", "add": ["pauldron.R"], "remove": ["pauldron.great.R", "pauldron.haute.R"], "minStep": 4 } ],
+        "signature": ["pauldron.great.X", "pauldron.haute.X"] }
+    },
+    "helmet": {
+      "robes": { "weight": "robes", "baseMaterial": "cloth",
+        "steps": { "1": ["hood.deep", "hood.drape"], "2": ["hood.band"], "3": ["hood.mantle", "hood.rim"], "4": ["hood.peak"] },
+        "replaces": {}, "variants": [], "signature": ["hood.peak"] },
+      "light": { "weight": "light", "baseMaterial": "leather",
+        "steps": { "1": ["cap.soft", "cap.bill"], "2": ["cap.band"], "3": ["cap.feather"], "4": ["cap.plume"] },
+        "replaces": {},
+        "variants": [ { "id": "v0", "add": [], "remove": [] }, { "id": "v1", "add": ["cap.flap.X"], "remove": [] } ],
+        "signature": ["cap.plume"] },
+      "medium": { "weight": "medium", "baseMaterial": "item",
+        "steps": { "1": ["helm.open", "helm.nasal"], "2": ["helm.open.rim"], "3": ["helm.cheek.X", "helm.tail"], "4": ["helm.comb"] },
+        "replaces": {}, "variants": [], "signature": ["helm.comb"] },
+      "heavy": { "weight": "heavy", "baseMaterial": "item",
+        "steps": { "1": ["helm.great", "helm.great.slit"], "2": ["helm.great.rim"], "3": ["helm.great.breaths", "helm.great.horn.X"], "4": ["helm.great.fin"] },
+        "replaces": {}, "variants": [], "signature": ["helm.great.fin"] }
+    },
+    "gauntlets": {
+      "robes": { "weight": "robes", "baseMaterial": "cloth",
+        "steps": { "1": ["wraps.hand.X", "wraps.arm.X"], "2": ["wraps.band.X"], "3": ["wraps.bell.X"], "4": ["wraps.tassel.X"] },
+        "replaces": {}, "variants": [], "signature": ["wraps.tassel.X"] },
+      "light": { "weight": "light", "baseMaterial": "leather",
+        "steps": { "1": ["glove.X", "bracer.light.X", "glove.studs.X"], "2": ["bracer.band.X"], "3": ["bracer.studs.X", "bracer.flare.X"], "4": ["bracer.fin.X"] },
+        "replaces": {}, "variants": [], "signature": ["bracer.fin.X"] },
+      "medium": { "weight": "medium", "baseMaterial": "leather",
+        "steps": { "1": ["glove.cuffed.X", "cuff.flare.X", "bracer.medium.X"], "2": ["glove.studs.X"], "3": ["couter.X", "cuff.flare2.X"], "4": ["bracer.spikes.X"] },
+        "replaces": {}, "variants": [], "signature": ["bracer.spikes.X"] },
+      "heavy": { "weight": "heavy", "baseMaterial": "item",
+        "steps": { "1": ["gauntlet.block.X", "vambrace.X", "gauntlet.cuff.X"], "2": ["couter.X"], "3": ["knuckle.ridge.X"], "4": ["gauntlet.spikes.X"] },
+        "replaces": { "3": { "couter.X": "couter.great.X" } },
+        "variants": [], "signature": ["gauntlet.spikes.X"] }
+    },
+    "leggings": {
+      "robes": { "weight": "robes", "baseMaterial": "cloth",
+        "steps": { "1": ["trousers.loose.X"], "2": ["trousers.ankleband.X"], "3": [], "4": ["trousers.wraps.X"] },
+        "replaces": { "3": { "trousers.loose.X": "trousers.billow.X" } },
+        "variants": [], "signature": ["trousers.wraps.X"] },
+      "light": { "weight": "light", "baseMaterial": "leather",
+        "steps": { "1": ["trousers.X"], "2": ["trousers.kneeband.X"], "3": ["kneepad.light.X", "legs.kneeguard.X"], "4": ["trousers.cross.X"] },
+        "replaces": {}, "variants": [], "signature": ["trousers.cross.X"] },
+      "medium": { "weight": "medium", "baseMaterial": "cloth_padded",
+        "steps": { "1": ["legs.padded.X", "kneepad.X"], "2": ["legs.rib.X"], "3": ["fauld.X"], "4": ["kneepad.spike.X"] },
+        "replaces": { "3": { "legs.padded.X": "legs.padded.puff.X" } },
+        "variants": [], "signature": ["kneepad.spike.X"] },
+      "heavy": { "weight": "heavy", "baseMaterial": "item",
+        "steps": { "1": ["cuisse.X", "greave.X", "poleyn.X", "tasset.X"], "2": ["cuisse.rim.X"], "3": ["tasset.lame.X", "greave.flare.X"], "4": ["poleyn.wing.X"] },
+        "replaces": { "3": { "poleyn.X": "poleyn.broad.X" } },
+        "variants": [], "signature": ["poleyn.wing.X"] }
+    },
+    "boots": {
+      "robes": { "weight": "robes", "baseMaterial": "cloth",
+        "steps": { "1": ["shoe.X"], "2": ["shoe.toeband.X"], "3": ["shoe.cuff.X"], "4": ["shoe.point.X"] },
+        "replaces": {}, "variants": [], "signature": ["shoe.point.X"] },
+      "light": { "weight": "light", "baseMaterial": "leather",
+        "steps": { "1": ["boot.X", "boot.shaft.X", "boot.toecap.X"], "2": ["boot.band.X"], "3": ["boot.buckle.X", "boot.tall.X", "boot.tall.flare.X"], "4": ["boot.foldcuff.X"] },
+        "replaces": {}, "variants": [], "signature": ["boot.foldcuff.X"] },
+      "medium": { "weight": "medium", "baseMaterial": "leather",
+        "steps": { "1": ["boot.X", "boot.shaft.X", "boot.cuff.X"], "2": ["boot.band.X"], "3": ["boot.shin.X"], "4": ["boot.spur.X"] },
+        "replaces": { "3": { "boot.cuff.X": "boot.cuff.great.X" } },
+        "variants": [], "signature": ["boot.spur.X"] },
+      "heavy": { "weight": "heavy", "baseMaterial": "item",
+        "steps": { "1": ["sabaton.X", "sabaton.seg.X", "boot.shaft.X"], "2": ["boot.ankle.X"], "3": ["sabaton.toe.X", "sabaton.flare.X", "sabaton.paw.X"], "4": ["sabaton.wing.X"] },
+        "replaces": {}, "variants": [], "signature": ["sabaton.wing.X"] }
+    }
+  },
+
+  "hideRules": [
+    { "hider": "group:helm", "hides": ["group:hair.top", "group:cap"] },
+    { "hider": "piece:helm.great", "hides": ["group:hair.tail", "group:beard", "group:hood"] },
+    { "hider": "group:cap", "hides": ["group:hair.top"] },
+    { "hider": "group:hood", "hides": ["group:hair.top", "group:hair.tail", "group:cap"] },
+    { "hider": "group:gauntlets", "hides": ["group:sleeve.cuff"] },
+    { "hider": "group:robe.panel", "hides": ["group:hem.legs"] },
+    { "hider": "group:hem.front", "hides": ["group:hem.legs"] },
+    { "hider": "group:hem.chest", "hides": ["group:hem.legs"] },
+    { "hider": "group:robe.panel", "hides": ["group:shin"] },
+    { "hider": "piece:faction.tabard", "hides": ["group:hem.front", "piece:padded.lacing", "piece:mail.breast", "piece:plate.breast", "piece:plate.ridge"] },
+    { "hider": "piece:prop.apron", "hides": ["group:hem.front", "piece:padded.lacing", "piece:mail.breast", "piece:plate.breast", "piece:plate.ridge"] },
+    { "hider": "group:shoulder", "hides": ["group:mantle"] },
+    { "hider": "piece:hood.mantle", "hides": ["piece:robe.mantle"] }
+  ],
+  "envelope": { "hitRadius": 0.40, "epsilon": 0.005, "significant": 0.44, "exemptCap": 0.55,
+                "exempt": { "visualSlots": ["SHOULDERS", "WRIST", "FINGER"], "equipSlots": ["gauntlets"] },
+                "scope": "playerWearable" },
+  "envelopeExceptions": [],
+  "clearance": { "hardPoses": ["rest", "walk8", "run8"], "softPoses": ["raise", "thrust", "draw", "hilt"],
+                 "maxPenetration": 0.010, "randomOutfits": 200, "randomSeed": 1, "worstShown": 5 },
+  "budgets": { "lookVerts": [14000, 4000, 1400], "pieceCellFromBase": true },
+  "lod": {
+    "player":   { "a0": 20, "a1": 48, "a2": 90, "hysteresis": 0.10 },
+    "villager": { "a0": 20, "a1": 40, "a2": 80, "a2Hz": 8, "fullMax": 40, "hysteresis": 0.10 },
+    "flairTiles": 20
+  }
+}

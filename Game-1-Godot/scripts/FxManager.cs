@@ -13,9 +13,28 @@ public partial class FxManager : Node3D
     public const float TextLifetime = 1.2f;   // visual-config lifetimeMs 1200
     public const float CritScale = 1.8f;      // visual-config critScaleMultiplier
 
+    /// <summary>
+    /// How far above a sprite enemy's root its drawn top sits: where a damage number starts, and where
+    /// a weapon's on-hit procs stack from on a target with no active body (weapon spec D17,
+    /// CombatWorld.DrawnTop). One named copy, so the number and the procs cannot drift apart - a proc
+    /// that started below the number's line would sit inside the sprite it is meant to float over.
+    /// </summary>
+    public const float SpriteTopLift = 1.9f;
+
     /// <summary>Rising, fading billboard text (damage numbers, loot, events).</summary>
     public void FloatText(Vector3 worldPos, string text, Color color, float scale = 1f)
+        => FloatTextAt(worldPos + new Vector3(0, SpriteTopLift, 0), text, color, scale);
+
+    /// <summary>
+    /// FloatText at an exact world position. FloatText's fixed +1.9 lift assumes
+    /// a billboard of fixed height; a meshed creature body is as tall as its
+    /// skeleton, so the caller passes its own apex and the number starts there
+    /// instead of inside a golem or floating far above a rat.
+    /// </summary>
+    public void FloatTextAt(Vector3 exactWorldPos, string text, Color color, float scale = 1f)
     {
+        // Damage numbers are player-facing tells — highest priority, dropped only at the hard ceiling.
+        if (!VfxBudget.TryReserve(1, VfxBudget.Priority.PlayerTell)) return;
         var label = new Label3D
         {
             Text = text,
@@ -24,9 +43,10 @@ public partial class FxManager : Node3D
             OutlineSize = 14,
             Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
             NoDepthTest = true,
-            Position = worldPos + new Vector3(0, 1.9f, 0),
+            Position = exactWorldPos,
         };
         AddChild(label);
+        label.TreeExiting += () => VfxBudget.Release(1);
         var tween = CreateTween();
         tween.TweenProperty(label, "position:y", label.Position.Y + 1.3f, TextLifetime)
              .SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);

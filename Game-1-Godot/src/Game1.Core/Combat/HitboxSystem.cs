@@ -46,9 +46,20 @@ public sealed class ActiveHitbox
     public Dictionary<string, object?> DamageContext;
     public HashSet<string> Hits = new();
 
+    /// <summary>
+    /// CR4 (plan delta section 4, row CR4): true for a hitbox that should re-sample its attacker's
+    /// live pose every tick it is active — a weapon or limb swing. False (the default) for one that
+    /// is anchored where it spawned and must stay there: an AoE-on-impact explosion
+    /// (<see cref="ProjectileSystem.Update"/>'s own <c>SpawnHitbox</c> call, which never sets this),
+    /// a ground effect, or any other pre-CR4 caller. Every existing spawn site compiles and behaves
+    /// exactly as before — this flag opts a hitbox IN to the new per-tick resampling in
+    /// <see cref="HitboxSystem.Update"/>; it is never on by default.
+    /// </summary>
+    public bool TrackOwner;
+
     public ActiveHitbox(HitboxDefinition definition, double worldX, double worldY,
                         double facingAngle, string ownerId, double durationMs,
-                        Dictionary<string, object?> damageContext)
+                        Dictionary<string, object?> damageContext, bool trackOwner = false)
     {
         Definition = definition;
         WorldX = worldX;
@@ -57,6 +68,7 @@ public sealed class ActiveHitbox
         OwnerId = ownerId;
         RemainingMs = durationMs;
         DamageContext = damageContext;
+        TrackOwner = trackOwner;
     }
 }
 
@@ -66,6 +78,9 @@ public sealed class Hurtbox
     public double Radius;
     public double WorldX;
     public double WorldY;
+    /// <summary>Height, for the swept-attack height gate. Defaults to 0 so the flat 2D case — and
+    /// every golden-pinned path — behaves exactly as before (roadmap principle 5: 2D is a subset of 3D).</summary>
+    public double WorldZ;
     public bool Invulnerable;
 
     public Hurtbox(string entityId, double radius)
@@ -77,6 +92,25 @@ public sealed class Hurtbox
 
 public sealed class HitboxSystem
 {
+    /// <summary>
+    /// CR4: supplies a live sample point for a <see cref="ActiveHitbox.TrackOwner"/> hitbox, each
+    /// tick it is active. The caller (CombatWorld) is expected to prefer the attacker's own
+    /// weapon/limb bone — read off <c>BodyPoseSolver.JointGlobals</c> via the body's own
+    /// <c>SocketWorld</c> — when the body currently resolves one for its attack, and otherwise fall
+    /// back to the attacker's live root; either answer is strictly more "live" than the single
+    /// <see cref="HitboxDefinition.ComputeWorldPosition"/> a hitbox was given at spawn and then froze
+    /// at for its whole active window (the legacy gap this row closes). Returning false means "the
+    /// owner cannot be resolved at all right now" (dead, despawned): the hitbox then keeps whatever
+    /// position it already had, exactly as every hitbox did before CR4.
+    /// </summary>
+    public delegate bool PoseProvider(string ownerId, out double x, out double y);
+
+    /// <summary>Null by default — every existing test and <see cref="ProjectileSystem"/>'s own
+    /// AoE-on-impact spawn never sets this and never spawns a <c>TrackOwner</c> hitbox, so both see
+    /// byte-identical behaviour to before CR4. Set once by CombatWorld once PersonBody/CreatureBody
+    /// exist.</summary>
+    public PoseProvider? Poses;
+
     public List<ActiveHitbox> ActiveHitboxes = new();
     // Python dict preserves insertion order; iteration order matters for the
     // order hit events are emitted in — mirror with an ordered list + index.
@@ -115,14 +149,26 @@ public sealed class HitboxSystem
         }
     }
 
+    /// <summary>Position with height, for swept attacks that honour a height gate.</summary>
+    public void UpdateHurtboxPosition(string entityId, double worldX, double worldY, double worldZ)
+    {
+        if (_hurtboxes.TryGetValue(entityId, out var hb))
+        {
+            hb.WorldX = worldX;
+            hb.WorldY = worldY;
+            hb.WorldZ = worldZ;
+        }
+    }
+
     public ActiveHitbox SpawnHitbox(HitboxDefinition definition,
                                     (double X, double Y) worldPos,
                                     double facingAngle, string ownerId,
                                     double durationMs,
-                                    Dictionary<string, object?> damageContext)
+                                    Dictionary<string, object?> damageContext,
+                                    bool trackOwner = false)
     {
         var hb = new ActiveHitbox(definition, worldPos.X, worldPos.Y,
-                                  facingAngle, ownerId, durationMs, damageContext);
+                                  facingAngle, ownerId, durationMs, damageContext, trackOwner);
         ActiveHitboxes.Add(hb);
         return hb;
     }
@@ -141,6 +187,19 @@ public sealed class HitboxSystem
             {
                 expired.Add(hitbox);
                 continue;
+            }
+
+            // CR4: a TrackOwner hitbox re-samples its attacker's live pose every tick it is active,
+            // instead of staying at the single ComputeWorldPosition it was given at spawn. FacingAngle
+            // is deliberately never touched here: an attack's orientation commits at spawn (the same
+            // "facing deliberately does not track" rule SweepSystem's owner-anchor follows), so this
+            // changes WHERE a hitbox samples from, never whether it can be re-aimed mid-swing. A
+            // hitbox spawned with TrackOwner false — every pre-CR4 call site, and every AoE-on-impact
+            // explosion — is never touched here, even when Poses is wired.
+            if (hitbox.TrackOwner && Poses is not null && Poses(hitbox.OwnerId, out var bx, out var by))
+            {
+                hitbox.WorldX = bx;
+                hitbox.WorldY = by;
             }
 
             foreach (var hurtbox in _hurtboxOrder)
@@ -180,107 +239,24 @@ public sealed class HitboxSystem
             _ => false,
         };
 
-    private static bool CollidesCircleCircle(ActiveHitbox hitbox, Hurtbox hurtbox)
-    {
-        var dx = hurtbox.WorldX - hitbox.WorldX;
-        var dy = hurtbox.WorldY - hitbox.WorldY;
-        var distSq = dx * dx + dy * dy;
-        var combinedR = hitbox.Definition.Radius + hurtbox.Radius;
-        return distSq <= combinedR * combinedR;
-    }
+    // The maths lives once in HitboxGeometry so the swept-attack system reuses the same certified
+    // primitives instead of a second copy. These delegates are behaviour-identical (golden-pinned).
 
-    private static bool CollidesArcCircle(ActiveHitbox hitbox, Hurtbox hurtbox)
-    {
-        var dx = hurtbox.WorldX - hitbox.WorldX;
-        var dy = hurtbox.WorldY - hitbox.WorldY;
-        var dist = Math.Sqrt(dx * dx + dy * dy);
+    private static bool CollidesCircleCircle(ActiveHitbox h, Hurtbox t) =>
+        HitboxGeometry.CircleCircle(h.WorldX, h.WorldY, h.Definition.Radius,
+                                    t.WorldX, t.WorldY, t.Radius);
 
-        if (dist > hitbox.Definition.Radius + hurtbox.Radius)
-            return false;
+    private static bool CollidesArcCircle(ActiveHitbox h, Hurtbox t) =>
+        HitboxGeometry.ArcCircle(h.WorldX, h.WorldY, h.FacingAngle,
+                                 h.Definition.Radius, h.Definition.ArcDegrees,
+                                 t.WorldX, t.WorldY, t.Radius);
 
-        var angleToTarget = PyMath.Degrees(Math.Atan2(dy, dx));
-        var angleDiff = PyMath.Mod(angleToTarget - hitbox.FacingAngle + 180, 360) - 180;
-        var halfArc = hitbox.Definition.ArcDegrees / 2.0;
+    private static bool CollidesRectCircle(ActiveHitbox h, Hurtbox t) =>
+        HitboxGeometry.RectCircle(h.WorldX, h.WorldY, h.FacingAngle,
+                                  h.Definition.Width, h.Definition.Height,
+                                  t.WorldX, t.WorldY, t.Radius);
 
-        if (Math.Abs(angleDiff) <= halfArc)
-            return true;
-
-        // Edge overlap: hurtbox circle may still clip the arc's edge rays.
-        foreach (var sign in new[] { 1, -1 })
-        {
-            var edgeAngle = hitbox.FacingAngle + sign * halfArc;
-            var edgeRad = PyMath.Radians(edgeAngle);
-            var rayEndX = hitbox.WorldX + Math.Cos(edgeRad) * hitbox.Definition.Radius;
-            var rayEndY = hitbox.WorldY + Math.Sin(edgeRad) * hitbox.Definition.Radius;
-
-            var segDx = rayEndX - hitbox.WorldX;
-            var segDy = rayEndY - hitbox.WorldY;
-            var segLenSq = segDx * segDx + segDy * segDy;
-            if (segLenSq < 0.0001) continue;
-
-            var t = Math.Max(0.0, Math.Min(1.0,
-                ((hurtbox.WorldX - hitbox.WorldX) * segDx +
-                 (hurtbox.WorldY - hitbox.WorldY) * segDy) / segLenSq));
-
-            var closestX = hitbox.WorldX + t * segDx;
-            var closestY = hitbox.WorldY + t * segDy;
-            var ex = hurtbox.WorldX - closestX;
-            var ey = hurtbox.WorldY - closestY;
-            var edgeDistSq = ex * ex + ey * ey;
-            if (edgeDistSq <= hurtbox.Radius * hurtbox.Radius)
-                return true;
-        }
-
-        return false;
-    }
-
-    private static bool CollidesRectCircle(ActiveHitbox hitbox, Hurtbox hurtbox)
-    {
-        var dx = hurtbox.WorldX - hitbox.WorldX;
-        var dy = hurtbox.WorldY - hitbox.WorldY;
-        var angleRad = PyMath.Radians(-hitbox.FacingAngle);
-        var cosA = Math.Cos(angleRad);
-        var sinA = Math.Sin(angleRad);
-        var localX = dx * cosA - dy * sinA;
-        var localY = dx * sinA + dy * cosA;
-
-        var halfW = hitbox.Definition.Width / 2.0;
-        var halfH = hitbox.Definition.Height / 2.0;
-        var closestX = Math.Max(-halfW, Math.Min(localX, halfW));
-        var closestY = Math.Max(-halfH, Math.Min(localY, halfH));
-
-        var ex = localX - closestX;
-        var ey = localY - closestY;
-        var distSq = ex * ex + ey * ey;
-        return distSq <= hurtbox.Radius * hurtbox.Radius;
-    }
-
-    private static bool CollidesLineCircle(ActiveHitbox hitbox, Hurtbox hurtbox)
-    {
-        var angleRad = PyMath.Radians(hitbox.FacingAngle);
-        var endX = hitbox.WorldX + Math.Cos(angleRad) * hitbox.Definition.Length;
-        var endY = hitbox.WorldY + Math.Sin(angleRad) * hitbox.Definition.Length;
-
-        var segDx = endX - hitbox.WorldX;
-        var segDy = endY - hitbox.WorldY;
-        var segLenSq = segDx * segDx + segDy * segDy;
-
-        if (segLenSq < 0.0001)
-        {
-            var pdx = hurtbox.WorldX - hitbox.WorldX;
-            var pdy = hurtbox.WorldY - hitbox.WorldY;
-            return pdx * pdx + pdy * pdy <= hurtbox.Radius * hurtbox.Radius;
-        }
-
-        var t = Math.Max(0.0, Math.Min(1.0,
-            ((hurtbox.WorldX - hitbox.WorldX) * segDx +
-             (hurtbox.WorldY - hitbox.WorldY) * segDy) / segLenSq));
-
-        var closestX = hitbox.WorldX + t * segDx;
-        var closestY = hitbox.WorldY + t * segDy;
-        var ex = hurtbox.WorldX - closestX;
-        var ey = hurtbox.WorldY - closestY;
-        var distSq = ex * ex + ey * ey;
-        return distSq <= hurtbox.Radius * hurtbox.Radius;
-    }
+    private static bool CollidesLineCircle(ActiveHitbox h, Hurtbox t) =>
+        HitboxGeometry.LineCircle(h.WorldX, h.WorldY, h.FacingAngle, h.Definition.Length,
+                                  t.WorldX, t.WorldY, t.Radius);
 }

@@ -1,0 +1,9 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "created": "2026-11-15",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The held domain's own rows of the modifier stack (weapons, tools, shields, the fishing rod; Game-1-Godot/docs/VISUAL_ASSET_SYSTEM.md section 4; API decision 33). The loader reads every visual-modifiers*.json in ordinal order; only visual-modifiers.json may hold the settings (R14). Read by Game1.Core.Looks.Modifiers.ModifierCatalog only.",
+    "rows": "None yet, by design. Every held look F5 serves acts through rows on the whole `item` group, so a held blade, a placed turret and a worn plate read tier, element, status words and rarity the same way: tier.finish.* (visual-modifiers.json) already carries the held purposes' bevel and terminal rungs, element.film, element.emitter and status.mark (visual-modifiers-elements.json) the film, emitter and edge, grade.glimmer the rarity. A row belongs here only when it must not reach the other item domains (H3's HeldStack rows, PLAN row H3)."
+  },
+  "rows": {}
+}

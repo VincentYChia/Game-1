@@ -7,7 +7,10 @@ namespace Game1.Godot;
 /// <summary>
 /// Godot-native save/load (save_load.json contract shape, v1 format).
 /// Captures character (level/exp/points/stats/HP/mana/class), inventory
-/// slot layout with equipment durability, equipment slots, skills (known
+/// slot layout with equipment durability, equipment slots (each equipment
+/// entry also keeps its enchantments and craft quality under the economy
+/// plan's optional keys, EquipmentPersistence; old saves load unchanged and
+/// armor-loadout previews are never written), skills (known
 /// levels/exp/cooldowns + hotbar), titles, activity counts, quests, and
 /// per-resource depletion. PYTHON PARITY QUIRK PRESERVED: active quests
 /// are WRITTEN to the save but deliberately DROPPED on load — only the
@@ -33,6 +36,10 @@ public static class SaveSystem
         {
             var stack = pc.Inventory.Slots[i];
             if (stack is null) continue;
+            // An armor-loadout preview (D66) is never in the inventory by design; if one ever lands there (an
+            // unequip), it is not saved either, because no database rebuilds a "preview:" id on load.
+            if (EquipmentPersistence.IsPreviewId(stack.ItemId)
+                || stack.EquipmentData is { } pv && !EquipmentPersistence.IsSaved(pv)) continue;
             var entry = new JsonObject
             {
                 ["slot"] = i,
@@ -41,18 +48,18 @@ public static class SaveSystem
                 ["rarity"] = stack.Rarity,
             };
             if (stack.EquipmentData is { } eq)
+            {
                 entry["durability"] = eq.DurabilityCurrent;
+                // Enchantments and craft quality (people spec section 8, EIP's keys): added after the keys
+                // above, and only when the item carries them, so a plain item's entry is what it always was.
+                EquipmentPersistence.WriteExtras(eq, entry);
+            }
             inventory.Add(entry);
         }
 
-        var equipment = new JsonObject();
-        foreach (var (slotName, item) in pc.Equipment.Slots)
-            if (item is not null)
-                equipment[slotName] = new JsonObject
-                {
-                    ["itemId"] = item.ItemId,
-                    ["durability"] = item.DurabilityCurrent,
-                };
+        // Each equipped item as {itemId, durability} plus the section 8 extras, preview items skipped. Built in
+        // Core so the save extension's test (T21) runs the very code that writes this block.
+        var equipment = EquipmentPersistence.WriteEquipment(pc.Equipment.Slots);
 
         var known = new JsonObject();
         foreach (var (id, ps) in skills.Known)
@@ -195,7 +202,12 @@ public static class SaveSystem
                 if (o["durability"] is not null)
                 {
                     eq = combat.EquipDb?.CreateEquipmentFromId(itemId);
-                    if (eq is not null) eq.DurabilityCurrent = Num(o["durability"], 100);
+                    if (eq is not null)
+                    {
+                        eq.DurabilityCurrent = Num(o["durability"], 100);
+                        // Restored verbatim, never re-applied; a no-op on an entry with none of the keys.
+                        EquipmentPersistence.ReadExtras(o, eq);
+                    }
                 }
                 if (slotIdx >= 0 && slotIdx < pc.Inventory.Slots.Count)
                     pc.Inventory.Slots[slotIdx] = new ItemStack(
@@ -214,6 +226,7 @@ public static class SaveSystem
                     o["itemId"]?.GetValue<string>() ?? "");
                 if (item is null) continue;
                 item.DurabilityCurrent = Num(o["durability"], 100);
+                EquipmentPersistence.ReadExtras(o, item);
                 pc.Equipment.Slots[slotName] = item;
             }
 

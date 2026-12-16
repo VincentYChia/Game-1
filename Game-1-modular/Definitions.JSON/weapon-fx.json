@@ -1,0 +1,53 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "created": "2026-10-01",
+    "purpose": "SYSTEM CONFIGURATION, not game content. How a player weapon's effects are drawn through the modular visual system: which enchantments lend their element to the weapon's look, how the observed outcomes of a hit are drawn, and how tier, rarity and craft quality scale a hit's amplitude. Adds no content and modifies no existing file; same posture as attack-rigs.json and vfx-limits.json. See Game-1-Godot/docs/WEAPON_INTEGRATION_SPEC.md.",
+    "degrade": "If this file is missing or will not parse, the built-in defaults (identical to the values below; a test asserts it) are used and ONE warning is pushed. Nothing throws. Keys named metadata or why are prose at every level and are never read.",
+    "coverage": "enchantments carries exactly one row per weapon-applicable effect.type the game can load (base recipes and every installed update) - a test checks both directions, so a new effect type will not build until it has a row.",
+    "agreement": "A lent element must read as the same colour family as the status the mechanic really applies (same archetype, hue distance <= 64). A test runs every weapon-applicable enchantment through the real orchestrator and names any that disagree; the fix is one enchantmentOverrides row (lendsElement false) or a mechanic that honours the element. A new enchantment whose mechanic honours its element needs nothing.",
+    "outcomes": "Procs are drawn from what the hit was OBSERVED to do (a status added, refreshed or stacked; the attacker healed; knockback started), never from a second copy of the orchestrator's rules. The kinds are a closed set in code. Target bursts stack above the struck target's drawn top and start delayMs after the hit, so they never merge with the impact; the heal plays at the player's hands.",
+    "procBudget": "Procs draw only while this much of the shared Ambient/BodyDetail ceiling stays free, so a crowd's procs can never take the slots its impacts need.",
+    "grades": "Amplitude only: impact scale = tier x rarity x quality, ornament bonus = rarity + quality capped at maxOrnamentBonus, added only to an ornament the rig already sheds. Grade never changes hue, shape, motion or structure. The rarity words are Game1.Core.Vfx.Rarity.Words, shared with SkillGrammar."
+  },
+  "enchantments": {
+    "damage_over_time":        { "lendsElement": true },
+    "slow":                    { "lendsElement": true },
+    "chain_damage":            { "lendsElement": false, "why": "Lightning Strike's chain is implemented nowhere in Game1.Core; a lightning-tinted blade would promise damage that never lands. The day the chain exists: add a chain outcome kind in code (observing other targets' health in the same call) and one outcomes.chain row, THEN flip this." },
+    "knockback":               { "lendsElement": false },
+    "lifesteal":               { "lendsElement": false },
+    "damage_multiplier":       { "lendsElement": false },
+    "durability_multiplier":   { "lendsElement": false },
+    "weight_multiplier":       { "lendsElement": false },
+    "durability_regeneration": { "lendsElement": false },
+    "soulbound":               { "lendsElement": false }
+  },
+  "enchantmentOverrides": {},
+  "outcomes": {
+    "status":    { "look": "$status", "at": "target",   "scale": 0.6, "lift": 0.35, "delayMs": 90 },
+    "heal":      { "look": "heal",    "at": "attacker", "scale": 0.7, "lift": 0.0,  "delayMs": 90 },
+    "knockback": { "look": "air",     "at": "target",   "scale": 0.6, "lift": 0.35, "delayMs": 90 }
+  },
+  "maxOutcomesPerHit": 3,
+  "procBudget": { "live": 24, "perFrame": 8 },
+  "grades": {
+    "tier": { "1": 1.00, "2": 1.05, "3": 1.10, "4": 1.18 },
+    "rarity": {
+      "common":    { "scale": 1.00, "ornament": 0 },
+      "uncommon":  { "scale": 1.00, "ornament": 0 },
+      "rare":      { "scale": 1.04, "ornament": 1 },
+      "epic":      { "scale": 1.08, "ornament": 1 },
+      "legendary": { "scale": 1.12, "ornament": 2 },
+      "mythic":    { "scale": 1.15, "ornament": 2 }
+    },
+    "quality": {
+      "Normal":     { "scale": 1.00, "ornament": 0 },
+      "Fine":       { "scale": 1.00, "ornament": 0 },
+      "Superior":   { "scale": 1.03, "ornament": 0 },
+      "Masterwork": { "scale": 1.06, "ornament": 1 },
+      "Legendary":  { "scale": 1.10, "ornament": 1 }
+    },
+    "maxOrnamentBonus": 2
+  },
+  "playerArrow": { "trailMs": 150, "drawHeight": 0.9 }
+}

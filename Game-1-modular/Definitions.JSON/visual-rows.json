@@ -1,0 +1,632 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "created": "2026-09-13",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The single source for what a semantic LOOKS like. Adds no content and modifies no existing file; see Game-1-Godot/docs/VISUAL_TEMPLATE_LIBRARY.md.",
+    "why": "Three divergent fire colours shipped simultaneously (SkillVfx C# literal, visual-config typeColors, StateVisual hardcodes), and lookups were first-tag-wins and case-sensitive, so [physical, fire] rendered white and 'BURN' fell through to a generic fallback. One row per enum value over a closed vocabulary is what makes a visual derivable instead of authored.",
+    "channels": "Every row carries hue AND a non-hue channel (shape + motion). Hue alone fails for colourblind players, on dark-on-dark, and cannot separate the physical subtypes (slashing/piercing/crushing share a hue by design).",
+    "coverage": "The 13 canonical damage_type values in tag-definitions.JSON, plus a value that appears in shipped content but in no palette (water), plus the two UI semantics damage numbers use (heal, shield). `void` no longer has its own coverage entry: see `n_s2_5`.",
+    "rank": "Argmax weight for choosing the winning body when several element tags are present. Full-rank elements (1.0) are bodies. Riders (lightning, chaos, energy, air) sit at 0.5-0.7 so they tint and accelerate but never hijack the body — 'fire with chaos' stays chaotic-orange, never pink. The physical family sits LOWEST (0.3) because it is the SUBSTRATE, not an identity: nearly every weapon carries it and is listed first, so a fire sword must read as fire, and a lightning-enchanted blade as lightning. A plain weapon still resolves to physical because it is then the only candidate.",
+    "statuses": "The 17 ids the StatusEffect factory can construct. StatusAura resolves a status id directly, so a missing row renders a magenta MISS ring on a live enemy — these are not optional. Statuses rank below elements (0.6) so 'burn' alongside 'fire' never outranks the element it belongs to.",
+    "shapes": "The 'shapes' block is the single source for what a shape WORD means geometrically, one entry per word any row uses. It exists because three C# tables interpreted the same words independently and drifted: eight of the 26 shipped words (cracked, drag, drooped, droplet, missing, rounded, starburst, tendril) appeared in none of them, so six statuses and the MISS row itself carried a loud hue and no silhouette at all — hue was again the only channel, which is the exact failure this file was written to end.",
+    "class": "VS1 (VISUAL_ASSET_SYSTEM.md 4.2): every element and status row is presentation or damage. Only presentation rows count toward the element set of a body or a piece of gear (VisualRows.ResolveSet); the damage rows (physical, slashing, piercing, crushing) reach effects only and are left out of the shares, so a plain sword or a plain wolf looks plain. Resolve (the argmax every shipped reader calls) does not read this field.",
+    "precedence": "VS1 (VISUAL_ASSET_SYSTEM.md 4.2): the declared order that breaks equal ranks in VisualRows.ResolveSet, never tag order. Every row key appears exactly once (ShippedStackTests.VisualRowsPrecedenceNamesEveryRowOnceAndEveryRowHasAClass holds it). Full-rank bodies first, then the riders, then the statuses, then the damage family; inside a band the more specific identity comes first.",
+    "n_s2_5": "2026-12-09 (S2.MOD-F, owner decision N-S2-5/Q1, w24/decisions/Q_2026-11-20.md: 'Void and chaos, try and unify them if you can ... they can be replaceable'). ONE element survives, named by the tag library's canonical `chaos` (tag-definitions.JSON: chaos.aliases includes void); `void` is now only an `aliases` entry pointing to `chaos`, never its own row or precedence entry. The SURVIVING LOOK IS CHAOS'S, UNCHANGED (hue [255,80,160] shattered/chaotic/wisp, rank 0.5): chaos's rank sits in the documented 0.5-0.7 rider band (`rank` above) alongside lightning/energy/air, and three tests outside this row's Files (VisualRowsTests.cs:184-185,204: `Resolve([\"fire\",\"chaos\"])`/`Resolve([\"chaos\",\"fire\"])` stay \"fire\", and chaos is one of the three canonical rider exemplars) are written against that rank — moving it to 1.0 (void's old rank) would silently break a file this row cannot touch. Keeping chaos's existing rank is also the better semantic fit: a void_essence- or chaos_matrix-forged item used ALONE still resolves to chaos in full (Resolve's argmax picks the only candidate, exactly as a plain weapon resolves to `physical`), and only RECEDES to a tint when paired with a true elemental body (fire, frost, ...) — appropriate for both 'chaotic damage, random type each hit' and a material described as 'liquid darkness ... absorbs heat, light, and hope' layered onto a weapon, not a jarring full palette swap. This is the ELEMENT ONLY (`elements`, `precedence`, `aliases`): the separate `void` SURFACE/SWATCH colour word (material-palette.json `palette.void`, used by helm slits/eyelets/focus cracks) and creature-bodies' own `void` colour word are untouched, a different design family that only shares the name (VisualRows.cs, GearLooksConfig.cs, KitCatalog.cs, MaterialPaletteConfig.cs, SurfaceColour.cs and WeaponModelsCatalog.cs never read `elements.void`, confirmed by a grep of every `void`-literal test site before this edit).",
+    "f5_3": "2026-12-09 (S2.MOD-F, request F5-3 item 2, review2 N-S2-5's closing line): one `aliases` row per tag-library alias (damage_type, status_debuff, status_buff categories; F5-3 item 4/the owner's 2026-11-20 answer closed the `special` category's words with NO visual rows, for now) so an item or an LLM-invented item using any library alias (`cold`, `burning`, `swiftness`, ...) moves a row instead of silently drawing plain. `poisoned`/`toxic` alias straight to `poison` (the real row), not to the intermediate `poison_status` alias key `VisualRows.Canonical` cannot chain through (a single substitution: alias then one row lookup, never alias-of-an-alias) — verified against `VisualRows.cs`'s `Canonical` before writing these rows, not assumed from the request text. The tag-library's own `lightning.aliases` includes `shock`, deliberately NOT added here: `shock` is already one of the 17 StatusEffect factory ids with its OWN row (VisualRowsTests.cs's `EveryStatusTheFactoryCanBuildHasARow`); aliasing it to `lightning` would silently kill the dedicated shock-status visual (the exact class of bug this file exists to end), so that one word is left as today's two separate, correctly-resolving rows. `VisualRowsLibraryLintTests.cs` (new; this row) is the lint request item 2 also asked for, over damage_type, status_debuff and status_buff together, read from `tag-definitions.JSON` generically (no per-word literal list)."
+  },
+  "aliases": {
+    "ice": "frost",
+    "frozen": "freeze",
+    "magic": "arcane",
+    "magical": "arcane",
+    "dark": "shadow",
+    "light": "holy",
+    "healing": "regeneration",
+    "barrier": "shield",
+    "chill": "slow",
+    "regen": "regeneration",
+    "quicken": "haste",
+    "poison_status": "poison",
+    "ethereal": "phase",
+
+    "cold": "frost",
+    "electric": "lightning",
+    "radiant": "holy",
+    "necrotic": "shadow",
+    "laser": "energy",
+    "blunt": "crushing",
+
+    "burning": "burn",
+    "ignite": "burn",
+    "slowed": "slow",
+    "stunned": "stun",
+    "dazed": "stun",
+    "rooted": "root",
+    "immobilize": "root",
+    "immobilized": "root",
+    "snare": "root",
+    "bleeding": "bleed",
+    "hemorrhage": "bleed",
+    "poisoned": "poison",
+    "toxic": "poison",
+    "weakened": "weaken",
+    "enfeeble": "weaken",
+
+    "swiftness": "haste",
+    "strengthen": "empower",
+    "damage_buff": "empower",
+    "armor_buff": "fortify",
+    "defense_buff": "fortify",
+    "heal_over_time": "regeneration",
+    "hot": "regeneration",
+    "damage_shield": "shield",
+    "stealth": "invisible",
+    "hidden": "invisible",
+    "phase_shift": "phase",
+    "intangible": "phase",
+
+    "void": "chaos"
+  },
+  "precedence": [
+    "fire",
+    "frost",
+    "poison",
+    "shadow",
+    "arcane",
+    "holy",
+    "water",
+    "earth",
+    "heal",
+    "shield",
+    "air",
+    "lightning",
+    "chaos",
+    "energy",
+    "burn",
+    "freeze",
+    "shock",
+    "bleed",
+    "regeneration",
+    "haste",
+    "empower",
+    "fortify",
+    "phase",
+    "invisible",
+    "weaken",
+    "vulnerable",
+    "slow",
+    "stun",
+    "root",
+    "slashing",
+    "piercing",
+    "crushing",
+    "physical"
+  ],
+  "elements": {
+    "physical": {
+      "hue": [
+        255,
+        255,
+        255
+      ],
+      "shape": "blunt",
+      "motion": "out",
+      "archetype": "structure",
+      "sibling": "dust",
+      "rank": 0.3,
+      "class": "damage"
+    },
+    "slashing": {
+      "hue": [
+        245,
+        245,
+        250
+      ],
+      "shape": "crescent",
+      "motion": "across",
+      "archetype": "pressure",
+      "sibling": "streak",
+      "rank": 0.4,
+      "class": "damage"
+    },
+    "piercing": {
+      "hue": [
+        235,
+        240,
+        250
+      ],
+      "shape": "spike",
+      "motion": "in",
+      "archetype": "deliberate",
+      "sibling": "streak",
+      "rank": 0.4,
+      "class": "damage"
+    },
+    "crushing": {
+      "hue": [
+        230,
+        225,
+        215
+      ],
+      "shape": "wedge",
+      "motion": "down",
+      "archetype": "structure",
+      "sibling": "dust",
+      "rank": 0.4,
+      "class": "damage"
+    },
+    "fire": {
+      "hue": [
+        255,
+        140,
+        40
+      ],
+      "shape": "jagged",
+      "motion": "up",
+      "archetype": "pressure",
+      "sibling": "flame",
+      "rank": 1.0,
+      "class": "presentation"
+    },
+    "frost": {
+      "hue": [
+        100,
+        200,
+        255
+      ],
+      "shape": "faceted",
+      "motion": "in",
+      "archetype": "deliberate",
+      "sibling": "crystal",
+      "rank": 1.0,
+      "class": "presentation"
+    },
+    "lightning": {
+      "hue": [
+        255,
+        255,
+        80
+      ],
+      "shape": "forked",
+      "motion": "out",
+      "archetype": "pressure",
+      "sibling": "bolt",
+      "rank": 0.5,
+      "class": "presentation"
+    },
+    "poison": {
+      "hue": [
+        100,
+        255,
+        80
+      ],
+      "shape": "bubbled",
+      "motion": "down",
+      "archetype": "volatile",
+      "sibling": "rot",
+      "rank": 1.0,
+      "class": "presentation"
+    },
+    "holy": {
+      "hue": [
+        255,
+        255,
+        180
+      ],
+      "shape": "radiant",
+      "motion": "up",
+      "archetype": "structure",
+      "sibling": "glow",
+      "rank": 1.0,
+      "class": "presentation"
+    },
+    "shadow": {
+      "hue": [
+        160,
+        100,
+        200
+      ],
+      "shape": "wisp",
+      "motion": "in",
+      "archetype": "volatile",
+      "sibling": "swirl",
+      "rank": 1.0,
+      "class": "presentation"
+    },
+    "arcane": {
+      "hue": [
+        200,
+        100,
+        255
+      ],
+      "shape": "runic",
+      "motion": "orbit",
+      "archetype": "structure",
+      "sibling": "glow",
+      "rank": 1.0,
+      "class": "presentation"
+    },
+    "chaos": {
+      "hue": [
+        255,
+        80,
+        160
+      ],
+      "shape": "shattered",
+      "motion": "chaotic",
+      "archetype": "volatile",
+      "sibling": "wisp",
+      "rank": 0.5,
+      "class": "presentation"
+    },
+    "energy": {
+      "hue": [
+        140,
+        255,
+        230
+      ],
+      "shape": "beam",
+      "motion": "out",
+      "archetype": "pressure",
+      "sibling": "bolt",
+      "rank": 0.5,
+      "class": "presentation"
+    },
+    "water": {
+      "hue": [
+        90,
+        170,
+        255
+      ],
+      "shape": "wave",
+      "motion": "down",
+      "archetype": "deliberate",
+      "sibling": "ripple",
+      "rank": 1.0,
+      "class": "presentation"
+    },
+    "earth": {
+      "hue": [
+        190,
+        150,
+        95
+      ],
+      "shape": "chunked",
+      "motion": "down",
+      "archetype": "structure",
+      "sibling": "sediment",
+      "rank": 1.0,
+      "class": "presentation"
+    },
+    "air": {
+      "hue": [
+        215,
+        235,
+        245
+      ],
+      "shape": "streaked",
+      "motion": "across",
+      "archetype": "pressure",
+      "sibling": "mist",
+      "rank": 0.7,
+      "class": "presentation"
+    },
+    "heal": {
+      "hue": [
+        80,
+        255,
+        80
+      ],
+      "shape": "rounded",
+      "motion": "up",
+      "archetype": "structure",
+      "sibling": "bloom",
+      "rank": 1.0,
+      "class": "presentation"
+    },
+    "shield": {
+      "hue": [
+        100,
+        180,
+        255
+      ],
+      "shape": "hex",
+      "motion": "orbit",
+      "archetype": "structure",
+      "sibling": "hexshell",
+      "rank": 1.0,
+      "class": "presentation"
+    }
+  },
+  "miss": {
+    "_note": "A missing row renders a MARKED FAILURE, never a plausible default. Silent defaulting is what let a mis-keyed hue table survive in shipped code; this colour is meant to be noticed in a screenshot.",
+    "hue": [
+      255,
+      0,
+      255
+    ],
+    "shape": "missing",
+    "motion": "none",
+    "archetype": "volatile",
+    "sibling": "none",
+    "rank": 0.0
+  },
+  "statuses": {
+    "burn": {
+      "hue": [
+        255,
+        140,
+        40
+      ],
+      "shape": "jagged",
+      "motion": "up",
+      "archetype": "pressure",
+      "sibling": "flame",
+      "rank": 0.6,
+      "class": "presentation"
+    },
+    "bleed": {
+      "hue": [
+        200,
+        45,
+        55
+      ],
+      "shape": "droplet",
+      "motion": "down",
+      "archetype": "volatile",
+      "sibling": "drip",
+      "rank": 0.6,
+      "class": "presentation"
+    },
+    "poison": {
+      "hue": [
+        100,
+        255,
+        80
+      ],
+      "shape": "bubbled",
+      "motion": "down",
+      "archetype": "volatile",
+      "sibling": "rot",
+      "rank": 0.6,
+      "class": "presentation"
+    },
+    "freeze": {
+      "hue": [
+        100,
+        200,
+        255
+      ],
+      "shape": "faceted",
+      "motion": "in",
+      "archetype": "deliberate",
+      "sibling": "crystal",
+      "rank": 0.6,
+      "class": "presentation"
+    },
+    "slow": {
+      "hue": [
+        150,
+        200,
+        230
+      ],
+      "shape": "drag",
+      "motion": "down",
+      "archetype": "deliberate",
+      "sibling": "mist",
+      "rank": 0.6,
+      "class": "presentation"
+    },
+    "stun": {
+      "hue": [
+        255,
+        240,
+        150
+      ],
+      "shape": "starburst",
+      "motion": "orbit",
+      "archetype": "pressure",
+      "sibling": "stars",
+      "rank": 0.6,
+      "class": "presentation"
+    },
+    "root": {
+      "hue": [
+        120,
+        160,
+        70
+      ],
+      "shape": "tendril",
+      "motion": "down",
+      "archetype": "structure",
+      "sibling": "vines",
+      "rank": 0.6,
+      "class": "presentation"
+    },
+    "shock": {
+      "hue": [
+        255,
+        255,
+        80
+      ],
+      "shape": "forked",
+      "motion": "out",
+      "archetype": "pressure",
+      "sibling": "bolt",
+      "rank": 0.6,
+      "class": "presentation"
+    },
+    "regeneration": {
+      "hue": [
+        80,
+        255,
+        80
+      ],
+      "shape": "rounded",
+      "motion": "up",
+      "archetype": "structure",
+      "sibling": "bloom",
+      "rank": 0.6,
+      "class": "presentation"
+    },
+    "shield": {
+      "hue": [
+        100,
+        180,
+        255
+      ],
+      "shape": "hex",
+      "motion": "orbit",
+      "archetype": "structure",
+      "sibling": "hexshell",
+      "rank": 0.6,
+      "class": "presentation"
+    },
+    "haste": {
+      "hue": [
+        180,
+        255,
+        240
+      ],
+      "shape": "streaked",
+      "motion": "across",
+      "archetype": "pressure",
+      "sibling": "wake",
+      "rank": 0.6,
+      "class": "presentation"
+    },
+    "empower": {
+      "hue": [
+        255,
+        180,
+        90
+      ],
+      "shape": "radiant",
+      "motion": "up",
+      "archetype": "pressure",
+      "sibling": "glow",
+      "rank": 0.6,
+      "class": "presentation"
+    },
+    "fortify": {
+      "hue": [
+        150,
+        190,
+        220
+      ],
+      "shape": "hex",
+      "motion": "orbit",
+      "archetype": "structure",
+      "sibling": "hexshell",
+      "rank": 0.6,
+      "class": "presentation"
+    },
+    "phase": {
+      "hue": [
+        170,
+        140,
+        230
+      ],
+      "shape": "hollow",
+      "motion": "in",
+      "archetype": "volatile",
+      "sibling": "wisp",
+      "rank": 0.6,
+      "class": "presentation"
+    },
+    "invisible": {
+      "hue": [
+        200,
+        210,
+        220
+      ],
+      "shape": "hollow",
+      "motion": "in",
+      "archetype": "deliberate",
+      "sibling": "mist",
+      "rank": 0.6,
+      "class": "presentation"
+    },
+    "weaken": {
+      "hue": [
+        140,
+        110,
+        150
+      ],
+      "shape": "drooped",
+      "motion": "down",
+      "archetype": "volatile",
+      "sibling": "rot",
+      "rank": 0.6,
+      "class": "presentation"
+    },
+    "vulnerable": {
+      "hue": [
+        255,
+        120,
+        90
+      ],
+      "shape": "cracked",
+      "motion": "out",
+      "archetype": "volatile",
+      "sibling": "crack",
+      "rank": 0.6,
+      "class": "presentation"
+    }
+  },
+  "shapes": {
+    "_note": "SINGLE SOURCE for shape geometry. SkillGrammar (skill silhouette), ImpactBurst (burst rim) and SweptAttack (blade profile) all read THIS — do not add a fourth table, that drift is what left eight words unhandled. Values were carried from those three tables. Two conventions a renderer must honour: facets 0 means SMOOTH, so a consumer that needs a concrete ring resolution substitutes its own smooth default instead of drawing a 0-gon; and serration is on the impact-rim scale (0 to 0.35) while a swept blade edge reads at roughly a third of it (the sweep table used 0.055 where the burst used 0.15), so the sweep consumer scales this rather than reading it raw.",
+    "hex":       { "facets": 6,  "ripple": 0.00, "rippleFreq": 0,  "streaks": 2,  "serration": 0.00,
+      "edgeSerration": 0.0, "ribs": 3, "frontWidth": 1.20 },
+    "faceted":   { "facets": 8,  "ripple": 0.00, "rippleFreq": 0,  "streaks": 4,  "serration": 0.05,
+      "edgeSerration": 0.035, "ribs": 4, "frontWidth": 0.80 },
+    "chunked":   { "facets": 7,  "ripple": 0.07, "rippleFreq": 3,  "streaks": 3,  "serration": 0.12,
+      "edgeSerration": 0.06, "ribs": 3, "frontWidth": 1.40 },
+    "runic":     { "facets": 9,  "ripple": 0.00, "rippleFreq": 0,  "streaks": 3,  "serration": 0.00,
+      "edgeSerration": 0.0, "ribs": 4, "frontWidth": 0.90 },
+    "shattered": { "facets": 5,  "ripple": 0.16, "rippleFreq": 5,  "streaks": 6,  "serration": 0.20,
+      "edgeSerration": 0.07, "ribs": 7, "frontWidth": 1.10 },
+    "crescent":  { "facets": 24, "ripple": 0.22, "rippleFreq": 1,  "streaks": 2,  "serration": 0.08,
+      "edgeSerration": 0.0, "ribs": 5, "frontWidth": 0.70 },
+    "wedge":     { "facets": 3,  "ripple": 0.00, "rippleFreq": 0,  "streaks": 2,  "serration": 0.00,
+      "edgeSerration": 0.0, "ribs": 2, "frontWidth": 1.50 },
+    "spike":     { "facets": 12, "ripple": 0.20, "rippleFreq": 12, "streaks": 5,  "serration": 0.18,
+      "edgeSerration": 0.05, "ribs": 2, "frontWidth": 0.45 },
+    "forked":    { "facets": 10, "ripple": 0.18, "rippleFreq": 5,  "streaks": 5,  "serration": 0.16,
+      "edgeSerration": 0.05, "ribs": 5, "frontWidth": 0.90 },
+    "jagged":    { "facets": 16, "ripple": 0.14, "rippleFreq": 9,  "streaks": 5,  "serration": 0.15,
+      "edgeSerration": 0.055, "ribs": 6, "frontWidth": 1.00 },
+    "bubbled":   { "facets": 18, "ripple": 0.11, "rippleFreq": 6,  "streaks": 3,  "serration": 0.10,
+      "edgeSerration": 0.05, "ribs": 4, "frontWidth": 1.10 },
+    "wave":      { "facets": 28, "ripple": 0.13, "rippleFreq": 4,  "streaks": 3,  "serration": 0.10,
+      "edgeSerration": 0.045, "ribs": 5, "frontWidth": 1.00 },
+    "streaked":  { "facets": 32, "ripple": 0.06, "rippleFreq": 8,  "streaks": 6,  "serration": 0.05,
+      "edgeSerration": 0.02, "ribs": 8, "frontWidth": 0.60 },
+    "beam":      { "facets": 36, "ripple": 0.04, "rippleFreq": 3,  "streaks": 2,  "serration": 0.03,
+      "edgeSerration": 0.01, "ribs": 3, "frontWidth": 0.70 },
+    "blunt":     { "facets": 14, "ripple": 0.00, "rippleFreq": 0,  "streaks": 2,  "serration": 0.00,
+      "edgeSerration": 0.0, "ribs": 2, "frontWidth": 1.80 },
+    "hollow":    { "facets": 20, "ripple": 0.05, "rippleFreq": 2,  "streaks": 2,  "serration": 0.04,
+      "edgeSerration": 0.03, "ribs": 3, "frontWidth": 1.00 },
+    "wisp":      { "facets": 22, "ripple": 0.15, "rippleFreq": 3,  "streaks": 4,  "serration": 0.12,
+      "edgeSerration": 0.045, "ribs": 6, "frontWidth": 0.80 },
+    "radiant":   { "facets": 24, "ripple": 0.08, "rippleFreq": 12, "streaks": 8,  "serration": 0.06,
+      "edgeSerration": 0.02, "ribs": 7, "frontWidth": 1.00 },
+    "droplet":   { "facets": 12, "ripple": 0.10, "rippleFreq": 1,  "streaks": 3,  "serration": 0.02,
+      "edgeSerration": 0.012, "ribs": 2, "frontWidth": 0.85 },
+    "drag":      { "facets": 20, "ripple": 0.05, "rippleFreq": 2,  "streaks": 2,  "serration": 0.03,
+      "edgeSerration": 0.02, "ribs": 4, "frontWidth": 1.60 },
+    "starburst": { "facets": 16, "ripple": 0.10, "rippleFreq": 16, "streaks": 10, "serration": 0.07,
+      "edgeSerration": 0.025, "ribs": 8, "frontWidth": 1.00 },
+    "tendril":   { "facets": 9,  "ripple": 0.18, "rippleFreq": 3,  "streaks": 3,  "serration": 0.03,
+      "edgeSerration": 0.018, "ribs": 3, "frontWidth": 0.55 },
+    "drooped":   { "facets": 14, "ripple": 0.12, "rippleFreq": 2,  "streaks": 2,  "serration": 0.02,
+      "edgeSerration": 0.015, "ribs": 3, "frontWidth": 1.10 },
+    "cracked":   { "facets": 5,  "ripple": 0.09, "rippleFreq": 4,  "streaks": 4,  "serration": 0.22,
+      "edgeSerration": 0.06, "ribs": 4, "frontWidth": 1.00 },
+    "rounded":   { "facets": 0,  "ripple": 0.00, "rippleFreq": 0,  "streaks": 3,  "serration": 0.00,
+      "edgeSerration": 0.0, "ribs": 3, "frontWidth": 1.00 },
+    "missing":   { "facets": 3,  "ripple": 0.30, "rippleFreq": 7,  "streaks": 9,  "serration": 0.35,
+      "edgeSerration": 0.12, "ribs": 9, "frontWidth": 2.20 }
+  }
+}

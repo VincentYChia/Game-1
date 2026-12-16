@@ -1,0 +1,35 @@
+{
+  "metadata": { "version": "1.0", "created": "2026-10-15",
+                "fixture": "AR1a's toy fit: spec 3.8.19.2's printed gear-fit-versyn.json literally (the substitutes, the reseat, the dress, the keep-outs and the swaps), plus one race-only helmet outfit (the browplate the Versyn wear, D182) so the race-only rules have a row to read. Install it as Definitions.JSON/gear-fit-versyn.json in a scratch content root: a fit file is named for its people." },
+  "race": "versyn",
+  "fit": {
+    "substitute": [
+      { "stratum": "rigid", "at": ["torso", "gorget", "arm.*", "leg.*", "head"], "to": null },
+      { "stratum": "soft",  "at": ["torso", "gorget"], "to": "trim.harness" },
+      { "stratum": "mail",  "at": ["torso", "gorget"], "to": "trim.harness" },
+      { "stratum": "over",  "at": ["torso", "gorget"], "to": "trim.harness" },
+      { "stratum": "soft",  "at": ["arm.*"], "to": "trim.band", "place": { "part": "arm.X", "s": 0.30, "w": 0.04 } },
+      { "stratum": "mail",  "at": ["arm.*"], "to": "trim.band", "place": { "part": "arm.X", "s": 0.30, "w": 0.04 } },
+      { "stratum": "over",  "at": ["arm.*"], "to": "trim.band", "place": { "part": "arm.X", "s": 0.30, "w": 0.04 } },
+      { "stratum": "soft",  "at": ["thigh.*", "shin.*"], "to": "trim.wraps.X" }
+    ],
+    "reseat": "trim.harness:edge.hips",
+    "dress": {
+      "robes": { "sil3": [ { "m": "roll", "variant": "roped", "host": { "asset": "trim.harness" }, "at": "edge.collar", "params": { "d": 0.036 } } ] },
+      "mail":  { "sil3": [ { "m": "rivet", "variant": "boss", "host": { "asset": "trim.harness" }, "at": "point.sternum" } ] }
+    },
+    "keepOuts": [ { "of": "group:crest", "pad": 0.010, "mode": "slit", "strata": ["soft", "over"] },
+                  { "of": "group:crest", "pad": 0.010, "mode": "stop", "strata": ["rigid", "mail"] },
+                  { "of": "group:trailers", "pad": 0.006, "mode": "ring" },
+                  { "of": "part:talon.*", "pad": 0.004, "mode": "stop" }, { "of": "part:thumbtalon.*", "pad": 0.004, "mode": "stop" },
+                  { "of": "part:toetalon.*", "pad": 0.004, "mode": "stop" }, { "of": "part:heelspur.*", "pad": 0.004, "mode": "stop" } ],
+    "family": { "_": "rev 3's map, moved unchanged by AR6v (padded and heavy draw as mail; helmets, leggings and boots as the race outfits)" }
+  },
+  "details": { "pattern:mail.butted": "pattern:mail.scale", "pattern:mail.riveted": "pattern:mail.scale", "module:a.fringe.fur": "module:a.fringe.feather" },
+  "outfits": {
+    "helmet": {
+      "browband": { "baseMaterial": "item", "idiom": "plate", "races": ["versyn"],
+                    "wear": [ { "asset": "rigid.browplate" }, { "asset": "trim.cheekstrap.X" } ] }
+    }
+  }
+}

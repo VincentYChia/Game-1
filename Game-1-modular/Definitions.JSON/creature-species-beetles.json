@@ -1,0 +1,180 @@
+{
+  "metadata": {
+      "version": "1.0",
+      "purpose": "SYSTEM CONFIGURATION, not game content. What a creature LOOKS like in 3D. Adds no content, no tags, and never changes what an attack hits.",
+      "degrade": "Missing or unparseable -> ONE warning. Every enemy with art stays on its sprite; every art-less enemy draws the magenta MISS body. There is deliberately no built-in C# copy of this data.",
+      "strict": "Every key is consumed or it is a NOTICE. Keys starting with '_' are documentation and are skipped. A missing REQUIRED key invalidates its entry; a species that depends on an invalid entry draws the MISS body.",
+      "units": "Plan units per BL/H/D/L (see CREATURE_BODIES_BUILD_SPEC.md 2.1). Body space +X forward, +Y up, +Z right. Colours are sRGB hex as authored; the shader converts to linear exactly once."
+  },
+  "_source": "Wave 5 (W5d): the three beetle rows of CREATURE_BODIES_BUILD_SPEC.md section 2.9, translated from the compact notation (2.5) to Appendix A's keys. beetle_brown is also the source row of plans.multipod6 and plans.multipod8 (creature-bodies.json): keep its part ids (belly, pronotum, elytron.R, head, eye.R, legF/M/H.R) and swatch keys (shell, shellDark, belly, belly2, leg, eye) or those plans become invalid.",
+  "species": {
+    "beetle_brown": {
+      "_notes": "2.9 row, translated 1:1, with two W5d data edits. (1) head gains 'shellDark if ly in [-1,-.2]' like the pronotum and elytra: the head rests on the belly without a join, so its shell-coloured underside met the dark belly with a 0.518 per-channel jump, over spec 9.1's 0.5 soft-edge limit (EveryShippedSpeciesMeshesCleanlyAtEveryLod). (2) one spur per leg at s .62 (was .55 and .72): LOD1 was 3,701 vertices against spec 8's 3,500 and each tine costs ~67 there. This row is the source of plans.multipod6/multipod8: keep the kept part ids and the swatch keys the roleMaps name.",
+      "plan": "multipod6",
+      "units": "BL",
+      "fit": 0.75,
+      "idle": "Twitch",
+      "death": "Curl",
+      "rim": 0.3,
+      "bodySwatch": "shell",
+      "review": { "features": ["domed glossy three-plate shell", "six splayed legs lifting the body, knees out wide below the belly", "branched bone antlers", "glowing cyan eyes"], "camera": { "az": 30, "pitch": -12, "fov": 38 } },
+      "palette": {
+        "shell": { "hex": "#B8672F", "mat": "gloss", "_art": "#C8783A" },
+        "shellDark": { "hex": "#7E3F22", "mat": "gloss" },
+        "belly": { "hex": "#341D2A", "mat": "vinyl" },
+        "belly2": { "hex": "#271420", "mat": "vinyl" },
+        "leg": { "hex": "#6E3438", "mat": "vinyl" },
+        "bone": { "hex": "#D6C6A2", "mat": "matte" },
+        "eye": { "hex": "#5FD8FF", "mat": "gloss", "emit": 0.75 }
+      },
+      "bones": [
+        { "id": "spine", "role": "Spine", "ctrl": [[-0.3,0.62,0],[0.05,0.64,0],[0.3,0.66,0]], "joints": [0,1] },
+        { "id": "head", "role": "Head", "parent": "spine", "parentJoint": 1, "ctrl": [[0.36,0.62,0],[0.58,0.6,0]], "joints": [0] },
+        { "id": "antenna.R", "role": "Antenna", "parent": "head", "parentJoint": 0, "mirror": true, "joints": [0,1], "ctrl": [[0.46,0.72,0.05],[0.5,0.92,0.08],[0.53,1.14,0.15],[0.5,1.34,0.22]], "module": "antlers.tined" },
+        { "id": "legF.R", "role": "LegFore", "parent": "spine", "parentJoint": 1, "mirror": true, "joints": [0,1,2], "ctrl": [[0.2,0.52,0.18],[0.34,0.42,0.5],[0.45,0.2,0.62],[0.5,0.02,0.66]], "foot": [0.5,0,0.66] },
+        { "id": "legM.R", "role": "LegMid", "parent": "spine", "parentJoint": 1, "mirror": true, "joints": [0,1,2], "ctrl": [[0,0.5,0.2],[0.02,0.42,0.54],[0.04,0.2,0.68],[0.06,0.02,0.72]], "foot": [0.06,0,0.72] },
+        { "id": "legH.R", "role": "LegHind", "parent": "spine", "parentJoint": 0, "mirror": true, "joints": [0,1,2], "ctrl": [[-0.2,0.5,0.18],[-0.35,0.42,0.52],[-0.49,0.2,0.62],[-0.55,0.02,0.66]], "foot": [-0.55,0,0.66] }
+      ],
+      "parts": [
+        { "id": "belly", "kind": "blob", "center": [-0.03,0.6,0], "radii": [0.38,0.15,0.32], "e": 2.2, "rides": "spine.0", "swatch": "belly", "regions": [{ "kind": "band", "axis": "lx", "count": 7, "swatch": "belly2" }] },
+        { "id": "pronotum", "kind": "blob", "center": [0.25,0.76,0], "radii": [0.19,0.17,0.38], "e": 2.3, "rot": [0,0,-18], "rides": "spine.1", "join": { "part": "belly", "k": 0.015 }, "swatch": "shell", "regions": [{ "kind": "set", "swatch": "shellDark", "when": { "ly": [-1, -0.2] } }] },
+        { "id": "pronotumLip", "kind": "blob", "center": [0.25,0.7,0], "radii": [0.2,0.035,0.39], "e": 2.5, "rides": "spine.1", "join": { "part": "pronotum", "k": 0.01 }, "swatch": "shellDark" },
+        { "id": "elytron.R", "kind": "blob", "mirror": true, "center": [-0.13,0.8,0.17], "radii": [0.37,0.22,0.22], "e": 2.3, "rot": [8,0,0], "rides": "spine.0", "join": { "part": "belly", "k": 0.015 }, "swatch": "shell", "regions": [{ "kind": "set", "swatch": "shellDark", "when": { "ly": [-1, -0.25] } }] },
+        { "id": "elytronLip.R", "kind": "blob", "mirror": true, "center": [-0.13,0.66,0.19], "radii": [0.37,0.03,0.23], "e": 2.5, "rides": "spine.0", "join": { "part": "elytron.R", "k": 0.01 }, "swatch": "shellDark" },
+        { "id": "head", "kind": "blob", "center": [0.44,0.62,0], "radii": [0.14,0.12,0.15], "e": 2.4, "rot": [0,0,-25], "rides": "head.0", "join": { "part": "pronotum", "k": 0.02 }, "swatch": "shell", "regions": [{ "kind": "set", "swatch": "shellDark", "when": { "ly": [-1, -0.2] } }] },
+        { "id": "eye.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.535,0.655,0.075], "radii": [0.028,0.03,0.03], "rides": "head.0", "swatch": "eye" },
+        { "id": "antler.R", "kind": "loft", "fuse": "detail", "mirror": true, "bone": "antenna.R", "prof": [[0,0.042,0.042],[1,0.014,0.014]], "caps": ["round", "point"], "flare": 0.2, "swatch": "bone", "lod2": true, "module": "antlers.tined" },
+        { "gen": "tines", "id": "tines.R", "mirror": true, "host": "antler.R", "at": [0.42,0.62,0.82], "side": [0.1,0.55,1], "len": [0.13,0.11,0.09], "radius": [0.022,0.006], "swatch": "bone", "module": "antlers.tined" },
+        { "id": "legF.R", "kind": "loft", "fuse": "detail", "mirror": true, "bone": "legF.R", "prof": [[0,0.075,0.07],[0.3,0.065,0.06],[0.45,0.055,0.05],[0.75,0.045,0.04],[0.9,0.035,0.03],[1,0.012,0.012]], "caps": ["round", "point"], "swatch": "leg" },
+        { "id": "legM.R", "kind": "loft", "fuse": "detail", "mirror": true, "bone": "legM.R", "prof": [[0,0.075,0.07],[0.3,0.065,0.06],[0.45,0.055,0.05],[0.75,0.045,0.04],[0.9,0.035,0.03],[1,0.012,0.012]], "caps": ["round", "point"], "swatch": "leg" },
+        { "id": "legH.R", "kind": "loft", "fuse": "detail", "mirror": true, "bone": "legH.R", "prof": [[0,0.075,0.07],[0.3,0.065,0.06],[0.45,0.055,0.05],[0.75,0.045,0.04],[0.9,0.035,0.03],[1,0.012,0.012]], "caps": ["round", "point"], "swatch": "leg" },
+        { "id": "kneeF.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.34,0.42,0.5], "radii": [0.06,0.06,0.06], "rides": "legF.R.1", "swatch": "leg" },
+        { "id": "kneeM.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.02,0.42,0.54], "radii": [0.06,0.06,0.06], "rides": "legM.R.1", "swatch": "leg" },
+        { "id": "kneeH.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [-0.35,0.42,0.52], "radii": [0.06,0.06,0.06], "rides": "legH.R.1", "swatch": "leg" },
+        { "gen": "tines", "id": "spursF.R", "mirror": true, "host": "legF.R", "at": [0.62], "side": [-1,0.2,0.3], "len": [0.055], "radius": [0.015,0.003], "swatch": "leg" },
+        { "gen": "tines", "id": "spursM.R", "mirror": true, "host": "legM.R", "at": [0.62], "side": [-1,0.2,0.3], "len": [0.055], "radius": [0.015,0.003], "swatch": "leg" },
+        { "gen": "tines", "id": "spursH.R", "mirror": true, "host": "legH.R", "at": [0.62], "side": [-1,0.2,0.3], "len": [0.055], "radius": [0.015,0.003], "swatch": "leg" }
+      ],
+      "sockets": {
+        "MAW": { "joint": "head.0", "at": [0.58,0.6,0] },
+        "LIMB.F": { "joint": "legF.R.2", "foot": true },
+        "LIMB.R": { "joint": "legH.R.2", "foot": true },
+        "CORE": { "joint": "spine.1", "at": [0.05,0.66,0] },
+        "BASE": { "joint": "root", "at": [0,0,0] }
+      }
+    },
+    "beetle_armored": {
+      "_notes": "2.9 row with W5d data edits, all but the visor for spec 8's LOD budgets (the row as written: LOD1 4,758 / LOD2 1,946 vs 3,500 / 1,200; a facet costs 12 x sides vertices at EVERY LOD, a blob is ring-thinned to ~17-20 at LOD1/LOD2). kneeRing{ F,M,H } and root are flattened blobs instead of 8/10-gon facets, each turned so its axis follows the leg's knee tangent (ctrl[2]-ctrl[0]; unrotated they lay in the leg plane and drew as brass slivers) or points out of the shell side (the art's round wing bosses). wingfan 4 blades a side (LOD1 keeps 2). toes removed (402 at LOD1; not a review feature; the legs end in points). rivets 4. mandible without lod2 (radius .04 drops at LOD2). crest fuse mass and scatter wheres widened (crest ly .6-1 / lx +-.5, motes ly .7-1): the 2.9 wheres placed 3 of 7 and 3 of 4 pieces (recipe notices). visor re-laid ON the shell (each point on the e=2.2 surface + .012 along its normal, ends .02 inside) with a flatter section: the 2.9 points stand up to .17 off the shell and drew a bucket handle.",
+      "plan": "multipod6",
+      "units": "BL",
+      "fit": 0.75,
+      "idle": "Twitch",
+      "death": "Curl",
+      "rim": 0.45,
+      "bodySwatch": "shell",
+      "review": { "features": ["raised pale feather-blade wing fans", "round helmeted gunmetal body", "sickle mandibles", "brass visor band"], "camera": { "az": 30, "pitch": -12, "fov": 38 } },
+      "palette": {
+        "shell": { "hex": "#4E5A68", "mat": "gloss", "_art": "#59737E" },
+        "brass": { "hex": "#C9A06A", "mat": "metal" },
+        "crest": { "hex": "#3CA5A0", "mat": "gloss" },
+        "crestGlow": { "hex": "#7FE8E0", "mat": "gloss", "emit": 0.8 },
+        "wing": { "hex": "#DCD2D2", "mat": "matte" },
+        "mandible": { "hex": "#7A2E28", "mat": "gloss" },
+        "leg": { "hex": "#2A1C28", "mat": "vinyl" },
+        "eye": { "hex": "#3FAF4A", "mat": "gloss" }
+      },
+      "bones": [
+        { "id": "spine", "role": "Spine", "ctrl": [[-0.3,0.62,0],[0.05,0.64,0],[0.3,0.64,0]], "joints": [0,1] },
+        { "id": "head", "role": "Head", "parent": "spine", "parentJoint": 1, "ctrl": [[0.4,0.52,0],[0.62,0.44,0]], "joints": [0] },
+        { "id": "mandible.R", "role": "Mandible", "parent": "head", "parentJoint": 0, "mirror": true, "joints": [0], "ctrl": [[0.58,0.46,0.06],[0.74,0.38,0.12],[0.82,0.28,0.06]], "module": "mandibles.sickle" },
+        { "id": "wing.R", "role": "Wing", "parent": "spine", "parentJoint": 1, "mirror": true, "joints": [0], "ctrl": [[0.02,0.98,0.26],[-0.1,1.14,0.44],[-0.22,1.24,0.6]], "module": "wings.fan" },
+        { "id": "legF.R", "role": "LegFore", "parent": "spine", "parentJoint": 1, "mirror": true, "joints": [0,1,2], "ctrl": [[0.2,0.42,0.26],[0.34,0.62,0.5],[0.46,0.26,0.72],[0.52,0.02,0.8]], "foot": [0.52,0,0.8] },
+        { "id": "legM.R", "role": "LegMid", "parent": "spine", "parentJoint": 1, "mirror": true, "joints": [0,1,2], "ctrl": [[0,0.4,0.3],[0.02,0.62,0.58],[0.04,0.26,0.84],[0.06,0.02,0.92]], "foot": [0.06,0,0.92] },
+        { "id": "legH.R", "role": "LegHind", "parent": "spine", "parentJoint": 0, "mirror": true, "joints": [0,1,2], "ctrl": [[-0.2,0.4,0.26],[-0.34,0.62,0.52],[-0.48,0.26,0.74],[-0.54,0.02,0.8]], "foot": [-0.54,0,0.8] }
+      ],
+      "parts": [
+        { "id": "shell", "kind": "blob", "center": [0,0.62,0], "radii": [0.5,0.425,0.475], "e": 2.2, "rides": "spine.0", "swatch": "shell" },
+        { "id": "visor", "kind": "loft", "fuse": "detail", "ctrl": [[0.384,0.62,-0.297],[0.448,0.805,-0.174],[0.423,0.888,0],[0.448,0.805,0.174],[0.384,0.62,0.297]], "rides": "spine.1", "prof": [[0,0.03,0.05],[1,0.03,0.05]], "superN": 3, "swatch": "brass" },
+        { "gen": "scatter", "id": "rivets", "count": 4, "host": "visor", "template": { "kind": "blob", "radii": [1, 1, 1] }, "size": [0.02,0.02], "sink": [0.3,0.3], "swatch": "brass" },
+        { "gen": "scatter", "id": "crest", "count": [5,7], "host": "shell", "where": { "ly": [0.6, 1], "lx": [-0.5, 0.5] }, "template": { "kind": "blob", "radii": [1, 0.7, 1] }, "size": [0.05,0.08], "sink": [0.3,0.35], "swatch": "crest", "fuse": "mass" },
+        { "gen": "scatter", "id": "motes", "count": 4, "host": "shell", "where": { "ly": [0.7, 1] }, "template": { "kind": "blob", "radii": [1, 1, 1] }, "size": [0.015,0.015], "sink": [0.2,0.2], "swatch": "crestGlow" },
+        { "id": "root.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.02,0.96,0.28], "radii": [0.1,0.03,0.1], "e": 2.5, "rot": [70,0,20], "rides": "spine.1", "swatch": "brass", "module": "wings.fan" },
+        { "gen": "clump", "id": "wingfan.R", "mirror": true, "count": 4, "anchor": [[0,1.0,0.28]], "dir": [-0.3,0.5,0.8], "dirTo": [-0.5,0.9,0.4], "len": 0.55, "radius": 0.12, "flat": 0.18, "sag": -0.02, "rides": "wing.R.0", "swatch": "wing", "lod2": true, "module": "wings.fan" },
+        { "id": "head", "kind": "blob", "center": [0.5,0.48,0], "radii": [0.2,0.19,0.2], "rides": "head.0", "join": { "part": "shell", "k": 0.03 }, "swatch": "shell" },
+        { "id": "cheek.R", "kind": "blob", "mirror": true, "center": [0.55,0.42,0.14], "radii": [0.05,0.05,0.05], "rides": "head.0", "swatch": "brass" },
+        { "id": "eye.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.64,0.54,0.08], "radii": [0.05,0.05,0.05], "rides": "head.0", "swatch": "eye" },
+        { "id": "mandible.R", "kind": "loft", "fuse": "detail", "mirror": true, "bone": "mandible.R", "prof": [[0,0.04,0.035],[0.6,0.03,0.025],[1,0.006,0.005]], "caps": ["round", "point"], "swatch": "mandible", "module": "mandibles.sickle" },
+        { "id": "legF.R", "kind": "loft", "fuse": "detail", "mirror": true, "bone": "legF.R", "prof": [[0,0.07,0.065],[0.45,0.06,0.055],[0.7,0.045,0.04],[1,0.012,0.012]], "caps": ["round", "point"], "swatch": "leg" },
+        { "id": "legM.R", "kind": "loft", "fuse": "detail", "mirror": true, "bone": "legM.R", "prof": [[0,0.07,0.065],[0.45,0.06,0.055],[0.7,0.045,0.04],[1,0.012,0.012]], "caps": ["round", "point"], "swatch": "leg" },
+        { "id": "legH.R", "kind": "loft", "fuse": "detail", "mirror": true, "bone": "legH.R", "prof": [[0,0.07,0.065],[0.45,0.06,0.055],[0.7,0.045,0.04],[1,0.012,0.012]], "caps": ["round", "point"], "swatch": "leg" },
+        { "id": "kneeRingF.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.34,0.62,0.5], "radii": [0.075,0.02,0.075], "e": 2.5, "rot": [-56.4,0,58.4], "rides": "legF.R.1", "swatch": "brass" },
+        { "id": "kneeRingM.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.02,0.62,0.58], "radii": [0.075,0.02,0.075], "e": 2.5, "rot": [-74.9,0,15.9], "rides": "legM.R.1", "swatch": "brass" },
+        { "id": "kneeRingH.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [-0.34,0.62,0.52], "radii": [0.075,0.02,0.075], "e": 2.5, "rot": [-56.9,0,-63.4], "rides": "legH.R.1", "swatch": "brass" }
+      ],
+      "sockets": {
+        "MAW": { "joint": "head.0", "at": [0.7,0.4,0] },
+        "LIMB.F": { "joint": "legF.R.2", "foot": true },
+        "LIMB.R": { "joint": "legH.R.2", "foot": true },
+        "CORE": { "joint": "spine.1", "at": [0.05,0.64,0] },
+        "BASE": { "joint": "root", "at": [0,0,0] }
+      }
+    },
+    "beetle_titan": {
+      "_notes": "2.9 row with W5d data edits forced by spec 8's LOD budgets: the 36-44 hex-scale FACETS alone are ~2,000 vertices at every LOD (facets are always DETAIL and never thinned), so no other choice could meet LOD1 3,500 / LOD2 1,200 (as written: 5,970 / 3,745). scales: 22-26 DETAIL flattened blobs (size .12-.16) sunk into a shell whose swatch is now 'body' (dark), so the seams between tiles read as the art's mosaic; the shell's old 'body below ly -.35' region was dropped (it repaints nothing now). embers: flattened DETAIL blobs (size .06-.09, sink .25-.35) standing just proud of the tiles. collar and maw: blobs (e 3) instead of 10/12-gon facets. teeth halfDepth .01 so their max radius (.04) drops at LOD2. claws one per leg at s .94. legs: profile .11 -> .072 so the thinnest radius stays over 2 cells of the .0337 LOD0 cell: they stay MASS joined to the belly as the row intends (the .03 tip demoted them to thin DETAIL spider legs) and read as the art's heavy legs.",
+      "plan": "multipod6",
+      "units": "BL",
+      "fit": 0.75,
+      "idle": "Twitch",
+      "death": "Curl",
+      "rim": 0.3,
+      "bodySwatch": "scale",
+      "review": { "features": ["giant crescent horns bowing out past the shell into a lyre", "blue hex-scaled sphere shell", "heavy crouched legs", "glowing ember spots and four eyes"], "camera": { "az": 30, "pitch": -10, "fov": 38 } },
+      "palette": {
+        "scale": { "hex": "#5C8FA8", "mat": "gloss" },
+        "body": { "hex": "#22303E", "mat": "vinyl" },
+        "leg": { "hex": "#2C4A5E", "mat": "vinyl" },
+        "horn": { "hex": "#B08066", "mat": "gloss" },
+        "hornBand": { "hex": "#5A3A30", "mat": "gloss" },
+        "ember": { "hex": "#F08A2A", "mat": "gloss", "emit": 0.9 },
+        "eye": { "hex": "#FFE06A", "mat": "gloss", "emit": 1.0 },
+        "maw": { "hex": "#601D18", "mat": "vinyl" }
+      },
+      "bones": [
+        { "id": "spine", "role": "Spine", "ctrl": [[-0.3,0.75,0],[0.05,0.76,0],[0.3,0.74,0]], "joints": [0,1] },
+        { "id": "head", "role": "Head", "parent": "spine", "parentJoint": 1, "ctrl": [[0.4,0.62,0],[0.62,0.56,0]], "joints": [0] },
+        { "id": "legF.R", "role": "LegFore", "parent": "spine", "parentJoint": 1, "mirror": true, "joints": [0,1,2], "ctrl": [[0.22,0.55,0.34],[0.34,0.52,0.6],[0.42,0.22,0.74],[0.46,0.02,0.8]], "foot": [0.46,0,0.8] },
+        { "id": "legM.R", "role": "LegMid", "parent": "spine", "parentJoint": 1, "mirror": true, "joints": [0,1,2], "ctrl": [[0,0.55,0.38],[0.02,0.52,0.66],[0.04,0.22,0.82],[0.06,0.02,0.86]], "foot": [0.06,0,0.86] },
+        { "id": "legH.R", "role": "LegHind", "parent": "spine", "parentJoint": 0, "mirror": true, "joints": [0,1,2], "ctrl": [[-0.22,0.55,0.34],[-0.34,0.52,0.6],[-0.44,0.22,0.74],[-0.48,0.02,0.8]], "foot": [-0.48,0,0.8] }
+      ],
+      "parts": [
+        { "id": "shell", "kind": "blob", "center": [0,0.75,0], "radii": [0.5,0.4,0.5], "e": 2.1, "rides": "spine.0", "swatch": "body" },
+        { "gen": "scatter", "id": "scales", "count": [22,26], "host": "shell", "where": { "ly": [-0.2, 1] }, "template": { "kind": "blob", "radii": [1, 0.3, 1] }, "size": [0.12,0.16], "sink": [0.45,0.55], "swatch": "scale", "lod2": true, "module": "plates.carapace", "fuse": "detail" },
+        { "gen": "scatter", "id": "embers", "count": [8,10], "host": "shell", "where": { "ly": [0, 1] }, "template": { "kind": "blob", "radii": [1, 0.5, 1] }, "size": [0.06,0.09], "sink": [0.25,0.35], "swatch": "ember", "module": "embers", "fuse": "detail" },
+        { "id": "belly", "kind": "blob", "center": [0,0.52,0], "radii": [0.4,0.16,0.36], "rides": "spine.0", "join": { "part": "shell", "k": 0.03 }, "swatch": "body" },
+        { "id": "horn.R", "kind": "loft", "fuse": "detail", "mirror": true, "ctrl": [[0.44,0.8,0.3],[0.47,1.04,0.6],[0.42,1.4,0.66],[0.32,1.62,0.36]], "rides": "head.0", "prof": [[0,0.1,0.1],[0.5,0.06,0.06],[1,0.015,0.015]], "caps": ["round", "point"], "swatch": "horn", "lod2": true, "module": "horns.crescent", "regions": [{ "kind": "band", "axis": "s", "count": 7, "swatch": "hornBand", "duty": 0.15 }] },
+        { "id": "collar.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.44,0.8,0.3], "radii": [0.12,0.04,0.12], "e": 3, "rot": [52,0,-5], "rides": "head.0", "swatch": "hornBand", "module": "horns.crescent" },
+        { "gen": "tines", "id": "hornSpikes.R", "mirror": true, "host": "horn.R", "at": [0.3,0.45,0.6,0.75], "side": [0,0,-1], "len": [0.08,0.07,0.07,0.06], "radius": [0.02,0.003], "swatch": "horn", "module": "horns.crescent" },
+        { "id": "head", "kind": "blob", "center": [0.46,0.6,0], "radii": [0.2,0.18,0.225], "e": 2.6, "rides": "head.0", "join": { "part": "shell", "k": 0.04 }, "swatch": "scale" },
+        { "id": "eyeA.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.64,0.66,0.08], "radii": [0.04,0.04,0.04], "rides": "head.0", "swatch": "eye" },
+        { "id": "eyeB.R", "kind": "blob", "fuse": "detail", "mirror": true, "center": [0.62,0.72,0.13], "radii": [0.025,0.025,0.025], "rides": "head.0", "swatch": "eye" },
+        { "id": "maw", "kind": "blob", "fuse": "detail", "center": [0.66,0.54,0], "radii": [0.125,0.03,0.125], "e": 3, "rot": [0,0,-90], "rides": "head.0", "swatch": "maw" },
+        { "gen": "radial", "id": "teeth", "count": 10, "center": [0.68,0.54,0], "axis": [1,0,0], "radius": 0.1, "jitter": 0.2, "template": { "kind": "facet", "sides": 3, "radius": 0.015, "tip": [0.03, 0], "halfDepth": 0.01 }, "rides": "head.0", "swatch": "hornBand" },
+        { "id": "mawGlow0", "kind": "blob", "fuse": "detail", "center": [0.67,0.55,0.03], "radii": [0.012,0.012,0.012], "rides": "head.0", "swatch": "ember" },
+        { "id": "mawGlow1", "kind": "blob", "fuse": "detail", "center": [0.67,0.55,-0.03], "radii": [0.012,0.012,0.012], "rides": "head.0", "swatch": "ember" },
+        { "id": "legF.R", "kind": "loft", "mirror": true, "bone": "legF.R", "prof": [[0,0.11,0.1],[0.45,0.095,0.088],[0.75,0.08,0.075],[1,0.072,0.072]], "join": { "part": "belly", "k": 0.05 }, "swatch": "leg" },
+        { "id": "legM.R", "kind": "loft", "mirror": true, "bone": "legM.R", "prof": [[0,0.11,0.1],[0.45,0.095,0.088],[0.75,0.08,0.075],[1,0.072,0.072]], "join": { "part": "belly", "k": 0.05 }, "swatch": "leg" },
+        { "id": "legH.R", "kind": "loft", "mirror": true, "bone": "legH.R", "prof": [[0,0.11,0.1],[0.45,0.095,0.088],[0.75,0.08,0.075],[1,0.072,0.072]], "join": { "part": "belly", "k": 0.05 }, "swatch": "leg" },
+        { "gen": "tines", "id": "clawsF.R", "mirror": true, "host": "legF.R", "at": [0.94], "side": [1,-0.4,0], "len": [0.15], "radius": [0.025,0.004], "swatch": "hornBand" },
+        { "gen": "tines", "id": "clawsM.R", "mirror": true, "host": "legM.R", "at": [0.94], "side": [1,-0.4,0], "len": [0.15], "radius": [0.025,0.004], "swatch": "hornBand" },
+        { "gen": "tines", "id": "clawsH.R", "mirror": true, "host": "legH.R", "at": [0.94], "side": [1,-0.4,0], "len": [0.15], "radius": [0.025,0.004], "swatch": "hornBand" }
+      ],
+      "sockets": {
+        "MAW": { "joint": "head.0", "at": [0.68,0.54,0] },
+        "LIMB.F": { "joint": "legF.R.2", "foot": true },
+        "LIMB.R": { "joint": "legH.R.2", "foot": true },
+        "CORE": { "joint": "spine.1", "at": [0.05,0.76,0] },
+        "BASE": { "joint": "root", "at": [0,0,0] }
+      }
+    }
+  }
+}

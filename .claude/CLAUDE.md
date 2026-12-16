@@ -35,6 +35,35 @@
 
 ---
 
+## GOVERNING VISUAL DESIGN: the three-layer asset system (owner, 2026-10-18)
+
+**Read `Game-1-Godot/docs/VISUAL_ASSET_SYSTEM.md` before any visual work (creatures, peoples, armor, weapons, effects).** It governs
+every older visual spec where they conflict. The plan that folds the existing work into it is `Game-1-Godot/docs/VISUAL_ASSET_SYSTEM_FOLD_IN.md`.
+
+> "You aren't making individual 3d models, you should be making a system. The core of the game has to be infinite expansion with ease."
+
+- **L1, the asset maker.** Customizable part generators: bodies, heads, arms, legs, tails, horns, wings, crests, gear parts.
+  Tune SHAPE and STYLE here.
+- **L2, templates per species or type.** A wolf, Planoman, a sword, a heavy outfit, each assembled from L1 assets.
+  Tune ASSEMBLY and OVERALL STYLE here.
+- **L3, detail combinations.** Detail modules, finishes, ornaments, palettes. Tune DECORATION here.
+- **Tags modify any layer, always RELATIVE:** additive or multiplicative, never absolute. Scopes include species, global and element.
+  A never-seen tagged entity (a new wolf, a frost sword) gets a similar, tag-modified look automatically. No per-item authoring.
+- **Share by purpose and design, not by name.** Horns that differ per species are separate design families.
+- **Quality is tuned IN THE SYSTEM, never on one model.** A visual gap is a system finding: a new aspect, an altered component or a
+  new combination. Fix it there, regenerate everything, and judge the whole catalog.
+- **Standing visual rules:** fidelity first (budgets are reported, never cuts); readability by colour, texture and coloured texture;
+  stylize as animators do; mail is a layer; nothing floats; fits every body; tier is quality, not bulk; the read ladder by distance.
+- **Thin and finished, for every item (owner, 2026-11-01; added 2026-11-14 by R0).** Read `Game-1-Godot/docs/THIN_FINISH_PLAN.md`
+  before any gear or item visual work: "a more 2d style armor with only a bit of 3d", built OUTWARD in thin layers on a
+  zero-thickness base suit; details as colour or film outside the hitbox; a finishing pass that smooths, keeps crisp edges and
+  adds connectors; information from value, colour roles, finish, sheen, irregularity and small effects, never bulk; tier,
+  element and rarity act on finish and effects, never bulk, and tier never changes a base colour; no "bubble letter" shapes. Approved: "This is near
+  perfect. If you can maintain this for all items in game and ensure the system is as modular as possible for future
+  permutations then we will have hit gold". VAS and the people spec carry dated marks where this method supersedes them.
+
+---
+
 ## Active Development: Living World & Combat Overhaul (March 2026)
 
 All development targets the **2D Python/Pygame version**. Unity migration is paused indefinitely.
@@ -53,7 +82,13 @@ All development targets the **2D Python/Pygame version**. Unity migration is pau
 3. **Player Intelligence** (P3): Behavior classifier → preference model → arc tracker
 
 ### Key Architecture Additions
-- `animation/` — Frame-based animation system with procedural generation from static sprites
+- `animation/` — the Pygame-era frame-based animation system described below. It belongs to the paused 2D
+  Python/Pygame build only. The active Godot project (`Game-1-Godot/`) poses characters and creatures through
+  a different, unrelated system: `Game-1-Godot/scripts/body/BodyPose.cs` (`BodyPoseSolver`, the per-instance
+  pose solver), `Game-1-Godot/scripts/body/CreatureBody.cs` (enemies, ticked every physics frame from
+  `CombatWorld.Bodies.cs`) and `Game-1-Godot/scripts/people/godot/PersonBody.cs` (the player and NPCs/
+  villagers, ticked from `PlayerController.cs` and `CombatWorld.PeopleBodies.cs`). See
+  `Game-1-Godot/docs/CREATURE_BODIES_BUILD_SPEC.md` and `Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md`.
 - `Combat/` — Attack state machine, hitbox system, projectile system (expanded from original 3 files to 11)
 - `world_system/` — World Memory System (SQLite-backed 7-layer event architecture, ~20,600 LOC)
   - `world_memory/` — StatStore, EventStore, evaluators, tag library, triggers, daily ledger
@@ -825,6 +860,7 @@ Paused indefinitely. Kept under archive as backup; not used during active develo
 ### Living World (WNS/WES) Documentation (in `Development-Plan/`)
 | Document | Purpose |
 |----------|---------|
+| **GAME_SYSTEMS_BRIEF.md** + **.html** | **Whole-game technical brief (2026-08, code-verified end-to-end) — the single "how does X work / how does data flow" reference; .html is the executive deck. Supersedes the archived feature-traces / audit / gap-log docs.** |
 | **WORLD_SYSTEM_WORKING_DOC.md** | v4 canonical spec for WNS + WES + tools |
 | **PLACEHOLDER_LEDGER.md** | Furnishing list — every placeholder the designer should review |
 | **OVERVIEW.md** | Roadmap index |

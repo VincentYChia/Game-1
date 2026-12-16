@@ -1,0 +1,125 @@
+{
+  "metadata": {
+    "chassis": "limbed",
+    "version": 1,
+    "created": "2026-10-13",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The limbed chassis of the held grammar: its classes (bow (forms bow, longbow, shortbow, special_bow) and its arrow), their forms, the traits that set one slot's kind, the part kinds with their interfaces, and its props, in normalised slot-box units. See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md sections 3.9.7.5 and 3.9.12.2.",
+    "owners": "Created EMPTY by WE0 (spec 14.1.5) so the chassis has its one file and its one owner from the first day. WE2b types the representative bow (riser, limbs, nock.U/D, the string anchors); WE3d adds the forms and the arrow composed from its bow. A chassis task edits only this file and its own tests (D159); a builder defect is a request to WEfix<n>, a missing shared row a request to WEdata<n> (spec 14.1.2.8).",
+    "degrade": "STRICT (CBS D20): the loader (WeaponPartsConfig, glob weapon-parts-*.json) reads only this file family. A file that will not parse, whose metadata.chassis is not the file's own suffix, whose version is not 1, or whose blocks are not objects is ONE warning and the composed held items are unavailable; the legacy held models (weapon-models.json) are unaffected. Keys named metadata or why, and any key starting with _, are prose; any other unknown key is one notice naming its file and path."
+  },
+  "why": "H9b (PLAN_DELTA rev 3, row H9b) typed the limbed chassis's game class, the bow, routed from the item's own subtype word (WeaponClass's bow, longbow, shortbow, special_bow), never an item id; its short and long forms are proportion rows keyed on that word (spec 3.9.10.1: the limb span 1.30, the longbow's x1.115, the shortbow's x0.885 with reflexed limbs). The item frame is the bow's (spec 3.3): +X along the arrow's flight, +Y up along the limbs, the main fist at the riser's centre. A centreline scales isotropically by its box's L (spec 3.9.12.3), so a loft along +Y is authored in L units; the riser's and the limbs' boxes are cubes (L = T = W), so their centrelines, sections and anchors share one unit and a published nock is where the limb's tip is. The riser is the root, centred on the fist; the limbs are ONE loft tip to tip through it, and the seat rule measures a kind's seat along +X from its rearmost point, so each limb kind's seat is its own bow depth (the tips' set-back) and its belly then crosses the riser's axis at the fist: the overlap graph holds through the grip. The limbs are the business end, so the form factor and the tier's length row lengthen the span, never thicken the limb; the signature (composite, with siyahs) keeps the self bow's span and draws a thinner limb. Every loft here runs along +Y and names its frame reference +X (request H9a-3: the default is a silent one), so its section's a (the thickness) lies along the arrow's flight and b (the width) across it. Nocks, lamination and the horn finials are module bindings on the limbs' published anchors (no geometry of their own); the cord bindings at the fades need the wrap's s window, which EmitWrap does not read, so the class takes them off with its three departure cells (request H9b-2).",
+  "classes": {
+    "bow": {
+      "_why": "The bow (subtype bow, longbow, shortbow or special_bow), limb span 1.30 (D11: a bow's length is its extent along +Y). Held in the LEFT hand (attach off, D12), two hands by default in the bow mode (the off hand draws the string; no axis grip, so no spacing). The riser wears a leather wrap; its block (T3) and carved (T4) rungs are sections and a shelf, never a bigger grip.",
+      "standard": "bow", "hands": 2, "attach": "off", "twoHand": { "mode": "bow" }, "length": 1.30, "styles": 4, "distance": "outline",
+      "boxes": {
+        "riser": { "L": 0.20, "W": 0.20, "T": 0.20 },
+        "limbs": { "L": 0.65, "W": 0.65, "T": 0.65 }
+      },
+      "ladder": { "bindings": { "2": "none", "3": "none", "4": "none" } },
+      "signature": ["limbs.composite"],
+      "surfaces": { "riser": "grip", "limbs": "body" }
+    }
+  },
+  "forms": {
+    "bow":      { "class": "bow", "factor": 1.00, "words": ["bow"], "kinds": { "limbs": "self" } },
+    "longbow":  { "class": "bow", "factor": 1.115, "words": ["longbow"], "kinds": { "limbs": "self" },
+                  "_why": "Spec 3.9.10.1: the longbow's span 1.45 (x1.115 of the business end), self limbs." },
+    "shortbow": { "class": "bow", "factor": 0.885, "words": ["shortbow", "special_bow"], "kinds": { "limbs": "reflex" },
+                  "_why": "Spec 3.9.10.1: the shortbow's span 1.15 (x0.885), its limbs reflexed (absent from the limbs ladder, so the form's kind serves every tier until the signature)." }
+  },
+  "latentForms": {},
+  "traits": {},
+  "kinds": {
+    "riser.wrapped": {
+      "why": "The root of the limbed overlap graph (spec 3.9.6): the riser, one loft along +Y centred on the fist (point.main, the item frame's origin), 0.22 long, 0.020 to 0.022 in radius (today's grip), its ends flat (the limbs run on through it). It publishes the riser's top and bottom stations, the shelf (where the arrow rests, on its front above the fist) and its own line, which its leather wrap winds along (T1-T2, spec 3.9.7.5).",
+      "consumes": "point.main", "seat": 0,
+      "publishes": ["point.main", "point.riser.top", "point.riser.bottom", "point.shelf", "path.riser"],
+      "anchors": { "point.main": [0, 0, 0], "point.riser.top": [0, 0.55, 0], "point.riser.bottom": [0, -0.55, 0], "point.shelf": [0.11, 0.08, 0] },
+      "parts": [ { "id": "riser", "kind": "loft", "ctrl": [[0, -0.55, 0], [0, 0.55, 0]], "prof": [[0, 0.1, 0.1], [0.5, 0.11, 0.11], [1, 0.1, 0.1]], "caps": ["flat", "flat"], "ref": [1, 0, 0] } ],
+      "bindings": [ { "m": "w.wrap", "variant": "plain", "at": "path.riser" } ],
+      "elaboration": 1
+    },
+    "riser.block": {
+      "why": "T3 (spec 3.9.7.5): a shaped riser, the same loft with a squarer section (superN 4) and an arrow shelf, a small ledge 0.024 square on its front above the fist (replacing today's D89 spur): the section and the ledge say the tier, the grip's outline holds.",
+      "consumes": "point.main", "seat": 0,
+      "publishes": ["point.main", "point.riser.top", "point.riser.bottom", "point.shelf", "path.riser"],
+      "anchors": { "point.main": [0, 0, 0], "point.riser.top": [0, 0.55, 0], "point.riser.bottom": [0, -0.55, 0], "point.shelf": [0.11, 0.08, 0] },
+      "parts": [ { "id": "riser", "kind": "loft", "ctrl": [[0, -0.55, 0], [0, 0.55, 0]], "prof": [[0, 0.1, 0.1], [0.5, 0.11, 0.11], [1, 0.1, 0.1]], "caps": ["flat", "flat"], "superN": 4.0, "ref": [1, 0, 0] },
+                 { "id": "shelf", "kind": "slab", "center": [0.14, 0.08, 0], "half": [0.06, 0.06, 0.08], "bevel": 0.018 } ],
+      "bindings": [ { "m": "w.wrap", "variant": "plain", "at": "path.riser" } ],
+      "elaboration": 2
+    },
+    "riser.carved": {
+      "why": "T4 (spec 3.9.7.5): the block riser with two carved collars where the limbs leave it (0.026 long, 0.0016 proud of the grip): elaboration at the same size.",
+      "consumes": "point.main", "seat": 0,
+      "publishes": ["point.main", "point.riser.top", "point.riser.bottom", "point.shelf", "path.riser"],
+      "anchors": { "point.main": [0, 0, 0], "point.riser.top": [0, 0.55, 0], "point.riser.bottom": [0, -0.55, 0], "point.shelf": [0.11, 0.08, 0] },
+      "parts": [ { "id": "riser", "kind": "loft", "ctrl": [[0, -0.55, 0], [0, 0.55, 0]], "prof": [[0, 0.1, 0.1], [0.5, 0.11, 0.11], [1, 0.1, 0.1]], "caps": ["flat", "flat"], "superN": 4.0, "ref": [1, 0, 0] },
+                 { "id": "shelf", "kind": "slab", "center": [0.14, 0.08, 0], "half": [0.06, 0.06, 0.08], "bevel": 0.018 },
+                 { "id": "collar.U", "kind": "loft", "ctrl": [[0, 0.42, 0], [0, 0.55, 0]], "prof": [[0, 0.108, 0.108], [1, 0.108, 0.108]], "caps": ["flat", "flat"], "ref": [1, 0, 0] },
+                 { "id": "collar.D", "kind": "loft", "ctrl": [[0, -0.55, 0], [0, -0.42, 0]], "prof": [[0, 0.108, 0.108], [1, 0.108, 0.108]], "caps": ["flat", "flat"], "ref": [1, 0, 0] } ],
+      "bindings": [ { "m": "w.wrap", "variant": "plain", "at": "path.riser" } ],
+      "elaboration": 3
+    },
+    "limbs.self": {
+      "why": "The self bow's limbs (spec 3.9.7.5, today's D-bow): one loft from the upper tip through the riser to the lower tip, its belly on the riser's axis at the fist and its tips set back 0.123 of the box (0.08 tiles) toward the string, 0.018 thick (along +X) and 0.026 wide at the grip, tapering to 0.010 by 0.015 at its round tips (terminals). Seated its own bow depth: the seat rule measures from the rearmost point (the tips), so the belly lands on the fist. It publishes its line (the lamination's host, the ornament border) and the two nocks the string reads (point.nock.U and point.nock.D, the chassis's special anchors).",
+      "consumes": "point.main", "seat": "0.123L",
+      "publishes": ["path.limb", "point.nock.U", "point.nock.D"],
+      "anchors": { "point.nock.U": [-0.123, 1, 0], "point.nock.D": [-0.123, -1, 0] },
+      "parts": [ { "id": "limb", "kind": "loft", "ctrl": [[-0.123, 1, 0], [-0.03, 0.46, 0], [0, 0, 0], [-0.03, -0.46, 0], [-0.123, -1, 0]],
+                   "prof": [[0, 0.0154, 0.023], [0.2, 0.024, 0.034], [0.42, 0.0277, 0.04], [0.5, 0.0277, 0.04], [0.58, 0.0277, 0.04], [0.8, 0.024, 0.034], [1, 0.0154, 0.023]], "caps": ["round", "round"], "ref": [1, 0, 0] } ],
+      "elaboration": 1
+    },
+    "limbs.reflex": {
+      "why": "The shortbow's limbs (spec 3.9.7.5, its form's kind): the same loft and section, reflexed, the limbs drawn back to 0.08 of the box behind the fist at 0.66 of their span and the tips turned forward again to 0.02, so the short bow reads by its S outline at the self bow's thickness. Seated its own bow depth (0.08 L), as the self limbs.",
+      "consumes": "point.main", "seat": "0.08L",
+      "publishes": ["path.limb", "point.nock.U", "point.nock.D"],
+      "anchors": { "point.nock.U": [-0.02, 1, 0], "point.nock.D": [-0.02, -1, 0] },
+      "parts": [ { "id": "limb", "kind": "loft", "ctrl": [[-0.02, 1, 0], [-0.08, 0.66, 0], [-0.045, 0.3, 0], [0, 0, 0], [-0.045, -0.3, 0], [-0.08, -0.66, 0], [-0.02, -1, 0]],
+                   "prof": [[0, 0.0154, 0.023], [0.2, 0.024, 0.034], [0.42, 0.0277, 0.04], [0.5, 0.0277, 0.04], [0.58, 0.0277, 0.04], [0.8, 0.024, 0.034], [1, 0.0154, 0.023]], "caps": ["round", "round"], "ref": [1, 0, 0] } ],
+      "elaboration": 2
+    },
+    "limbs.composite": {
+      "why": "The bow's T4 signature (spec 3.9.7.5: composite, with siyahs): the limbs recurved, drawn back to 0.115 of the box at 0.84 of their span and the stiff siyahs angled forward to 0.03 at the tips, the outline that reads composite at distance; at the self bow's span and a thinner limb (0.016 by 0.023 at the grip), so the tier is the outline and the finish, never the mass.",
+      "consumes": "point.main", "seat": "0.115L",
+      "publishes": ["path.limb", "point.nock.U", "point.nock.D"],
+      "anchors": { "point.nock.U": [-0.03, 1, 0], "point.nock.D": [-0.03, -1, 0] },
+      "parts": [ { "id": "limb", "kind": "loft", "ctrl": [[-0.03, 1, 0], [-0.115, 0.84, 0], [-0.075, 0.45, 0], [0, 0, 0], [-0.075, -0.45, 0], [-0.115, -0.84, 0], [-0.03, -1, 0]],
+                   "prof": [[0, 0.0154, 0.023], [0.16, 0.0185, 0.028], [0.4, 0.0246, 0.036], [0.5, 0.0246, 0.036], [0.6, 0.0246, 0.036], [0.84, 0.0185, 0.028], [1, 0.0154, 0.023]], "caps": ["round", "round"], "ref": [1, 0, 0] } ],
+      "elaboration": 3
+    },
+    "nocks.cut": {
+      "why": "T1-T2 (spec 3.9.7.5): the string's nocks cut into the limbs' own round tips; no geometry of its own (the limbs publish the nock points the string reads).",
+      "consumes": "point.nock.U", "seat": 0,
+      "publishes": [], "anchors": {},
+      "parts": [],
+      "elaboration": 1
+    },
+    "nocks.horn": {
+      "why": "T3 (spec 3.9.7.5): horn nock caps, the shared crest module's bead finial on each nock point (a fitting bound on the limbs' anchors, so it carries to every limb kind; U and D are names, not sides, so each is bound by its own call).",
+      "consumes": "point.nock.U", "seat": 0,
+      "publishes": [], "anchors": {},
+      "parts": [],
+      "bindings": [ { "m": "crest", "variant": "finial.bead", "at": "point.nock.U" }, { "m": "crest", "variant": "finial.bead", "at": "point.nock.D" } ],
+      "elaboration": 2
+    },
+    "lamination.stripes": {
+      "why": "T2 (spec 3.9.7.5): belly and back lamination stripes along the limbs, the shared w.lamination module over path.limb (INK: colour on the limb, no vertices).",
+      "consumes": "path.limb", "seat": 0,
+      "publishes": [], "anchors": {},
+      "parts": [],
+      "bindings": [ { "m": "w.lamination", "variant": "stripes", "at": "path.limb" } ],
+      "elaboration": 1
+    },
+    "lamination.hornBelly": {
+      "why": "T3 (spec 3.9.7.5): the horn belly, w.lamination's hornBelly variant over path.limb.",
+      "consumes": "path.limb", "seat": 0,
+      "publishes": [], "anchors": {},
+      "parts": [],
+      "bindings": [ { "m": "w.lamination", "variant": "hornBelly", "at": "path.limb" } ],
+      "elaboration": 2
+    }
+  },
+  "props": {}
+}

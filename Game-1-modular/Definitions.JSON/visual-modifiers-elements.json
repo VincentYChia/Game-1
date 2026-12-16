@@ -1,0 +1,172 @@
+{
+  "metadata": {
+    "version": "1.2",
+    "created": "2026-10-31",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The element rows and the compound pairs of the modifier stack (category x element, species x element; Game-1-Godot/docs/VISUAL_ASSET_SYSTEM.md 4.2, 4.5 item 2; FOLD_IN 3.2). Read by Game1.Core.Looks.Modifiers.ModifierCatalog only.",
+    "rows": "VS1b's first element rows act on ITEMS (the `item` domain group), through film and accent, never bulk (PROPOSAL 3.5): element.film names `any` element (P0-3: every element of visual-rows.json whose class is presentation, so a new element is one row there and the physical family never fires it) and leans every hard role's film toward the element's hue and gives it strength, and leans the accent metal's hue a little; element.frost.gloss is the proposal's frost gloss lean. The presentation rows for creatures (VS5) re-express today's creature lean: a toward on the hue of saturated swatches, a floor on saturation at half the element's, neutral and emissive swatches inheriting through the base rule, per element and per pair. Every element word a row names must resolve through visual-rows.json. F5 adds element.emitter (the part that glows takes the element's hue: PLAN_DELTA section 3, 'element film, accent and emitter') and status.mark (the status words an item carries, burn or bleed, as a small effect on its striking edge, tips and emitter: PLAN_DELTA section 3, 'status words as effect rows'). An item's element set is built by its adapter from the item's fields (effectTags, attributes[].element and its element tags, PLAN_DELTA section 3) through VisualRows.ResolveSet; a word with no row there moves nothing and is listed in provenance."
+  },
+  "rows": {
+    "element.film": {
+      "why": "An element on an item reads in its film and accent (PROPOSAL 3.4 item 10, 3.5): the film's hue leans toward the element's at its share (towardMax caps one stage at 0.75 of the arc), the film gains strength, and the accent metal's hue leans a little. Colour-kind, so the lean gate holds: a pale element (air, holy) moves no film. VS5 tunes the weights and the film's base hue on the finish board.",
+      "when": {
+        "domain": "item",
+        "element": "any"
+      },
+      "strength": "elementShare",
+      "effects": [
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "field",
+              "second",
+              "accentMetal",
+              "mail.rings"
+            ]
+          },
+          "param": "film.tint",
+          "toward": {
+            "to": "element.hue",
+            "f": 0.75
+          }
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "field",
+              "second",
+              "accentMetal",
+              "mail.rings"
+            ]
+          },
+          "param": "film.strength",
+          "add": 0.25
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": "accentMetal"
+          },
+          "param": "hue",
+          "stage": "element",
+          "toward": {
+            "to": "element.hue",
+            "f": 0.2
+          }
+        }
+      ]
+    },
+    "element.frost.gloss": {
+      "why": "Frost: the film toward pale blue (element.film) and a gloss lean on the hard roles (PROPOSAL 3.5's first frost row).",
+      "when": {
+        "domain": "item",
+        "element": "frost"
+      },
+      "strength": "elementShare",
+      "effects": [
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": [
+              "field",
+              "second",
+              "accentMetal",
+              "mail.rings"
+            ]
+          },
+          "param": "finish.roughness",
+          "mul": 0.85
+        }
+      ]
+    },
+    "element.emitter": {
+      "why": "The part that glows (the `emitter` colour role: a staff's crystal core, a turret's heart, a rune's light) takes the element's hue (PLAN_DELTA section 3: an element reads in the item's film, accent and emitter). A stronger lean than the accent metal's 0.2, because an emitter IS the element's light; its material (an elemental crystal of the recipe, F3/F7) still sets its value and the rest of its colour. The lean gate holds: a pale element moves no emitter.",
+      "when": {
+        "domain": "item",
+        "element": "any"
+      },
+      "strength": "elementShare",
+      "effects": [
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": "emitter"
+          },
+          "param": "hue",
+          "stage": "element",
+          "toward": {
+            "to": "element.hue",
+            "f": 0.6
+          }
+        }
+      ]
+    },
+    "status.mark": {
+      "why": "A status word an item carries (effectTags burn, bleed, shock, freeze, weaken, slow, root...; PLAN_DELTA section 3: 'status words as effect rows') is a small effect where the item delivers it: a thin film on its striking edge and tips, and a lean on its emitter. Smaller than an element's film (0.15 against 0.25), because a status rides on the strike that applies it; and only on an item with no presentation element (`not any`): a fire blade that burns already reads in its fire film and emitter, and a second lean on the same film would overrun towardMax (one stage below a full replacement). The words reach the element set through visual-rows.json's statuses block; `any` never names a status (API decision 32), so they are listed: the fifteen status rows that are not also an element (poison and shield are element rows and fire element.film). Colour kinds only, so the bans keep it off bulk; a status word with no visual row (lifesteal, knockback) moves nothing and is listed in provenance.",
+      "when": {
+        "domain": "item",
+        "element": [
+          "burn",
+          "freeze",
+          "shock",
+          "bleed",
+          "regeneration",
+          "haste",
+          "empower",
+          "fortify",
+          "phase",
+          "invisible",
+          "weaken",
+          "vulnerable",
+          "slow",
+          "stun",
+          "root"
+        ],
+        "not": {
+          "element": "any"
+        }
+      },
+      "strength": "elementShare",
+      "effects": [
+        {
+          "layer": "L3",
+          "select": {
+            "host": [
+              "edge",
+              "tip"
+            ]
+          },
+          "param": "film.tint",
+          "toward": {
+            "to": "element.hue",
+            "f": 0.75
+          }
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "host": [
+              "edge",
+              "tip"
+            ]
+          },
+          "param": "film.strength",
+          "add": 0.15
+        },
+        {
+          "layer": "L3",
+          "select": {
+            "swatch": "emitter"
+          },
+          "param": "hue",
+          "stage": "element",
+          "toward": {
+            "to": "element.hue",
+            "f": 0.25
+          }
+        }
+      ]
+    }
+  }
+}

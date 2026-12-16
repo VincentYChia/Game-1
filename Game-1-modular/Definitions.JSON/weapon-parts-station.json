@@ -1,0 +1,271 @@
+{
+  "metadata": {
+    "chassis": "station",
+    "version": 1,
+    "created": "2026-11-27",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The placed chassis of the held grammar (IT7): the crafting stations' templates - forge, refinery, alchemy_table, engineering_bench and altar - their forms, the part kinds with their interfaces, in normalised slot-box units (x of L, y of T, z of W). The chassis row is weapon-models.json chassis.station; the world frame, the fixed footprint and the routes from a station's JSON fields are station-looks.json's.",
+    "owners": "IT7 (PLAN row IT7). A new station template is a class row, a form row and its boxes here, plus one route row and one footprint row in station-looks.json: rows only, no C#.",
+    "degrade": "STRICT (CBS D20): the loader (WeaponPartsConfig, glob weapon-parts-*.json) refuses a broken file whole and the composed path is off; the world then draws each station as its footprint box, marked, and says so once (WorldBootstrap.BuildStations)."
+  },
+  "why": "THE FRAME (weapon-models.json chassis.station): +X is UP, the station 'main' is the ground contact at x = 0, item y is the station's WIDTH and item z its DEPTH, its front at +z. Every kind is seated ON the anchor below it (the placed chassis has nothing below its main station, so the seat rule puts a kind's lowest point on the line through its anchor at the anchor minus its seat). THE FOOTPRINT: each class's plinth box is the template's footprint in plan, every other box sits inside it, and no box, kind or rung reads the tier, so the outline and the collision box (station-looks.json footprints) are one size from T1 to T4. TIER IS FINISH (the method; PLAN 5's 'rough stone, banded, inlaid, gilt with an emitter'): the bevel law turns soft, rough-cut stone edges at T1 into crisp ones at T4 (bevelLaw on every slab: gear-details.json tiers.bevel 0.45 to 0.15 of the slab's thinnest half); the chassis ladder adds thin layers inside the outline - metal straps at T2 (bands), an inlaid plate at T3 (inlay), a gilt trim on the deck and an emitter at T4. COLOUR ROLES, never fixed colours: stone the plinth and the masonry, haft (the colourway's wood) the tables, body (the recipe's main metal) the metalwork, accentMetal the fittings, gem the crystal, base the coals, emitter the glow; the item's colourway is derived from its recipe's main material (RecipeMaterials), so a station made of a different metal recolours with no row here. SHARED BY PURPOSE: the trestle and the board top serve both tables, and the strap, plate, trim and glow serve every template, each at its class's own box.",
+  "classes": {
+    "forge": {
+      "_why": "The smithing station (station-looks.json routes the subtype forge and the type smithing here): a broad, low stone hearth on a plinth, a metal chimney hood over its back half and a bed of coals on its front. The broadest and lowest mass of the five, so it reads at the far rung by its outline. Its coals take the second role (the forge's own material a ply darker), not the ground role base: base is a swatch with no surface family, and the held detail shader draws a familyless vertex as the MISS magenta (seen on IT7's first capture; request IT7-5).",
+      "standard": "forge", "hands": 1, "attach": "main", "length": 1.50, "styles": 1, "distance": "outline",
+      "boxes": {
+        "plinth":  { "L": 0.14,  "W": 1.00,  "T": 1.30 },
+        "body":    { "L": 0.66,  "W": 0.88,  "T": 1.18 },
+        "top":     { "L": 0.70,  "W": 0.44,  "T": 0.80 },
+        "fixture": { "L": 0.08,  "W": 0.34,  "T": 0.80 },
+        "bands":   { "L": 0.06,  "W": 0.90,  "T": 1.20 },
+        "inlay":   { "L": 0.20,  "W": 0.016, "T": 0.50 },
+        "trim":    { "L": 0.012, "W": 0.96,  "T": 1.26 },
+        "emitter": { "L": 0.12,  "W": 0.24,  "T": 0.56 }
+      },
+      "ladder": {},
+      "signature": [],
+      "surfaces": { "plinth": "stone", "body": "stone", "top": "body", "fixture": "second", "bands": "accentMetal", "inlay": "gem", "trim": "accentMetal", "emitter": "emitter" }
+    },
+    "refinery": {
+      "_why": "The refining station (subtype refinery, type refining): a tall square stone kiln with a metal feed hopper on top and a dark firing door low on its front. The tallest mass of the five. The door takes the second role (the refinery's own material a ply darker), not base, for the forge's reason (request IT7-5).",
+      "standard": "refinery", "hands": 1, "attach": "main", "length": 1.66, "styles": 1, "distance": "outline",
+      "boxes": {
+        "plinth":  { "L": 0.12,  "W": 1.10,  "T": 1.10 },
+        "body":    { "L": 1.04,  "W": 0.86,  "T": 0.86 },
+        "top":     { "L": 0.44,  "W": 0.96,  "T": 0.96 },
+        "fixture": { "L": 0.32,  "W": 0.03,  "T": 0.38 },
+        "bands":   { "L": 0.06,  "W": 0.88,  "T": 0.88 },
+        "inlay":   { "L": 0.18,  "W": 0.016, "T": 0.36 },
+        "trim":    { "L": 0.012, "W": 1.06,  "T": 1.06 },
+        "emitter": { "L": 0.08,  "W": 0.50,  "T": 0.50 }
+      },
+      "ladder": {},
+      "signature": [],
+      "surfaces": { "plinth": "stone", "body": "stone", "top": "body", "fixture": "second", "bands": "accentMetal", "inlay": "gem", "trim": "accentMetal", "emitter": "emitter" }
+    },
+    "alchemy_table": {
+      "_why": "The alchemy station (subtype alchemy_table, type alchemy): a wooden trestle table on a flagstone footing with a crystal flask (an alembic) on its left. Its T2 strap is a metal sleeve round the trestle's apron (the shared strap at this class's box).",
+      "standard": "alchemy_table", "hands": 1, "attach": "main", "length": 1.32, "styles": 1, "distance": "outline",
+      "boxes": {
+        "plinth":  { "L": 0.04,  "W": 0.84,  "T": 1.36 },
+        "body":    { "L": 0.78,  "W": 0.70,  "T": 1.20 },
+        "top":     { "L": 0.08,  "W": 0.82,  "T": 1.36 },
+        "fixture": { "L": 0.40,  "W": 0.30,  "T": 0.30 },
+        "bands":   { "L": 0.06,  "W": 0.104, "T": 0.88 },
+        "inlay":   { "L": 0.05,  "W": 0.016, "T": 0.50 },
+        "trim":    { "L": 0.012, "W": 0.80,  "T": 1.32 },
+        "emitter": { "L": 0.10,  "W": 0.10,  "T": 0.10 }
+      },
+      "ladder": {},
+      "signature": [],
+      "surfaces": { "plinth": "stone", "body": "haft", "top": "haft", "fixture": "gem", "bands": "accentMetal", "inlay": "gem", "trim": "accentMetal", "emitter": "emitter" }
+    },
+    "engineering_bench": {
+      "_why": "The engineering station (subtype engineering_bench, type engineering): the trestle and board of the alchemy table at a heavier box (a thicker, wider bench top) with a metal vise on its left. Shared kinds by purpose: only the boxes and the fixture differ.",
+      "standard": "engineering_bench", "hands": 1, "attach": "main", "length": 1.14, "styles": 1, "distance": "outline",
+      "boxes": {
+        "plinth":  { "L": 0.04,  "W": 0.90,  "T": 1.44 },
+        "body":    { "L": 0.80,  "W": 0.76,  "T": 1.30 },
+        "top":     { "L": 0.10,  "W": 0.88,  "T": 1.44 },
+        "fixture": { "L": 0.18,  "W": 0.26,  "T": 0.18 },
+        "bands":   { "L": 0.06,  "W": 0.112, "T": 0.95 },
+        "inlay":   { "L": 0.06,  "W": 0.016, "T": 0.50 },
+        "trim":    { "L": 0.012, "W": 0.86,  "T": 1.40 },
+        "emitter": { "L": 0.08,  "W": 0.08,  "T": 0.08 }
+      },
+      "ladder": {},
+      "signature": [],
+      "surfaces": { "plinth": "stone", "body": "haft", "top": "haft", "fixture": "body", "bands": "accentMetal", "inlay": "gem", "trim": "accentMetal", "emitter": "emitter" }
+    },
+    "altar": {
+      "_why": "The enchanting station (subtype altar, type adornments, the tag enchanting): a stepped stone plinth, a pillar with a flared base and capital, an altar slab and a standing crystal on its centre. The narrowest mass of the five, so its pillar reads at the far rung. The slab takes the body surface (the recipe's own material, as the forge's hood and the refinery's hopper do), so the altar's recipe reaches its main working surface at every tier, not only its T2+ metalwork; the plinth and pillar stay the stone role.",
+      "standard": "altar", "hands": 1, "attach": "main", "length": 1.40, "styles": 1, "distance": "outline",
+      "boxes": {
+        "plinth":  { "L": 0.18,  "W": 1.00,  "T": 1.00 },
+        "body":    { "L": 0.72,  "W": 0.56,  "T": 0.56 },
+        "top":     { "L": 0.10,  "W": 0.84,  "T": 0.84 },
+        "fixture": { "L": 0.36,  "W": 0.18,  "T": 0.18 },
+        "bands":   { "L": 0.06,  "W": 0.49,  "T": 0.49 },
+        "inlay":   { "L": 0.20,  "W": 0.016, "T": 0.20 },
+        "trim":    { "L": 0.012, "W": 0.80,  "T": 0.80 },
+        "emitter": { "L": 0.03,  "W": 0.40,  "T": 0.40 }
+      },
+      "ladder": {},
+      "signature": [],
+      "surfaces": { "plinth": "stone", "body": "stone", "top": "body", "fixture": "gem", "bands": "accentMetal", "inlay": "gem", "trim": "accentMetal", "emitter": "emitter" }
+    }
+  },
+  "forms": {
+    "forge":             { "class": "forge",             "factor": 1.00, "words": ["forge"],             "kinds": { "body": "hearth", "top": "hood", "fixture": "coals" } },
+    "refinery":          { "class": "refinery",          "factor": 1.00, "words": ["refinery"],          "kinds": { "body": "kiln", "top": "hopper", "fixture": "door" } },
+    "alchemy_table":     { "class": "alchemy_table",     "factor": 1.00, "words": ["alchemy_table"],     "kinds": { "body": "trestle", "top": "board", "fixture": "alembic" } },
+    "engineering_bench": { "class": "engineering_bench", "factor": 1.00, "words": ["engineering_bench"], "kinds": { "body": "trestle", "top": "board", "fixture": "vise" } },
+    "altar":             { "class": "altar",             "factor": 1.00, "words": ["altar"],             "kinds": { "plinth": "stepped", "body": "pillar", "top": "slab", "fixture": "crystal" } }
+  },
+  "latentForms": {},
+  "traits": {},
+  "kinds": {
+    "plinth.plain": {
+      "why": "The root of the placed overlap graph: one slab from the ground (x = 0, the main station) to the deck, the footprint in plan. Its edges soften at T1 and sharpen at T4 by the bevel law.",
+      "consumes": "point.main", "seat": 0,
+      "publishes": ["point.main", "point.deck"],
+      "anchors": { "point.main": [0, 0, 0], "point.deck": [1, 0, 0] },
+      "parts": [ { "id": "plinth", "kind": "slab", "center": [0.5, 0, 0], "half": [0.5, 0.5, 0.5], "bevelLaw": 1.0 } ],
+      "elaboration": 1
+    },
+    "plinth.stepped": {
+      "why": "The altar's root: a base slab and a step set in 0.08 of the box from its edge, overlapping it 0.04 of the box, so the deck is the step's top.",
+      "consumes": "point.main", "seat": 0,
+      "publishes": ["point.main", "point.deck"],
+      "anchors": { "point.main": [0, 0, 0], "point.deck": [1, 0, 0] },
+      "parts": [ { "id": "base", "kind": "slab", "center": [0.3, 0, 0], "half": [0.3, 0.5, 0.5], "bevelLaw": 1.0 },
+                 { "id": "step", "kind": "slab", "center": [0.78, 0, 0], "half": [0.22, 0.42, 0.42], "bevelLaw": 1.0 } ],
+      "elaboration": 1
+    },
+    "body.block": {
+      "why": "The chassis's default body (a class whose form names no body of its own): a slab on the deck, sunk 0.004 into it; it publishes the strap's line, the front plate's foot, the crown and the hob, centred.",
+      "consumes": "point.deck", "seat": 0.004,
+      "publishes": ["point.band", "point.front", "point.crown", "point.hob"],
+      "anchors": { "point.band": [0.15, 0, 0], "point.front": [0.45, 0, 0.495], "point.crown": [1, 0, 0], "point.hob": [1, 0, 0.25] },
+      "parts": [ { "id": "block", "kind": "slab", "center": [0.5, 0, 0], "half": [0.5, 0.5, 0.5], "bevelLaw": 0.25 } ],
+      "elaboration": 1
+    },
+    "body.hearth": {
+      "why": "The forge's hearth: a stone block (its bevel law 0.25: a block's thinnest half is a third of a tile, so the full law would round it into a bubble; 0.25 gives the plinth's 0.03-tile rough edge at T1 and 0.01 at T4) with a lip round its top (0.02 of the box proud on each side, inside the plinth), its crown over the back half (the hood) and its hob over the front (the coals).",
+      "consumes": "point.deck", "seat": 0.004,
+      "publishes": ["point.band", "point.front", "point.crown", "point.hob", "point.peak"],
+      "anchors": { "point.band": [0.15, 0, 0], "point.front": [0.40, 0, 0.495], "point.crown": [1, 0, -0.25], "point.hob": [1, 0, 0.22], "point.peak": [1, 0, 0.22] },
+      "parts": [ { "id": "block", "kind": "slab", "center": [0.47, 0, 0], "half": [0.47, 0.5, 0.5], "bevelLaw": 0.25 },
+                 { "id": "lip", "kind": "slab", "center": [0.94, 0, 0], "half": [0.06, 0.52, 0.52], "bevelLaw": 1.0 } ],
+      "elaboration": 1
+    },
+    "body.kiln": {
+      "why": "The refinery's kiln: a tall square stone block; its firing door's foot low on the front (the hob) and its plate higher on the same face.",
+      "consumes": "point.deck", "seat": 0.004,
+      "publishes": ["point.band", "point.front", "point.crown", "point.hob"],
+      "anchors": { "point.band": [0.10, 0, 0], "point.front": [0.62, 0, 0.495], "point.crown": [1, 0, 0], "point.hob": [0.15, 0, 0.495] },
+      "parts": [ { "id": "block", "kind": "slab", "center": [0.5, 0, 0], "half": [0.5, 0.5, 0.5], "bevelLaw": 0.2 } ],
+      "elaboration": 1
+    },
+    "body.trestle": {
+      "why": "The tables' trestle (alchemy and engineering, shared by purpose): two leg panels at the box's sides, a foot rail between them on the deck and an apron beam between their tops. Rail and apron stand on the item axis, the line every seat through this kind's centred anchors is read on (HeldBuilder.Seats: a seat is held only where its line lies inside both kinds), so the trestle rests on the deck by its rail, the board rests on its apron and the strap sleeves the apron. The board top publishes the plate's foot and the hob, so the trestle publishes only the strap's line and the crown.",
+      "consumes": "point.deck", "seat": 0.004,
+      "publishes": ["point.band", "point.crown"],
+      "anchors": { "point.band": [0.90, 0, 0], "point.crown": [1, 0, 0] },
+      "parts": [ { "id": "leg.L", "kind": "slab", "center": [0.5, -0.42, 0], "half": [0.5, 0.06, 0.46], "bevelLaw": 1.0 },
+                 { "id": "leg.R", "kind": "slab", "center": [0.5, 0.42, 0], "half": [0.5, 0.06, 0.46], "bevelLaw": 1.0 },
+                 { "id": "rail", "kind": "slab", "center": [0.06, 0, 0], "half": [0.06, 0.42, 0.07], "bevelLaw": 1.0 },
+                 { "id": "apron", "kind": "slab", "center": [0.94, 0, 0], "half": [0.06, 0.42, 0.06], "bevelLaw": 1.0 } ],
+      "elaboration": 1
+    },
+    "body.pillar": {
+      "why": "The altar's pillar: one loft with a flared base and capital (superN 4, a square-ish section), its strap's line and its plate on the shaft where the section is 0.42 of the box.",
+      "consumes": "point.deck", "seat": 0.004,
+      "publishes": ["point.band", "point.front", "point.crown"],
+      "anchors": { "point.band": [0.30, 0, 0], "point.front": [0.45, 0, 0.413], "point.crown": [1, 0, 0] },
+      "parts": [ { "id": "pillar", "kind": "loft", "ctrl": [[0, 0, 0], [1, 0, 0]],
+                   "prof": [[0, 0.5, 0.5], [0.12, 0.42, 0.42], [0.88, 0.42, 0.42], [1, 0.5, 0.5]], "caps": ["flat", "flat"], "superN": 4.0 } ],
+      "elaboration": 1
+    },
+    "top.hood": {
+      "why": "The forge's chimney hood: a loft tapering from its foot on the hearth's crown to its mouth (superN 4), seated 0.01 into the hearth. It publishes no peak: the hearth's peak is over the coals, so the T4 glow is the coals' embers, seated on the hearth.",
+      "consumes": "point.crown", "seat": 0.01,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "hood", "kind": "loft", "ctrl": [[0, 0, 0], [1, 0, 0]],
+                   "prof": [[0, 0.5, 0.5], [0.4, 0.36, 0.34], [1, 0.26, 0.24]], "caps": ["flat", "flat"], "superN": 4.0 } ],
+      "elaboration": 1
+    },
+    "top.hopper": {
+      "why": "The refinery's feed hopper: a loft widening from its foot on the kiln's crown to its mouth (superN 4), seated 0.01 into the kiln; its peak is the mouth.",
+      "consumes": "point.crown", "seat": 0.01,
+      "publishes": ["point.peak"],
+      "anchors": { "point.peak": [1, 0, 0] },
+      "parts": [ { "id": "hopper", "kind": "loft", "ctrl": [[0, 0, 0], [1, 0, 0]],
+                   "prof": [[0, 0.30, 0.30], [1, 0.5, 0.5]], "caps": ["flat", "flat"], "superN": 4.0 } ],
+      "elaboration": 1
+    },
+    "top.board": {
+      "why": "The tables' top (shared by purpose): a slab on the trestle's crown, sunk 0.004; it publishes the plate's foot on its front edge, the hob on its left (the fixture) and the peak on its right (the glow).",
+      "consumes": "point.crown", "seat": 0.004,
+      "publishes": ["point.front", "point.hob", "point.peak"],
+      "anchors": { "point.front": [0.2, 0, 0.495], "point.hob": [1, -0.22, 0], "point.peak": [1, 0.25, 0] },
+      "parts": [ { "id": "board", "kind": "slab", "center": [0.5, 0, 0], "half": [0.5, 0.5, 0.5], "bevelLaw": 1.0 } ],
+      "elaboration": 1
+    },
+    "top.slab": {
+      "why": "The altar's slab: as the board, its hob and peak at its centre (the crystal stands there and the glow rings its foot).",
+      "consumes": "point.crown", "seat": 0.004,
+      "publishes": ["point.hob", "point.peak"],
+      "anchors": { "point.hob": [1, 0, 0], "point.peak": [1, 0, 0] },
+      "parts": [ { "id": "slab", "kind": "slab", "center": [0.5, 0, 0], "half": [0.5, 0.5, 0.5], "bevelLaw": 1.0 } ],
+      "elaboration": 1
+    },
+    "fixture.coals": {
+      "why": "The forge's bed of coals on the hearth's hob, half sunk into it.",
+      "consumes": "point.hob", "seat": "0.5L",
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "coals", "kind": "blob", "center": [0.5, 0, 0], "radii": [0.5, 0.5, 0.5] } ],
+      "elaboration": 1
+    },
+    "fixture.door": {
+      "why": "The refinery's firing door on the kiln's front face, its foot on the hob, its thickness straddling the face.",
+      "consumes": "point.hob", "seat": 0,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "door", "kind": "slab", "center": [0.5, 0, 0], "half": [0.5, 0.5, 0.5], "bevelLaw": 0.5 } ],
+      "elaboration": 1
+    },
+    "fixture.alembic": {
+      "why": "The alchemy table's flask: a round body and a narrowing neck that overlaps it, standing on the board's hob.",
+      "consumes": "point.hob", "seat": 0.005,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "flask", "kind": "blob", "center": [0.3, 0, 0], "radii": [0.3, 0.5, 0.5] },
+                 { "id": "neck", "kind": "loft", "ctrl": [[0.5, 0, 0], [1, 0, 0]], "prof": [[0, 0.14, 0.14], [1, 0.09, 0.09]], "caps": ["flat", "round"] } ],
+      "elaboration": 1
+    },
+    "fixture.vise": {
+      "why": "The engineering bench's vise on the board's hob: a block and a jaw at its front.",
+      "consumes": "point.hob", "seat": 0.004,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "block", "kind": "slab", "center": [0.4, 0, 0], "half": [0.4, 0.5, 0.35], "bevelLaw": 0.5 },
+                 { "id": "jaw", "kind": "slab", "center": [0.75, 0, 0.3], "half": [0.25, 0.5, 0.12], "bevelLaw": 0.5 } ],
+      "elaboration": 1
+    },
+    "fixture.crystal": {
+      "why": "The altar's standing crystal on the slab's hob: a loft swelling then drawn to a point, a near-diamond section (superN 1.2).",
+      "consumes": "point.hob", "seat": 0.01,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "crystal", "kind": "loft", "ctrl": [[0, 0, 0], [1, 0, 0]],
+                   "prof": [[0, 0.30, 0.30], [0.30, 0.5, 0.5], [1, 0.06, 0.06]], "caps": ["flat", "point"], "superN": 1.2 } ],
+      "elaboration": 1
+    },
+    "bands.strap": {
+      "why": "T2 (tier as finish): a thin metal strap round the body on its band line, 0.01 proud of the body's sides at the class's box, inside the footprint.",
+      "consumes": "point.band", "seat": 0,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "strap", "kind": "slab", "center": [0.5, 0, 0], "half": [0.5, 0.5, 0.5], "bevelLaw": 0.5 } ],
+      "elaboration": 2
+    },
+    "inlay.plate": {
+      "why": "T3 (tier as finish): an inlaid plate on the front face, its foot on the front anchor and its thickness straddling the face, so it stands 0.006 proud.",
+      "consumes": "point.front", "seat": 0,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "plate", "kind": "slab", "center": [0.5, 0, 0], "half": [0.5, 0.5, 0.5], "bevelLaw": 0.5 } ],
+      "elaboration": 3
+    },
+    "trim.gilt": {
+      "why": "T4 (tier as finish): a gilt plate on the deck just inside the plinth's edge, sunk half its thickness, so a gilt border shows round the body's foot.",
+      "consumes": "point.deck", "seat": 0.006,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "trim", "kind": "slab", "center": [0.5, 0, 0], "half": [0.5, 0.5, 0.5] } ],
+      "elaboration": 4
+    },
+    "emitter.glow": {
+      "why": "T4 (tier as finish): the emitter, a glow on the template's peak, sunk 0.3 of its height (the forge's embers in its coals, the refinery's hopper mouth, a table's lamp, the altar's ring round the crystal's foot); never deeper than the builder's 0.06-tile seat reach on any class box.",
+      "consumes": "point.peak", "seat": "0.3L",
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "glow", "kind": "blob", "center": [0.5, 0, 0], "radii": [0.5, 0.5, 0.5] } ],
+      "elaboration": 4
+    }
+  },
+  "props": {}
+}

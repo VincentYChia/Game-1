@@ -1,0 +1,167 @@
+{
+  "metadata": {
+    "chassis": "board",
+    "version": 1,
+    "created": "2026-10-13",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The board chassis of the held grammar: its classes (buckler, kite, tower) and their forms, the traits that set one slot's kind, the part kinds with their interfaces, and its props (prop.ledger, prop.book: each a row of the props block, never a class row), in normalised slot-box units. See Game-1-Godot/docs/PEOPLE_AND_GEAR_BUILD_SPEC.md sections 3.9.7.6 and 3.9.12.2.",
+    "owners": "Created EMPTY by WE0 (spec 14.1.5) so the chassis has its one file and its one owner from the first day. WE2b types the representative buckler (board, edge.rim with the shared edge.metal kit, the back, the enarmes); WE3e adds kite, tower, the props and the trait bash. A chassis task edits only this file and its own tests (D159); a builder defect is a request to WEfix<n>, a missing shared row a request to WEdata<n> (spec 14.1.2.8).",
+    "degrade": "STRICT (CBS D20): the loader (WeaponPartsConfig, glob weapon-parts-*.json) reads only this file family. A file that will not parse, whose metadata.chassis is not the file's own suffix, whose version is not 1, or whose blocks are not objects is ONE warning and the composed held items are unavailable; the legacy held models (weapon-models.json) are unaffected. Keys named metadata or why, and any key starting with _, are prose; any other unknown key is one notice naming its file and path."
+  },
+  "why": "H9b (PLAN_DELTA rev 3, row H9b) typed the board chassis's game class, the buckler, routed from the item's own subtype word (gear-looks.json shieldSubtypes buckler and shield), never an item id. The item frame is the shield's (spec 3.3): +X out of its face; the face's back is the plane x = 0 (today's model), its front 0.024 ahead. THE SEAT RULE ON THIS CHASSIS: the board has no main station, so every anchor counts as below the fist and a kind is placed with its FRONT-most point at its anchor plus its seat (HeldGrammar.Place); the face therefore publishes each station where the kind seated on it ends: point.grip.back on the back's centre (the handle's pad sinks 0.004 into it), point.board at the back plane 0.27 from the centre (the rim's seat line, inside the face's edge), and point.boss 0.016 ahead of the front (the boss's front is its anchor plus 0.3 of its depth, so 0.3 of its depth sits in the face, spec 3.9.6). Tier is finish and fittings INSIDE the outline: the rim is a band on the face's own edge (its outer side at the face's radius, so the round outline never grows), the boss's rungs keep its radius, the back's straps and rivets face the bearer. The rim's declared EDGE (edge.rim with the shared edge.metal kit) is the builder's next chassis task (HeldBuilder.EdgeAnchors: one notice until WE2b), and the enarmes keyed by the forearm's outermost surface needs the forearm in the held build (request H4-8 item 3), so the enarmes are straps on the back for now (request H9b-3). The reinforcing bands of the chassis ladder (T3) are the tower's (spec 3.9.7.6), so the buckler takes them off with two departure cells.",
+  "classes": {
+    "buckler": {
+      "_why": "The buckler (subtype buckler or shield), 0.56 across (spec 3.9.7.6), held in one fist; in the main hand it is still drawn on the left while the right fist swings (D50, the look path's rule). It does not hum and its size never scales (the chassis has no business end).",
+      "standard": "buckler", "hands": 1, "attach": "main", "length": 0.56, "styles": 4, "distance": "outline",
+      "boxes": {
+        "face": { "L": 0.024, "W": 0.56, "T": 0.56 },
+        "back": { "L": 0.03,  "W": 0.05, "T": 0.16 },
+        "rim":  { "L": 0.56,  "W": 0.56, "T": 0.56 },
+        "boss": { "L": 0.04,  "W": 0.14, "T": 0.14 }
+      },
+      "ladder": { "bands": { "3": "none", "4": "none" } },
+      "signature": ["boss.sculpted"],
+      "surfaces": { "face": "body", "back": "grip", "rim": "trim", "boss": "trim" }
+    },
+    "kite": {
+      "_why": "MOD-4 (PLAN_DELTA row MOD-4, the heater-shield drill moved from PLAN H9): a bigger board than the buckler, read entirely through its own box (every buckler box value x1.2, SQUARE as the buckler's own is) on the SAME face.round loft every board class shares (VAS 2.1: share by purpose and design, not by name) - no new kind, no new ratio, so every shared kind's own geometry (rim.band's loop, boss.dome/conical, authored for a square box: this file's own rim.band 'why', 'its outer side is the face's own radius') reads exactly as it does on the buckler, only bigger; request MOD-4-1 notes the true elongated kite/teardrop silhouette as a later, dedicated face kind (a non-square box moved rim.band's loop and the T4/T1 broadside area past H9b's own 1.03 cap and the rotation lint - found by actually trying it, not guessed). Routed from the item's own subtype 'kite_shield' (gear-looks.json shieldSubtypes), never an item id. It takes the bands off with two departure cells, as the buckler does (this file's own 'why': the reinforcing bands are the tower's, not a knight's hand shield).",
+      "standard": "kite", "hands": 1, "attach": "main", "length": 0.672, "styles": 4, "distance": "outline",
+      "boxes": {
+        "face": { "L": 0.0288, "W": 0.672, "T": 0.672 },
+        "back": { "L": 0.036,  "W": 0.06,  "T": 0.192 },
+        "rim":  { "L": 0.672,  "W": 0.672, "T": 0.672 },
+        "boss": { "L": 0.048,  "W": 0.168, "T": 0.168 }
+      },
+      "ladder": { "bands": { "3": "none", "4": "none" } },
+      "signature": ["boss.conical"],
+      "surfaces": { "face": "body", "back": "grip", "rim": "trim", "boss": "trim" }
+    },
+    "tower": {
+      "_why": "MOD-4 (PLAN_DELTA row MOD-4, the heater-shield drill moved from PLAN H9): the biggest board (every buckler box value x1.3, SQUARE as the buckler's own is, for the same reason the kite's is: the shared rim.band/boss kinds assume a square box, found by trying a non-square one first; x1.3, not a bigger x1.6 first tried, because the shared rim.riveted kind's hardcoded rivet fractions, recovered through HeldBuilder.FitMap's fixed 1e-5 tile tolerance, read a few microtiles of float32 rounding at a box this size over that tolerance at T3-T4 - 'misplaces a part by 0.000011-0.000017 tiles' - again found by actually trying it, never guessed; a real, if tiny, fragility of the shared kind at this box's own scale, not a defect of this row's data, carried as request MOD-4-1 for whichever row wants a board bigger than this). This file's own 'why' calls the reinforcing bands the tower's; the new bands.cross kind (below) is authored and grammar-lints clean, but its two oppositely-rotated slabs defeat the builder's generic box-frame recovery at T3-T4 (HeldBuilder: 'box frame could not be recovered', a part misplaced by a fraction of a tile, and a FLOATS/'not connected' seat reading) and, even past that, still grow the T4/T1 broadside area past the 1.03 cap by poking past the round rim's own outline at the box corners - found by actually trying it (three authoring passes, not guessed), never shipped broken. Request MOD-4-1 routes the fix (most likely ONE loft, following the rim's own closed-loop idiom, instead of two slabs) to whichever row next touches this file; until then the tower takes bands off with a departure cell too, EXACTLY as the buckler and the kite already do (this file's own 'why'), so it ships with the same proven-clean geometry as its siblings, only bigger. Routed from the item's own subtype 'tower_shield' (gear-looks.json shieldSubtypes), never an item id.",
+      "standard": "tower", "hands": 1, "attach": "main", "length": 0.728, "styles": 4, "distance": "outline",
+      "boxes": {
+        "face": { "L": 0.0312, "W": 0.728, "T": 0.728 },
+        "back": { "L": 0.039,  "W": 0.065, "T": 0.208 },
+        "rim":  { "L": 0.728,  "W": 0.728, "T": 0.728 },
+        "boss": { "L": 0.052,  "W": 0.182, "T": 0.182 }
+      },
+      "ladder": { "bands": { "3": "none", "4": "none" } },
+      "signature": ["boss.sculpted"],
+      "surfaces": { "face": "body", "back": "grip", "rim": "trim", "boss": "trim" }
+    }
+  },
+  "forms": {
+    "buckler": { "class": "buckler", "factor": 1.00, "words": ["buckler", "shield"], "kinds": {} },
+    "kite":    { "class": "kite",    "factor": 1.00, "words": ["kite_shield"], "kinds": {} },
+    "tower":   { "class": "tower",   "factor": 1.00, "words": ["tower_shield"], "kinds": {} }
+  },
+  "latentForms": {},
+  "traits": {},
+  "kinds": {
+    "face.round": {
+      "why": "The root of the board overlap graph (spec 3.9.6): the round face, one loft along +X from its back plane (x = 0) to its front, 0.56 across at the back and dished to 0.49 of the box at the front (the dish by the loft's sag), its faces flat. It publishes the three stations where the kinds seated on it end (this file's why), plus its own edge.rim (request H9b-2): the face is the ONE kind present at every tier (the rim ladder itself runs none/band/riveted/riveted), so its own front-station outline carries the rim's edge law for every tier, and binds the SAME shared metal-edge kit the worn plate idiom's lower edge does (D173, one edge law, never a second copy of its rolls and rivets) - 'from': 1 so the kit's own per-call 'from' tiers (2, 3, 4) are the only gate.",
+      "consumes": "point.board", "seat": 0,
+      "publishes": ["point.board", "point.grip.back", "point.boss", "edge.rim"],
+      "anchors": { "point.board": [0, 0.482, 0], "point.grip.back": [0, 0, 0], "point.boss": [1.6667, 0, 0] },
+      "parts": [ { "id": "board", "kind": "loft", "ctrl": [[0, 0, 0], [1, 0, 0]], "prof": [[0, 0.5, 0.5], [0.55, 0.49, 0.49], [1, 0.44, 0.44]], "caps": ["flat", "flat"] } ],
+      "bindings": [ { "kit": "edge.metal.lower", "at": "edge.rim", "from": 1 } ],
+      "elaboration": 1
+    },
+    "back.planks": {
+      "why": "T1 (spec 3.9.7.6): the back's grip, a leather pad on the back's centre (the part on the seat line, sunk 0.004 into the face), a grip bar 0.16 long standing 0.012 behind it and the two posts that join them: the first-person face (D149).",
+      "consumes": "point.grip.back", "seat": 0.004,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "pad", "kind": "slab", "center": [-0.1, 0, 0], "half": [0.1, 0.6, 0.6], "bevel": 0.018 },
+                 { "id": "bar", "kind": "slab", "center": [-0.6, 0, 0], "half": [0.2, 0.5, 0.25], "bevel": 0.036 },
+                 { "id": "post.U", "kind": "slab", "center": [-0.3, 0.45, 0], "half": [0.25, 0.06, 0.25], "bevel": 0.045 },
+                 { "id": "post.D", "kind": "slab", "center": [-0.3, -0.45, 0], "half": [0.25, 0.06, 0.25], "bevel": 0.045 } ],
+      "elaboration": 1
+    },
+    "back.enarmes": {
+      "why": "T2 (spec 3.9.7.6): the grip and two leather straps on the back either side of it (mirrored across the grip's plane), each sunk into the face's back. The straps that wrap the forearm by its outermost surface (D184) need the forearm in the held build (request H4-8 item 3, H9b-3).",
+      "consumes": "point.grip.back", "seat": 0.004,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "pad", "kind": "slab", "center": [-0.1, 0, 0], "half": [0.1, 0.6, 0.6], "bevel": 0.018 },
+                 { "id": "bar", "kind": "slab", "center": [-0.6, 0, 0], "half": [0.2, 0.5, 0.25], "bevel": 0.036 },
+                 { "id": "post.U", "kind": "slab", "center": [-0.3, 0.45, 0], "half": [0.25, 0.06, 0.25], "bevel": 0.045 },
+                 { "id": "post.D", "kind": "slab", "center": [-0.3, -0.45, 0], "half": [0.25, 0.06, 0.25], "bevel": 0.045 },
+                 { "id": "strap", "kind": "slab", "center": [-0.233, 0, 0.8], "half": [0.267, 0.85, 0.12], "bevel": 0.036 } ],
+      "mirror": "z",
+      "elaboration": 2
+    },
+    "back.riveted": {
+      "why": "T3 (spec 3.9.7.6): the enarmes with rivet heads at their ends, on the straps' backs (facing the bearer): elaboration on the back, never on the outline.",
+      "consumes": "point.grip.back", "seat": 0.004,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "pad", "kind": "slab", "center": [-0.1, 0, 0], "half": [0.1, 0.6, 0.6], "bevel": 0.018 },
+                 { "id": "bar", "kind": "slab", "center": [-0.6, 0, 0], "half": [0.2, 0.5, 0.25], "bevel": 0.036 },
+                 { "id": "post.U", "kind": "slab", "center": [-0.3, 0.45, 0], "half": [0.25, 0.06, 0.25], "bevel": 0.045 },
+                 { "id": "post.D", "kind": "slab", "center": [-0.3, -0.45, 0], "half": [0.25, 0.06, 0.25], "bevel": 0.045 },
+                 { "id": "strap", "kind": "slab", "center": [-0.233, 0, 0.8], "half": [0.267, 0.85, 0.12], "bevel": 0.036 },
+                 { "id": "rivet.U", "kind": "blob", "center": [-0.5, 0.75, 0.8], "radii": [0.12, 0.05, 0.1] },
+                 { "id": "rivet.D", "kind": "blob", "center": [-0.5, -0.75, 0.8], "radii": [0.12, 0.05, 0.1] } ],
+      "mirror": "z",
+      "elaboration": 3
+    },
+    "rim.band": {
+      "why": "T2 (spec 3.9.7.6): a metal band round the face's edge, a closed loop loft (its ends overlap by one station) of radius 0.268 and section 0.012, so its outer side is the face's own radius (the outline never grows); seated on the face's back plane at 0.27 from the centre, the band's plane 0.008 into the face's depth. The seat moves a kind's origin onto its anchor in y and z too (HeldGrammar.Place), so the loop is authored about a centre 0.482 of the box below its own origin: it lands on the item axis. Request H9b-2: its mesh is the rim at every tier from here up, but its EDGE LAW is the face's own (this file's kinds.face.round 'why'): the face is the one kind present at every tier, so one law there, read at the same physical radius the band sits on, serves T1 (no band yet) through T4 with no second copy.",
+      "consumes": "point.board", "seat": 0.008,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "band", "kind": "loft",
+                   "ctrl": [[0, -0.0034, 0], [0, -0.0675, 0.2393], [0, -0.2427, 0.4145], [0, -0.482, 0.4786], [0, -0.7213, 0.4145], [0, -0.8965, 0.2393], [0, -0.9606, 0], [0, -0.8965, -0.2393], [0, -0.7213, -0.4145], [0, -0.482, -0.4786], [0, -0.2427, -0.4145], [0, -0.0675, -0.2393], [0, -0.0034, 0], [0, -0.0675, 0.2393]],
+                   "prof": [[0, 0.0214, 0.0214], [1, 0.0214, 0.0214]], "caps": ["flat", "flat"], "ref": [1, 0, 0] } ],
+      "elaboration": 1
+    },
+    "rim.riveted": {
+      "why": "T3 (spec 3.9.7.6: band + a rivet echo): the band, squarer in section (superN 3), and twelve rivet tails on the face's back just inside it (written out, not echoed: an echo turns about the kind's own origin, which the seat moves 0.27 off the item axis), each half sunk into the back: the rivets face the bearer, so the face's outline holds. Request H9b-2: it publishes edge.rim, as rim.band does.",
+      "consumes": "point.board", "seat": 0.008,
+      "publishes": ["edge.rim"], "anchors": {},
+      "parts": [ { "id": "band", "kind": "loft",
+                   "ctrl": [[0, -0.0034, 0], [0, -0.0675, 0.2393], [0, -0.2427, 0.4145], [0, -0.482, 0.4786], [0, -0.7213, 0.4145], [0, -0.8965, 0.2393], [0, -0.9606, 0], [0, -0.8965, -0.2393], [0, -0.7213, -0.4145], [0, -0.482, -0.4786], [0, -0.2427, -0.4145], [0, -0.0675, -0.2393], [0, -0.0034, 0], [0, -0.0675, 0.2393]],
+                   "prof": [[0, 0.0214, 0.0214], [1, 0.0214, 0.0214]], "caps": ["flat", "flat"], "superN": 3.0, "ref": [1, 0, 0] },
+                 { "id": "rivet.0", "kind": "blob", "center": [-0.0107, -0.0508, 0.1155], "radii": [0.0071, 0.0071, 0.0071] },
+                 { "id": "rivet.1", "kind": "blob", "center": [-0.0107, -0.1663, 0.3157], "radii": [0.0071, 0.0071, 0.0071] },
+                 { "id": "rivet.2", "kind": "blob", "center": [-0.0107, -0.3665, 0.4312], "radii": [0.0071, 0.0071, 0.0071] },
+                 { "id": "rivet.3", "kind": "blob", "center": [-0.0107, -0.5975, 0.4312], "radii": [0.0071, 0.0071, 0.0071] },
+                 { "id": "rivet.4", "kind": "blob", "center": [-0.0107, -0.7977, 0.3157], "radii": [0.0071, 0.0071, 0.0071] },
+                 { "id": "rivet.5", "kind": "blob", "center": [-0.0107, -0.9132, 0.1155], "radii": [0.0071, 0.0071, 0.0071] },
+                 { "id": "rivet.6", "kind": "blob", "center": [-0.0107, -0.9132, -0.1155], "radii": [0.0071, 0.0071, 0.0071] },
+                 { "id": "rivet.7", "kind": "blob", "center": [-0.0107, -0.7977, -0.3157], "radii": [0.0071, 0.0071, 0.0071] },
+                 { "id": "rivet.8", "kind": "blob", "center": [-0.0107, -0.5975, -0.4312], "radii": [0.0071, 0.0071, 0.0071] },
+                 { "id": "rivet.9", "kind": "blob", "center": [-0.0107, -0.3665, -0.4312], "radii": [0.0071, 0.0071, 0.0071] },
+                 { "id": "rivet.10", "kind": "blob", "center": [-0.0107, -0.1663, -0.3157], "radii": [0.0071, 0.0071, 0.0071] },
+                 { "id": "rivet.11", "kind": "blob", "center": [-0.0107, -0.0508, -0.1155], "radii": [0.0071, 0.0071, 0.0071] } ],
+      "elaboration": 2
+    },
+    "boss.dome": {
+      "why": "The boss (spec 3.9.7.6): a flattened dome 0.07 in radius at the face's centre, 0.3 of its depth seated in the face; it carries the cartouche (the sign sits on the boss).",
+      "consumes": "point.boss", "seat": "0.3L",
+      "publishes": ["point.boss.top"], "anchors": { "point.boss.top": [0, 0, 0] },
+      "parts": [ { "id": "dome", "kind": "blob", "center": [-0.5, 0, 0], "radii": [0.5, 0.5, 0.5] } ],
+      "elaboration": 1
+    },
+    "boss.conical": {
+      "why": "T3 (spec 3.9.7.6): the boss drawn to a point at the same radius and depth, so the cone reads in the profile and the face-on outline holds. Its end section is 0.015 of the box: a point cap reaches min(a, b) of the end section past the last station, which the seat never sees (HeldGrammar.XBounds reads the ctrl), so the old 0.06 of a 0.14 boss stood the T3 buckler 0.008 deeper than T1 (T6's own-length rule, +11.7%); at 0.015 the point is crisper and the depth holds within the row.",
+      "consumes": "point.boss", "seat": "0.3L",
+      "publishes": ["point.boss.top"], "anchors": { "point.boss.top": [0, 0, 0] },
+      "parts": [ { "id": "cone", "kind": "loft", "ctrl": [[-1, 0, 0], [0, 0, 0]], "prof": [[0, 0.5, 0.5], [0.5, 0.38, 0.38], [1, 0.015, 0.015]], "caps": ["flat", "point"] } ],
+      "elaboration": 2
+    },
+    "boss.sculpted": {
+      "why": "The buckler's T4 signature (spec 3.9.7.6): an octagonal plate (an eight-sided prism along +X, the boss's radius) under a smaller dome, the faceted read at the same radius. The dome is listed first: it is the part the builder recovers the kind's box frame from (a facet's scalar radius cannot give three scales).",
+      "consumes": "point.boss", "seat": "0.3L",
+      "publishes": ["point.boss.top"], "anchors": { "point.boss.top": [0, 0, 0] },
+      "parts": [ { "id": "dome", "kind": "blob", "center": [-0.3, 0, 0], "radii": [0.3, 0.36, 0.36] },
+                 { "id": "plate", "kind": "facet", "center": [-0.75, 0, 0], "rot": [0, 0, -90], "sides": 8, "radius": 0.5, "halfDepth": 0.25 } ],
+      "elaboration": 3
+    },
+    "bands.cross": {
+      "why": "MOD-4 (PLAN_DELTA row MOD-4, the heater-shield drill moved from PLAN H9; this file's own 'why': 'the reinforcing bands of the chassis ladder (T3) are the tower's'): two riveted straps meant to cross the face in an X from corner to corner, read as elaboration on the FACE's surface, never a new outline. Each strap is one slab, long in Y and thin in X and Z, turned about the item's own X axis (never Z: a slab's rot turns about the axis the OTHER two box factors of KindRotationsKeepAxes compare, so an X turn reads W against T, a Z turn L against T - L is a board's own thin depth, always far from T, so a Z turn would always trip the lint on any board box), 45 degrees, the true diagonal of a SQUARE box (the lint refuses a near-45 turn only between two axes of DIFFERENT factors, so it allows this). GRAMMAR-LINTS CLEAN and composes with no notice, but NOT YET WIRED to any class (request MOD-4-1): the builder's generic box-frame recovery cannot resolve two oppositely-rotated slabs into one consistent frame at every tier (a part misplaced by a fraction of a tile, and at T4 'box frame could not be recovered' outright), and even where it does, the strap pokes past the round rim's own outline at the box corners, which would itself breach H9b's own T4/T1 broadside cap. The tower (and every board class) keeps its bands departed to 'none' until a future row re-authors this as ONE loft (the rim's own closed-loop idiom, which has neither problem) instead of two slabs. Left in the file, reviewable and load-clean, rather than deleted, so the next attempt starts from a named, diagnosed row, not a blank one.",
+      "consumes": "point.board", "seat": 0.006,
+      "publishes": [], "anchors": {},
+      "parts": [ { "id": "strap.a", "kind": "slab", "center": [0, 0, 0], "half": [0.012, 0.44, 0.022], "rot": [45, 0, 0], "bevelLaw": 1 },
+                 { "id": "strap.b", "kind": "slab", "center": [0, 0, 0], "half": [0.012, 0.44, 0.022], "rot": [-45, 0, 0], "bevelLaw": 1 } ],
+      "elaboration": 3
+    }
+  },
+  "props": {}
+}

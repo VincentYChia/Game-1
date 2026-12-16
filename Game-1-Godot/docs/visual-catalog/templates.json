@@ -1,0 +1,665 @@
+{
+ "templateLibrary": [
+  {
+   "id": "T01",
+   "family": "Strike",
+   "baseSentence": "{arc|beam|wedge|circle|chain|point}[params=FootprintFor(HitboxDef|skill geometry), hue=winning(element)] @ORIGIN(offset_forward, yaw=facing) SEQ telegraph(p_w: fill α 30→210, pulse@10Hz) → active(~sweep|~reveal|~ramp(len) by progress; hitbox := swept sub-region [p(t−dt),p(t)] — the visual IS the hitbox) → recovery(~bow, α→0) | decay-on-miss ; ⊕ trail ×N@τ(α-step) ALONG leading edge ; render modes: preview(aim-line, low α) / telegraph / live / debug-wire",
+   "deterministicAxes": "geometry tag→generator (Geo.*); arc span/radius/len/width from the hitbox profile ONLY; attackSpeed→phase ms; weight→bow/recovery; element→hue+rider decorator; tier→thickness/glow; combo→trail+intensity; span=360→spin; ~tilt(X,90)→slam; ~move→dash/charge; boss→size/width/×3 echo; hand→pivot+sweep dir; hits==∅→miss branch",
+   "coversNeeds": [
+    "CR#19,22",
+    "WP#1,2,3,4,5,6,9,10,14,15,16,17,30,31,32,39,41",
+    "SK#9,10,11,12,13,14,20,21,22,23,26",
+    "EN#1,2,3,4,5,7,8,11,12,14,15,42",
+    "NP#3,4,10,37",
+    "ST#42",
+    "MV#13,20"
+   ]
+  },
+  {
+   "id": "T02",
+   "family": "Strike",
+   "baseSentence": "point[shape=Bolt.{arrow|shard|orb|beam}(visual.shape|tags), hue] @follow(proj, forward=v) ; AT ORIGIN : point flash ; ALONG LIVE-PATH(history, n) ×N@τ : point[element motion row] ; hitbox := the moving point ; arrival → T03 (+splash) ; despawn reason → fizzle (~scale→0 + ×3 τ ghosts)",
+   "deterministicAxes": "visual.shape→macro; element→hue/trail motion; tier→scale; homing→~bow toward target + LockReticle; gravity→GroundShadow + landing telegraph; pierce→ShellFlash + trail continues; aoe_on_hit→splash; speed→trail spacing",
+   "coversNeeds": [
+    "WP#7,8",
+    "SK#15,16,17,18,19",
+    "EN#13",
+    "NP#4,37",
+    "CR#22"
+   ]
+  },
+  {
+   "id": "T03",
+   "family": "Contact",
+   "baseSentence": "AT CONTACT : point[hue, size] ×n burst(v biased along hit normal, g, drag, ttl, golden+Hash01 jitter) + circle[r] ~ramp(0.2s) ; ground variant: circle[size=0.6+0.8·energy] flat + OVER disc ×(8+8·energy) : point kin(g) ; riders from rows: crit(×2 + star ×6@normal), splash ring, status proc puff, material splatter, dust, muted/deflect(grey arc slides off)",
+   "deterministicAxes": "element→hue; damage→count round(lerp(5,8,dmg/30)); crit→×2; target creature material→splatter row (g, drag, n, hue); ground band→sample colour (GroundSample); energy=clamp(drop/SafeFall); status→FamilyImpact sibling; immune→intensity 0.3 grey",
+   "coversNeeds": [
+    "WP#2,5,22,23,25,26,28,29,34",
+    "SK#7,8,19,31",
+    "EN#11",
+    "CR#14,23,36",
+    "MV#3,4,5,14,15,17,22",
+    "IT#8,38",
+    "NP#15,22",
+    "ST#27,29,38"
+   ]
+  },
+  {
+   "id": "T04",
+   "family": "Body",
+   "baseSentence": "body ~flash(white→hue(element), 80ms) ~squash(axis=−hitDir, 0.90/1.18, 0.05s out→0.14s back) ~offset(hit_normal·lerp(0.15,0.35,dmg/maxHP), 80→180ms) ; STING: striking assembly visual-clock holds progress at p_c for 40+10·clamp(w−1,0,3) ms then catches up (hitbox stays on the mechanical clock)",
+   "deterministicAxes": "element→flash hue; crit→dur×2, punch 1.30, flash ×2@τ; damage/maxHP→offset; weapon weight→hold ms; archetype volatile→squash, structure→chip points; knockback present→suppressed",
+   "coversNeeds": [
+    "WP#20,21,40",
+    "EN#31",
+    "NP#1,38",
+    "ST#27",
+    "CR#25"
+   ]
+  },
+  {
+   "id": "T05",
+   "family": "Body",
+   "baseSentence": "body.material ⊳ Tint ledger {flash, hue-lean(k), desaturate(k), α, rim(hue,i), freeze-pose} Σα≤1 composed, never swapped ; BodyClock rate = current_speed/base_speed (freeze 0, slow 1−p, haste 1+b, stun hold+roll 6°)",
+   "deterministicAxes": "status row→lean hue + k; remaining01→α; tier→rim intensity (tierGlow); iframes→α0.6 + rim ice; invisible→α0.15; phase→α0.5; recovery→desaturate 0.3; telegraph→lean toward telegraph colour by p_w; class element→rim",
+   "coversNeeds": [
+    "WP#35",
+    "EN#6,17,20,26",
+    "ST#6,8,10,12,19,20,21,35",
+    "NP#7,15,16,21",
+    "IT#17",
+    "SK#27"
+   ]
+  },
+  {
+   "id": "T06",
+   "family": "Body",
+   "baseSentence": "body ~scale(1+k·p) ~move(−facing·d·p) ~tilt(θ) ~bob(amp, period) ~roll(hinge=pivot, θ0→θ1, T, ease) — archetype/category pose rows (coil, settle, flee, idle life, nod, hinge topple/lid/door)",
+   "deterministicAxes": "archetype pressure/volatile/structure/deliberate→pose row; category (9)→idle verb + amp; weight→recovery tilt; p_w→coil amount; state FLEE→tilt 10° + clock ×2; hinge dir=away(player); freeze input from T05",
+   "coversNeeds": [
+    "EN#6,16,29,30",
+    "NP#12,32,38",
+    "MV#6,17,31,33",
+    "ST#10"
+   ]
+  },
+  {
+   "id": "T07",
+   "family": "Flow",
+   "baseSentence": "@body ×k@none(τ, α-step, stride=−v·d, hueShift=(−h,+h)) ALONG LIVE-PATH re-sampled per frame (sprite snapshot echo) ; cap afterimageMaxCount, fade afterimageFadeRate",
+   "deterministicAxes": "speed/haste b→τ=0.08/(1+b), k; dash_ms→k=min(10, ms/25); phase→chromatic ±0.15 hueShift + wave; teleport→ALONG(depart→arrive); summon split→copies become bodies",
+   "coversNeeds": [
+    "WP#13,34",
+    "SK#23,24,40",
+    "EN#9,20",
+    "ST#12,21",
+    "MV#2,10",
+    "NP#15,20,21"
+   ]
+  },
+  {
+   "id": "T08",
+   "family": "Flow",
+   "baseSentence": "ALONG LIVE-PATH(mover, ttl) ×(rate∝|v|/vmax) golden : point[dust|streak(hue), α ramp] ; on stop : T03[dust, s∝dist] ; on wall/water clamp : circle[grey] ; V-wake variant: beam[foam] ~bow ×2@Y(±20°, pivot=body)",
+   "deterministicAxes": "|v|→count; source element→hue else GroundSample dust; knockback_distance→count/landing size; pull→flow reversed toward puller; water→foam + plane-snap; category→dust hue",
+   "coversNeeds": [
+    "WP#9,29",
+    "SK#24,28",
+    "EN#10,17,33",
+    "ST#2,39",
+    "MV#2,5,8,12",
+    "NP#4,22,34"
+   ]
+  },
+  {
+   "id": "T09",
+   "family": "Flow",
+   "baseSentence": "beam[from=A.anchor, to=B.anchor (both LIVE), hue, α] ~bow(a) ; ALONG SPINE ×k travel(0→1, T) : point ; AT TIP : point ; variants: contract(pull), rope(grapple), lock-line(turret α0.2), dashed chord(teleport), pulsing wire(wild/leech), screen chord(mana flare, loot vacuum)",
+   "deterministicAxes": "heal/lifesteal_pct→k=4+8·pct; direction→travel sign; element→hue (+gradient); cost/max→width; chain hop i→τ=0.06·i, α=falloff^i; LOS block→stop at obstacle + grey ring",
+   "coversNeeds": [
+    "CR#23,34",
+    "WP#29",
+    "SK#29,30,32,34",
+    "EN#19,21",
+    "ST#36,37,39",
+    "NP#20,23,37",
+    "UI#4,6,8,22",
+    "IT#15,29,37",
+    "MV#25"
+   ]
+  },
+  {
+   "id": "T10",
+   "family": "Flow",
+   "baseSentence": "ALONG RIM|SPINE|DIAG|rounded-rect RIM ×n orbit@v (τ per copy) : point[hue, size] (+wake len) — the single moving element on any closed path (2D glint / 3D orbiter / busy wisps / shimmer)",
+   "deterministicAxes": "rarity/quality idx→gating (glint i≥3), speed; tier→n; resonance/hold→gate; boss→n=3 @0.10; pending→×5 wisps @0.2 in theme hue; regen→α0.3 wisp; counter-rotation by $i sign",
+   "coversNeeds": [
+    "CR#16,37,38,39",
+    "SK#2,11",
+    "EN#26",
+    "ST#10",
+    "IT#1,12,25,37",
+    "UI#21,28,33",
+    "MV#21,32,35"
+   ]
+  },
+  {
+   "id": "T11",
+   "family": "Ring",
+   "baseSentence": "circle[size=r (a gameplay radius), hue] ~tilt(X,90) ~ground() ~ramp(scale a→b, α→0, T) ×k@τ ; converging variant ~scale(1.4→1.0 by phase) ×3 + pool + '!' ; water variant plane-snap to WaterLevel (pooled)",
+   "deterministicAxes": "radius=call/aoe/aggro/trigger/pick radius; element/state/band/tier→hue; k: legendary 3, teleport 3, boss 2; dir −1 for band-down; spawn telegraph: boss→width 3, ×3 τ=0.33",
+   "coversNeeds": [
+    "CR#4,7,11,21",
+    "WP#2,32,33,35",
+    "SK#5,9,37",
+    "EN#19,25,27,28,37",
+    "ST#17,31,41",
+    "MV#3,11,23,29,35",
+    "UI#9,24",
+    "NP#9,19,26,36",
+    "AM#11",
+    "IT#17,20"
+   ]
+  },
+  {
+   "id": "T12",
+   "family": "Ring",
+   "baseSentence": "circle[size=r, hue, α=0.08·remaining01] ~tilt(X,90) ~ground() hold=duration(owner TTL) ; OVER DISC ×(6+r) : dictionary[status|element].zone_decor REPEAT(tick) ; ALONG RIM[0→remaining01] : point (countdown) ; ~twist(120)+inward drift = vortex ; membership pulse on justTicked ; expiry tell ALONG RIM ×8 orbit",
+   "deterministicAxes": "status/element→decor row + hue; duration/remaining01→α, rim length; pull_strength→orbit speed/drift rate; tick_rate→REPEAT; dps→spawn rate; theme fire/ice→OVER primitive",
+   "coversNeeds": [
+    "CR#20",
+    "SK#29,34,35",
+    "EN#23,24",
+    "ST#41",
+    "NP#23,37",
+    "AM#32",
+    "MV#30"
+   ]
+  },
+  {
+   "id": "T13",
+   "family": "Ring",
+   "baseSentence": "circle[size, hue] ~tilt(X,90) @socket(FEET|CENTER) ×k@Y(step, stride=(0,dy,0), τ, s) presets collapse|rise|twin-rise|halo|bloom|orbit|atom ; ALONG RIM ×(2+tier) : point[glyph] ; AT CENTER : point[intensity] ; optional vertical beam spine ; reversible (collapse = reverse playback) ; inner mana echo x2@Y(0, s=0.6, α=cost/150)",
+   "deterministicAxes": "tier→size 1+0.25·tier; rarity→intensity/echo count; element|category|effect.type→hue; archetype→rise/decay envelope; mana cost→inner echo α; preset chosen by trigger (cast, expiry, teleport, level-up, title, potion, portal, activation)",
+   "coversNeeds": [
+    "CR#18",
+    "SK#1,3,32,36,37",
+    "MV#11,19,28,31,32,36,37",
+    "NP#17,21",
+    "AM#27,28",
+    "IT#17,24",
+    "UI#11"
+   ]
+  },
+  {
+   "id": "T14",
+   "family": "Aura",
+   "baseSentence": "persistent body-bound assembly hold=owner :expire(cross-fade): circle[size·body, hue] ~tilt(X,90) @slot ×k@Y(step, stride, τ) [cage|halo|orbit band|dome ~dome(0.5) + OVER SHELL surface α=0.15+0.35·fill|spike ring ALONG RIM ×6 : beam] ; one echo copy per live buff, hue by $i ; WARN(remaining<3s) ~alpha wave 2Hz → COLLAPSE = T13 reversed",
+   "deterministicAxes": "nActiveBuffs→copies by stride; effect.type→hue/glyph; magnitudeIdx→orbiters; shield fill/hp→α; remaining01→warn; tier→size/halo; boss→crown atom; reflect→hue-stepped copies + on-hit flash; haste→orbit speed",
+   "coversNeeds": [
+    "SK#2,3",
+    "EN#17,18,26",
+    "ST#10,14,16,18,38",
+    "NP#7,18",
+    "IT#12"
+   ]
+  },
+  {
+   "id": "T15",
+   "family": "Aura",
+   "baseSentence": "per-status ROW {decorator sibling, bind (OVER SHELL[band]|AT APEX|ALONG RIM[ground]|AT TIP), hue, motion dir up/down/in/out} driven by the live-state dict: COUNT=base+step·(stacks−1), SIZE=1+0.15·(s−1), INTENSITY=(s/max)^k, α=0.6+0.4·remaining01, blink r<0.2, flare on justTicked, pulse +40% on AddStack ; expiry = RemovalSig(family,cause) ; on-apply = T03 cross-fading in ; the 17 alchemy signatures and 14 combat statuses are rows of this template",
+   "deterministicAxes": "status tag→row; stacks/maxStacks/remaining01/justTicked→count/size/intensity/α/flare; family DoT/CC/buff→slot + removal signature; cause expiry/exclusion/cleanse/death/break→Puff/Snap/Wash/Shatter; overwrite pair rows (3); source→decorator swap (net→vines)",
+   "coversNeeds": [
+    "CR#15,25",
+    "WP#28",
+    "SK#35",
+    "EN#30,34",
+    "ST#1,2,3,4,6,8,9,11,13,15,19,22,24,25,26,27,28,43",
+    "NP#8,18"
+   ]
+  },
+  {
+   "id": "T16",
+   "family": "Contact",
+   "baseSentence": "AT SHELL|CENTER : point[hue] ×k@Y(even, offset=1.05·R, stride=(0,−g,0), α-step, τ=0.02) + flash[white, 0.06s] ; dir=+1 outward (break/expiry/interrupt) | −1 inward (departure) ; crack variant: crack[len, segs] ×5@Z(even, jitter=Hash01) + dark plume + red ring",
+   "deterministicAxes": "cause→shards vs steam Puff vs cracks; tier→k=6+2·tier; element/hue→colour; intensity 0.5 for dud/refuse; boil-over→ripple + gravity burst; 'lost' streak→crack len",
+   "coversNeeds": [
+    "CR#3,11",
+    "WP#18",
+    "ST#7,17,20",
+    "EN#16",
+    "SK#27",
+    "MV#4,17",
+    "NP#21"
+   ]
+  },
+  {
+   "id": "T17",
+   "family": "Contact",
+   "baseSentence": "AT anchor : plume[steam|smoke|mist|dust|haze, dark flag] ×n ~decay(0.3s) ; footstep form: point[size=0.10, hue=GroundSample(FOOT)] ×3@none(τ=0.02, s=0.9, α-step) + material row decorator (stone→chips, wet→water ring)",
+   "deterministicAxes": "ground band→hue/count/life; status family expiry→element hue, dark=fire; stride cadence→REPEAT; haste/chill→rate; dodge→×6 300ms; device expiry→shrink+puff",
+   "coversNeeds": [
+    "MV#1,10",
+    "ST#25,28,40",
+    "WP#34",
+    "SK#40",
+    "NP#15"
+   ]
+  },
+  {
+   "id": "T18",
+   "family": "Signal",
+   "baseSentence": "text[value, colour, size, rim, outline, prefix/suffix, glyph@TIP] AT anchor(+1.9) ~move(dir up|side|none|drift, 1.3u, 1.2s cubic-out) ~fade(quad-in) ; stack slot=golden(hitIndex)+Hash01 within 250ms ; aggregate window (DoT 0.5s, regen 1.0s) ; crit: Back-out bounce ×1.8 + '!' ; binders: world billboard, screen, prompt (REPEAT bounce)",
+   "deterministicAxes": "element→typeColors hue + glyph; kind (crit/tick/execute/heal/absorbed/miss/block/dodge/immune/resist/xp/kill/prompt)→scale/motion/colour/text row; tier→size 1+0.05·(tier−1); damage/maxHP→none; stacks→'×s' suffix",
+   "coversNeeds": [
+    "CR#1,7,17",
+    "WP#24,30,31,32,35",
+    "SK#4,31",
+    "EN#32,36",
+    "ST#5,15,29,30,37,38",
+    "MV#18,22",
+    "UI#1,2,3,4,5,6,7,10,42",
+    "NP#2,25,29",
+    "IT#21,23"
+   ]
+  },
+  {
+   "id": "T19",
+   "family": "Signal",
+   "baseSentence": "AT APEX|CORNER[i]|SIDE|nameplate.RIM[right,i]|MAP(pos) : glyph|chip|pip|pill|bubble[row(enum), colour, badge text] ~pop(0.15s) [hold | REPEAT breathe 1.2s | bob] ; row variants: AI state, quest state, emote (valence border), service row, height chevron, loot beacon, 'new', lock, tier pips ×n@stride, stack numeral (≤5 pips, ≥6 numeral), map markers (triangle/flag/skull/chest/pin, 1/zoom)",
+   "deterministicAxes": "enum→glyph+colour row (state/quest/emotion/service/kind); tier→pip count + TierMetal hue; stacks→pips/numeral; rarity→beacon hue; unread count→numeral; lootable→pulse 1Hz (4Hz last 10%)",
+   "coversNeeds": [
+    "EN#16,27,28,29,39,42",
+    "ST#23,33,45",
+    "UI#14,23,31,35,36,43",
+    "IT#3,4,16,18,20,22,30,33",
+    "NP#9,11,26,27,28,42"
+   ]
+  },
+  {
+   "id": "T20",
+   "family": "Signal",
+   "baseSentence": "group[card|line|micro|banner|title-card] AT SCREEN.TR[queue, cap 8]|TC|Control.TOP SEQ enter(move −12/−24 + fade 120ms | scale 0.6→1 back-out) hold(T) exit(fade last 0.8s) ; rule[semantic colour 3px] + glyph/icon/border ; ALONG RULE ×1 : glint (draws left→right) ; debounce",
+   "deterministicAxes": "kind (success/fail/info/debug/quest/title/skill/zone/POI/WES/chest)→colour, glyph, hold; tier/rarity→border, glint count (1+(tier≥3)); danger→rule colour; nationChanged→back wash; cascade→' ×n'",
+   "coversNeeds": [
+    "UI#11,12,13,14,15,25,30,38,41",
+    "IT#7",
+    "AM#19,29,31,35",
+    "NP#30,31,34",
+    "MV#37"
+   ]
+  },
+  {
+   "id": "T21",
+   "family": "Signal",
+   "baseSentence": "billboard[name, α=fade(9..16u), depthTest] + UNDER : T22 bar[hp, ghost lag 0.25s, shield overlay, ticks, border=tierColors, glow=tierGlow] + AT RIM[left] : state dot + ALONG RIM[right] ×≤4 : T19 chips + UNDER : affinity underline ; boss variant: screen-top wide bar, gold frame + T10 glint, ability pips at healthThresholds, crack-out on death ; resource variant: arc gauge 270°",
+   "deterministicAxes": "hpFrac→fill/colour lerp; tier→border/glow/size; windup→border lerp to red by WindupProgress; AI state→dot colour; affinity→step5 underline; statuses→chip row; boss+Chase→screen bar; distance→α",
+   "coversNeeds": [
+    "EN#26,41",
+    "UI#27,28",
+    "NP#13,25,29,33",
+    "ST#33",
+    "MV#23"
+   ]
+  },
+  {
+   "id": "T22",
+   "family": "Gauge",
+   "baseSentence": "bar[axis X|Y, len, fill=fill01, bands(5) OVER TRACK, ghost=lag(0.25s), colour ramp keys, ticks] ; AT TIP : glow ~sweep on Δfill>0 ; ALONG SPINE ×1 orbit : wisp (regen) ; OVER TOP : overlay beam (shield) ; preview modulator (hatch, α0.35) ; arc form: arc[r, span, fill] modes gauge|wipe|indeterminate(~roll) publishing TIP ; refusal ~shake(4px) + RIM red",
+   "deterministicAxes": "value→fill01 (hp/mp/xp/quality/impurity/time/durability/cooldown/respawn/tension); bands→segment colours; fraction vs warnAt→hue lerp white→yellow→red; toxic→hue; lag→ghost; cost/max→chip width",
+   "coversNeeds": [
+    "CR#4,17,27,29,35",
+    "EN#25,41",
+    "ST#23,32",
+    "UI#9,10,21,23,24,27,28,38,40,41",
+    "IT#5,22,23,31",
+    "NP#13",
+    "SK#6,37"
+   ]
+  },
+  {
+   "id": "T23",
+   "family": "Gauge",
+   "baseSentence": "on threshold/band-index change (dir ±1): AT TIP|edge : T11 ring ×1 ~scale(1→1.7, 0.7s)[newBand] + label[newBand.Name] punch(1.18 back-out) + AT TICK : line flash α(1→0) ; dir=−1: α step 0.5, label omitted ; ready-edge (cooldown crossing 0): ring ×1 ~scale(1→1.8) + burst[n=4] + slot pulse 1.1",
+   "deterministicAxes": "band/threshold table→edge detector; direction→intensity/label; band colour→hue; skill tier→ring hue; milestone kind→phrase table",
+   "coversNeeds": [
+    "CR#4,7,27,35",
+    "UI#24,40",
+    "SK#37",
+    "IT#5",
+    "EN#25"
+   ]
+  },
+  {
+   "id": "T24",
+   "family": "Gauge",
+   "baseSentence": "persistent monotone modulator bound to ONE live scalar h∈[0,1]: {width=w0+w1·h, α, count=+floor(k·h), hue=lerp(base, hot, h), period=lerp(p0,p1,h), sat +0.08·i} on a beam/glow/label/aura ; collapse: ~ramp(h→0, 0.3s) + grey puff ×(5+lost/2) + [lost≥10] cracks ; JND gate drops sub-threshold steps ; monotonicity lint",
+   "deterministicAxes": "scalar source (streak/14, combo i, charge c, intensity, hpFrac, windup01)→axes; preset tables COMBO_ESCALATION (trail +i, intensity ×(1+0.10i)), TIER_SHEEN (glow 0.2+0.2i, density 0.5+0.5i), CHARGE (thick ×(1+0.6c)); streak lost→collapse intensity",
+   "coversNeeds": [
+    "CR#2,3,12,35",
+    "WP#11,12,19,38",
+    "SK#25,38",
+    "ST#22,24"
+   ]
+  },
+  {
+   "id": "T25",
+   "family": "Ceremony",
+   "baseSentence": "shared 2D beat-class table → CraftFx calls: CUE(ring ×2 + glow) · COMMIT(burst[n, hue, gravity] AT target; contact-merge = lerp a,b→midpoint + family ring + burst n=8+6·mass → child body) · JUDGMENT[grade](burst n=12+8·accent + label[grade, size 26] ~move(Y,−46, 0.75s) + white burst iff Perfect + shake + meter.flash) · PRAISE(phrase(kind,band) label + accent burst AT FOCAL) · WARN(red ring α0.8→0) · HIT-FAIL(crack + red burst + shake) · REJECT(burst n=5 Fuse, g=0) · DRAIN · SUCCESS · FAIL(streak whip)",
+   "deterministicAxes": "grade→axis table (n, speed, colour, shake); band→phrase + size 24+2·band; rarity(id)→drop hue; mass→count; kind→class; discipline→accent hue; lane→colour",
+   "coversNeeds": [
+    "CR#1,7,14,23,32,33,36",
+    "MV#27",
+    "UI#40"
+   ]
+  },
+  {
+   "id": "T26",
+   "family": "Ceremony",
+   "baseSentence": "INTRO[discipline, focal]: telegraph 0.35s (card α1→0 + backdrop glow ~ramp 0.35→0.6) → contact (AT FOCAL : ring ~scale(1→2.2) + label[BIG_TEXT, 40]) → decay 0.75s ; per-discipline rider (~~tilt flip-up, REPEAT ×3 countdown, cursor burst) ; SETTLE[band, win, path=PRIMARY_PATH]: ALONG PATH ×N τ=0.04 : seal|energise-line + AT FOCAL : burst ×36 + white ×20 + ring ~scale(1→2, 0.9s) + label[BANNER] + shake 8 → hand-off to T27 ; lose: hue (1,0.4,0.35), 'SHATTERED', cascade omitted",
+   "deterministicAxes": "discipline→FocalAnchor, PRIMARY_PATH provider, BIG_TEXT/BANNER row, rider; band→hue/count; win/lose→variant; Esc-once→warn ring + label",
+   "coversNeeds": [
+    "CR#6,8,40"
+   ]
+  },
+  {
+   "id": "T27",
+   "family": "Ceremony",
+   "baseSentence": "Screen scope: dim[0.72] ; panel[border=bandCol] ; AT CENTER : label['<QUALITY>!', 40, outline 8] + icon ~scale(0.2→1, 0.45s back-out) + glow[8 layers] REPEAT breathe ; ladder(band i): [≥0] glow · [≥1] burst n=12+12i speed 260+50i · [≥2] ALONG RIM(0.82r) arc ring / RingFlash ×(1+i) τ=0.15 · [≥3] white shower n=8i gravity · [≥4] FIREWORKS = explode[n=24, gold] ×E@Z(even, τ=0.25, petal) + AT TIP on_apex REPEAT : sparkler[sibling] + ALONG SPINE : ripple ; discipline row decorator ; failure row: icon α0.4 + grey wisps ×3 + one crack ; variants: discovery(hue epic, card slide-in punch 1.18), level-up(Atom + burst levelUpBurstCount), title, class-select (winning_hue(class tags)), skill learned, boss defeated banner",
+   "deterministicAxes": "band index→additive layer list + count/speed/size scalars; E = 3 legendary / 1 masterwork; discipline→glyph row; rarity/tier→hue + burst ×rarityMult; invented→epic hue; win/lose→row; theme→decorator sibling",
+   "coversNeeds": [
+    "CR#9,10,38",
+    "UI#11,12,37,39",
+    "IT#15,24,26",
+    "MV#37",
+    "NP#17,31",
+    "SK#39",
+    "EN#40"
+   ]
+  },
+  {
+   "id": "T28",
+   "family": "Signal",
+   "baseSentence": "icon[itemId] (Sprite3D | screen chip) + AT : point[rarityCol] ; ×n@self(petal(Hash01(i)), τ=0.06·i) born AT project(source) ; PATH parabola(0.5s ease-in, SIZE→0) → moving target (player | HUD.INV.CORNER via T09 chord) ; arrive: ring[0.3] + text['+Qty Name'] ; idle beacon: icon ~move(y bob 2s) + T11 rim pulse 1.5s ; vertical beam[len=1.5+0.5·rarityIdx] hold 0.6s",
+   "deterministicAxes": "rarity→hue/glow/stars/beam len; qty→text; crit/Fortune/LCK→gold hue, ring pulse, '+1'; drop order i→τ, stride +y 0.3; legendary→T10 twinkle",
+   "coversNeeds": [
+    "MV#18,31,35",
+    "UI#8",
+    "IT#21",
+    "NP#31,39"
+   ]
+  },
+  {
+   "id": "T29",
+   "family": "Screen",
+   "baseSentence": "screenwash[mask=radial(inner 0.55)|edge|flat, colour, α, shader{desaturate, blur, uv-wobble}] attack(80ms) decay(400ms) | REPEAT heartbeat(period=lerp(1.4,0.7,(0.25−hpFrac)/0.20)) while hpFrac<0.25 | hold(depthK) ; corner/edge decorators by CC family (Crystals@corners, Vines@bottom, blue edge)",
+   "deterministicAxes": "damage kind/element→colour; dmg/maxHP→α clamp(0.08,0.45); hpFrac→period/desaturate; status family→edge decorator; tone→wash (dialogue); depth→α 0.35+0.4·depthK; fade kind (black/white)→duration row",
+   "coversNeeds": [
+    "UI#18,19,20,32,37,38",
+    "ST#34,44",
+    "MV#4,7,11,37,40",
+    "NP#14,30",
+    "AM#30,36"
+   ]
+  },
+  {
+   "id": "T30",
+   "family": "Screen",
+   "baseSentence": "shake[amt=T(event)·G(grade) | clamp(dmg/maxHP·shakeMaxOffset, 2, 12)·falloff(dist), decay=0.88/frame, cap 12px, noise=Hash01(frame|hit normal), stack=max, dir=none|from(impactPoint)|facing] BIND camera visual-offset (never the aim ray) | minigame stage",
+   "deterministicAxes": "event→amt table (accent Perfect 6, solved 13, crit 3 dir, kill by tier, boss beat 0.6 + 300ms sway); weight→+0.15·(w−3); shape arc/lane→directional, disc→radial; screen_shake flag gate",
+   "coversNeeds": [
+    "CR#5",
+    "WP#2,26,27",
+    "SK#25,31",
+    "EN#25,35",
+    "UI#16",
+    "MV#4,17",
+    "NP#14,19"
+   ]
+  },
+  {
+   "id": "T31",
+   "family": "Screen",
+   "baseSentence": "arc|wedge[span 40–60°, r=SCREEN.RING(0.3h) | SCREEN.EDGE(bearing), colour, width=2+10·dmgFrac] AT SCREEN.CENTER ~rotate(Z, bearing−cameraYaw) ~fade(0.6s) | REPEAT pulse(telegraphs.pulseFrequency) while !inFrustum && (windup|chase) ; ×k@self(rotate=bearing_i) one per attacker",
+   "deterministicAxes": "bearing→rotation; dmg/maxHP→width; boss→bossGlowColor, size ×(1+WindupProgress); offscreen→radius to edge; aggro dist→α",
+   "coversNeeds": [
+    "UI#17,29",
+    "NP#42"
+   ]
+  },
+  {
+   "id": "T32",
+   "family": "Screen",
+   "baseSentence": "Control envelopes: PanelEnter(dim 0→0.62 120ms + scale 0.96→1 back-out + fade; reverse on close; variant row by screen kind) · SlotPulse(punch 1.06–1.12 + border glow[hue] 0.3s | refuse: ~move(x ±3-4px, 0.2s) + RIM flash red | text punch on Δ) · Invite(AT every legal target : glow[Accent, α=0.18+0.07·sin 3t]; border glow matched/unknown) · DragGhost(icon α0.85 AT CURSOR LIVE-PATH + shadow AT ROOT + target validity styles) · Glint(ALONG DIAG|edge|RIM ×1 : streak, hash phase, REPEAT 4s) · HudPulse(widget RIM ring + stretch Δw + edge pulse; radial wipe)",
+   "deterministicAxes": "kind→variant row; validity→Accent/red + mode glow/pulse; rarity/quality/tier→glow hue, glint gating; reason enum→micro toast text; addedSeconds/max→stretch; slot index→hash phase",
+   "coversNeeds": [
+    "CR#27,36,37,39",
+    "SK#6,36,37",
+    "UI#22,24,25,32,33,34,35,36",
+    "IT#15,16,18,19,35,36"
+   ]
+  },
+  {
+   "id": "T33",
+   "family": "Slot",
+   "baseSentence": "rrect[slot, r=6, rarity, width] publishing RIM(arc-length)/CORNER[i]/SIDE/CENTER/SURFACE ; RARITY_LADDER rungs accreted cumulatively (glow → corner ticks → orbiters+wake at legendary; one moving element per slot per layer) ; mask[icon] = ICON_MASK (alpha Contains + Poisson + EDGE + AXIS) with WASH(tint α0.18 + 1px EDGE outline + ~desaturate k) · SWEEP(band 45° ~move ALONG AXIS period 1.5s, clipped) · GEM(AT CENTER point glint) · cracks OVER SURFACE ×4 poisson(seed=hash(itemId)) · glyph rows (ENCHANT 17 / MATERIAL 12 / DISCIPLINE 5) ALONG SIDE|AXIS · PIP_ROW · BADGE · RIM_ARC(durability) · SILHOUETTE fallback icon publishing its own mask",
+   "deterministicAxes": "rarity idx→rung; quality band→sweep count/gem; tier→pips + TierMetal; durability pct→arc sweep, desaturate 0.6+0.4·pct, crack count; element→wash hue (argmax); enchant type/level→glyph row + count; material category→row; MaxStack→full bar; requirement met→lock; soulbound→chain-ring wave f=12; state (known/unknown/available)→ladder rung",
+   "coversNeeds": [
+    "IT#1,2,3,4,5,6,9,13,14,20,25,30,33,34,35,36,37",
+    "UI#33",
+    "CR#39",
+    "ST#45"
+   ]
+  },
+  {
+   "id": "T34",
+   "family": "Structure",
+   "baseSentence": "item[subtype, len=0.6·clamp(range,0.5,2), tint=TierMetal(tier)] = solid macro (box blade taper + guard + tube grip | haft beam + activity head | bow+string rig | shield | device) ~socket(hand.L|R, pose) persistent owner-lifetime ; publishes ORIGIN/SPINE/TIP/EDGE/RIM/hull ; pose SOLVED from T01 AT ARC-EDGE@progress each frame (attack == animation) ; ~albedo ×(1−0.35·(1−durability)) ; swap ~scale(0→1, 0.1s)",
+   "deterministicAxes": "subtype/weapon family→macro; range→len; tier→metal albedo/emission (T4 0.4); quality→frame tint; durability→albedo/roll jitter/cracks ALONG RIM; hand→socket; activity→head; 2H→two frames",
+   "coversNeeds": [
+    "IT#10,11,28,29,38",
+    "MV#13",
+    "WP#7,9,37",
+    "NP#16",
+    "ST#42"
+   ]
+  },
+  {
+   "id": "T35",
+   "family": "Aura",
+   "baseSentence": "AT TIP|APEX|MUZZLE : point[hue, size=0.12·f] hold(while state) + REPEAT(period~archetype ± hash) : idleSibling(element) ; ALONG SPINE ×(3..4+stacks) orbit@0.2-0.4 : point[α0.4] ; per-enchant embers AT TIP under Σα≤1 ; Legendary: ALONG RIM ×2 orbit : glint ; inverse direction (weaken: down) ; blink f for armed/fuse",
+   "deterministicAxes": "element/enchant/status→hue + sibling + direction; tier→size ×(1+tierGlow); level/stacks→count; combo_timer/window→size; charge c→size 0.1+0.3c, count 1+floor(4c); fuse→blink f=1/fuse…8Hz; buff remaining→intensity",
+   "coversNeeds": [
+    "WP#12,19,37",
+    "SK#7,8,27,34",
+    "IT#11,12",
+    "MV#21",
+    "AM#32",
+    "ST#13,19,42"
+   ]
+  },
+  {
+   "id": "T36",
+   "family": "Body",
+   "baseSentence": "MATERIALIZE: body ~alphaIn(400ms) + AT ROOT : point[tierColors] ~rise + circle[1.6·size] ~ground() ~scale(→footprint) + category.entrance row ; ×N at NODE[i] of an echo (summon, τ=0.08·i) with rising columns ; DISSOLVE: body ~rotate(Z, 15°) ~scale(→0.3) ~desaturate 600ms + AT ROOT : burst[12, tierColors] + category.death_verb + T30 ; corpse hold(5000ms, albedo 0.3, loot badge) → fade ; BLINK = DISSOLVE(80ms) @old + dashed T09 chord + MATERIALIZE @new ; BOSS = rim hold 0.4s → DISSOLVE ×1.5 ×2@τ → T11 ring + T42 column + loot arcs → banner",
+   "deterministicAxes": "category (9)→entrance/death verb rows; tier→count ×tier, size, shake; drop tags→hue; SpawnReason streamed→silent (Ambient); summon→owner element + tether; boss→×1.5 staging; cause chaos→wave φ=hash",
+   "coversNeeds": [
+    "CR#24",
+    "EN#20,21,22,37,38,39,40",
+    "SK#32,33",
+    "NP#5,6,20,21,34"
+   ]
+  },
+  {
+   "id": "T37",
+   "family": "Crafting",
+   "baseSentence": "the discipline's primary live object publishing its field: MARBLE (body radialGrad ~move jitter TurbT + AT CENTER core ~scale(HeatT) gate>0.05 + AT TOP steam gate Boiling + OVER SHELL specular + ALONG RIM halo ~scale(1+0.14·sin 6t) gate Reacting + [Reson>0.7] ×6 orbit gold; state rows = T15 signatures; gauges = T22 with target band + preview; WELL armed = T13 ×5 breathing + cast travel = T01 wake→impact) · WORKPIECE (ingot col=DeMuddy(family) brighten 0.3·purity + ALONG SPINE ×gateIdx lines + AT CENTER glow ~scale(purity) + OVER SURFACE ×missCount slag flecks) · SIGIL (chain[nodes] ~~tilt(X,90→0 by flip) α0.35→1 + AT NODE[i] : state row + approach ring size=nodeR+R0·approach + special family halo/core/glyph + fired = T25) · RAIL (beam SPINE=scroll axis; ALONG every beat ghost lines; AT HIT beam+glow+REPEAT metronome ring synced to BEAT; tokens AT beat with LIVE-PATH wake; lane chips) · RIPPLE (group cells; AT CELL[k] ring τ=0.05·manhattan(k,origin); match pulse; misfit border breathing; lit glow) · BUSY (veil + T10 ×5 wisps hold-until)",
+   "deterministicAxes": "live scalars (HeatT, TurbT, Boiling, Reson, purity, impurity, missCount, gateIdx, flip, approach, streak, bps)→gates/axes; dominant element/family→hue; grade→node state row; special family→NodeColor/glyph/EffectName; lane→colour; tag archetype→layout; signature tags→busy hue",
+   "coversNeeds": [
+    "CR#15,16,17,18,28,29,30,31,32,33,36,37,38"
+   ]
+  },
+  {
+   "id": "T38",
+   "family": "World",
+   "baseSentence": "AirEmitter: group[PlayerBox] OVER BOX ×amount(row, precip, altitude, night, intensity) : point[hue(row), glow, size, motion(archetype), stretch-along-v, shear=windVec] rows rain/snow/mist/spray/motes/leaves/fireflies/pollen/spores/ash/dust/embers/bubbles ; PointPlume: AT point rising column with wind shear (chimney/forge/steam/cave breath/waterfall mist) ; station ambience: backdrop + OVER BOTTOM-EDGE emitter n=46·(1+intensity) ; Fade(target) 1.4s on chunk/altitude/time",
+   "deterministicAxes": "theme row→emitter kind/glow/size/motion direction; chunkType/danger/resource_pressure→amount/tint; WeatherField precip/cloud/wind→amount/shear; intensity live scalar→n, speed, glow; dusk01→smoke amount; tier→ember count",
+   "coversNeeds": [
+    "CR#12",
+    "AM#1,2,3,8,10,20,23,26,36",
+    "MV#34,38,40",
+    "NP#33,40,41"
+   ]
+  },
+  {
+   "id": "T39",
+   "family": "World",
+   "baseSentence": "AT APEX : flame billboard (3-frame flicker(clock+hash)) + OmniLight[warm|hue, energy=e0+0.2·tier, pooled nearest-16, 1/f flicker 0.8..1.2] + PointPlume[embers ×3-5] + AT ROOT : ground glow decal r 1.5 ; presets fire/lantern/brazier/campfire/crystal(CoreGlow ×11@τ=0.3·i pulse, light follows)/door-spill/station ; EmissivePulse: shared ShaderMaterial emission=hue·(1.8+1.2·sin(clock·0.6+phase)) with instance phase",
+   "deterministicAxes": "preset→size/scorch/energy; tier→energy; theme→hue; night01/dusk01→energy; proximity<6u→×1.6; clock+Hash2D→phase (zero timers)",
+   "coversNeeds": [
+    "AM#14,16,17,20",
+    "MV#33,34,40",
+    "NP#33",
+    "CR#13"
+   ]
+  },
+  {
+   "id": "T40",
+   "family": "World",
+   "baseSentence": "binding rule for static objects: theme row generator + decorators AT APEX / OVER TOP face (fire→Plume + heat quad ; earth→Mist REPEAT ; poison→point ×4 rise + CoreGlow ; lightning→spark flick + beam ~wave ; arcane→circle ~tilt(X,90) ×2@Y(90) orbit + Swirl) ; amount = idle 0.3 | in-use 1.0·(1+0.15 sin) ; tier→INTENSITY/COUNT ×(1+0.35·(tier−1)), T4 emission ; activation bloom = T13 + PunchScale 1.1 ; device rows (turret 0.8Hz / trap 2Hz / healing beam+orbit / barrier RIM glow / bomb fuse blink) + base progress ring SIZE=remaining/lifetime",
+   "deterministicAxes": "stationType/discipline/device element tag→theme row; tier→intensity/count/emission; in-use flag→×1.6 + core glow; time_remaining→ring; stunned/frozen→Crystals overlay/flicker; result quality→ring hue + legendary ×2 gold",
+   "coversNeeds": [
+    "CR#13",
+    "AM#15,17,32",
+    "MV#28,30",
+    "NP#37,40"
+   ]
+  },
+  {
+   "id": "T41",
+   "family": "World",
+   "baseSentence": "decal[shape oval|disc|quad|splat|crack|scorch, size, hue=darken(GroundSample|theme), α, ttl(material), yaw=heading|normal, noise-alpha fBm] AT point conforming to H(x,z), budgeted pool (cap, oldest fades) ; persistent forms: blob shadow disc[size=visual_size·0.7, α=(1−h/3)] AT terrain(x,z), ground shadow under lobbed body, valley fog quad α=fBm·relief·dawn, ooze pools, road ruts",
+   "deterministicAxes": "ground band→hue/ttl (snow 8s, soft ground T(material)); status bleed→splat rate ∝ |v|·stacks; lightning→scorch r1.2 60s; damageFrac→crack count ceil(f·4-5); height→shadow α; chunkType→fog tint; tier→rut albedo",
+   "coversNeeds": [
+    "MV#9,16,22",
+    "ST#2",
+    "AM#3,5,13,18,22,25",
+    "SK#18",
+    "NP#11"
+   ]
+  },
+  {
+   "id": "T42",
+   "family": "World",
+   "baseSentence": "beam[len, hue, width, orientation vertical|horizontal|along sun] @point (+~wave/~bow seed=hash) ; ALONG SPINE ×k : point (scroll|rise|α ramp) ; AT TIP : point/plume/foam ring ; shaft form: wedge fan SURFACE additive α 0.08-0.18 ~tilt(toward −sunDir) with ALONG SPINE motes ; rows: lightning (0.12s + flash + scorch + thunder wait dist/340), waterfall (scrolling alpha + spray + foam + rapids @self ALONG channel), beacon/pillar (hold + pulse), Slam/execute (len 3, drop 0.12s), summon column at NODE[i], loot beam, ridge streamer, aurora curtain ×3@Y stride, level-up column",
+   "deterministicAxes": "row→length/width/lifetime; element/rarity/tier→hue; drop height→len; wind→len 6·|wind| + tilt; sunElev window 15-40° × (1−cloud)→shaft α; canopy density→count; storm cell/CREST hash→placement",
+   "coversNeeds": [
+    "AM#5,7,10,16,21,25,27,28,29,34",
+    "SK#8,31,33",
+    "EN#2,40",
+    "NP#17,39",
+    "IT#21",
+    "MV#11,37"
+   ]
+  },
+  {
+   "id": "T43",
+   "family": "World",
+   "baseSentence": "a named row written into the WorldAtmosphere compositor (order: base keys × zone × weather × state): keys[night,dawn,day,dusk] lerp(Fraction) + moon light + star dome + golden-hour saturation windows ; storm (SkyTop dark, Sun ×0.4, fog grey, brightness flash 120ms) ; zone(category, DangerLevel): sat ±, contrast +0.10, fog tint, vignette α=0.25·(danger−1)/5, fauna swap ; cave lerp(1.0,0.6, dist) ; submerged (tint quad, fog ×20, sat −0.1, caustic) ; cross-fade 2s MoveToward on CHUNK_ENTERED",
+   "deterministicAxes": "worldTime→key lerp; WeatherField precip/cloud→storm smoothstep; ChunkTemplate.Category + DangerLevel→zone row; chunkType (cursed/barren/wetland/quarry/cave/ruins)→ZoneSignature composite; depthK→submerged α; cameraAlt→fog ×(1+alt/400)",
+   "coversNeeds": [
+    "AM#3,5,6,16,22,30,36",
+    "NP#34,41",
+    "MV#7"
+   ]
+  },
+  {
+   "id": "T44",
+   "family": "World",
+   "baseSentence": "four shader templates on global uniforms (wind_dir, wind_strength, gust, world_clock, player_pos, snow_amount, cloud_shadow, cloud, caustic): WindShader (VERTEX += wind_dir·(g+gust+hf)·strength·mask(stiffness) + away(player_pos)·(1−d/1.2) push; top-pivot mask for banners; snowcap albedo on +Y; canopy wind_strength bump on chop) · WaterShader (palette(chunkType), wave_dir=windVec, flow_dir=channel gradient, foam band, rain_ripple=precip, glints ×24·sunElev·(1−cloud)) · TerrainShader (snow_amount closed-form(worldTime,temp), cloud_shadow fBm scroll, crack term by biome id, caustic when submerged) · SkyDome (cloud cover scroll, moon phase worldDay mod 8, stars α=1−sunElev01) · HeatShimmer screen quad uv-wobble strength 0.4·midday01|0.3·tier",
+   "deterministicAxes": "WeatherField→wind/gust/precip/cloud; storm→strength ×2 + hf; altitude→snow line; chunkType→water palette/crack mask; time→sun/moon/stars; player position→push; forge tier→shimmer",
+   "coversNeeds": [
+    "AM#2,4,9,23,25,34,36",
+    "MV#14,39"
+   ]
+  },
+  {
+   "id": "T45",
+   "family": "Structure",
+   "baseSentence": "hashed recipes over a bounded prim set (≤8 new prims) with occupancy negotiation: LanternPost, Signpost(plank ×edgeCount, yaw→larger settlement), Milestone ALONG RoadPath every 64u, Bridge(deck ALONG span, rail posts every 2u, tier<2 timber|stone, pier foam rings), PassCut + Cairn AT summit, Well + ripple, Stalls OVER CentreDisc ×(2·tier), Chimney, RuinCluster(pillars/wallseg/lintel/vines/moss/rune stone), TimberFrame, DungeonArch, Shrine obelisk, ReedBed/LilyPad OVER ShoreBand, Stump/Rubble, Deer ; village anchor field (walls PATH, gate APEX, building corners, roof tops)",
+   "deterministicAxes": "Hash01(chunk|building|i)→placement/variant; tier→material (timber/stone), stall count; nation→banner hue; road tier→deck albedo; chunkType→cluster kind; danger→ruin density; rarity→arch/portal hue",
+   "coversNeeds": [
+    "AM#12,13,18,19,20,21,24,26,27,28,33",
+    "MV#17,24,31,32,33",
+    "NP#33,36"
+   ]
+  },
+  {
+   "id": "T46",
+   "family": "Structure",
+   "baseSentence": "resource node lifecycle over a published field (ROOT, trunk SPINE, canopy CENTER/SHELL, lump SHELL, shard): HIT = T03 preset(wood chips + canopy wind bump + leaf fall | stone sparks + grit + ore glint + tier≥3 shard emission pulse) + tag riders (metallic/magical/living/volcanic/crystal/void) ; DAMAGE = T41 cracks ×ceil(dmgFrac·4-5) + host ~tilt(3°·f) ; DEPLETE = wood: T06 hinge roll 0→75° away(player) 0.8s + leaf shower + T03 ground impact + shake 3 | stone: lumps echo outward kin(g) + grit + glints | fishing: T11 ×2 then still ; STUB (stump scale 0.2 + sawdust | rubble ×2 | none) ; REGROW p 0.85→1: SIZE ramp 0.2→1 ease-out + OVER disc ×6 life motes + bloom ring at p=1 ; proximity T11 rim pulse + emission +0.15 ; refusal = red ring + diag beam + grey chips + T18 reason",
+   "deterministicAxes": "node category wood/stone/fishing→variant; material/ore→hue (RockColor, trunk/leaf); tier→count/emission; dmgFrac→cracks/tilt; drop chance/crit→flourish; respawn progress→SIZE/emission; CanHarvest→hue red; tool effectiveness→count ×0.3 'weak'",
+   "coversNeeds": [
+    "MV#14,15,16,17,22,23,24",
+    "AM#12,13"
+   ]
+  },
+  {
+   "id": "T47",
+   "family": "World",
+   "baseSentence": "clock-driven fauna rows keyed on tags: bird[colour row, flapRate, orbit r=(22+4i)·radiusMod] · crow (danger≥4) · butterfly/dragonfly (gate wetland|lake, jitter) · bat (AT GrottoMouth ×6 ALONG Helix orbit@1.2, ttl 20s, dusk) · deer (T45 composer ×2, Sequencer idle→flee 3u/s when dist<10) · startle: birds within 8u of an attack jump +6u 0.4s → re-orbit ; amounts ×(1−0.12·danger), ×(1−resource_pressure)",
+   "deterministicAxes": "biome/chunk tags→species rows; danger level→swap songbirds→crows, amount; resource_pressure→amount; time→gate (dusk/night); attack event→startle; hash→phase",
+   "coversNeeds": [
+    "AM#24,33",
+    "NP#41",
+    "MV#38"
+   ]
+  }
+ ],
+ "derivationRuleFamilies": [
+  "R1 GEOMETRY→GENERATOR (Geo.* + FootprintFor): single→beam + AT TIP point · chain→chain over the executor's ordered targets (NODE[i], τ=0.06·i, α=falloff^i) · cone / hitbox arc≥60°→wedge macro (arc + 2 radial LINK beams + fan SURFACE) · circle→circle + filled disc (radial α) · beam/line→beam held for active_ms · projectile→T02 · pierce→narrow beam + stride echo ×pierce_count + per-body pass-through · splash/aoe_on_hit→filled circle at hit_position · hitbox_shape arc/circle/line/rect→arc/disc/segment/lane ; ONE FootprintFor(HitboxDef|ProjectileDef|ability params) feeds telegraph, strike, hitbox spawn and debug wire — the hitbox profile is the only place shape lives (weapon_visuals.arc deleted).",
+  "R2 ELEMENT→HUE/ARCHETYPE/DECORATOR (Theme Dictionary Visual cell): winning_hue = argmax over tags (never first-tag-wins) ; element row = {hue, glyph, sibling decorator (flame/crystal/bolt/bubble/mote/smoke/ember), motion direction up/down/in/out, archetype pressure/deliberate/structure/volatile, ttl} seeded from ONE JSON palette (visual-config) that SkillVfx/UiTheme/CraftFx/StateVisual/CraftStyle/visual_colors.py dereference ; DeMuddy leans toward the winning hue (or a GroundSample) ; complement(hue) for legendary second trails ; archetype seeds axis defaults (rise/decay envelope, drift, tempo) before per-tag modulators fold.",
+  "R3 TIER→SIZE/INTENSITY/COUNT: SIZE ×(1+0.25·(tier−1)) · glow 0.2+0.2·i, tierGlowIntensity, tierColors · emitter n ×tier, station count 8·tier, orbiters (tier−2)·2+1 (T3+) · thickness/width · tierScale on bodies and projectiles · OmniLight energy e0+0.2·tier · TierMetal palette T1–T4 (new, distinct from title tiers) · LOD ladder by distance for auras.",
+  "R4 QUALITY/RARITY→LADDER: band/rarity index i is an ADDITIVE layer list (glow → +burst → +ring/RingFlash ×(1+i) → +white shower → +fireworks E=3 legendary/1 masterwork) with scalars count 12+12i (or 20+8i), speed 260+50i, size 4+0.5i · rarity rung ladder on slots (5 rungs, static cumulative, one moving rung) · rarityMult intensity 1.0..2.5 · echo += rarityIdx · glint gating i≥3, static frame 1≤i≤2 · rarity hue for drops/beacons/chips · mythic/transcend → hue(cycle) animated colour.",
+  "R5 WEAPON PROFILE→SWEEP TIMING & TRAIL: phase ms = profile(windup/active/recovery) ÷ attackSpeed · arc span/radius/len/width/offset_forward from the hitbox profile · weight w → recovery ~bow(0.1·(1+max(0,w−3)·0.1)), CAMERA_KICK (w−3)·0.15, STING hold 40+10·clamp(w−1,0,3) · trail N/α/width = weapon_visuals × tier × attackSpeed (dagger ×2 τ33, 2H ×4, slam ×5 'ripple') · hand → pivot shoulder + sweep sign · thrust profiles use shape line ; slam = circle plane vertical ; span=360 spin ; a 120 ms dagger arc forces a continuous sweep test, not sampled points.",
+  "R6 STATUS→ROW + STACK/DECAY/SLOT/REMOVAL MODS: StackMod (count = base+step·(s−1), size 1+0.15·(s−1), intensity (s/max)^k with a declared intensityExponent, pulse +40% on AddStack, never adds a decorator) · DecayMod (α 0.6+0.4·r01, blink 3Hz r01<0.2, icon sweep=r01) · SlotRule (feet: root/slow/bleed · SHELL: burn/poison/freeze/vulnerable/weaken · APEX: stun/shock · TIP: empower/weaken · outer: fortify 1.1 / shield 1.3 / phase-haste 1.5; Σα≤1 per slot; collisions resolved by motion direction) · RemovalSig (DoT→Puff, CC→snap/fall/fade, buff→WashRing, freeze/shield→Shatter; 3 overwrite pair rows steam/smoke/shatter) · FamilyImpact (on-apply contact sibling) · GlyphRule (status→glyph + the one hue) · category→slot fallback when a tag-def row is missing.",
+  "R7 TRIGGER/PHASE→SEQUENCER: on_hit→impact phase · on_contact→contact phase (fires gameplay: TakeDamage at the tool/blade contact frame) · on_kill→execute/death composite · on_crit→CRIT_ACCENT preset · passive→hold(owner lifetime) · windup→telegraph(p_w) · active→sweep/reveal(p_a) · recovery→decay(p_r) · miss (hits==∅)→decay branch · interrupt→DECAY snap · justTicked→REPEAT · threshold crossing (remaining<3s, band index, cooldown 0, hp thresholds)→WARN/CROSSING/PHASE_BEAT · removal cause→signature branch · sim scalars replace the clock as phase drivers (windup01, approach, flip, remaining01, flight_progress) · exactly ONE sanctioned visual-clock remap (STING).",
+  "R8 LIVE-SCALAR→AXIS (ramp modulators): h∈[0,1] (streak/14, combo i, charge c, ambient intensity, hpFrac, windup01, fill01, purity, HeatT, TurbT, tension, respawn p) → width w0+w1·h, α, count +floor(k·h), hue lerp(base,hot,h), period lerp, sat +0.08·i, emitter n/speed, backdrop glow_strength · gated binds (Reson>0.7, remaining<0.5s, HeatT>0.05, |v|>0.05, Boiling) · presets COMBO_ESCALATION, TIER_SHEEN, CHARGE, HEAT · JND gate drops sub-threshold steps · monotonicity lint forbids step discontinuities.",
+  "R9 EVENT MAGNITUDE→SHAKE/COUNT/SIZE: shake amt = T(event)×G(grade) (table: Perfect 6, solved 13, crit 3 directional, kill by tier, boss beat 0.6) or clamp(dmg/maxHP·shakeMaxOffset, 2, 12)·falloff(dist), max-stack not sum · burst n = round(lerp(5,8, dmg/30)) × (crit?2:1) · float label scale by kind (crit 1.8, tick 0.6) · ground energy = clamp(drop/SafeFallTiles) → ring size 0.6+0.8e, chips 8+8e · collapse intensity = f(streak lost) · knockback_distance→wake count/landing size · lifesteal_pct→mote count · mana cost/max→chip width/echo α.",
+  "R10 CATEGORY ROWS (authored once, dereferenced per instance): creature category (beast/ooze/insect/construct/undead/elemental/aberration/dragon/humanoid)→{entrance verb, death verb, idle bob profile, archetype seed, tempo, dust hue, eye hue, ring warp} · target material→splatter row {hue, g, drag, n, viscosity} · ground band (GroundSample: grass/forest/stone/scree/snow/sand/road/water/wet)→{footstep hue, count, life, decal ttl} · discipline→{element, accent, focal anchor, PRIMARY_PATH, BIG_TEXT/BANNER, glyph row} · NPC role→{sprite, accessory, anchor, bob profile} · nation→colour · emotion→{glyph, valence} · biome/chunkType→{emitter rows, EnvGrade row, fauna rows, tree variant}.",
+  "R11 ECHO LAWS: copy i = Rotate(axis, i·step)·(P·s^i + offset) + i·stride, α-step, τ·i, pivot, link cyclic|open · rotation about Y lifts a stood-up ring to atom/cage (×3@Y(60)) · offset=petals (loot chips, cluster bombs via seeded hash pattern) · stride=stacks/helix (buff bands, level-up rise, aurora) · τ=afterimages/staggered birth (settle cascades τ=0.04, hop τ=0.06·i, summon τ=0.08·i) · τ as f(distance) $d for point-set ripples (engineering cells) · per-copy $i hue / sign / conditional · temporal echo re-sampled per frame on LIVE-PATH = trail/afterimage · echo about an arbitrary axis (hit normal) = SYMMETRIC_STAR (×2 blocked, ×5 block spark, ×6 crit, ×8 parry) · exactness with jittered hash rotation for cracks.",
+  "R12 ANCHOR/BIND MAP (2D↔3D and body synthesis): fixed rebind SIDE/AXIS→SPINE, CENTER→TIP, SURFACE→SHELL, RIM→RIM/capsule so one glyph row serves the bag icon and the blade aura · sprite bodies publish a SYNTHETIC field from visual_size (ROOT/FEET, CENTER, CHEST 0.6H, APEX, hip RIM, SHELL bands top/lower/chest/all, HAND, WAIST, EDGE) · ICON_MASK derives SURFACE/EDGE/AXIS/CENTER from a sprite's alpha · world-data anchors (GroundDisc conforming to H, WaterPlane, ShoreBand, CREST maxima, road/river PATH by arc length, village walls/gate/corners, grotto mouth, station APEX/TOP) · HUD anchors (SCREEN.TR/TC/BL/CENTER/EDGE(bearing)/RING, HUD.HP/MP/XP.TIP, HOTBAR[i].CENTER/RIM/TOP, INV.CORNER, Control DIAG/RIM, CURSOR LIVE-PATH) · Look bind mode per decorator (Ring/Ripple→ALONG RIM, Veins/Lava→AT CENTER radial, Shards→RIM inward, Core→CENTER, Rise→AT TOP).",
+  "R13 SCOPE/PRIORITY/BUDGET: scope by surface (Combat/Crafting/Screen/World) · priority policy in vfx-limits.json: STRIKE telegraph/impact aimed at the player and every attack-shaped root = PlayerTell-equivalent (root always draws), SHAKE/FLOAT_LABEL PlayerTell, spawn telegraphs EnemyTell, badges/auras/shells BodyDetail, idle/ambient Ambient · spec-tree pricing, whole-or-nothing reservation, held ('while state holds') class exempt from the 60s TTL, Screen ceilings 40 soft/60 hard shared by ceremony+fireworks · symmetric degradation ladder (thin ALONG → echo to divisors → recursion to dots → freeze (hold the clock) → tessellation) · per-anchor Σα≤1 ledger + z-order · per-slot animated allowance (≤3 animated decorators per icon, one moving element per slot per layer, 1 orbiter per paper-doll) · degrade Ambient first, then ALONG decorators, then trail echoes.",
+  "R14 ENVIRONMENT/ZONE ROWS (closed-form in worldTime): WeatherField(seed, regionId, worldTime)→{precip, cloud, windVec, storm, temperature, cellId} · accumulation (snow) = closed-form of worldTime, never a per-frame integral · (ChunkTemplate.Category, DangerLevel)→EnvGrade zone row · chunkType→ZoneSignature (cursed/barren/wetland/quarry/cave/ruins) · time-of-day keys + golden-hour windows · altitude→snow line/streamers/haze · AmbientClock + Hash2D(position, seed) phase drives every persistent pulse/flicker/drip/ripple (zero timers) · dusk01/night01 gate lights, smoke, bats, fireflies.",
+  "R15 SEMANTIC COLOUR/TEXT ROWS: attack outcome (miss/dodge/blocked/immune/resist/phased/reflect)→{text, colour, motion, decorator} · damage source kind (attack/fall/dot/shield)→colour · success/fail/info/debug · danger colour · quest state (available/in-progress/ready)→glyph+colour · AI state (idle/wander/chase/flee/guard)→stateIndicatorColors+glyph · tone→dialogue wash · title tier hue · discovery state (known/unknown/available) · milestone (kind, band)→phrase table · grade→axis table (Perfect/Close/Okay/Miss)."
+ ],
+ "customList": [
+  "CHROME — non-themed authored UI marks kept deliberately OUTSIDE the assembly system (CR#26 SC2 selection/reload arc/ping/drag box/reticle/kill bar; CR#34 engineering rule badges + legend + plan ghosts + undo; CR#40 ready/instructions card + stage header + Esc warning; hotbar/inventory frames). Justification: PlayerTell readability marks with authored glyphs; theming them would hurt legibility; only structural gap is echo τ on chrome elements and routing pings through T23.",
+  "SLIME_SPLIT (EN#22, split half of summon) — sprite mitosis choreography for slime_crystal: squash → ×summonCount sprite copies ALONG a bowed beam → T36 materialize at TIP → parent ~scale(→healthPercent). Justification: a PNG body has no tearable shell; needs a one-off SplitSprite node; everything around it (ring, columns, materialize) is T36/T13.",
+  "DEATH_RESPAWN choreography (UI#20) — screenwash desaturate→darken → 'YOU DIED' banner ~scale(1→1.06, 3s) → map death-chest marker → black → respawn wash + holy ring rising at spawn. Justification: one-off heterogeneous timeline (T29+T20+T19+T13) whose beats are authored, not derived; also gated on death/respawn not existing in the Godot build.",
+  "DISCOVERED reveal timeline (IT#24, and the CR#38 discovery variant it feeds) — silhouette ~reveal(radial 0.6s) → glyph; behind: T13 atom ×3@Y(60) + orbiters + nucleus; 'DISCOVERED' banner + typewriter name; complete → T27 burst 20+8·rarityIdx. Justification: every part is a template instance; only the ordered timeline and the typewriter pacing are hand-authored (invention is the game's signature moment).",
+  "MACRO_EVENT raid | festival | disaster (NP#35) — three village-scale composites keyed by (WES domain × tone), modulated by thread_stage (intensity 0.4→1.0, resolution decay 30s): raid = wall-rim fire ×16 + gate dust plume + red wash 0.15 + hostile wave materialize; festival = square fire cluster + building-rim warm points + stars ×20 + NPC crowd loops; disaster = smoke plumes ×3 stride up + mist ×3 + ash fall. Justification: minute-scale phases exceed the 60s TTL cap and the domain×tone→template table is itself authored.",
+  "FOLIAGE_PUSH shader-side warp (MV#39) — ShaderLib.Wind extension with player_pos/push_radius uniforms, bend = normalize(world.xz−player.xz)·smoothstep(0.9,0,d)·VERTEX.y, smoothed 0.6s ease-back, + leaf flick on sprint contact. Justification: the one deform that must live outside the Assembly (world-space direction in vertex shader; MultiMesh has no per-instance query) — an open fork in §16.7 by design.",
+  "Infrastructure singletons, not visuals (AM#37 and its dependents): WorldAtmosphere hub (single owner of Environment/sky/global uniforms with compositing order), WeatherField (closed-form noise), AmbientClock (saved worldTime + global uniform + Hash2D phase; the degradation ladder's freeze step holds it). Justification: hand-written once; every ambient template reads them; classified CUSTOM only because they are code, not derivable rows.",
+  "Bounded authored ASSET/ROW floor (the R1 'bodies stay sprite-based' consequence — authored ONCE as data, never per instance): badge/glyph atlas (!, ↓, ?, z, sweat, loot, parchment, broken-heart, chevrons, padlock, feather, lock, coin/anvil/book/eye, status icons via GlyphRule), ITEM_MODEL macros (~14 weapon/tool + shield + devices, bow string + shield rigs), SILHOUETTE macros (~15 subtypes), PrimComposer recipes (~18 over ≤8 new prims), NPC role sprites (5) + accessories (4) + guard_hostile frame, per-icon eye offset in IconCache, emote glyph rows (11), ENCHANT(17)/MATERIAL(~12)/DISCIPLINE(5) glyph tables, station-type→theme map, creature-material splatter rows (7), creature category rows (9), tone→wash and nation→colour tables. Justification: silhouettes and glyphs are the shape channel the grammar cannot derive (§13 fork 1); each is a row that every template dereferences, so the per-instance count stays zero.",
+  "Biome ambient extended row table (MV#38; reclassified to T38 rows = TEMPLATE_MODIFIED after consolidation, listed here for honesty): crystal_cavern violet motes, cursed_marsh sinking spores, barren_waste dust sheets + dust devil (needs ~twist on a moving pivot + REPEAT 20s), altitude snow, quarry grit, ruins pollen/leaves, deep_cave drips, dawn/dusk sun-shaft quads. Justification: rows are designer-authored per biome, but the mechanism (T38 AirEmitter + Fade) already ships; only the dust devil is a genuine one-off (moving persistent assembly)."
+ ],
+ "coverageStats": "Method tally from the per-domain bullet tags (counted bullet-by-bullet, not from the domains' self-reported summaries): Crafting minigames 40 needs = 8 DET / 29 TM / 3 CUSTOM · Player weapons & swings 41 = 4 / 37 / 0 · Skills & projectiles 40 = 11 / 29 / 0 (the domain summary claims 13 DET; its own bullets tag 11 — Geo.* 6 + Sweep.* 3 + Telegraph + AxisFold) · Enemies & bosses 42 = 16 / 25 / 1 · Status effects & auras 45 = 10 / 35 / 0 · Movement, gathering & world 40 = 4 / 34 / 2 · UI/HUD 43 = 5 / 37 / 1 · Ambient/weather 37 = 6 / 30 / 1 · Items/equipment/inventory 38 = 15 / 22 / 1 · Entities/NPCs/living world 42 = 13 / 28 / 1. TOTAL 408 needs = 92 DETERMINISTIC_FROM_TAGS (22.5%) / 306 TEMPLATE_MODIFIED (75.0%) / 10 CUSTOM (2.5%). After consolidation: MV#38 (biome ambient rows) reclassifies to T38 rows (TM) and CR#26/34/40 collapse into one CHROME entry, giving 92 DET / 307 TM / 9 CUSTOM needs (2.2%), with 7 distinct custom visual one-offs + 1 infrastructure item + 1 authored asset/row floor. Dedupe: the ten domains proposed ~215 per-domain template names (36 + 30 + 25 + 26 + 31 + 38 + 23 + 24 + 34 + 37, ignoring compiler-rule and rule-table entries); they merge into 47 library templates across 12 families (Strike 2, Contact 3, Body 4, Flow 4, Ring 3, Aura 3, Signal 5, Gauge 3, Ceremony 3, Screen 4, Slot 1, Crafting 1, Structure 3, World 8), plus 15 derivation rule families and 9 custom entries. Largest merges: STRIKE (T01) absorbs 27 domain names (SWEPT_ARC, THRUST_BEAM, WEDGE_PUSH, BLADE_TRAIL, COMMIT_PREVIEW, GUARD_FAN, AIM_LINE, DEBUG_WIRE, Sweep.arc/line/spin, Telegraph, STRIKE[arc|disc|lane|wedge|chain], T-GroundScaffold, T-BodyDrive, strike, cast, SwingArc, Geo.cone/beam/chain/pierce/splash…); FLOAT_LABEL (T18) absorbs 9 (FloatText/Floater/FLOAT_TEXT/T-FloatLabel/label/Popup/prompt/kill marker/xp tick); GROUND_RING (T11) absorbs 12 (RingPulse, RING_WAVE, RING_PULSE, WashRing, SurfaceRing, GroundPulse, telegraph, crossing ring, RingFlash, GroundRing, water rings, call-for-help); STATUS_DECOR (T15) absorbs 14 (AuraShell, AuraPlume, FootMist, DripTrail, Encase, Halo, TickPulse, STATUS_DECOR, T-StatusShell, status-tell, state (17 alchemy signatures), RestoreMotes, ShellFlash, StatusAura). Every one of the 399 non-custom needs maps to ≥1 template above (each template's coversNeeds lists domain#index); 61 needs are compositions of 2+ templates. Deterministic share is honest only once R2 (Theme Dictionary Visual cell), R6 (status rows) and R10 (category rows) exist as data — today all 92 DET needs degrade to first-tag-wins over a 9-entry C# literal.",
+ "improvementsRanked": [
+  "1. Sequencer engine (backlog [8]) — ~330 of 408 needs use at least one of: phases telegraph/contact/impact/decay driven by a clock OR a sim scalar (windup01, p_a, approach, flip, remaining01, flight_progress), REPEAT (event-keyed justTicked/beat-clock, hash-jittered period, live-recomputed period), cross-fade (never cut), hold with owner-lifetime + hard TTL + a 'while state holds' exemption, hold-until-condition, reverse playback (collapse/teleport-in), DECAY branch on interrupt/miss/removal cause, gameplay callbacks bound to a phase (contact frame fires TakeDamage), coalescing windows (250ms hit-stack, 0.5s DoT, 1s regen), debounce, shared assembly clock across bound elements, :freeze, and the ONE sanctioned visual-clock remap (STING). Today every envelope is a hand-rolled Tween/_Process phase across SkillVfx/FxManager/CombatWorld/CraftFx/five minigames.",
+  "2. Live-state channel + typed event contract (R4/F4 generalised) — ~300 needs, ~140 hard-blocked: replace ISet<string> VisualEffects (StatusEffects.cs:46, EnemyRuntime.cs:709) with StatusVisualState{stacks, maxStacks, remaining01, justTicked, nextTick01, fill01, sourceKind}; status lifecycle events WITH CAUSE (Applied(source, contact), Removed(expiry|exclusion(byId)|cleanse|death|break), StackAdded, Refreshed, Immune, Resisted); attack live-state struct (phase, progress, windup01, combo count/timer/window, hand, facing, hits-so-far, is_vulnerable, interrupt reason); HitEvent with hit_position + normal + tangent + outcome (crit/execute/blocked/miss/immune/resist) + damage kind + absorbed + tags (EnemyRuntime drops tags today); proc events (lifesteal/chain/knockback/thorns/reflect/teleport(from,to)/summon/special-ability-used); AI state / attack phase / boss threshold / quest-state / call-for-help / zone-crossing / cooldown-0 / band-index / streak-lost / FailCraft(cause) / SetQuality band edge / SpawnReason transitions; HUD events (DamageTaken, Healed, XpGained, Leveled, TitleEarned, SkillLearned, QuestTransition, Kill{attribution, tier, boss}, ManaSpent, SaveResult); item events (DurabilityChanged, ItemAdded{slot, source}, EndDrag outcome, Equip reason codes); minigame scalars (intensity, streak, Reson, purity) on a scalar bus; Python→Godot bridges (NPC emotion, affinity, WES reload purpose+headline, danger/pressure, dungeon run state). Without it every need degrades to today's disconnected tweens.",
+  "3. Per-surface binders + anchor publication (R3) — ~280 needs: (a) 3D entity binder parenting HOLD assemblies to moving Node3Ds with a per-frame derived field + LIVE-PATH anchor kind (velocity/history providers, @follow with forward-from-velocity, two LIVE endpoints for tethers) + sockets (FEET/ROOT, CENTER, CHEST, APEX, HAND, WAIST, hip RIM, SHELL bands, TOOL_TIP, MUZZLE) synthesised from visual_size for PNG bodies; (b) 2D CanvasItem binder for VisualSpec (SlotDecorLayer over 96 slots, minigame surface, HUD) with a HUD anchor registry (SCREEN.*, HUD.HP/MP/XP.TIP, HOTBAR[i], INV.CORNER, Control RIM/DIAG, CURSOR) and a WorldAnchorProjector (depth cull, HUD exclusion rects); (c) GroundBinder (terrain-conforming decals/discs sampling TerrainHeightField.H per vertex — every telegraph/zone/ring floats on slopes today); (d) ScreenBinder (VfxBudget.Scope.Screen has no consumer); (e) world-space persistent assembly host with chunk lifetime, hashed placement cache and velocity (World scope). Publish PATH/POINT providers from existing geometry (rail rect, sigil nodes, board cells, marble rim, icon/control rects, road/river polylines, village walls/gate/corners, grotto mouth, station APEX/TOP, ResourceArt ROOT/SPINE/canopy/lumps, HitboxSystem sweep as ARC-EDGE).",
+  "4. Swept hitbox + FootprintFor compiler + BodyDrive (the designer's ask #3, 'attack == animation') — ~48 needs across 6 domains but the keystone that makes STRIKE (T01) deterministic: HitboxSystem (Python + C#) gains shape 'swept' that samples the assembly's derived ARC-EDGE/SPINE by progress and tests the swept UNION [p(t−dt), p(t)] every frame as a continuous sweep (a 120 ms dagger arc is ~7 frames); contact-frame circle spawn for slams (TIP crosses terrain); owner-following/translating hitboxes for dash/charge/leap (WorldX/Y fixed at spawn, HitboxSystem.cs:54); chain targets pre-resolved at windup start; hitbox origin re-evaluated at the entity's live position; ONE FootprintFor(HitboxDef|ProjectileDef|ability params) consumed by telegraph, ribbon, debug wire AND the sim spawn (kills the _attack_arc_degrees mirror drift); CombatWorld drives hitbox and visual from one clock (today: static sector at ACTIVE start, CombatWorld.cs:1277-1289, plus an unrelated 0.14s Wedge; LungeEnemy fixed 0.55u/0.08/0.18 tween → f(p_a)); projectiles = the same template with a moving point; melee = a short-range fast projectile. Core contract change with tests + goldens; data hygiene: delete weapon_visuals.arc, spear/unarmed jab → shape line, add a 'slam' profile.",
+  "5. Theme Dictionary Visual cell + one colour source (R2/R6/R10/R15 as JSON) — ~230 needs; all 92 DET needs are only deterministic once this exists: per-element rows {hue, glyph, sibling decorator, motion direction, archetype, ttl, impact_decor, lane_decor, zone_decor, trail, decay}; 14+ status rows incl. the missing tag-definition rows (vulnerable, poison status, phase, confuse, silence, enrage, random) with family/intensityExponent/expiry cells; 9 creature category rows; 7 creature-material splatter rows; discipline→element/accent/focal; effect.type/skill.category/rarity/tier/level/class axis tables; TierMetal palette; semantic/outcome/danger/quest/AI-state/emotion/tone/nation rows; modulator presets (critical, execute, precision, crushing, cleaving, combo, tier, charge) and the grade→axis, event→shake, (milestone, band)→phrase, band→ceremony ladder tables; glyph tables (ENCHANT 17 / MATERIAL 12 / DISCIPLINE 5) as visual-glyphs.json with the fixed 2D→3D rebind map. Unify the divergent hue literals (visual-config typeColors, SkillVfx.cs:16-24, StateHsv, CraftStyle, MinigameTagEffects.FamCol 6 families, Smithing ThemeColor, UiTheme.Rarity/TierColor, CraftFx.QualityBands, rendering/visual_colors.py); add the missing hues (void/water/earth/air/chaos/lightning-as-element/holy/blood/rope/amber/heat/haste/life/light/dark/spectral/energy/temporal/quantum/radiant/living); ship winning_hue argmax + complement(hue) in both languages; route DeMuddy through it.",
+  "6. VisualSpec generator/selector/op completion — ~200 needs: generators chain (LIVE endpoints), wedge macro (+ fan SURFACE), rect/rrect (arc-length RIM, CORNER[i], SIDE), group (OUTER RIM, LINK across INDEPENDENT instances, entity sets), explode (radial streak fan publishing TIP+SPINE per line), text/icon/mesh/token/meter/label node kinds publishing ORIGIN/TIP/BASELINE/width, render=none carrier, solid box/prism/disc for ITEM_MODEL, filled disc/fan/rect with radial α gradient + glow pad; selectors NODE[i], LINK, ROOT, CELL[k], RIM[a→b]/RIM[120°@top], ARC-EDGE[first|last|leading|a..b] (reveal masks, truncation at θ_block), APEX on closed shapes, event-appended CONTACT/NODE points via Derive(Assembly, Events); axes alpha + duration; echo α-step, brighten step, per-copy hueShift/angular velocity/$i expressions and conditionals, arbitrary rotation axis, τ as f(distance) $d, seeded offset patterns, instance-basis stride, echo-of-echo index vectors, temporal echo re-sampled per frame, echo of external MeshInstances/sprite bodies, assembly-scoped ~~tilt; ops ~sweep/~reveal (partial draw by progress), ~ramp with sign/reverse, ~roll (hinge pivot on external nodes), ~seam, signed ~flow (drift OVER/ALONG with direction), ~ground() terrain projection, inward-drift 'pull' on ALONG binds, ALONG linear travel/scroll (only orbit loops today), ALONG spacing by distance, orbiting BEAMS, Dome warp + SHELL, 2D Wave/Bow/Roll warps, plane-snap and yaw-orient bind options, Look bind mode per decorator (DrawLook accepts an AnchorField).",
+  "7. Pooled 3D decorator vocabulary + kinematic points + surface samplers — ~180 needs: port Flame/Molten/Crystals/Vines(up/down, grow)/Rot/Spore/Swirl/RippleOut/CoreGlow/Plume/Mist/Dust/Sediment/Scorch/Crack/Wisp/Streak/Wake/Stars/RingPulse as MultiMesh-pooled 3D siblings (CanvasItem-only today); kinematic point kind (initial velocity, gravity, drag, turbulence, ttl, normal bias, golden+Hash01 jitter, ground/water contact callback, soft-alpha sprite variant, glyph variants ember/crystal/mote/smoke/spark/dust/bubble/plate/streak/star/leaf, icon-textured points); OVER-surface Poisson sampler with Contains predicates for disc/fan/rect/dome/SHELL/ICON_MASK (alpha Contains + EDGE marching squares + AXIS PCA, cached per texture) and band selectors + radial offset; sprite EDGE/WEAPON-RIM contour; two-tone core/rim material; Ribbon curve kind + TubeMesh UVs + scrolling-alpha transparent material (aurora, waterfall, banners, visible twist).",
+  "8. VfxBudget completion (R13) — ~150 persistent/stacked needs: add Scope.World, wire CraftFx/minigame spawners under Scope.Crafting (deferred [0]) and every 2D spawner under Scope.Screen; spec-tree pricing + whole-or-nothing reservation; a held ('while state holds') reservation class exempt from the 60s hard TTL (idle glow, aim line, guard fan, auras, station idle, device idle, 'until looted'); symmetric degradation ladder replacing append-time truncation (freeze step holds the AmbientClock); per-anchor Σα≤1 ledger + z-order + SlotRule (APEX/CENTER are the most contested anchors: stun orbit, badges, loot beacon, wisps, nameplate, numbers); Screen ceilings 40/60 shared by ceremony + fireworks; per-slot animated allowance and static-frame caching of slot decorators to textures (SubViewport) so 96 slots ≠ 96 live assemblies; JND gate; priority policy encoded in vfx-limits.json (STRIKE roots never drop; spawn telegraphs EnemyTell).",
+  "9. Body/material modulator path — ~120 needs: Tint compose ledger (flash white, hue lean, desaturate, alpha, rim/emission, Σα≤1) for enemy, player, NPC and item materials replacing the boolean FlashUntil swap (CombatWorld.cs:271,1315,1417) and the boot-time saturation set; BodyClock (playback rate/pose hold — requires EnemyRuntime.HasSpeed so slow/haste change enemy speed and produce a ratio); bounded body-op set on sprite roots outside the operator layer (directional squash/stretch, rotational spring, roll/hinge, time-freeze, nod, alpha); Transparency enabled on BillboardCube side mats; a visual root split from the sim node (REACTION_NUDGE); instance uniforms or per-node clones on shared LeafMat/TrunkMat/RockColor/EnvironmentArt/crystal materials (fade one tree, phase one crystal, snow-cap one region); MaterialMod op (envelope-driven emission/wind_strength/albedo changes on external materials); ShaderLib Fresnel/haze/depth-test-off outline/refraction (hint_screen_texture) and a sprite frame-index flicker + aspect-stretch uniform.",
+  "10. Render-path primitives the vocabulary lacks — ~110 needs: filled ground disc/fan/rect with radial α + glow pad (the telegraph and splash READ is the fill; SkillVfx.Circle is a torus), Godot Decal pool with cap/recycle (footprints, cracks, scorch, splats, ooze, valley fog), 3D bar/arc gauge on a billboard surface with depth test (nameplates are Label3D), Sprite3D icon billboard (FloatText is text-only), CanvasItem PunchScale/Control effects (FxManager.PunchScale is Node3D-only), 3D camera-shake node whose offset never disturbs the mouse aim ray, screenwash fullscreen mask/shader overlay (no screen-space shader exists), OmniLight pool nearest-16 + light-emitting decorator with 1/f flicker, moon DirectionalLight + star dome + ShaderMaterial sky, hatch overlay, filled polygon from a closed scaffold, x-ray no-depth material, wire render mode for TubeMesh, glyph row/underline/speech-bubble/toast-queue/typewriter/radial-wipe primitives, CpuParticles2D amount/speed hot-modulation, a per-icon overlay pass in inventory/palette renderers.",
+  "11. Gameplay prerequisites that gate visuals (flag, do not build under the visual programme) — ~95 needs blocked upstream of the grammar: armed/per-hand/offHand dispatch (only _unarmed dispatches), projectile runtime + renderer in Godot (Core ProjectileSystem never instantiated), dodge/dash/i-frames (PlayerActionSystem unported), shield block/parry/counter, hold-charge, summon executor, teleport 'forward', damage_on_contact, devices (turrets/traps/bombs/EMP/beacon/net launcher — fix the speed_reduction→slow_percent 80%→50% bug), player status manager (HasStatusManager => false), consumables + buff timers + oil state, death/respawn/death chest/KEEP_INVENTORY, dungeons/waypoints/loot chests/world item drops/LootChest on the Godot side, repair UI + durability_regeneration tick, total-weight port, item encyclopedia registry, sickle/fishing-rod paper-doll slots, side-effect-free CanPlace/CanEquip, NPC schedule/sleep states, FishingMinigame stage/tension events, per-frame hover pick, WorldSystemService (C# sidecar bridge) for WES arrival cues.",
+  "12. WorldAtmosphere hub + WeatherField + AmbientClock + global shader uniforms + world-data anchors — ~40 needs (the whole ambient domain): a single owner of Environment/sky/uniforms with an explicit compositing order (base keys × zone × weather × state — DayNightCycle writes Environment directly today and AmbientLife bakes tints at construction); WeatherField and snow accumulation closed-form in a SAVED worldTime (Time.GetTicksMsec is wall-clock; Fraction wraps with no day count); RenderingServer global parameters wind_dir/wind_strength/gust/world_clock/player_pos/snow_amount/cloud_shadow/cloud/caustic (zero exist); shader extensions per T44; world-data anchor kinds (OVER GroundDisc conforming to H, WaterPlane/ShoreBand, CREST maxima, road/river PATH by arc length, SurfaceAt(x,z) band classifier extracted from BuildTerrain, local-relief sampler, quarry/grotto accessors); CHUNK_ENTERED / AREA_DISCOVERED / WaterLevel-crossing / footstep-cadence / attack-start events; province climate:* tags loaded into GeoModels.",
+  "13. Lints and data hygiene that make 'deterministic' provable — ~60 needs' correctness: bind-to-unpublished-anchor and hue-row-missing are build-time errors; monotonicity lint on ramp modulators; a rule-coverage test that compiles every skill in skills-skills-1.JSON, every AttackDefinition, every hostiles-1.JSON attack and every item through Geo.*/Sweep.*/Telegraph/AxisFold/StatusRow and asserts zero CUSTOM fallbacks; fix tag-definition ↔ code param drift (burn damage_per_tick→burn_damage_per_second, chill slow_amount→slow_percent, haste speed_increase→haste_speed_bonus, empower damage_increase→empower_damage_bonus, weaken stat_reduction→weaken_percent, stun stacking diminishing→refresh, conflicts_with missing stun/freeze); resolve the tier-hue conflict (need tables vs visual-config.tierColors); 'cursed' is not a chunk-template tag (key rules on chunkType or the designer adds the tag — content JSON is their call); a materialFamily tag and a Subtype field on EquipmentItem; hud-vfx-config.json + vfx-tables.json so no timing/threshold/table literal lives in code; expose VfxBudget ceilings and a debug-toggle readback.",
+  "14. Authored-once asset/row floor (customList item 8) — ~50 needs: badge/glyph atlas, ITEM_MODEL and SILHOUETTE macro libraries, PrimComposer prim set (≤8), NPC role sprites + accessories + guard_hostile frame, per-icon eye offsets, emote rows, station-type→theme map, MinigameBeats class table across the six minigames, FocalAnchor + PRIMARY_PATH per discipline. Small, bounded, and the only hand art the grammar cannot derive (R1 sprite floor).",
+  "15. Refactor proofs that convert existing custom code into template instances with zero visual regression — ~30 needs: CraftResultOverlay hand-tuned constants (:120-132, :165-171) → T27 CEREMONY spec (then serves equip-landing, discovery, level-up, class select); the six minigames' duplicated judgment/heat/shake literals → T25/T24/T30 tables; three separate Label3D nameplate builders (CombatWorld.cs:318,321,582) → T21; FxManager.FloatText Label3D+tween → T18 with stacking/aggregation; SkillVfx.Circle/Beam/Wedge/Burst legacy calls → T01/T11/T03 under the Sequencer; MinigameOverlay.Shake/FlashQuality/FailCraft → T30/T23/T16 with typed arguments; VfxLab Assembler/Scaffold/TubeMesh promoted from scripts/tools/ into the game path (the whole library is unreachable while the engine lives only in the Lab)."
+ ]
+}

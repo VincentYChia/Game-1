@@ -21,7 +21,23 @@ public sealed class PythonRandom
 
     public PythonRandom(long seed) : this(new BigInteger(seed)) { }
 
-    public PythonRandom(BigInteger seed)
+    public PythonRandom(BigInteger seed) => Reseed(seed);
+
+    /// <summary>
+    /// CPython random.seed(n) on THIS instance: the state afterwards is bit-identical to
+    /// <c>new PythonRandom(n)</c>'s, so the next draw is the stream's first.
+    ///
+    /// In place, because streams are captured by reference. The combat parity trace (build spec §9.4,
+    /// D42) restarts streams that other objects took at construction - TagAttackOrchestrator keeps
+    /// its crit stream and a bound NextDouble of its effect stream, and every EnemyRuntime is handed
+    /// the shared AI stream - so a fresh object would leave them drawing from the old state. It is the
+    /// constructor's own path rather than a copy of it: two seedings that could drift apart are
+    /// exactly how "reseeded" silently stops meaning "same as new".
+    ///
+    /// Every word of state is rewritten: InitGenrand overwrites all 624 words of _mt and leaves _mti
+    /// at N, so nothing from the draws before the reseed survives it.
+    /// </summary>
+    public void Reseed(BigInteger seed)
     {
         if (seed < 0) seed = -seed;  // CPython random_seed: PyNumber_Absolute
         var key = new List<uint>();

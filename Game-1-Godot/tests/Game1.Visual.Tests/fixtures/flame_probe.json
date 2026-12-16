@@ -1,0 +1,22 @@
+{
+  "species": {
+    "flame_probe": {
+      "plan": "biped", "stance": "heavy", "units": "H", "fit": 0.85,
+      "idle": "CorePulse", "death": "Crumble", "rim": 0.30, "bodySwatch": "stone",
+      "gait": { "kind": "none" },
+      "review": { "features": ["pink flame aura rising behind a stone core"], "camera": { "az": 30, "pitch": -6, "fov": 38 } },
+      "palette": {
+        "stone": { "hex": "#6E5E62", "mat": "matte" },
+        "aura":  { "hex": "#F883B5", "mat": "flame", "emit": 0.9 } },
+      "bones": [ { "id": "spine", "role": "Spine", "ctrl": [[0,0.40,0],[0,0.52,0],[0,0.68,0]], "joints": [0,1] } ],
+      "parts": [
+        { "id": "core", "kind": "blob", "center": [0,0.55,0], "radii": [0.25,0.30,0.25], "rides": "spine.1", "swatch": "stone" },
+        { "gen": "clump", "id": "aura", "count": 7, "anchor": [[-0.16,0.50,0]], "lateral": 0.36, "fanZ": 1.1, "dir": [-0.15,1,0],
+          "len": 0.72, "falloff": 0.35, "radius": 0.09, "flat": 0.15, "sag": -0.1, "ref": [0,0,1], "rides": "spine.1",
+          "swatch": "aura", "sway": 0.5, "lod2": true } ],
+      "sockets": {
+        "MAW":  { "joint": "spine.1", "at": [0.25,0.55,0] },
+        "CORE": { "joint": "spine.1", "at": [0.12,0.55,0] },
+        "BASE": { "joint": "root", "at": [0,0,0] } } }
+  }
+}

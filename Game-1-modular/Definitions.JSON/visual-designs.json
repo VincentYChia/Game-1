@@ -1,0 +1,899 @@
+{
+  "metadata": {
+    "version": "1.1",
+    "created": "2026-10-31",
+    "purpose": "SYSTEM CONFIGURATION, not game content. The design registry of the visual asset system (Game-1-Godot/docs/VISUAL_ASSET_SYSTEM.md 3.3, 4.9; FOLD_IN 3.2): the closed purpose vocabulary with each purpose's interface parameters, the closed host vocabulary every root publishes, and the shared design families (owner: shared) with each purpose's fallback family. Domain families live beside their owners (creature-bodies.json designs, humanoid-kit.json designs, gear-details*.json, gear-layers.json, weapon-parts-*.json) and are handed to the catalog by their loaders. Read by Game1.Core.Looks.Modifiers.ModifierCatalog only.",
+    "why": "Share by purpose and design, never by name (VAS R4). A row aimed at a purpose reaches every family of that purpose through its interface parameters, so 'tier sharpens every horn' is written once and reaches a family nobody has made yet; a family that leaves an interface parameter unmapped is refused alone. Host words let a family that arrives by modifier land on bodies, armor and held items alike (VAS 2.4, 4.4).",
+    "values": "Names are fixed by VS1 and VS1b; the shared families' and the surface's numbers are tuned in VS5 and VS6w (FOLD_IN 3.2). Interfaces hold only parameters every family of the purpose must have; adding an interface parameter is a data change that every family of the purpose must then map.",
+    "surface": "The SURFACE parameters (VS1b; the thin-and-finished method, PROPOSAL 3.5 and 4.6): finish, film, glimmer, wear, variation and the ply step, declared ONCE here and carried by every component that has a swatch, in every domain, so a tier, element, material or role row reaches every item, including one nobody has made yet. No family, purpose interface, template handle or domain registry may redeclare one (one declaration, one base, VAS 4.3). Ratio parameters are relative: 1 is the material's or finish row's own value, which stays in material-palette.json, so the stack never holds a second copy of a material number (R14). variation is split: variation.amount is finish (tier, material and role scale it; its range starts above 0, so it is never zero, A3), variation.phase is jitter (the seed alone moves it, VS1 KindRules).",
+    "colourRoles": "The shared colour-role vocabulary (PROPOSAL 3.4 item 2): the roles a colourway maps to a swatch, a ramp and a finish. A row reaches one with the swatch selector (VAS 4.4), beside each domain's own swatch roles. The item roles glass, liquid, gem, emitter, stone and plaque (P0-3) serve the items beyond armor and the held kinds: vessels, placed fixtures, set stones, lamps and badges. The held surface roles (body, trim, grip, haft, leather) re-host onto these when VS3h moves them to data.",
+    "armor": "The armor purposes (VS1b; PROPOSAL 3.2 step 3, 4.6): one purpose per job, each a design family of one of the four shared primitives (offset surface: suit as paint, offset-plate, cop, head-shell; element field: lames, splints, cascade, tiles; ribbon: band, strap, drape; paint: suit, plaque) or a connector (FIN-3). Their interfaces hold the numbers every family of the purpose must have, with the kinds of PROPOSAL 4.6's table: layer steps, crown, standoff, flare and hang length are bulk (weight, species, build and the one armor-domain row move them, tier never); the cut-line rung and the bevel are shape (tier sharpens and elaborates them, grade and role never); the element count is structure (a tier rung adds one only on a rung component inside the template's envelope). The held purposes guard, end-cap and blade gain the bevel, taper and terminal of FIN-H the same way. The families themselves are the domains' (gear-layers.json, weapon-parts-*.json), registered by VS3a and VS3h.",
+    "domains": "The entity domains (P0-3; VAS 4.2 scope 2): `words` declares every domain an entity can be of, each with its definition, and `groups` names sets of them a row or a ban may name at once. `item` is armor, held, placed, vessel and stock, so the first rows and the item bans reach a placed station, a flask or a loose ingot the day its domain wires, with no edit to any row. A group is expanded at load into its members, so a row on `item` is exactly the row listing them. A domain or group a row or ban names that is not declared here is a load error of that row or ban, never a row that silently binds nothing (R9). A new kind of item is one word here and, if it is an item, one word in the group."
+  },
+  "hosts": {
+    "tip": "the free end of a part: a horn, crest blade, strand, claw, blade point or tail",
+    "base": "where a part meets its host: the root ring of a horn, the foot of a crest",
+    "rim": "a closed outline edge: a shield rim, a pauldron or bracer border, a shell lip",
+    "edge": "an open working edge: a blade's cutting edge, a wing or membrane trailing edge",
+    "dorsal": "the top line of a body along its spine: a creature's back, a wing's leading spar",
+    "ventral": "the underside line of a body: belly, chest keel, the underside of a tail",
+    "crown": "the top of a head or helm",
+    "brow": "the band above the eyes on a head, or a helm's visor line",
+    "collar": "the neck edge: a cuirass or tunic collar, a creature's ruff line",
+    "shoulder": "the shoulder cap of a body or of its armor stratum",
+    "flank": "the side of a body's torso between shoulder and hip",
+    "cuff": "the open end of a sleeve, gauntlet or boot",
+    "hem": "the lower edge of a skirt, tabard, robe or mail coat",
+    "guard": "a held item's guard slot between grip and business end",
+    "grip": "a held item's handle span",
+    "pommel": "the end cap of a held item's grip, or the butt of a haft",
+    "face": "the striking face of a hammer or the front face of a shield",
+    "finger": "a finger's ring line: the distal cap of a hand, where a ring sits",
+    "encloses": "a derived host, written { \"encloses\": <group> }: an asset whose coverage holds more than 180 degrees round some station of a non-blob body part, with that part's group (limb for an arm or a leg, torso for the spine, else the part's role word); a cap over a joint's ball and a lame stack hung from another asset enclose nothing",
+    "_roots": {
+      "_why": "VAS 2.4 item 2 (fold-in VS2, PLAN F2): each root maps every host word to its own roles or regions, so a family that names a host word lands on any body that has it and a body without it prints 'no host'. body: every body plan, by bone ROLE (a loft band { role, s, face, half } or a blob cap { role, cap, lift, half }); u runs along a band or out from a cap's axis, v round it, both fractions, so one rule means the same place on every body. person: the people root, by its coverage REGIONS (gear-layers.json regions), and the body rules for every word it does not name (a Versyn's tail tip, every people's finger). A word a root does not map is 'no host' on that root: a people body has no guard, a beetle no finger.",
+      "body": {
+        "crown": [ { "role": "head", "cap": "up", "half": 35 }, { "role": "head", "s": [0.75, 1.0], "face": "up", "half": 50 } ],
+        "brow": [ { "role": "head", "cap": "front", "lift": 25, "half": 25 } ],
+        "collar": [ { "role": "neck", "s": [0.0, 0.2], "face": "all" } ],
+        "shoulder": [ { "role": "arm", "s": [0.0, 0.15], "face": "up", "half": 70 }, { "role": "legFore", "s": [0.0, 0.15], "face": "up", "half": 70 } ],
+        "flank": [ { "role": "spine", "s": [0.25, 0.75], "face": "right", "half": 30 }, { "role": "spine", "s": [0.25, 0.75], "face": "left", "half": 30 } ],
+        "dorsal": [ { "role": "spine", "s": [0.0, 1.0], "face": "up", "half": 40 }, { "role": "tail", "s": [0.0, 1.0], "face": "up", "half": 40 } ],
+        "ventral": [ { "role": "spine", "s": [0.0, 1.0], "face": "down", "half": 40 } ],
+        "cuff": [ { "role": "arm", "s": [0.85, 1.0], "face": "all" } ],
+        "hem": [ { "role": "spine", "s": [0.0, 0.1], "face": "all" } ],
+        "tip": [ { "role": "tail", "s": [0.9, 1.0], "face": "all" }, { "role": "antenna", "s": [0.9, 1.0], "face": "all" }, { "role": "stinger", "s": [0.9, 1.0], "face": "all" },
+                 { "role": "tendril", "s": [0.9, 1.0], "face": "all" }, { "role": "tentacle", "s": [0.9, 1.0], "face": "all" }, { "role": "mandible", "s": [0.9, 1.0], "face": "all" } ],
+        "base": [ { "role": "tail", "s": [0.0, 0.1], "face": "all" }, { "role": "antenna", "s": [0.0, 0.1], "face": "all" }, { "role": "stinger", "s": [0.0, 0.1], "face": "all" },
+                  { "role": "tendril", "s": [0.0, 0.1], "face": "all" }, { "role": "tentacle", "s": [0.0, 0.1], "face": "all" }, { "role": "mandible", "s": [0.0, 0.1], "face": "all" } ],
+        "finger": [ { "role": "arm", "cap": "distal", "half": 40 } ]
+      },
+      "person": {
+        "extends": "body",
+        "crown": [ { "region": "crown" } ],
+        "brow": [ { "region": "brow" } ],
+        "collar": [ { "region": "gorget" } ],
+        "shoulder": [ { "region": "shoulderCap.X" } ],
+        "flank": [ { "region": "flank.X" } ],
+        "cuff": [ { "region": "wrist.X" } ],
+        "hem": [ { "region": "hips" } ],
+        "dorsal": [ { "region": "back.upper" }, { "region": "back.lower" } ],
+        "ventral": [ { "region": "chest" }, { "region": "belly" } ]
+      }
+    }
+  },
+  "domains": {
+    "words": {
+      "creature": "a creature body: an enemy, a beast, a summoned thing",
+      "person": "a people body: the player, a villager, an NPC, without the gear they wear or hold",
+      "armor": "worn gear: an outfit and its armor pieces on a body",
+      "held": "a held item: a weapon, a tool, a shield, a fishing rod",
+      "placed": "a placed fixture: a crafting station, a turret, a chest, a device set in the world",
+      "vessel": "a vessel: a potion, a flask, a vial; glass round a liquid",
+      "stock": "an inventory good drawn as itself: a material, an ingot, a plank, a loose gem",
+      "effect": "an effect: a projectile, an aura, an impact; it reads the effect element set, damage rows included"
+    },
+    "groups": {
+      "item": [
+        "armor",
+        "held",
+        "placed",
+        "vessel",
+        "stock"
+      ]
+    }
+  },
+  "colourRoles": {
+    "base": "the base suit: the zero-thickness cloth under every layer, shown in every gap (near-black on the samurai)",
+    "field": "the main armored or working surface: the torso plate, a blade's body; it takes the item's material by default",
+    "second": "the secondary plates: shoulder pads, shin guards, a held item's second metal",
+    "cord": "lacing, cord rows and bindings: the lacing band, a grip's binding",
+    "accentMetal": "fittings in a contrasting metal: rivets, hinge pins, the gold plate, a guard and pommel",
+    "trim": "edge trim and patterned borders",
+    "tie": "piping and ties",
+    "brocade.ground": "the brocade's woven ground",
+    "brocade.figure": "the brocade's figure: the flowers or motif drawn on the ground",
+    "mail.ground": "what shows through mail's openings: usually the base suit",
+    "mail.rings": "mail's rings",
+    "glass": "glass: a vessel's body, a lamp's pane, a lens; it reads by its rim and what shows through, never by bulk",
+    "liquid": "a vessel's contents: a potion, an oil, an ink; its colour is the content's",
+    "gem": "set stones: a socketed gem, a pommel stone, a ring's setting",
+    "emitter": "the part that glows: a lamp's flame, a rune's light, a crystal's core; it carries the emission",
+    "stone": "worked stone: a station's base, a whetstone, a mortar",
+    "plaque": "a mounted plate that carries a mark: a crest plate, a nameplate, a station's badge"
+  },
+  "surface": {
+    "finish.roughness": {
+      "base": 1.0,
+      "range": [
+        0.05,
+        3.0
+      ],
+      "soft": [
+        0.15,
+        1.5
+      ],
+      "unit": "ratio",
+      "kind": "finish",
+      "meaning": "the role's roughness as a multiple of its material and finish row's own (1); tier polishes it (PROPOSAL 3.5)"
+    },
+    "finish.clearcoat": {
+      "base": 1.0,
+      "range": [
+        0.0,
+        3.0
+      ],
+      "unit": "ratio",
+      "kind": "finish",
+      "meaning": "the clearcoat of the role's finish row (lacquer) as a multiple of its own (1); lacquer has it at any tier (PROPOSAL 4.5)"
+    },
+    "finish.f0Lean": {
+      "base": 0.0,
+      "range": [
+        0.0,
+        1.0
+      ],
+      "unit": "ratio",
+      "kind": "finish",
+      "meaning": "how far the metal's reflectance (F0) leans toward the role's film tint; 0 is the material's physical F0 (A2: F0 tint)"
+    },
+    "film.tint": {
+      "base": 210.0,
+      "unit": "degrees",
+      "kind": "colour",
+      "circular": true,
+      "meaning": "the hue of the role's thin film (a temper film, a lacquer glaze, an element's sheen); 210 is a steel temper blue, the owner's T4 longsword"
+    },
+    "film.strength": {
+      "base": 0.0,
+      "range": [
+        0.0,
+        1.0
+      ],
+      "unit": "ratio",
+      "kind": "colour",
+      "meaning": "how strongly the film tints the role: 0 is no film"
+    },
+    "film.iridescence": {
+      "base": 0.0,
+      "range": [
+        0.0,
+        1.0
+      ],
+      "unit": "ratio",
+      "kind": "colour",
+      "meaning": "how far the film shifts hue with the view angle (an iridescent film over 1 - N.V); static in time"
+    },
+    "glimmer.width": {
+      "base": 1.0,
+      "range": [
+        0.25,
+        3.0
+      ],
+      "unit": "ratio",
+      "kind": "finish",
+      "meaning": "the edge glimmer line's width as a multiple of the declared edge's chamfer (1)"
+    },
+    "glimmer.strength": {
+      "base": 0.0,
+      "range": [
+        0.0,
+        1.0
+      ],
+      "unit": "ratio",
+      "kind": "finish",
+      "meaning": "the edge glimmer on chamfers and declared edges: 0 none, about 0.2 faint, 0.6 a line (PROPOSAL 3.5)"
+    },
+    "glimmer.sparkleDensity": {
+      "base": 0.0,
+      "range": [
+        0.0,
+        1.0
+      ],
+      "unit": "ratio",
+      "kind": "finish",
+      "meaning": "the density of static sparkles weighted by N.H, on every entity"
+    },
+    "glimmer.sparkleFlair": {
+      "base": 0.0,
+      "range": [
+        0.0,
+        1.0
+      ],
+      "unit": "ratio",
+      "kind": "flair",
+      "meaning": "the animated sparkle on players' gear (PROPOSAL 4.6: sparkle density on players is flair; 8.2 Q4: animated flair stays players-only); grade and role act on it, the seed never"
+    },
+    "wear.tarnish": {
+      "base": 1.0,
+      "range": [
+        0.0,
+        3.0
+      ],
+      "unit": "ratio",
+      "kind": "finish",
+      "meaning": "tarnish (cavity, AO and blot, coloured per material) as a multiple of the material's own (1); tier refines it, never to a different colour"
+    },
+    "wear.edge": {
+      "base": 1.0,
+      "range": [
+        0.0,
+        3.0
+      ],
+      "unit": "ratio",
+      "kind": "finish",
+      "meaning": "edge wear by convexity, showing the metal under lacquer, as a multiple of the material's own (1)"
+    },
+    "variation.amount": {
+      "base": 0.08,
+      "range": [
+        0.01,
+        0.3
+      ],
+      "soft": [
+        0.02,
+        0.15
+      ],
+      "unit": "ratio",
+      "kind": "finish",
+      "meaning": "the per-element variation of value, tarnish and texture, as a fraction of value (about 8% at T1); its range starts above 0, so no tier and no row ever makes it zero (A3)"
+    },
+    "variation.phase": {
+      "base": 0.0,
+      "range": [
+        0.0,
+        1.0
+      ],
+      "unit": "ratio",
+      "kind": "jitter",
+      "jitter": [
+        0.0,
+        1.0
+      ],
+      "meaning": "which elements the variation darkens: a phase in [0, 1] the seed alone moves, so an item's links are always the same links"
+    },
+    "plyStep": {
+      "base": 1.0,
+      "range": [
+        0.0,
+        3.0
+      ],
+      "unit": "ratio",
+      "kind": "colour",
+      "meaning": "the value or finish step each outward ply takes over the one beneath, as a multiple of the colourway's own (material-palette.json plyStep, generalising trimValue)"
+    }
+  },
+  "purposes": {
+    "body": {
+      "definition": "a whole body field: the root of a creature, a people or a held chassis"
+    },
+    "torso": {
+      "definition": "the core trunk of a body"
+    },
+    "neck": {
+      "definition": "the link between torso and head"
+    },
+    "head": {
+      "definition": "a head: cranium, muzzle or face mass"
+    },
+    "arm": {
+      "definition": "a fore limb or arm"
+    },
+    "leg": {
+      "definition": "a hind limb or leg"
+    },
+    "foot": {
+      "definition": "a foot ending a leg"
+    },
+    "paw": {
+      "definition": "a padded digitigrade foot"
+    },
+    "hand": {
+      "definition": "a hand or manipulating fore foot"
+    },
+    "horn": {
+      "definition": "a rigid curved or straight projection from a head",
+      "interface": {
+        "length": {
+          "unit": "hostRadius",
+          "kind": "shape",
+          "meaning": "how far the horn reaches, as a fraction of its host's radius"
+        },
+        "tipSharpness": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "how sharp the free end reads: 1 is the family's own design, above 1 sharper"
+        },
+        "curl": {
+          "unit": "degrees",
+          "kind": "shape",
+          "meaning": "how far the horn turns along its length"
+        }
+      }
+    },
+    "crest": {
+      "definition": "a raised fin, blade row or ridge on a head or back",
+      "interface": {
+        "tipSharpness": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "how sharp the free end reads: 1 is the family's own design, above 1 sharper"
+        }
+      }
+    },
+    "spike-cluster": {
+      "definition": "a clump of spikes, blades or tines grown from one patch",
+      "interface": {
+        "tipSharpness": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "how sharp the free end reads: 1 is the family's own design, above 1 sharper"
+        }
+      }
+    },
+    "mane": {
+      "definition": "a mass of strands around neck and shoulders",
+      "interface": {
+        "density": {
+          "unit": "ratio",
+          "kind": "detail",
+          "meaning": "how dense the repeated elements are, relative to the family's own design"
+        }
+      }
+    },
+    "strand": {
+      "definition": "a hair, fibre, feather or tendril laid along an edge or a surface",
+      "interface": {
+        "density": {
+          "unit": "ratio",
+          "kind": "detail",
+          "meaning": "how dense the repeated elements are, relative to the family's own design"
+        }
+      }
+    },
+    "ear": {
+      "definition": "an ear",
+      "interface": {
+        "tipSharpness": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "how sharp the free end reads: 1 is the family's own design, above 1 sharper"
+        }
+      }
+    },
+    "digit": {
+      "definition": "a row of toes or fingers"
+    },
+    "claw": {
+      "definition": "a nail, talon or claw cap on a digit",
+      "interface": {
+        "tipSharpness": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "how sharp the free end reads: 1 is the family's own design, above 1 sharper"
+        }
+      }
+    },
+    "tail": {
+      "definition": "a tail"
+    },
+    "wing": {
+      "definition": "a wing: spars and their surface"
+    },
+    "membrane": {
+      "definition": "a thin surface spanned between supports: a wing web, a hood, a fin"
+    },
+    "plate": {
+      "definition": "a conformal plate over a host: armor plates, scutes, slabs"
+    },
+    "shell": {
+      "definition": "a rigid enclosing shell or carapace"
+    },
+    "head-companion": {
+      "definition": "a mass carried with the head: a cranium section, a trap, a deltoid"
+    },
+    "eye": {
+      "definition": "an eye or eye cluster"
+    },
+    "end-cap": {
+      "definition": "the cap that ends a shaft: a pommel, butt, ferrule or knob",
+      "interface": {
+        "terminal": {
+          "unit": "count",
+          "kind": "shape",
+          "meaning": "the rung on the family's own terminal ladder: 0 is its plainest end, each rung more elaborate (scroll, spatulate, faceted, lobed)"
+        },
+        "bevel": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "the edge bevel's width relative to the family's own (1): tier narrows it toward a crisp edge, never thickens it (FIN-1, FIN-H)"
+        }
+      }
+    },
+    "shaft": {
+      "definition": "a long core a held item is built around: a grip, haft, pole or arrow shaft"
+    },
+    "blade": {
+      "definition": "a held item's cutting body",
+      "interface": {
+        "bevel": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "the edge bevel's width relative to the family's own (1): tier narrows it toward a crisp edge, never thickens it (FIN-1, FIN-H)"
+        }
+      }
+    },
+    "point": {
+      "definition": "the tip profile of a blade or spear",
+      "interface": {
+        "tipSharpness": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "how sharp the free end reads: 1 is the family's own design, above 1 sharper"
+        }
+      }
+    },
+    "guard": {
+      "definition": "a held item's guard: bar, quillons, disc",
+      "interface": {
+        "taper": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "the tip-to-root section ratio relative to the family's own (1): below 1 tapers harder (PROPOSAL 3.2 step 3)"
+        },
+        "terminal": {
+          "unit": "count",
+          "kind": "shape",
+          "meaning": "the rung on the family's own terminal ladder: 0 is its plainest end, each rung more elaborate (scroll, spatulate, faceted, lobed)"
+        },
+        "bevel": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "the edge bevel's width relative to the family's own (1): tier narrows it toward a crisp edge, never thickens it (FIN-1, FIN-H)"
+        }
+      }
+    },
+    "grip": {
+      "definition": "a grip's surface treatment over its shaft"
+    },
+    "wrap": {
+      "definition": "a wrapping laid over a shaft or a limb",
+      "interface": {
+        "density": {
+          "unit": "ratio",
+          "kind": "detail",
+          "meaning": "how dense the repeated elements are, relative to the family's own design"
+        }
+      }
+    },
+    "rim-repeat": {
+      "definition": "a point ornament repeated round a closed rim or along a path, like rivets",
+      "interface": {
+        "density": {
+          "unit": "ratio",
+          "kind": "detail",
+          "meaning": "how dense the repeated elements are, relative to the family's own design"
+        }
+      }
+    },
+    "studs": {
+      "definition": "studs, rivets or bosses scattered over a surface",
+      "interface": {
+        "density": {
+          "unit": "ratio",
+          "kind": "detail",
+          "meaning": "how dense the repeated elements are, relative to the family's own design"
+        }
+      }
+    },
+    "fringe": {
+      "definition": "a fringe of strands along an edge: fur, fringe, feathers",
+      "interface": {
+        "density": {
+          "unit": "ratio",
+          "kind": "detail",
+          "meaning": "how dense the repeated elements are, relative to the family's own design"
+        }
+      }
+    },
+    "film": {
+      "definition": "a thin surface layer over a host: frost film, energy membrane film, wet sheen",
+      "interface": {
+        "coverage": {
+          "unit": "ratio",
+          "kind": "detail",
+          "meaning": "how much of the host the film covers, relative to the family's own design"
+        }
+      }
+    },
+    "accretion": {
+      "definition": "crystals, rime or growths accreted on host words: frost rime on a guard, crystal growth on a back",
+      "interface": {
+        "density": {
+          "unit": "ratio",
+          "kind": "detail",
+          "meaning": "how dense the repeated elements are, relative to the family's own design"
+        },
+        "tipSharpness": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "how sharp the free end reads: 1 is the family's own design, above 1 sharper"
+        }
+      },
+      "fallback": "crystal.accretion"
+    },
+    "ornament": {
+      "definition": "close-rung decoration: glint, glyph, hum, filigree; its presence is flair"
+    },
+    "suit": {
+      "definition": "the zero-thickness base suit: paint inside a slot's coverage (stratum under) that shows in every gap, replaces the race's skin pattern inside its coverage and keeps its keep-outs"
+    },
+    "offset-plate": {
+      "definition": "a thin plate laid as an offset of the surface beneath: a cuirass, a do, a tekko, a knee plate, a throat crescent",
+      "interface": {
+        "step": {
+          "unit": "hostRadius",
+          "kind": "bulk",
+          "meaning": "the layer's step over the surface beneath, as a fraction of the host radius times the race's gear scale (PROPOSAL 3.3: a few millimetres); weight and the one armor-domain row move it, tier never does"
+        },
+        "crown": {
+          "unit": "hostRadius",
+          "kind": "bulk",
+          "meaning": "how far the crown profile rises over the step, as a fraction of the host radius (a cop's dome; 0 for a flat plate)"
+        },
+        "cutLine": {
+          "unit": "count",
+          "kind": "shape",
+          "meaning": "the rung on the family's own cut-line ladder: 0 is its plainest outline, each rung sharper or more elaborate (straight, notched, scalloped; PROPOSAL 3.2 step 3)"
+        },
+        "bevel": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "the edge bevel's width relative to the family's own (1): tier narrows it toward a crisp edge, never thickens it (FIN-1, FIN-H)"
+        }
+      }
+    },
+    "cop": {
+      "definition": "a domed plate over a joint, on a thin offset: a couter, a poleyn, a shoulder cop",
+      "interface": {
+        "step": {
+          "unit": "hostRadius",
+          "kind": "bulk",
+          "meaning": "the layer's step over the surface beneath, as a fraction of the host radius times the race's gear scale (PROPOSAL 3.3: a few millimetres); weight and the one armor-domain row move it, tier never does"
+        },
+        "crown": {
+          "unit": "hostRadius",
+          "kind": "bulk",
+          "meaning": "how far the crown profile rises over the step, as a fraction of the host radius (a cop's dome; 0 for a flat plate)"
+        },
+        "cutLine": {
+          "unit": "count",
+          "kind": "shape",
+          "meaning": "the rung on the family's own cut-line ladder: 0 is its plainest outline, each rung sharper or more elaborate (straight, notched, scalloped; PROPOSAL 3.2 step 3)"
+        },
+        "bevel": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "the edge bevel's width relative to the family's own (1): tier narrows it toward a crisp edge, never thickens it (FIN-1, FIN-H)"
+        }
+      }
+    },
+    "lames": {
+      "definition": "overlapping thin bands wrapped round a part (the element field, wrap mode): the do's lames, couter and sabaton lames",
+      "interface": {
+        "step": {
+          "unit": "hostRadius",
+          "kind": "bulk",
+          "meaning": "the layer's step over the surface beneath, as a fraction of the host radius times the race's gear scale (PROPOSAL 3.3: a few millimetres); weight and the one armor-domain row move it, tier never does"
+        },
+        "elements": {
+          "unit": "count",
+          "kind": "structure",
+          "meaning": "how many elements the field lays; a tier rung adds one only on a rung component, inside the template's envelope (PROPOSAL 3.5)"
+        },
+        "cutLine": {
+          "unit": "count",
+          "kind": "shape",
+          "meaning": "the rung on the family's own cut-line ladder: 0 is its plainest outline, each rung sharper or more elaborate (straight, notched, scalloped; PROPOSAL 3.2 step 3)"
+        },
+        "bevel": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "the edge bevel's width relative to the family's own (1): tier narrows it toward a crisp edge, never thickens it (FIN-1, FIN-H)"
+        }
+      }
+    },
+    "splints": {
+      "definition": "tube elements laid along a limb with slots cut out (the element field, wrap along): kote and sleeve splints",
+      "interface": {
+        "step": {
+          "unit": "hostRadius",
+          "kind": "bulk",
+          "meaning": "the layer's step over the surface beneath, as a fraction of the host radius times the race's gear scale (PROPOSAL 3.3: a few millimetres); weight and the one armor-domain row move it, tier never does"
+        },
+        "elements": {
+          "unit": "count",
+          "kind": "structure",
+          "meaning": "how many elements the field lays; a tier rung adds one only on a rung component, inside the template's envelope (PROPOSAL 3.5)"
+        },
+        "bevel": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "the edge bevel's width relative to the family's own (1): tier narrows it toward a crisp edge, never thickens it (FIN-1, FIN-H)"
+        }
+      }
+    },
+    "cascade": {
+      "definition": "hanging elements seated on a host word's edge at a flare angle (the element field, hang mode): sode, kusazuri, haidate, tassets",
+      "interface": {
+        "step": {
+          "unit": "hostRadius",
+          "kind": "bulk",
+          "meaning": "the layer's step over the surface beneath, as a fraction of the host radius times the race's gear scale (PROPOSAL 3.3: a few millimetres); weight and the one armor-domain row move it, tier never does"
+        },
+        "standoff": {
+          "unit": "hostRadius",
+          "kind": "bulk",
+          "meaning": "how far a hanging element stands off its host edge, as a fraction of the host radius"
+        },
+        "flare": {
+          "unit": "degrees",
+          "kind": "bulk",
+          "meaning": "the hang's flare angle off its host edge: weight reads at distance from flare and coverage, never from thickness (PROPOSAL 3.6)"
+        },
+        "length": {
+          "unit": "hostLength",
+          "kind": "bulk",
+          "meaning": "the hang's length, as a fraction of its host's length"
+        },
+        "elements": {
+          "unit": "count",
+          "kind": "structure",
+          "meaning": "how many elements the field lays; a tier rung adds one only on a rung component, inside the template's envelope (PROPOSAL 3.5)"
+        },
+        "cutLine": {
+          "unit": "count",
+          "kind": "shape",
+          "meaning": "the rung on the family's own cut-line ladder: 0 is its plainest outline, each rung sharper or more elaborate (straight, notched, scalloped; PROPOSAL 3.2 step 3)"
+        },
+        "bevel": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "the edge bevel's width relative to the family's own (1): tier narrows it toward a crisp edge, never thickens it (FIN-1, FIN-H)"
+        }
+      }
+    },
+    "tiles": {
+      "definition": "small elements tiled on a face (the element field, apron mode): scale, lamellar, brigandine plates",
+      "interface": {
+        "step": {
+          "unit": "hostRadius",
+          "kind": "bulk",
+          "meaning": "the layer's step over the surface beneath, as a fraction of the host radius times the race's gear scale (PROPOSAL 3.3: a few millimetres); weight and the one armor-domain row move it, tier never does"
+        },
+        "density": {
+          "unit": "ratio",
+          "kind": "detail",
+          "meaning": "how dense the repeated elements are, relative to the family's own design"
+        },
+        "cutLine": {
+          "unit": "count",
+          "kind": "shape",
+          "meaning": "the rung on the family's own cut-line ladder: 0 is its plainest outline, each rung sharper or more elaborate (straight, notched, scalloped; PROPOSAL 3.2 step 3)"
+        },
+        "bevel": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "the edge bevel's width relative to the family's own (1): tier narrows it toward a crisp edge, never thickens it (FIN-1, FIN-H)"
+        }
+      }
+    },
+    "band": {
+      "definition": "a ribbon round a part or along a seam: a cord-row band, piping, a belt",
+      "interface": {
+        "step": {
+          "unit": "hostRadius",
+          "kind": "bulk",
+          "meaning": "the layer's step over the surface beneath, as a fraction of the host radius times the race's gear scale (PROPOSAL 3.3: a few millimetres); weight and the one armor-domain row move it, tier never does"
+        }
+      }
+    },
+    "strap": {
+      "definition": "a narrow ribbon with ends: a buckle strap, a shoulder strap, a toggle tie",
+      "interface": {
+        "step": {
+          "unit": "hostRadius",
+          "kind": "bulk",
+          "meaning": "the layer's step over the surface beneath, as a fraction of the host radius times the race's gear scale (PROPOSAL 3.3: a few millimetres); weight and the one armor-domain row move it, tier never does"
+        }
+      }
+    },
+    "drape": {
+      "definition": "a hanging cloth ribbon: a sash, a tabard panel, a skirt cloth",
+      "interface": {
+        "step": {
+          "unit": "hostRadius",
+          "kind": "bulk",
+          "meaning": "the layer's step over the surface beneath, as a fraction of the host radius times the race's gear scale (PROPOSAL 3.3: a few millimetres); weight and the one armor-domain row move it, tier never does"
+        },
+        "length": {
+          "unit": "hostLength",
+          "kind": "bulk",
+          "meaning": "the hang's length, as a fraction of its host's length"
+        },
+        "cutLine": {
+          "unit": "count",
+          "kind": "shape",
+          "meaning": "the rung on the family's own cut-line ladder: 0 is its plainest outline, each rung sharper or more elaborate (straight, notched, scalloped; PROPOSAL 3.2 step 3)"
+        }
+      }
+    },
+    "head-shell": {
+      "definition": "a helm shell laid as an offset of the head",
+      "interface": {
+        "step": {
+          "unit": "hostRadius",
+          "kind": "bulk",
+          "meaning": "the layer's step over the surface beneath, as a fraction of the host radius times the race's gear scale (PROPOSAL 3.3: a few millimetres); weight and the one armor-domain row move it, tier never does"
+        },
+        "crown": {
+          "unit": "hostRadius",
+          "kind": "bulk",
+          "meaning": "how far the crown profile rises over the step, as a fraction of the host radius (a cop's dome; 0 for a flat plate)"
+        },
+        "cutLine": {
+          "unit": "count",
+          "kind": "shape",
+          "meaning": "the rung on the family's own cut-line ladder: 0 is its plainest outline, each rung sharper or more elaborate (straight, notched, scalloped; PROPOSAL 3.2 step 3)"
+        },
+        "bevel": {
+          "unit": "ratio",
+          "kind": "shape",
+          "meaning": "the edge bevel's width relative to the family's own (1): tier narrows it toward a crisp edge, never thickens it (FIN-1, FIN-H)"
+        }
+      }
+    },
+    "plaque": {
+      "definition": "an inlay with its own material and finish, drawn as paint on the surface beneath: the gold plate, a mon, a decal"
+    },
+    "connector": {
+      "definition": "a join between two pieces declared by host word: by default a value or finish gradient with a contact shade, else a visible plate, pin, toggle or cord eyelet (FIN-3)",
+      "interface": {
+        "step": {
+          "unit": "hostRadius",
+          "kind": "bulk",
+          "meaning": "the layer's step over the surface beneath, as a fraction of the host radius times the race's gear scale (PROPOSAL 3.3: a few millimetres); weight and the one armor-domain row move it, tier never does"
+        }
+      }
+    }
+  },
+  "families": {
+    "crystal.accretion": {
+      "why": "The one shared accretion design (VAS 3.5 'Crystal accretion on a surface'): crystal growth that lands by host word on a creature's back, a weapon's guard or tip, or an armor collar or rim, with nothing declared on any of them (VAS 4.4 item 4). Golem crystal growth joins it only if the duplicate lint or the look page confirms the design (VS8c).",
+      "purpose": "accretion",
+      "generator": "gen:clump",
+      "owner": "shared",
+      "version": 1,
+      "params": {
+        "density": {
+          "base": 1.0,
+          "range": [
+            0.0,
+            3.0
+          ],
+          "soft": [
+            0.5,
+            2.0
+          ],
+          "unit": "ratio",
+          "kind": "detail"
+        },
+        "tipSharpness": {
+          "base": 1.0,
+          "range": [
+            0.3,
+            3.0
+          ],
+          "soft": [
+            0.6,
+            2.0
+          ],
+          "unit": "ratio",
+          "kind": "shape"
+        },
+        "size": {
+          "base": 0.18,
+          "range": [
+            0.04,
+            0.6
+          ],
+          "soft": [
+            0.08,
+            0.35
+          ],
+          "unit": "hostRadius",
+          "kind": "shape"
+        },
+        "facets": {
+          "base": 6,
+          "range": [
+            3,
+            12
+          ],
+          "unit": "count",
+          "kind": "detail"
+        }
+      },
+      "implements": {
+        "density": "density",
+        "tipSharpness": "tipSharpness"
+      },
+      "consumes": {
+        "hosts": [
+          "dorsal",
+          "guard",
+          "tip",
+          "collar",
+          "rim",
+          "crown",
+          "shoulder"
+        ]
+      },
+      "publishes": [
+        "accretion.tip"
+      ],
+      "read": "mid"
+    },
+    "rime.tips": {
+      "why": "Frost beads at the free ends of strands (FOLD_IN 3.2's beast.frost.mane pair). A different design from crystal.accretion (it rides the tip host word of strands and reads close), so it is a shared family of its own.",
+      "purpose": "accretion",
+      "generator": "gen:tipBead",
+      "owner": "shared",
+      "version": 1,
+      "params": {
+        "density": {
+          "base": 1.0,
+          "range": [
+            0.0,
+            3.0
+          ],
+          "soft": [
+            0.5,
+            2.0
+          ],
+          "unit": "ratio",
+          "kind": "detail"
+        },
+        "tipSharpness": {
+          "base": 0.6,
+          "range": [
+            0.2,
+            2.0
+          ],
+          "unit": "ratio",
+          "kind": "shape"
+        },
+        "size": {
+          "base": 0.08,
+          "range": [
+            0.02,
+            0.3
+          ],
+          "unit": "hostRadius",
+          "kind": "shape"
+        }
+      },
+      "implements": {
+        "density": "density",
+        "tipSharpness": "tipSharpness"
+      },
+      "consumes": {
+        "hosts": [
+          "tip"
+        ]
+      },
+      "publishes": [],
+      "read": "close"
+    }
+  }
+}

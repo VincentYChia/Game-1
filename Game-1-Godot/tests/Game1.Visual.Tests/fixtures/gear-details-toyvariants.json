@@ -1,0 +1,24 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "created": "2026-10-13",
+    "purpose": "TEST FIXTURE (people spec T92 VariantIsData, D172; row F2b). Three variants that exist nowhere but here - a toy edge profile, a toy rivet head and a toy crest - plus one trim kit that names the two a kit may carry (a kit is RELIEF and INK only, D173: the toy edge profile at a relief depth and the toy rivet; the toy crest, which is SIL, is called by the test directly at a host's apex). DetailBuilderTests copies the shipped gear-details*.json into a temporary content root, merges these rows into gear-details.json (variants into their module's variants, the kit into trimKits), loads it through GearDetailsConfig.Load and builds the kit on the fixture hosts: they must build and bind at LOD-H and LOD0 with no C# change. Deleting one variant row from the merged file must make the load fail (a variant word with no row is a load error), never draw a fallback shape. Rows only: every row is in the shared schema's own variant shapes (a periodic 1D profile, a revolve profile, a CBS part template)."
+  },
+  "variants": {
+    "edgeProfile": {
+      "toyOgee": { "profile": [[0, 0], [0.2, 0.15], [0.35, 0.7], [0.5, 1], [0.65, 0.7], [0.8, 0.15], [1, 0]] }
+    },
+    "rivet": {
+      "toyKnurl": { "revolve": [[0, 0.8], [0.35, 1.0], [0.6, 0.75], [0.8, 0.8], [1, 0]], "hOverR": 0.6 }
+    },
+    "crest": {
+      "toyFinial": { "parts": [ { "id": "stem", "kind": "loft", "ctrl": [[0, 0, 0], [0.6, 0, 0]], "prof": [[0, 0.18, 0.18], [1, 0.10, 0.10]], "caps": ["flat", "flat"] },
+                                { "id": "knob", "kind": "blob", "center": [0.78, 0, 0], "radii": [0.22, 0.26, 0.26], "e": 2.4 } ] }
+    }
+  },
+  "trimKits": {
+    "toy.kit": { "material": "metal", "calls": [
+      { "m": "edgeProfile", "variant": "toyOgee", "from": 1, "params": { "depth": 0.020 } },
+      { "m": "rivet", "variant": "toyKnurl", "from": 1, "params": { "inset": 0.022 } } ] }
+  }
+}

@@ -11,40 +11,37 @@ namespace Game1.Godot;
 /// </summary>
 public partial class SkillVfx : Node3D
 {
-    private static readonly Dictionary<string, Color> Element = new()
-    {
-        ["fire"] = new Color(1f, 0.5f, 0.15f),
-        ["ice"] = new Color(0.55f, 0.85f, 1f),
-        ["lightning"] = new Color(1f, 0.92f, 0.35f),
-        ["poison"] = new Color(0.55f, 0.9f, 0.35f),
-        ["arcane"] = new Color(0.75f, 0.45f, 1f),
-        ["shadow"] = new Color(0.55f, 0.35f, 0.7f),
-        ["holy"] = new Color(1f, 0.98f, 0.7f),
-        ["chaos"] = new Color(1f, 0.3f, 0.6f),
-        ["physical"] = new Color(0.92f, 0.92f, 0.95f),
-    };
+    /// <summary>
+    /// Element hue now comes from the shared visual rows (Definitions.JSON/visual-rows.json) via
+    /// <see cref="VisualTheme"/>, not from a literal here.
+    ///
+    /// The literal this replaced knew 9 keys where the canonical vocabulary has 13 (it was missing
+    /// frost, slashing, piercing, crushing and energy, and spelled frost as "ice"), disagreed with
+    /// visual-config's own fire colour, matched case-sensitively so shipped tags like "Physical" and
+    /// "BURN" never hit, and returned the FIRST recognised tag — so a [physical, fire] weapon
+    /// rendered white. Resolution is argmax now, and riders tint without hijacking the body.
+    /// </summary>
+    public static Color ColorFor(IEnumerable<string> tags) => VisualTheme.ColorFor(tags);
 
-    public static Color ColorFor(IEnumerable<string> tags)
-    {
-        foreach (var t in tags)
-            if (Element.TryGetValue(t, out var c)) return c;
-        return new Color(0.7f, 0.85f, 1f);   // generic magic
-    }
+    /// <summary>Default additive alpha. Callers scale it via the `intensity` parameter — passing a
+    /// pre-dimmed Color does NOT work, because Mat replaces the alpha channel outright.</summary>
+    private const float BaseAlpha = 0.85f;
 
-    private static StandardMaterial3D Mat(Color c, float alpha = 0.85f)
+    private static StandardMaterial3D Mat(Color c, float alpha = BaseAlpha)
         => new()
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
             BlendMode = BaseMaterial3D.BlendModeEnum.Add,
             CullMode = BaseMaterial3D.CullModeEnum.Disabled,
-            AlbedoColor = new Color(c, alpha),
+            AlbedoColor = new Color(c, Mathf.Clamp(alpha, 0f, 1f)),
         };
 
     /// <summary>Expanding flat ring on the ground (circle/AoE skills).</summary>
-    public void Circle(Vector3 pos, float radius, Color color)
+    public void Circle(Vector3 pos, float radius, Color color, float intensity = 1f)
     {
-        var mat = Mat(color);
+        if (!VfxBudget.TryReserve(1, VfxBudget.Priority.EnemyTell)) return;
+        var mat = Mat(color, BaseAlpha * intensity);
         var mesh = new MeshInstance3D
         {
             Mesh = new TorusMesh { InnerRadius = radius * 0.72f, OuterRadius = radius },
@@ -54,6 +51,7 @@ public partial class SkillVfx : Node3D
             Scale = new Vector3(0.2f, 0.2f, 0.2f),
         };
         AddChild(mesh);
+        mesh.TreeExiting += () => VfxBudget.Release(1);
         var tw = CreateTween();
         tw.TweenProperty(mesh, "scale", Vector3.One, 0.28f)
             .SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
@@ -63,12 +61,13 @@ public partial class SkillVfx : Node3D
     }
 
     /// <summary>A bright thrust cylinder from origin to target (beam/line).</summary>
-    public void Beam(Vector3 from, Vector3 to, Color color)
+    public void Beam(Vector3 from, Vector3 to, Color color, float intensity = 1f)
     {
+        if (!VfxBudget.TryReserve(1, VfxBudget.Priority.EnemyTell)) return;
         var mid = (from + to) * 0.5f;
         var len = from.DistanceTo(to);
         if (len < 0.05f) len = 0.05f;
-        var mat = Mat(color);
+        var mat = Mat(color, BaseAlpha * intensity);
         var mesh = new MeshInstance3D
         {
             Mesh = new CylinderMesh
@@ -82,6 +81,7 @@ public partial class SkillVfx : Node3D
             mesh.LookAtFromPosition(mid, to, Vector3.Up);
         mesh.RotateObjectLocal(Vector3.Right, Mathf.Pi / 2);   // +Z → +Y axis
         AddChild(mesh);
+        mesh.TreeExiting += () => VfxBudget.Release(1);
         var tw = CreateTween();
         tw.TweenProperty(mat, "albedo_color:a", 0f, 0.3f).SetEase(Tween.EaseType.In);
         tw.Parallel().TweenProperty(mesh, "scale",
@@ -91,9 +91,10 @@ public partial class SkillVfx : Node3D
 
     /// <summary>A flat expanding wedge in front of the caster (cone/slash).</summary>
     public void Wedge(Vector3 origin, float yawDeg, float halfAngle, float range,
-                      Color color)
+                      Color color, float intensity = 1f)
     {
-        var mat = Mat(color, 0.7f);
+        if (!VfxBudget.TryReserve(1, VfxBudget.Priority.EnemyTell)) return;
+        var mat = Mat(color, 0.7f * intensity);
         var pivot = new Node3D
         {
             Position = origin + new Vector3(0, 0.9f, 0),
@@ -102,6 +103,7 @@ public partial class SkillVfx : Node3D
         pivot.AddChild(new MeshInstance3D
         { Mesh = BuildFan(halfAngle, range), MaterialOverride = mat });
         AddChild(pivot);
+        pivot.TreeExiting += () => VfxBudget.Release(1);
         var tw = CreateTween();
         tw.TweenProperty(pivot, "scale", Vector3.One * 1.15f, 0.14f)
             .SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
@@ -111,9 +113,10 @@ public partial class SkillVfx : Node3D
     }
 
     /// <summary>A small burst sphere at a point (single-target / chain node).</summary>
-    public void Burst(Vector3 pos, Color color)
+    public void Burst(Vector3 pos, Color color, float intensity = 1f)
     {
-        var mat = Mat(color);
+        if (!VfxBudget.TryReserve(1, VfxBudget.Priority.EnemyTell)) return;
+        var mat = Mat(color, BaseAlpha * intensity);
         var mesh = new MeshInstance3D
         {
             Mesh = new SphereMesh { Radius = 0.35f, Height = 0.7f },
@@ -122,6 +125,7 @@ public partial class SkillVfx : Node3D
             Scale = Vector3.One * 0.3f,
         };
         AddChild(mesh);
+        mesh.TreeExiting += () => VfxBudget.Release(1);
         var tw = CreateTween();
         tw.TweenProperty(mesh, "scale", Vector3.One * 1.4f, 0.22f)
             .SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
